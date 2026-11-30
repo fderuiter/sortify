@@ -730,6 +730,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         margin-bottom: 0;
     }
     .warning-box {
+        width: 100%;
         margin-top: 0;
         margin-bottom: 0;
         padding: 0 1;
@@ -737,6 +738,9 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         border: dashed $warning;
         color: $text;
         height: auto;
+    }
+    .warning-box Label {
+        width: 100%;
     }
     #chk-ignore-missing {
         margin-top: 0;
@@ -991,7 +995,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                 else:
                     chk = Checkbox(
-                        "Allow missing targets (skip missing files & finalize session as Rolled Back)",
+                        "Allow missing targets (finalize undo and skip missing files)",
                         value=False,
                         id="chk-ignore-missing",
                     )
