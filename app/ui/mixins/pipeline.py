@@ -5,10 +5,11 @@ import os
 from typing import Any
 
 from textual import work
-from textual.widgets import Button, Static
+from textual.widgets import Button, Input, Static
 
 from app.ui.modals.edit import (
     DuplicateReviewModal,
+    FilteredExecutionConfirmModal,
     InteractiveCollisionResolverModal,
 )
 from app.ui.protocols import TUIHostProtocol
@@ -83,6 +84,10 @@ class SortPipelineMixin:
 
     def _start_scan(self: TUIHostProtocol) -> None:
         """Announce and launch the scan worker without the busy guard."""
+        if hasattr(self, "selected_paths") and self.selected_paths is not None:
+            self.selected_paths.clear()
+        self.visual_select_active = False
+        self.visual_selected_nodes = []
         self.announce(f"Scanning directories: {', '.join(self.source_dirs)} ...")
         self.run_scan_worker()
 
@@ -341,6 +346,63 @@ class SortPipelineMixin:
                 )
                 return
 
+        search_inputs = self.query("#tree-search-input")
+        raw_filter_query = (
+            search_inputs.first(Input).value.strip() if search_inputs else ""
+        )
+        if raw_filter_query:
+            all_exec_files = self._collect_file_nodes_from_dict(exec_plan)
+            visible_exec_plan = self._get_executable_plan(visible_only=True)
+            visible_exec_files = self._collect_file_nodes_from_dict(visible_exec_plan)
+            visible_ids = {id(f) for f in visible_exec_files}
+            hidden_exec_files = [f for f in all_exec_files if id(f) not in visible_ids]
+            if hidden_exec_files:
+                hidden_folders = sorted(
+                    {str(f.get("folder") or "Root") for f in hidden_exec_files}
+                )
+
+                def _on_filtered_confirm(choice: str | None) -> None:
+                    if choice is None:
+                        self.announce("Move execution cancelled.")
+                        return
+                    if choice == "visible":
+                        vis_plan_now = self._get_executable_plan(visible_only=True)
+                        if not self._has_file_nodes(
+                            vis_plan_now
+                        ) and not collect_empty_plan_folders(vis_plan_now):
+                            self.announce(
+                                "No visible included files to execute under active filter."
+                            )
+                            return
+                        SortPipelineMixin._continue_execute_sort(
+                            self, visible_only=True
+                        )
+                    elif choice == "full":
+                        SortPipelineMixin._continue_execute_sort(
+                            self, visible_only=False
+                        )
+
+                self.push_screen(
+                    FilteredExecutionConfirmModal(
+                        filter_query=raw_filter_query,
+                        visible_included_count=len(visible_exec_files),
+                        hidden_included_count=len(hidden_exec_files),
+                        total_included_count=len(all_exec_files),
+                        hidden_folders=hidden_folders,
+                    ),
+                    _on_filtered_confirm,
+                )
+                return
+
+        SortPipelineMixin._continue_execute_sort(self, visible_only=False)
+
+    def _continue_execute_sort(
+        self: TUIHostProtocol, *, visible_only: bool = False
+    ) -> None:
+        """Continue plan execution after optional filtered-plan confirmation."""
+        from app.core.path_utils import collect_empty_plan_folders
+
+        exec_plan = self._get_executable_plan(visible_only=visible_only)
         base_dir: str = (
             (self.app_session.base_dir if self.app_session else None)
             or self.base_dir
@@ -358,7 +420,7 @@ class SortPipelineMixin:
         )
 
         def _continue_with_collision_check() -> None:
-            refreshed_exec = self._get_executable_plan()
+            refreshed_exec = self._get_executable_plan(visible_only=visible_only)
             if not self._has_file_nodes(
                 refreshed_exec
             ) and not collect_empty_plan_folders(refreshed_exec):
@@ -387,10 +449,14 @@ class SortPipelineMixin:
                         col_selections,
                         groups=collision_groups,
                     )
+                    final_plan = self._get_executable_plan(visible_only=visible_only)
                     self.announce(
                         "Executing file moves according to plan with collision resolution applied..."
                     )
-                    self.run_execute_worker()
+                    self.run_execute_worker(
+                        exec_plan_override=final_plan if visible_only else None,
+                        clear_manual_edits=not visible_only,
+                    )
 
                 self.push_screen(
                     InteractiveCollisionResolverModal(
@@ -400,7 +466,10 @@ class SortPipelineMixin:
                 )
             else:
                 self.announce("Executing file moves according to plan...")
-                self.run_execute_worker()
+                self.run_execute_worker(
+                    exec_plan_override=refreshed_exec if visible_only else None,
+                    clear_manual_edits=not visible_only,
+                )
 
         if dup_mode == "review":
             normalized_exec_plan = self._normalize_plan_for_verification(
@@ -462,7 +531,10 @@ class SortPipelineMixin:
                 )
             if (
                 dup_mode == "trash"
-                and count_plan_actions(self._get_executable_plan())["trashed"] > 0
+                and count_plan_actions(
+                    self._get_executable_plan(visible_only=visible_only)
+                )["trashed"]
+                > 0
             ):
                 self._pending_flush_trash = True
 
@@ -625,6 +697,14 @@ class SortPipelineMixin:
                 file_info["is_checked"] = bool(edit["is_checked"])
             if file_info.get("is_excluded"):
                 file_info["is_checked"] = False
+                if hasattr(self, "excluded_paths") and self.excluded_paths is not None:
+                    self.excluded_paths.add(scoped_key)
+            elif (
+                "is_excluded" in edit
+                and hasattr(self, "excluded_paths")
+                and self.excluded_paths is not None
+            ):
+                self.excluded_paths.discard(scoped_key)
 
         # Re-insert renamed files that were pruned as in-place no-ops before target_filename was applied
         for scoped_key, edit in list(edits_map.items()):
@@ -885,7 +965,12 @@ class SortPipelineMixin:
         self._apply_tree_node_styles()
 
     @work(exclusive=True, thread=True, group="execute")
-    def run_execute_worker(self: TUIHostProtocol) -> None:
+    def run_execute_worker(
+        self: TUIHostProtocol,
+        exec_plan_override: dict[str, Any] | None = None,
+        *,
+        clear_manual_edits: bool = True,
+    ) -> None:
         """Execute moves in worker thread."""
         try:
 
@@ -896,7 +981,11 @@ class SortPipelineMixin:
                     self._handle_progress_update, update_or_prog, stage, **kwargs
                 )
 
-            exec_plan = self._get_executable_plan()
+            exec_plan = (
+                exec_plan_override
+                if exec_plan_override is not None
+                else self._get_executable_plan()
+            )
             from app.core.pipeline import PipelineLifecycleState, SortPipeline
 
             if (
@@ -938,7 +1027,12 @@ class SortPipelineMixin:
             )
             summary = result.summary
             if not (isinstance(summary, dict) and summary.get("cancelled")):
-                self._clear_manual_plan_edits()
+                if clear_manual_edits:
+                    self._clear_manual_plan_edits()
+                elif (
+                    hasattr(self, "selected_paths") and self.selected_paths is not None
+                ):
+                    self.selected_paths.clear()
             if result.failed:
                 msg = (
                     f"Execution completed with {len(result.failed)} failed item(s). "
