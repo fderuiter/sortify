@@ -48,6 +48,9 @@ class LogScrubbingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Filter and scrub the given log record."""
+        if getattr(record, "_sortify_scrubbed_home", None) == self.home_dir:
+            return True
+
         # Dynamically filter out any log lines matching the standard encrypted credential prefix "enc:"
         if isinstance(record.msg, str) and self._has_encrypted_credentials(record.msg):
             return False
@@ -101,4 +104,5 @@ class LogScrubbingFilter(logging.Filter):
         if record.exc_text:
             record.exc_text = self._scrub(record.exc_text)
 
+        record._sortify_scrubbed_home = self.home_dir
         return True

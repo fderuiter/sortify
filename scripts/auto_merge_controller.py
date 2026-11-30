@@ -180,6 +180,27 @@ class GitHubClient:
             raise
         return raw.decode("utf-8")
 
+    def get_merge_base_sha(self, base_ref: str, head_ref: str) -> str | None:
+        """Resolve merge_base_commit.sha between base_ref and head_ref via the GitHub Compare API."""
+        if not base_ref.strip() or not head_ref.strip():
+            return None
+        encoded_base = urllib.parse.quote(base_ref.strip(), safe="")
+        encoded_head = urllib.parse.quote(head_ref.strip(), safe="")
+        try:
+            data = self._get(f"compare/{encoded_base}...{encoded_head}")
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 422):
+                e.close()
+                return None
+            raise
+        if isinstance(data, dict):
+            merge_base = data.get("merge_base_commit")
+            if isinstance(merge_base, dict):
+                sha = merge_base.get("sha")
+                if isinstance(sha, str) and sha.strip():
+                    return sha.strip()
+        return None
+
     def list_open_pull_requests(self) -> list[dict[str, Any]]:
         """Fetch list of open pull requests."""
         return self._get("pulls", params={"state": "open", "per_page": 50})
@@ -484,30 +505,24 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
         (is_dependabot or is_security_patch)
         and base_sha
         and head_sha
-        and (
-            "uv.lock" in changed_files
-            or "offline_bundle/requirements.txt" in changed_files
-        )
+        and "uv.lock" in changed_files
     ):
         manifest_diffs_evaluated = True
         try:
-            if "uv.lock" in changed_files:
-                raw_base_uv = client.get_file_content("uv.lock", base_sha)
+            raw_merge_base = client.get_merge_base_sha(base_sha, head_sha)
+            merge_base_sha = (
+                raw_merge_base.strip()
+                if isinstance(raw_merge_base, str) and raw_merge_base.strip()
+                else None
+            )
+            if merge_base_sha is not None:
+                raw_base_uv = client.get_file_content("uv.lock", merge_base_sha)
                 raw_head_uv = client.get_file_content("uv.lock", head_sha)
                 base_uv_lock = raw_base_uv if isinstance(raw_base_uv, str) else None
                 head_uv_lock = raw_head_uv if isinstance(raw_head_uv, str) else None
-            if "offline_bundle/requirements.txt" in changed_files:
-                raw_base_req = client.get_file_content(
-                    "offline_bundle/requirements.txt", base_sha
-                )
-                raw_head_req = client.get_file_content(
-                    "offline_bundle/requirements.txt", head_sha
-                )
-                base_requirements_txt = (
-                    raw_base_req if isinstance(raw_base_req, str) else None
-                )
-                head_requirements_txt = (
-                    raw_head_req if isinstance(raw_head_req, str) else None
+            else:
+                logger.warning(
+                    f"Could not resolve merge-base SHA for PR #{pr_number} ({base_sha[:8]}...{head_sha[:8]})."
                 )
         except Exception as exc:
             logger.warning(
@@ -515,8 +530,6 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
             )
             base_uv_lock = None
             head_uv_lock = None
-            base_requirements_txt = None
-            head_requirements_txt = None
 
     dependency_update_type = resolve_dependency_update_type(
         title=title,

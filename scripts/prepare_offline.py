@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -34,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.offline_bundle_utils import (  # noqa: E402
     APP_WHEEL_MANIFEST_FILENAME,
+    OFFLINE_REQUIREMENTS_FILENAME,
     build_and_pin_app_wheel,
     cleanup_stale_file,
 )
@@ -330,7 +332,9 @@ def export_offline_requirements(reqs_file: Path, cwd: Path | None = None) -> Non
         [
             "uv",
             "export",
+            "--quiet",
             "--frozen",
+            "--no-header",
             "--format",
             "requirements.txt",
             "--extra",
@@ -575,7 +579,16 @@ def _download_sdist_build_wheels(pip_path: str, wheels_dir: Path) -> None:
 def _normalize_archive_timestamps(
     wheels_dir: Path, zip_path: Path | None = None
 ) -> None:
-    """Normalize downloaded wheel/sdist mtimes and offline_bundle.zip member timestamps."""
+    """Normalize downloaded wheel/sdist, manifest, and offline_bundle.zip timestamps."""
+    bundle_dir = wheels_dir.parent
+    for manifest_name in (OFFLINE_REQUIREMENTS_FILENAME, APP_WHEEL_MANIFEST_FILENAME):
+        manifest_path = bundle_dir / manifest_name
+        if os.path.isfile(manifest_path):
+            os.utime(
+                manifest_path,
+                (NORMALIZED_ARCHIVE_EPOCH, NORMALIZED_ARCHIVE_EPOCH),
+            )
+
     if os.path.isdir(wheels_dir):
         for entry in sorted(os.scandir(wheels_dir), key=lambda e: e.name):
             if entry.is_file(follow_symlinks=False):
@@ -622,35 +635,40 @@ def main():
     parser.add_argument(
         "--frozen",
         action="store_true",
-        help="Skip export and validate/download from the tracked offline_bundle/requirements.txt.",
+        help="Skip export and validate/download from an existing offline_bundle/requirements.txt.",
     )
     parser.add_argument(
         "--verify-lockfile",
         action="store_true",
-        help="Validate that offline_bundle/requirements.txt matches uv.lock and exit without downloading wheels.",
+        help="Export requirements from uv.lock into a temporary directory, validate, and exit without downloading wheels.",
     )
     args = parser.parse_args()
     is_cpu = args.cpu
     is_frozen = args.frozen
     verify_lockfile_only = args.verify_lockfile
 
+    if verify_lockfile_only:
+        print("Verifying offline requirements export from uv.lock...")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_reqs = Path(tmp_dir) / OFFLINE_REQUIREMENTS_FILENAME
+            export_offline_requirements(tmp_reqs)
+            if not tmp_reqs.exists():
+                print(f"Error: Exported requirements manifest not found at {tmp_reqs}.")
+                sys.exit(1)
+            with open(tmp_reqs, encoding="utf-8") as f:
+                manifest_content = f.read()
+        _validate_manifest(manifest_content, is_cpu=is_cpu)
+        print("Verified uv.lock exports a valid offline requirements manifest.")
+        return
+
     print("Preparing offline bundle...")
     bundle_dir = Path("offline_bundle")
     bundle_dir.mkdir(exist_ok=True)
-    reqs_file = bundle_dir / "requirements.txt"
+    reqs_file = bundle_dir / OFFLINE_REQUIREMENTS_FILENAME
 
-    if (is_frozen or verify_lockfile_only) and not reqs_file.exists():
-        print(
-            f"Error: --frozen/--verify-lockfile requires an existing manifest at {reqs_file}."
-        )
+    if is_frozen and not reqs_file.exists():
+        print(f"Error: --frozen requires an existing manifest at {reqs_file}.")
         sys.exit(1)
-
-    if verify_lockfile_only:
-        with open(reqs_file, encoding="utf-8") as f:
-            manifest_content = f.read()
-        _validate_manifest(manifest_content, is_cpu=is_cpu)
-        print(f"Verified {reqs_file} is synchronized with uv.lock.")
-        return
 
     # Clean up previous ZIP output and app wheel manifest if any
     zip_output = Path("offline_bundle.zip")
