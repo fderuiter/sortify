@@ -12,21 +12,15 @@ permissions:
   contents: read
 
 jobs:
-  auto-merge:
-    name: Execute Serialized Auto-Merge
+  check-queue:
+    name: Check Eligible Pull Requests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
-    concurrency:
-      group: auto-merge-controller
-      cancel-in-progress: false
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-      actions: write
-      checks: read
-      statuses: read
+      pull-requests: read
+    outputs:
+      has_eligible: ${{ steps.check-queue.outputs.has_eligible }}
     steps:
       - name: Check Eligible Pull Requests
         id: check-queue
@@ -101,30 +95,37 @@ jobs:
             );
             core.setOutput('has_eligible', hasEligible ? 'true' : 'false');
 
+  auto-merge:
+    name: Execute Serialized Auto-Merge
+    needs: [check-queue]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: needs.check-queue.outputs.has_eligible == 'true'
+    concurrency:
+      group: auto-merge-controller
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      checks: read
+      statuses: read
+    steps:
       # Runs the default branch's controller; never PR code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.check-queue.outputs.has_eligible == 'true'
         with:
           ref: refs/heads/main
           persist-credentials: false
 
-      - name: Install uv
-        if: steps.check-queue.outputs.has_eligible == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.1"
-          enable-cache: false
-
       - name: Set up Python
-        if: steps.check-queue.outputs.has_eligible == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Run Auto-Merge Controller
-        if: steps.check-queue.outputs.has_eligible == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          uv run --no-project --with requests python -m scripts.auto_merge_controller
+          python -m scripts.auto_merge_controller

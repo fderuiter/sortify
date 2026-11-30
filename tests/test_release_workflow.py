@@ -58,6 +58,7 @@ def test_release_workflow_attestations_and_sbom():
         == "dist/${{ matrix.artifact_name }}.sbom.json"
     ]
     assert len(binary_syft_steps) == 1
+    assert "if" not in binary_syft_steps[0]
     syft_with = binary_syft_steps[0].get("with", {})
     assert syft_with.get("path") == "dist/smart-autosorter"
     assert "file" not in syft_with
@@ -72,6 +73,7 @@ def test_release_workflow_attestations_and_sbom():
         == "dist/smart-autosorter-models.zip.sbom.json"
     ]
     assert len(model_syft_steps) == 1
+    assert model_syft_steps[0].get("if") == "runner.os == 'Linux'"
     model_syft_with = model_syft_steps[0].get("with", {})
     assert model_syft_with.get("file") == "dist/smart-autosorter-models.zip"
     assert "path" not in model_syft_with
@@ -83,19 +85,56 @@ def test_release_workflow_attestations_and_sbom():
     ) == "all"
 
     upload_artifact_steps = _steps_using(build_steps, "actions/upload-artifact")
-    assert len(upload_artifact_steps) == 1
+    assert len(upload_artifact_steps) == 2
+
+    os_upload_steps = [
+        s
+        for s in upload_artifact_steps
+        if s.get("with", {}).get("name") == "release-${{ runner.os }}"
+    ]
+    assert len(os_upload_steps) == 1
+    assert "if" not in os_upload_steps[0]
     uploaded_build_paths = {
         line.strip()
-        for line in upload_artifact_steps[0]
-        .get("with", {})
-        .get("path", "")
-        .splitlines()
+        for line in os_upload_steps[0].get("with", {}).get("path", "").splitlines()
         if line.strip()
     }
-    assert "dist/${{ matrix.artifact_name }}.sbom.json" in uploaded_build_paths
-    assert "dist/smart-autosorter-models.zip.sbom.json" in uploaded_build_paths
+    assert uploaded_build_paths == {
+        "dist/${{ matrix.artifact_name }}",
+        "dist/${{ matrix.artifact_name }}.sha256",
+        "dist/${{ matrix.artifact_name }}.sbom.json",
+    }
+
+    model_upload_steps = [
+        s
+        for s in upload_artifact_steps
+        if s.get("with", {}).get("name") == "release-models"
+    ]
+    assert len(model_upload_steps) == 1
+    assert model_upload_steps[0].get("if") == "runner.os == 'Linux'"
+    uploaded_model_paths = {
+        line.strip()
+        for line in model_upload_steps[0].get("with", {}).get("path", "").splitlines()
+        if line.strip()
+    }
+    assert uploaded_model_paths == {
+        "dist/smart-autosorter-models.zip",
+        "dist/smart-autosorter-models.zip.sha256",
+        "dist/smart-autosorter-models.zip.sbom.json",
+    }
 
     publish_steps = publish.get("steps", [])
+
+    download_artifact_steps = _steps_using(publish_steps, "actions/download-artifact")
+    assert len(download_artifact_steps) == 2
+    model_download_steps = [
+        s
+        for s in download_artifact_steps
+        if s.get("with", {}).get("name") == "release-models"
+    ]
+    assert len(model_download_steps) == 1
+    assert model_download_steps[0].get("if") == "matrix.os_name == 'Linux'"
+    assert model_download_steps[0].get("with", {}).get("path") == "dist"
 
     # 3. Build provenance attestation step check
     provenance_steps = _steps_using(publish_steps, "actions/attest-build-provenance")
@@ -147,6 +186,13 @@ def test_release_workflow_attestations_and_sbom():
         == "dist/smart-autosorter-models.zip.sbom.json"
     )
 
+    assert publish_steps.index(model_download_steps[0]) < publish_steps.index(
+        model_prov_steps[0]
+    )
+    assert publish_steps.index(model_download_steps[0]) < publish_steps.index(
+        model_attest_steps[0]
+    )
+
     # 5. Upload Release Artifacts step check
     release_steps = _steps_using(publish_steps, "softprops/action-gh-release")
     assert len(release_steps) > 0, (
@@ -171,11 +217,133 @@ def test_publish_matrix_matches_build_matrix():
 
     upload = _steps_using(jobs["build-binaries"]["steps"], "actions/upload-artifact")
     download = _steps_using(jobs["publish"]["steps"], "actions/download-artifact")
-    assert upload[0]["with"]["name"] == "release-${{ runner.os }}"
-    assert download[0]["with"]["name"] == "release-${{ matrix.os_name }}"
+    assert [s["with"]["name"] for s in upload] == [
+        "release-${{ runner.os }}",
+        "release-models",
+    ]
+    assert [s["with"]["name"] for s in download] == [
+        "release-${{ matrix.os_name }}",
+        "release-models",
+    ]
+    assert upload[1].get("if") == "runner.os == 'Linux'"
+    assert download[1].get("if") == "matrix.os_name == 'Linux'"
     os_names = {e["os_name"] for e in jobs["publish"]["strategy"]["matrix"]["include"]}
     # runner.os values on GitHub-hosted runners
     assert os_names == {"Windows", "Linux", "macOS"}
+
+
+def test_release_workflow_unified_python_checksums_lf_format(tmp_path):
+    """Verify release.yml uses one shell: python checksum step writing lowercase LF .sha256 files."""
+    import hashlib
+    import re
+    import shutil
+    import subprocess
+    import sys
+
+    workflow = _load_release_workflow()
+    build_steps = workflow["jobs"]["build-binaries"]["steps"]
+
+    for step in build_steps:
+        run_body = step.get("run", "")
+        assert "Get-FileHash" not in run_body
+        assert "Out-File" not in run_body
+        assert "shasum -a 256" not in run_body
+
+    checksum_steps = [s for s in build_steps if "checksum" in s.get("name", "").lower()]
+    assert len(checksum_steps) == 1
+    checksum_step = checksum_steps[0]
+    assert "if" not in checksum_step
+    assert checksum_step.get("shell") == "python"
+    assert (checksum_step.get("env") or {}).get(
+        "ARTIFACT_NAME"
+    ) == "${{ matrix.artifact_name }}"
+
+    script = checksum_step.get("run", "")
+    assert "hashlib.sha256" in script
+
+    archive_win_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if s.get("name") == "Package as Archive (Windows)"
+    )
+    archive_unix_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if s.get("name") == "Package as Archive (Unix)"
+    )
+    checksum_idx = build_steps.index(checksum_step)
+    first_sbom_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if "anchore/sbom-action" in s.get("uses", "")
+    )
+    assert max(archive_win_idx, archive_unix_idx) < checksum_idx < first_sbom_idx
+
+    sha256_line_re = re.compile(r"^[0-9a-f]{64}  [^\r\n]+\n$")
+
+    for runner_os, artifact_name, expects_models_sha in (
+        ("Windows", "smart-autosorter-Windows.zip", False),
+        ("macOS", "smart-autosorter-macOS.tar.gz", False),
+        ("Linux", "smart-autosorter-Linux.tar.gz", True),
+    ):
+        case_dir = tmp_path / runner_os
+        dist_dir = case_dir / "dist"
+        dist_dir.mkdir(parents=True)
+
+        os_payload = f"binary-archive-{runner_os}".encode("utf-8")
+        models_payload = b"sidecar-models-payload"
+        (dist_dir / artifact_name).write_bytes(os_payload)
+        (dist_dir / "smart-autosorter-models.zip").write_bytes(models_payload)
+
+        env = os.environ.copy()
+        env["ARTIFACT_NAME"] = artifact_name
+        env["RUNNER_OS"] = runner_os
+
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=case_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr or res.stdout
+
+        os_sha_file = dist_dir / f"{artifact_name}.sha256"
+        assert os_sha_file.is_file()
+        raw_bytes = os_sha_file.read_bytes()
+        assert b"\r" not in raw_bytes
+        decoded = raw_bytes.decode("utf-8")
+        assert sha256_line_re.match(decoded)
+        expected_os_hex = hashlib.sha256(os_payload).hexdigest().lower()
+        assert decoded == f"{expected_os_hex}  {artifact_name}\n"
+
+        models_sha_file = dist_dir / "smart-autosorter-models.zip.sha256"
+        if expects_models_sha:
+            assert models_sha_file.is_file()
+            models_raw = models_sha_file.read_bytes()
+            assert b"\r" not in models_raw
+            models_decoded = models_raw.decode("utf-8")
+            assert sha256_line_re.match(models_decoded)
+            expected_models_hex = hashlib.sha256(models_payload).hexdigest().lower()
+            assert (
+                models_decoded
+                == f"{expected_models_hex}  smart-autosorter-models.zip\n"
+            )
+
+            sha256sum_bin = shutil.which("sha256sum")
+            if sha256sum_bin:
+                for sha_path in (os_sha_file, models_sha_file):
+                    chk = subprocess.run(
+                        [sha256sum_bin, "-c", sha_path.name],
+                        cwd=dist_dir,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    assert chk.returncode == 0, chk.stderr or chk.stdout
+        else:
+            assert not models_sha_file.exists()
 
 
 def test_release_builds_and_publishes_once():
@@ -242,23 +410,72 @@ def test_release_workflow_pe_dependency_verification():
 
 
 def test_release_workflow_pull_request_paths_include_manifests():
-    """Verify pull_request.paths triggers dry-run builds when dependency manifests or packaging files change."""
+    """Verify pull_request.paths stays in exact parity with RELEASE_PACKAGING_PATHS, BUNDLED_ASSET_GLOBS, and pyproject.toml."""
+    from pathlib import Path
+
+    from scripts.check_release_changes import (
+        BUNDLED_ASSET_GLOBS,
+        RELEASE_PACKAGING_PATHS,
+    )
+
     workflow = _load_release_workflow()
     triggers = workflow.get("on", workflow.get(True))
     pr_trigger = triggers.get("pull_request", {})
     assert pr_trigger.get("branches") == ["main"]
 
-    paths = set(pr_trigger.get("paths", []))
-    expected_paths = {
-        ".github/workflows/release.yml",
-        "scripts/build.py",
-        "smart-autosorter.spec",
-        "scripts/verify_pe_dependencies.py",
-        "pyproject.toml",
-        "uv.lock",
-    }
-    assert expected_paths.issubset(paths), (
-        f"Missing expected pull_request.paths in release.yml: {sorted(expected_paths - paths)}"
+    raw_paths = pr_trigger.get("paths", [])
+    assert len(raw_paths) == len(set(raw_paths)), (
+        "Duplicate entries in release.yml pull_request.paths"
+    )
+    paths = set(raw_paths)
+    expected_paths = (
+        RELEASE_PACKAGING_PATHS | set(BUNDLED_ASSET_GLOBS) | {"pyproject.toml"}
+    )
+    assert paths == expected_paths, (
+        "release.yml pull_request.paths drifted from check_release_changes.py: "
+        f"missing={sorted(expected_paths - paths)}, extra={sorted(paths - expected_paths)}"
+    )
+    for rel_path in sorted(RELEASE_PACKAGING_PATHS):
+        assert Path(rel_path).is_file(), (
+            f"RELEASE_PACKAGING_PATHS entry missing on disk: {rel_path}"
+        )
+
+
+def test_pyproject_tool_tables_are_explicitly_classified():
+    """Verify every [tool.*] and [tool.sortify.*] table in pyproject.toml belongs to a packaging or non-packaging set."""
+    import tomllib
+    from pathlib import Path
+
+    from scripts.check_release_changes import (
+        NON_PACKAGING_SORTIFY_SUBTABLES,
+        NON_PACKAGING_TOOL_TABLES,
+        PACKAGING_SORTIFY_SUBTABLES,
+        PACKAGING_TOOL_TABLES,
+    )
+
+    assert PACKAGING_TOOL_TABLES.isdisjoint(NON_PACKAGING_TOOL_TABLES)
+    assert PACKAGING_SORTIFY_SUBTABLES.isdisjoint(NON_PACKAGING_SORTIFY_SUBTABLES)
+
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    tool_tables = pyproject.get("tool", {})
+    assert isinstance(tool_tables, dict) and tool_tables
+
+    classified_tools = PACKAGING_TOOL_TABLES | NON_PACKAGING_TOOL_TABLES
+    top_level_tools = set(tool_tables.keys()) - {"sortify"}
+    unclassified_tools = top_level_tools - classified_tools
+    assert not unclassified_tools, (
+        "Unclassified [tool.*] tables in pyproject.toml (add to PACKAGING_TOOL_TABLES or "
+        f"NON_PACKAGING_TOOL_TABLES in scripts/check_release_changes.py): {sorted(unclassified_tools)}"
+    )
+
+    sortify_tables = tool_tables.get("sortify", {})
+    assert isinstance(sortify_tables, dict)
+    classified_sortify = PACKAGING_SORTIFY_SUBTABLES | NON_PACKAGING_SORTIFY_SUBTABLES
+    unclassified_sortify = set(sortify_tables.keys()) - classified_sortify
+    assert not unclassified_sortify, (
+        "Unclassified [tool.sortify.*] sub-tables in pyproject.toml (add to "
+        "PACKAGING_SORTIFY_SUBTABLES or NON_PACKAGING_SORTIFY_SUBTABLES in "
+        f"scripts/check_release_changes.py): {sorted(unclassified_sortify)}"
     )
 
 
@@ -464,13 +681,16 @@ def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
 def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_edits(
     tmp_path,
 ):
-    """Verify tool-only [tool.*] pyproject.toml edits skip build-binaries while runtime/build/lockfile edits trigger it."""
+    """Verify tool-only [tool.*] pyproject.toml and in-place doc edits skip build-binaries while packaging/asset structure edits trigger it."""
     import subprocess
     import tomllib
     from pathlib import Path
 
     from scripts.check_release_changes import (
+        RELEASE_PACKAGING_PATHS,
+        _parse_name_status,
         evaluate_git_range,
+        is_bundled_asset_path,
         main,
         pyproject_changes_affect_packaging,
         should_run_release_build,
@@ -478,7 +698,7 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
 
     base_pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
 
-    # Tool-only edits in lint/type/test/coverage tables do NOT affect packaging
+    # Tool-only edits in lint/type/test/coverage/ratchet tables do NOT affect packaging
     tool_only_edits = [
         base_pyproject.replace("line-length = 88", "line-length = 100"),
         base_pyproject.replace("error-on-warning = true", "error-on-warning = false"),
@@ -498,6 +718,10 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             '[tool.sortify.ty-warning-ceilings]\n"tests/test_tui.py" = 1\n',
         ),
         base_pyproject.replace('"app/core/mover.py" = 74', '"app/core/mover.py" = 76'),
+        base_pyproject.replace('"app/ui/tui.py" = 67', '"app/ui/tui.py" = 65'),
+        base_pyproject.replace('"scripts/test_cli.py" = 1\n', "").replace(
+            '"scripts/test_cli.py" = ["BLE001"]\n', ""
+        ),
     ]
     for edited in tool_only_edits:
         assert edited != base_pyproject
@@ -512,7 +736,7 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             is False
         )
 
-    # Packaging, runtime, build-system, uv source, unknown [tool.*], and lockfile edits DO trigger build-binaries
+    # Packaging, runtime, build-system, hatch, uv source, unknown [tool.*], and lockfile edits DO trigger build-binaries
     packaging_edits = [
         base_pyproject.replace(
             'name = "smart-autosorter"', 'name = "smart-autosorter-2"'
@@ -523,6 +747,10 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
         base_pyproject.replace(
             'override-dependencies = ["torchvision"]',
             'override-dependencies = ["torchvision>=0.20.0"]',
+        ),
+        base_pyproject.replace(
+            'packages = ["app"]',
+            'packages = ["app", "scripts"]',
         ),
         base_pyproject + "\n[tool.pyinstaller]\nstrip = true\n",
         base_pyproject + '\n[tool.sortify.release]\nbundle = "full"\n',
@@ -540,6 +768,16 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
             is True
         )
 
+    # Every tracked packaging input triggers build-binaries even when modified in place
+    for packaging_path in sorted(RELEASE_PACKAGING_PATHS):
+        assert (
+            should_run_release_build(
+                [packaging_path],
+                file_statuses={packaging_path: "M"},
+            )
+            is True
+        )
+
     assert (
         should_run_release_build(
             ["pyproject.toml", "uv.lock"],
@@ -553,6 +791,64 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     assert pyproject_changes_affect_packaging(base_pyproject, "invalid = [toml") is True
     assert pyproject_changes_affect_packaging(None, base_pyproject) is True
 
+    # Custom glob matching covers root docs/*.md, nested docs/**/*.md, and direct diagram SVGs
+    assert is_bundled_asset_path("docs/user_guide.md") is True
+    assert is_bundled_asset_path("docs/adr/0001-record.md") is True
+    assert is_bundled_asset_path("docs/a/b/c.md") is True
+    assert is_bundled_asset_path("docs/assets/diagrams/core_architecture.svg") is True
+    assert is_bundled_asset_path("docs/assets/diagrams/nested/diagram.svg") is False
+    assert is_bundled_asset_path("docs/assets/diagrams/core_architecture.mmd") is False
+    assert is_bundled_asset_path("README.md") is False
+
+    # Bundled asset status handling: in-place edits ("M") skip, A/D/R* and missing statuses fail closed
+    in_place_assets = [
+        "docs/user_guide.md",
+        "docs/adr/0001-record.md",
+        "docs/assets/diagrams/core_architecture.svg",
+    ]
+    assert (
+        should_run_release_build(
+            in_place_assets,
+            file_statuses=dict.fromkeys(in_place_assets, "M"),
+        )
+        is False
+    )
+    for asset_path in in_place_assets:
+        assert should_run_release_build([asset_path]) is True
+        assert should_run_release_build([asset_path], file_statuses={}) is True
+        for status_code in ("A", "D", "R100", "R085", "C100", "T"):
+            assert (
+                should_run_release_build(
+                    [asset_path],
+                    file_statuses={asset_path: status_code},
+                )
+                is True
+            )
+
+    # Renames into or out of bundled asset globs trigger build-binaries
+    assert (
+        should_run_release_build(
+            ["docs/old_guide.md", "notes/old_guide.txt"],
+            file_statuses={
+                "docs/old_guide.md": "R100",
+                "notes/old_guide.txt": "R100",
+            },
+        )
+        is True
+    )
+    assert (
+        should_run_release_build(
+            ["notes/draft.txt", "docs/adr/0099-new.md"],
+            file_statuses={
+                "notes/draft.txt": "R100",
+                "docs/adr/0099-new.md": "R100",
+            },
+        )
+        is True
+    )
+    assert _parse_name_status("malformed-line-without-tab\n") is None
+    assert _parse_name_status("R100\tonly_one_path.md\n") is None
+
     # End-to-end git range + CLI verification in a real temporary git repo
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
@@ -562,22 +858,58 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
         ["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True
     )
     (repo_dir / "pyproject.toml").write_text(base_pyproject, encoding="utf-8")
-    subprocess.run(["git", "add", "pyproject.toml"], cwd=repo_dir, check=True)
+    (repo_dir / "docs" / "adr").mkdir(parents=True)
+    (repo_dir / "docs" / "assets" / "diagrams").mkdir(parents=True)
+    (repo_dir / "docs" / "user_guide.md").write_text(
+        "# User Guide\n\nInitial content matching sufficient length for rename detection.\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "docs" / "adr" / "0001-init.md").write_text(
+        "# ADR 0001\n\nArchitecture decision record content for testing.\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "docs" / "assets" / "diagrams" / "arch.svg").write_text(
+        "<svg xmlns='http://www.w3.org/2000/svg'><text>v1</text></svg>\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "app").mkdir()
+    (repo_dir / "app" / "frozen_runtime.py").write_text(
+        "def prepare_frozen_windows_runtime():\n    return None\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "offline_bundle").mkdir()
+    (repo_dir / "offline_bundle" / "requirements.txt").write_text(
+        "watchdog==6.0.0\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "base"], cwd=repo_dir, check=True)
     base_sha = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
     ).strip()
 
-    # Commit 1: tool-only [tool.ruff] + [tool.sortify.ty-warning-ceilings] edit
+    # Commit 1: Ruff ceiling drop + in-place root doc, nested ADR doc, and diagram SVG edit
     (repo_dir / "pyproject.toml").write_text(
         base_pyproject.replace("line-length = 88", "line-length = 99").replace(
-            '"app/config.py" = 1', '"app/config.py" = 0'
+            '"app/ui/tui.py" = 67', '"app/ui/tui.py" = 64'
         ),
         encoding="utf-8",
     )
-    subprocess.run(["git", "add", "pyproject.toml"], cwd=repo_dir, check=True)
+    (repo_dir / "docs" / "user_guide.md").write_text(
+        "# User Guide\n\nUpdated in-place guide content without adding or removing files.\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "docs" / "adr" / "0001-init.md").write_text(
+        "# ADR 0001\n\nUpdated nested ADR markdown content in place.\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "docs" / "assets" / "diagrams" / "arch.svg").write_text(
+        "<svg xmlns='http://www.w3.org/2000/svg'><text>v2</text></svg>\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(
-        ["git", "commit", "--quiet", "-m", "chore: tweak ruff"],
+        ["git", "commit", "--quiet", "-m", "chore: drop ruff ceiling and update docs"],
         cwd=repo_dir,
         check=True,
     )
@@ -601,7 +933,94 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     assert rc == 0
     assert gh_out.read_text(encoding="utf-8").strip() == "should_build=false"
 
-    # Commit 2: runtime dependency edit in [project]
+    # Branch A: adding a bundled doc triggers build-binaries
+    subprocess.run(
+        ["git", "checkout", "--quiet", "-b", "add-doc", tool_sha],
+        cwd=repo_dir,
+        check=True,
+    )
+    (repo_dir / "docs" / "new_guide.md").write_text("# New Guide\n", encoding="utf-8")
+    subprocess.run(["git", "add", "docs/new_guide.md"], cwd=repo_dir, check=True)
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "docs: add new bundled doc"],
+        cwd=repo_dir,
+        check=True,
+    )
+    add_doc_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
+    ).strip()
+    assert evaluate_git_range(base_sha, add_doc_sha, repo_dir=repo_dir) is True
+
+    # Branch B: renaming a bundled doc out of docs/ triggers build-binaries
+    subprocess.run(
+        ["git", "checkout", "--quiet", "-b", "rename-doc", tool_sha],
+        cwd=repo_dir,
+        check=True,
+    )
+    (repo_dir / "archive").mkdir()
+    subprocess.run(
+        ["git", "mv", "docs/adr/0001-init.md", "archive/0001-init.txt"],
+        cwd=repo_dir,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "docs: archive adr outside docs"],
+        cwd=repo_dir,
+        check=True,
+    )
+    rename_doc_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
+    ).strip()
+    assert evaluate_git_range(base_sha, rename_doc_sha, repo_dir=repo_dir) is True
+
+    # Branch C: deleting a bundled diagram SVG triggers build-binaries
+    subprocess.run(
+        ["git", "checkout", "--quiet", "-b", "delete-svg", tool_sha],
+        cwd=repo_dir,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "rm", "--quiet", "docs/assets/diagrams/arch.svg"],
+        cwd=repo_dir,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "docs: remove diagram svg"],
+        cwd=repo_dir,
+        check=True,
+    )
+    delete_svg_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
+    ).strip()
+    assert evaluate_git_range(base_sha, delete_svg_sha, repo_dir=repo_dir) is True
+
+    # Branch D: editing a packaging helper or offline manifest triggers build-binaries
+    subprocess.run(
+        ["git", "checkout", "--quiet", "-b", "edit-helper", tool_sha],
+        cwd=repo_dir,
+        check=True,
+    )
+    (repo_dir / "app" / "frozen_runtime.py").write_text(
+        "def prepare_frozen_windows_runtime():\n    return True\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "app/frozen_runtime.py"], cwd=repo_dir, check=True)
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "fix: update frozen runtime"],
+        cwd=repo_dir,
+        check=True,
+    )
+    helper_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True
+    ).strip()
+    assert evaluate_git_range(base_sha, helper_sha, repo_dir=repo_dir) is True
+
+    # Branch E: runtime dependency edit in [project] triggers build-binaries
+    subprocess.run(
+        ["git", "checkout", "--quiet", "-b", "edit-runtime", tool_sha],
+        cwd=repo_dir,
+        check=True,
+    )
     (repo_dir / "pyproject.toml").write_text(
         base_pyproject.replace(
             'requires-python = ">=3.12,<4"', 'requires-python = ">=3.12,<3.14"'
