@@ -28,6 +28,119 @@ def _load_docs_workflow():
         return yaml.safe_load(f)
 
 
+def _load_dependabot_config():
+    config_path = Path(".github/dependabot.yml")
+    assert config_path.exists(), f"Dependabot config missing: {config_path}"
+    with open(config_path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_groups():
+    """Verify .github/dependabot.yml schema, offline_bundle/** exclusion, and 0.x group isolation."""
+    import re
+
+    cfg = _load_dependabot_config()
+    assert isinstance(cfg, dict)
+    assert cfg.get("version") == 2
+    assert set(cfg.keys()) <= {
+        "version",
+        "updates",
+        "registries",
+        "enable-beta-ecosystems",
+    }
+
+    updates = cfg.get("updates")
+    assert isinstance(updates, list) and len(updates) >= 2
+
+    allowed_update_keys = {
+        "package-ecosystem",
+        "directory",
+        "directories",
+        "exclude-paths",
+        "schedule",
+        "open-pull-requests-limit",
+        "labels",
+        "groups",
+        "ignore",
+        "allow",
+    }
+    allowed_group_keys = {
+        "patterns",
+        "exclude-patterns",
+        "update-types",
+        "dependency-type",
+        "applies-to",
+    }
+    for entry in updates:
+        assert isinstance(entry, dict)
+        assert set(entry.keys()) <= allowed_update_keys
+        for grp in (entry.get("groups") or {}).values():
+            assert isinstance(grp, dict)
+            assert set(grp.keys()) <= allowed_group_keys
+
+    uv_entry = next(
+        (u for u in updates if u.get("package-ecosystem") == "uv"),
+        None,
+    )
+    assert uv_entry is not None, (
+        "Missing package-ecosystem: 'uv' rule in dependabot.yml"
+    )
+    assert uv_entry.get("directory") == "/"
+    assert "offline_bundle/**" in (uv_entry.get("exclude-paths") or [])
+
+    groups = uv_entry.get("groups") or {}
+    assert "python-minor-patch" in groups
+    assert "python-zero-major-patch" in groups
+
+    minor_patch_grp = groups["python-minor-patch"]
+    assert minor_patch_grp.get("patterns") == ["*"]
+    assert set(minor_patch_grp.get("update-types") or []) == {"patch", "minor"}
+    excluded = [
+        re.sub(r"[-_.]+", "-", str(p)).strip().lower()
+        for p in (minor_patch_grp.get("exclude-patterns") or [])
+    ]
+    assert excluded == sorted(set(excluded)), (
+        "python-minor-patch exclude-patterns must be unique and sorted"
+    )
+
+    zero_major_grp = groups["python-zero-major-patch"]
+    assert zero_major_grp.get("update-types") == ["patch"]
+    zero_patterns = [
+        re.sub(r"[-_.]+", "-", str(p)).strip().lower()
+        for p in (zero_major_grp.get("patterns") or [])
+    ]
+    assert zero_patterns == excluded
+
+    uv_lock = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))
+    locked_zero_x: set[str] = set()
+    for pkg in uv_lock.get("package", []):
+        if not isinstance(pkg, dict):
+            continue
+        source = pkg.get("source")
+        if isinstance(source, dict) and (
+            source.get("virtual") == "." or source.get("editable") == "."
+        ):
+            continue
+        name = re.sub(r"[-_.]+", "-", str(pkg.get("name", ""))).strip().lower()
+        version = str(pkg.get("version", "")).strip()
+        if name and name != "smart-autosorter" and version.startswith("0."):
+            locked_zero_x.add(name)
+
+    missing_exclusions = sorted(locked_zero_x - set(excluded))
+    assert not missing_exclusions, (
+        f"0.x packages in uv.lock missing from dependabot.yml exclude-patterns: {missing_exclusions}"
+    )
+
+    gitignore_lines = {
+        line.strip()
+        for line in Path(".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "offline_bundle/*" in gitignore_lines
+    assert "!offline_bundle/requirements.txt" not in gitignore_lines
+    assert not Path("offline_bundle/requirements.txt").exists()
+
+
 def test_no_changes_path_filter_job():
     """Verify that the redundant changes path filter job is removed from ci.yml."""
     workflow = _load_ci_workflow()
@@ -411,7 +524,7 @@ def test_no_ci_job_executes_duplicate_uv_sync():
 
 
 def test_verify_offline_bundle_frozen_and_ml_verification():
-    """Verify verify-offline-bundle validates the frozen manifest, checks git diff, and tests ML imports."""
+    """Verify verify-offline-bundle validates uv.lock export, builds bundle from uv.lock, checks git diff, and tests ML imports."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert "verify-offline-bundle" in jobs
@@ -420,7 +533,13 @@ def test_verify_offline_bundle_frozen_and_ml_verification():
     steps = jobs["verify-offline-bundle"].get("steps", [])
     run_scripts = "\n".join(s.get("run", "") for s in steps)
 
-    assert "scripts/prepare_offline.py --cpu --frozen" in run_scripts
+    assert "scripts/prepare_offline.py --cpu --verify-lockfile" in run_scripts
+    prepare_step = next(s for s in steps if s.get("name") == "Prepare Offline Bundle")
+    assert (
+        prepare_step.get("run", "").strip()
+        == "uv run --no-project python scripts/prepare_offline.py --cpu"
+    )
+    assert "scripts/prepare_offline.py --cpu --frozen" not in run_scripts
     assert "git diff --exit-code" in run_scripts
     assert "RUNNER_TEMP" in run_scripts
     assert "scripts/install_offline.py offline-install" in run_scripts
@@ -1050,7 +1169,8 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     assert "~/.cache/pip" in cache_paths
     assert "~/.cache/uv" in cache_paths
     cache_key = offline_cache["with"]["key"]
-    assert "'offline_bundle/requirements.txt'" in cache_key
+    assert "'uv.lock'" in cache_key
+    assert "offline_bundle/requirements.txt" not in cache_key
     assert "pyproject.toml" not in cache_key
 
 

@@ -1496,7 +1496,7 @@ def audit_handwritten_docs(local_only: bool = True):
     errors = []
 
     path_pattern = re.compile(
-        r"\b(?:app|scripts|docs|tests|notebooks|offline_bundle|sandbox)/(?:[a-zA-Z0-9_\-.]+/)*[a-zA-Z0-9_\-.]+(?:\.[a-zA-Z0-9]+)?"
+        r"\b(?:app|scripts|docs|tests|notebooks|sandbox)/(?:[a-zA-Z0-9_\-.]+/)*[a-zA-Z0-9_\-.]+(?:\.[a-zA-Z0-9]+)?"
     )
 
     for doc_path in handwritten_docs:

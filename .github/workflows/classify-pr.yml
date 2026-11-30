@@ -182,17 +182,42 @@ jobs:
               }
             }
 
+            async function resolveMergeBaseSha(baseRef, headRef) {
+              if (!baseRef || !headRef) return null;
+              try {
+                const resp = await github.rest.repos.compareCommits({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  base: baseRef,
+                  head: headRef,
+                });
+                const sha = (
+                  resp &&
+                  resp.data &&
+                  resp.data.merge_base_commit &&
+                  typeof resp.data.merge_base_commit.sha === 'string'
+                ) ? resp.data.merge_base_commit.sha.trim() : '';
+                return sha || null;
+              } catch (err) {
+                if (err && (err.status === 404 || err.status === 422)) {
+                  console.log(`Merge base not found for ${baseRef}...${headRef} (${err.status}).`);
+                  return null;
+                }
+                throw err;
+              }
+            }
+
             const manifestFields = {};
             const baseSha = (pr.base && pr.base.sha) ? pr.base.sha : '';
             const headSha = (pr.head && pr.head.sha) ? pr.head.sha : '';
-            if ((isDependabot || isSecurityPatch) && baseSha && headSha) {
-              if (filenames.includes('uv.lock')) {
-                manifestFields.base_uv_lock = await fetchRawFile('uv.lock', baseSha);
+            if ((isDependabot || isSecurityPatch) && baseSha && headSha && filenames.includes('uv.lock')) {
+              manifestFields.manifest_diffs_evaluated = true;
+              manifestFields.base_uv_lock = null;
+              manifestFields.head_uv_lock = null;
+              const mergeBaseSha = await resolveMergeBaseSha(baseSha, headSha);
+              if (mergeBaseSha) {
+                manifestFields.base_uv_lock = await fetchRawFile('uv.lock', mergeBaseSha);
                 manifestFields.head_uv_lock = await fetchRawFile('uv.lock', headSha);
-              }
-              if (filenames.includes('offline_bundle/requirements.txt')) {
-                manifestFields.base_requirements_txt = await fetchRawFile('offline_bundle/requirements.txt', baseSha);
-                manifestFields.head_requirements_txt = await fetchRawFile('offline_bundle/requirements.txt', headSha);
               }
             }
 

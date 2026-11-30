@@ -418,7 +418,7 @@ jobs:
         path: |
           ~/.cache/pip
           ~/.cache/uv
-        key: offline-wheels-${{ runner.os }}-${{ hashFiles('offline_bundle/requirements.txt') }}
+        key: offline-wheels-${{ runner.os }}-${{ hashFiles('uv.lock') }}
         restore-keys: |
           offline-wheels-${{ runner.os }}-
 
@@ -439,7 +439,7 @@ jobs:
 
     - name: Prepare Offline Bundle
       run: |
-        uv run --no-project python scripts/prepare_offline.py --cpu --frozen
+        uv run --no-project python scripts/prepare_offline.py --cpu
 
     - name: Verify Tracked Manifest Unmodified
       run: |

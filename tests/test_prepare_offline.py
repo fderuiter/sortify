@@ -2,6 +2,7 @@ import io
 import re
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,14 +11,23 @@ import pytest
 from scripts.prepare_offline import (
     _load_required_project_packages,
     _validate_manifest,
+    export_offline_requirements,
     main,
 )
 
 DUMMY_HASH = "sha256:" + ("a" * 64)
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TRACKED_OFFLINE_REQS = (
-    (REPO_ROOT / "offline_bundle" / "requirements.txt").read_bytes().decode("utf-8")
-)
+
+
+def _exported_offline_reqs() -> str:
+    """Export requirements.txt from the repository uv.lock into a temporary directory."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out_file = Path(tmp_dir) / "requirements.txt"
+        export_offline_requirements(out_file, cwd=REPO_ROOT)
+        return out_file.read_text(encoding="utf-8")
+
+
+EXPORTED_OFFLINE_REQS = _exported_offline_reqs()
 
 
 def _build_mock_requirements(
@@ -30,7 +40,7 @@ def _build_mock_requirements(
     omit = {p.lower().replace("_", "-") for p in (omit_packages or set())}
     logical_entries: list[str] = []
     cur: list[str] = []
-    for raw_line in TRACKED_OFFLINE_REQS.splitlines():
+    for raw_line in EXPORTED_OFFLINE_REQS.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -124,10 +134,11 @@ def test_prepare_offline_cpu_success(
                 # Verify subprocess.run invocations (export, venv, download, uv build)
                 assert mock_run.call_count == 4
 
-                # Verify uv export uses --frozen --format requirements.txt --extra ml --no-dev --no-emit-project
+                # Verify uv export uses --frozen --no-header --format requirements.txt --extra ml --no-dev --no-emit-project
                 export_cmd = mock_run.call_args_list[0][0][0]
                 assert export_cmd[:2] == ["uv", "export"]
                 assert "--frozen" in export_cmd
+                assert "--no-header" in export_cmd
                 assert "--format" in export_cmd
                 assert (
                     export_cmd[export_cmd.index("--format") + 1] == "requirements.txt"
@@ -416,15 +427,35 @@ def test_prepare_offline_preserves_models(
                 )
 
 
-@patch("scripts.prepare_offline.subprocess.run")
 def test_verify_lockfile_passes_on_synchronized_repository_manifest(
-    mock_run, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """--verify-lockfile validates tracked offline_bundle/requirements.txt against uv.lock without downloading wheels."""
-    monkeypatch.chdir(REPO_ROOT)
+    """--verify-lockfile exports uv.lock into a temp dir, validates it, and leaves the checkout clean."""
+    workspace = tmp_path / "checkout"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_bytes(
+        (REPO_ROOT / "pyproject.toml").read_bytes()
+    )
+    (workspace / "uv.lock").write_bytes((REPO_ROOT / "uv.lock").read_bytes())
+
+    monkeypatch.chdir(workspace)
     with patch("sys.argv", ["prepare_offline.py", "--cpu", "--verify-lockfile"]):
         main()
-    mock_run.assert_not_called()
+
+    assert not (workspace / "offline_bundle").exists()
+    assert not (workspace / "offline_bundle.zip").exists()
+
+    # Export output is byte-for-byte deterministic regardless of output path
+    export_a = tmp_path / "dir_a" / "requirements.txt"
+    export_b = tmp_path / "nested" / "dir_b" / "other_name.txt"
+    export_a.parent.mkdir(parents=True)
+    export_b.parent.mkdir(parents=True)
+    export_offline_requirements(export_a, cwd=workspace)
+    export_offline_requirements(export_b, cwd=workspace)
+    content_a = export_a.read_text(encoding="utf-8")
+    content_b = export_b.read_text(encoding="utf-8")
+    assert content_a == content_b
+    assert not content_a.startswith("#")
 
 
 @pytest.mark.parametrize(

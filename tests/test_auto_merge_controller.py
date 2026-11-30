@@ -1467,69 +1467,193 @@ def test_github_client_remove_label_and_get_file_content(monkeypatch):
     assert captured_headers["Accept"] == "application/vnd.github.raw+json"
     assert client.get_file_content("uv.lock", "missing_sha") is None
 
+    compare_urls: list[str] = []
+
+    def fake_compare_get(url, headers=None, params=None, timeout=None):
+        compare_urls.append(url)
+        if "missing_base" in url:
+            return _make_response(status_code=404)
+        if "empty_sha" in url:
+            return _make_response(status_code=200, text="{}")
+        return _make_response(
+            status_code=200,
+            text='{"merge_base_commit": {"sha": "merge_base_deadbeef"}}',
+        )
+
+    monkeypatch.setattr(requests, "get", fake_compare_get)
+    assert (
+        client.get_merge_base_sha("base_sha_1", "head_sha_2") == "merge_base_deadbeef"
+    )
+    assert compare_urls[0] == (
+        "https://api.github.com/repos/fderuiter/sortify/compare/base_sha_1...head_sha_2"
+    )
+    assert client.get_merge_base_sha("missing_base", "head_sha_2") is None
+    assert client.get_merge_base_sha("empty_sha", "head_sha_2") is None
+    assert client.get_merge_base_sha("", "head_sha_2") is None
+
 
 def test_build_pr_metadata_evaluates_grouped_dependabot_lockfile_diffs():
     client = MagicMock(spec=GitHubClient)
-    _stub_pr_contents(
-        client, ["pyproject.toml", "uv.lock", "offline_bundle/requirements.txt"]
-    )
+    _stub_pr_contents(client, ["pyproject.toml", "uv.lock"])
     pr = {
         "number": 730,
-        "title": "Bump the pip group across 1 directory with 2 updates",
+        "title": "Bump the python-minor-patch group across 1 directory with 2 updates",
         "draft": False,
         "state": "open",
-        "base": {"sha": "base_sha_730", "ref": "main"},
-        "head": {"sha": "head_sha_730", "ref": "dependabot/pip/group"},
+        "base": {"sha": "advanced_main_730", "ref": "main"},
+        "head": {"sha": "head_sha_730", "ref": "dependabot/uv/python-minor-patch"},
         "user": {"login": "dependabot[bot]"},
         "labels": [{"name": "dependencies"}],
     }
-    base_lock = (
+    merge_base_lock = (
         "version = 1\n"
         '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
         '[[package]]\nname = "certifi"\nversion = "2026.7.22"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
+    )
+    advanced_main_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
+        '[[package]]\nname = "certifi"\nversion = "2026.7.22"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.10.0"\n'
     )
     minor_head_lock = (
         "version = 1\n"
         '[[package]]\nname = "requests"\nversion = "2.32.3"\n'
         '[[package]]\nname = "certifi"\nversion = "2026.10.19"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
     )
     major_head_lock = (
         "version = 1\n"
         '[[package]]\nname = "requests"\nversion = "3.0.0"\n'
         '[[package]]\nname = "certifi"\nversion = "2026.10.19"\n'
-    )
-    base_reqs = (
-        "requests==2.31.0 --hash=sha256:aaa\ncertifi==2026.7.22 --hash=sha256:bbb\n"
-    )
-    minor_head_reqs = (
-        "requests==2.32.3 --hash=sha256:ccc\ncertifi==2026.10.19 --hash=sha256:ddd\n"
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
     )
 
     def fetch_minor(path: str, ref: str):
-        if path == "uv.lock":
-            return base_lock if ref == "base_sha_730" else minor_head_lock
-        return base_reqs if ref == "base_sha_730" else minor_head_reqs
+        assert path == "uv.lock"
+        if ref == "merge_base_730":
+            return merge_base_lock
+        if ref == "advanced_main_730":
+            return advanced_main_lock
+        return minor_head_lock
 
+    client.get_merge_base_sha.return_value = "merge_base_730"
     client.get_file_content.side_effect = fetch_minor
     meta_minor = build_pr_metadata(client, pr)
     assert meta_minor.dependency_update_type == "minor"
     assert classify_pr_from_controller(meta_minor).eligible is True
+    client.get_merge_base_sha.assert_called_with("advanced_main_730", "head_sha_730")
 
     def fetch_major(path: str, ref: str):
-        if path == "uv.lock":
-            return base_lock if ref == "base_sha_730" else major_head_lock
-        return base_reqs if ref == "base_sha_730" else minor_head_reqs
+        assert path == "uv.lock"
+        return merge_base_lock if ref == "merge_base_730" else major_head_lock
 
     client.get_file_content.side_effect = fetch_major
     meta_major = build_pr_metadata(client, pr)
     assert meta_major.dependency_update_type == "major"
     assert classify_pr_from_controller(meta_major).eligible is False
 
-    # Network/API error fetching manifest fails closed to "major"
+    # Compare API returning None or raising fails closed to "major"
+    client.get_file_content.side_effect = fetch_minor
+    client.get_merge_base_sha.return_value = None
+    meta_no_mb = build_pr_metadata(client, pr)
+    assert meta_no_mb.dependency_update_type == "major"
+    assert classify_pr_from_controller(meta_no_mb).eligible is False
+
+    client.get_merge_base_sha.side_effect = RuntimeError("Compare API down")
+    meta_cmp_err = build_pr_metadata(client, pr)
+    assert meta_cmp_err.dependency_update_type == "major"
+    assert classify_pr_from_controller(meta_cmp_err).eligible is False
+
+    # Network/API error fetching raw manifest fails closed to "major"
+    client.get_merge_base_sha.side_effect = None
+    client.get_merge_base_sha.return_value = "merge_base_730"
     client.get_file_content.side_effect = RuntimeError("API down")
     meta_err = build_pr_metadata(client, pr)
     assert meta_err.dependency_update_type == "major"
     assert classify_pr_from_controller(meta_err).eligible is False
+
+
+def test_process_queue_updates_behind_main_dependabot_pr_when_main_advanced_uv_lock():
+    """A behind-main Dependabot PR whose main advanced another uv.lock package retains automerge:eligible and invokes update_branch."""
+    merge_base_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
+        '[[package]]\nname = "scipy"\nversion = "1.17.0"\n'
+    )
+    advanced_main_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
+        '[[package]]\nname = "scipy"\nversion = "1.18.1"\n'
+    )
+    pr_head_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.32.3"\n'
+        '[[package]]\nname = "scipy"\nversion = "1.17.0"\n'
+    )
+
+    client = MagicMock(spec=GitHubClient)
+    client.list_open_pull_requests.return_value = [
+        {"number": 735, "labels": [{"name": "automerge:eligible"}], "draft": False}
+    ]
+    behind_pr = {
+        "number": 735,
+        "title": "build(deps): bump requests from 2.31.0 to 2.32.3",
+        "body": "Bumps [requests](repo) from 2.31.0 to 2.32.3.",
+        "draft": False,
+        "state": "open",
+        "mergeable": True,
+        "mergeable_state": "behind",
+        "base": {
+            "sha": "main_tip_735",
+            "ref": "main",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "head": {
+            "sha": "head_old_735",
+            "ref": "dependabot/uv/requests-2.32.3",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "user": {"login": "dependabot[bot]", "type": "Bot"},
+        "labels": [{"name": "dependencies"}, {"name": "automerge:eligible"}],
+    }
+    updated_pr = {
+        **behind_pr,
+        "head": {**behind_pr["head"], "sha": "head_rebased_735"},
+    }
+    client.get_pull_request.side_effect = [behind_pr, updated_pr]
+    client.get_commit_verification.return_value = {"verified": True}
+    client.list_pull_request_files.return_value = [
+        {"filename": "pyproject.toml", "additions": 1, "deletions": 1},
+        {"filename": "uv.lock", "additions": 4, "deletions": 4},
+    ]
+    client.list_pull_request_commits.return_value = [
+        {
+            "sha": "head_old_735",
+            "parents": [{"sha": "merge_base_735"}],
+            "commit": {
+                "message": "build(deps): bump requests from 2.31.0 to 2.32.3",
+                "verification": {"verified": True},
+            },
+        }
+    ]
+    client.get_merge_base_sha.return_value = "merge_base_735"
+    client.get_file_content.side_effect = lambda _p, ref: (
+        merge_base_lock
+        if ref == "merge_base_735"
+        else (advanced_main_lock if ref == "main_tip_735" else pr_head_lock)
+    )
+    client.update_branch.return_value = True
+
+    res = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (res.action, res.pr_id) == (AutoMergeAction.UPDATED, 735)
+    client.remove_label.assert_not_called()
+    client.add_labels.assert_not_called()
+    client.update_branch.assert_called_once_with(735, "head_old_735")
+    client.dispatch_workflow.assert_called_once_with(
+        "ci.yml", "dependabot/uv/requests-2.32.3"
+    )
 
 
 def classify_pr_from_controller(meta):
