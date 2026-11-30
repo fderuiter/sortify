@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -246,6 +247,23 @@ def validate_workflows_offline(repo_root: Path, workflows: list[Path]) -> list[s
     return errors
 
 
+def _resolve_actionlint_binary() -> str | None:
+    """Locate `actionlint` in `Path(sys.executable).parent` before checking `PATH`."""
+    venv_bin_dir = Path(sys.executable).parent
+    candidate_names = (
+        ("actionlint.exe", "actionlint")
+        if sys.platform == "win32" or Path(sys.executable).suffix.lower() == ".exe"
+        else ("actionlint", "actionlint.exe")
+    )
+    for name in candidate_names:
+        candidate = venv_bin_dir / name
+        if candidate.is_file() and (
+            os.access(candidate, os.X_OK) or candidate.suffix.lower() == ".exe"
+        ):
+            return str(candidate)
+    return shutil.which("actionlint")
+
+
 def run_workflow_lint(
     repo_root: Path | None = None,
     filenames: list[str] | None = None,
@@ -258,7 +276,7 @@ def run_workflow_lint(
     if not targets:
         return 0
 
-    actionlint_bin = None if force_offline else shutil.which("actionlint")
+    actionlint_bin = None if force_offline else _resolve_actionlint_binary()
     if actionlint_bin:
         rel_args: list[str] = []
         for path in targets:
@@ -281,8 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point for GitHub Actions workflow validation."""
     parser = argparse.ArgumentParser(
         description=(
-            "Lint GitHub Actions workflows via actionlint when available on PATH, "
-            "or validate safe YAML and workflow structure offline."
+            "Lint GitHub Actions workflows via the uv-provisioned or PATH actionlint "
+            "binary, or validate safe YAML and workflow structure offline."
         )
     )
     parser.add_argument(
