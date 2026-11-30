@@ -137,6 +137,103 @@ def test_precommit_config_uses_only_offline_local_hooks():
     assert re.search(actionlint_hook["files"], ".github/actionlint.yaml")
 
     assert "ruff-exception-ceilings" in hooks
+    assert "verify-offline-lockfile" in hooks
+    assert "audit-tui-catalog" in hooks
+
+    lockfile_hook = hooks["verify-offline-lockfile"]
+    assert lockfile_hook.get("language") == "system"
+    assert lockfile_hook.get("pass_filenames") is False
+    assert (
+        "uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile"
+        == lockfile_hook.get("entry")
+    )
+
+    catalog_hook = hooks["audit-tui-catalog"]
+    assert catalog_hook.get("language") == "system"
+    assert catalog_hook.get("pass_filenames") is False
+    assert "uv run python -m app.ui.catalog --audit-only" == catalog_hook.get("entry")
+
+    # Every local hook must use offline system/fail language and reference existing local scripts/modules
+    for hook_id, hook in hooks.items():
+        assert hook.get("language") in {"system", "fail"}, (
+            f"Hook {hook_id!r} must use offline 'system' or 'fail' language, got {hook.get('language')!r}"
+        )
+        entry = str(hook.get("entry", ""))
+        for script_match in re.finditer(r"\bscripts/[A-Za-z0-9_./-]+\.py\b", entry):
+            script_rel = script_match.group(0)
+            assert (REPO_ROOT / script_rel).is_file(), (
+                f"Hook {hook_id!r} references missing script {script_rel!r}"
+            )
+        mod_match = re.search(r"\bpython\s+-m\s+([A-Za-z0-9_.]+)\b", entry)
+        if mod_match:
+            mod_rel = Path(*mod_match.group(1).split(".")).with_suffix(".py")
+            assert (REPO_ROOT / mod_rel).is_file(), (
+                f"Hook {hook_id!r} references missing module {mod_match.group(1)!r}"
+            )
+
+    # Owner review rules remain enforced for .pre-commit-config.yaml and AGENTS.md
+    for protected_path in (".pre-commit-config.yaml", "AGENTS.md"):
+        res = classify_pr(
+            PRMetadata(
+                pr_number=2100,
+                title=f"chore: update {protected_path}",
+                author="contributor",
+                labels=["automerge"],
+                changed_files=[protected_path],
+                additions=10,
+                deletions=2,
+            )
+        )
+        assert res.eligible is False, (
+            f"Expected owner review gate to block auto-merge on {protected_path!r}"
+        )
+
+
+def test_verify_offline_lockfile_detects_manifest_drift_offline(tmp_path: Path):
+    """Verify scripts/prepare_offline.py --cpu --verify-lockfile passes cleanly and catches drift offline."""
+    import sys
+
+    work_dir = tmp_path / "offline_verify"
+    (work_dir / "offline_bundle").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "pyproject.toml", work_dir / "pyproject.toml")
+    shutil.copy2(REPO_ROOT / "uv.lock", work_dir / "uv.lock")
+    shutil.copy2(
+        REPO_ROOT / "offline_bundle" / "requirements.txt",
+        work_dir / "offline_bundle" / "requirements.txt",
+    )
+
+    env = os.environ.copy()
+    env["UV_OFFLINE"] = "1"
+    script_path = str(REPO_ROOT / "scripts" / "prepare_offline.py")
+
+    clean_res = subprocess.run(
+        [sys.executable, script_path, "--cpu", "--verify-lockfile"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean_res.returncode == 0, clean_res.stderr
+
+    # Corrupting a pinned version in offline_bundle/requirements.txt fails offline
+    reqs_path = work_dir / "offline_bundle" / "requirements.txt"
+    original_reqs = reqs_path.read_text(encoding="utf-8")
+    drifted_reqs = re.sub(
+        r"==[0-9]+\.[0-9]+\.[0-9]+", "==999.0.0", original_reqs, count=1
+    )
+    assert drifted_reqs != original_reqs
+    reqs_path.write_text(drifted_reqs, encoding="utf-8")
+
+    drift_res = subprocess.run(
+        [sys.executable, script_path, "--cpu", "--verify-lockfile"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert drift_res.returncode != 0
 
 
 def test_contributor_onboarding_diagram_spec_is_deduplicated_and_lazy():

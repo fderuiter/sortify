@@ -92,13 +92,13 @@ repos:
         entry: uv run python scripts/generate_docs.py --check --no-build --local-only
         language: system
         pass_filenames: false
-        files: '^(docs/|scripts/.*\.py|app/.*\.py|app/config_schema\.json|network_rules\.json|pyproject\.toml|uv\.lock|mkdocs\.yml|README\.md|PRIVACY\.md|SECURITY\.md)'
+        files: '^(docs/.*|scripts/.*\.py|app/.*\.py|sandbox_cli\.py|app/config_schema\.json|network_rules\.json|pyproject\.toml|uv\.lock|mkdocs\.yml|[^/]+\.[mM][dD])$'
       - id: validate-diagram-artifacts
         name: Validate Diagram Artifacts and Mermaid Compilation
         entry: uv run python scripts/diagram_toolchain.py --verify
         language: system
         pass_filenames: false
-        files: '^(app/ui/.*\.py|scripts/diagram_schema\.py|scripts/diagram_toolchain\.py|docs/assets/diagrams/.*|docs/.*\.md)$'
+        files: '^(app/(core|ui|plugins)/.*\.py|app/main\.py|scripts/diagram_(schema|toolchain)\.py|docs/assets/diagrams/.*|docs/.*\.md)$'
       - id: validate-links
         name: Validate External Links
         entry: uv run python scripts/validate_links.py --local-only
@@ -122,7 +122,7 @@ repos:
         entry: uv run python scripts/validate_signatures.py
         language: system
         pass_filenames: true
-        files: '^(app/(cli|core|plugins)/.*\.py|app/(main|config)\.py|app/ui/protocols\.py|sandbox_cli\.py|tests/snapshots/.*|tests/test_visual_snapshots\.py|pyproject\.toml|uv\.lock)$'
+        files: '^(app/(cli|core|plugins)/.*\.py|app/(main|config)\.py|app/ui/protocols\.py|sandbox_cli\.py|scripts/(validate_signatures|snapshot_utils)\.py|tests/snapshots/.*|tests/test_(visual_snapshots|svg_snapshot_harness)\.py|pyproject\.toml|uv\.lock)$'
       - id: validate-architecture
         name: Validate Architectural Guardrails and System Utilities
         entry: uv run python scripts/validate_architecture.py
@@ -135,5 +135,17 @@ repos:
         language: system
         pass_filenames: false
         files: '^((app|scripts)/.*\.py|sandbox_cli\.py|pyproject\.toml|uv\.lock)$'
+      - id: verify-offline-lockfile
+        name: Verify Offline Manifest Matches Lockfile
+        entry: uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile
+        language: system
+        pass_filenames: false
+        files: '^(pyproject\.toml|uv\.lock|offline_bundle/requirements\.txt|scripts/(prepare_offline|offline_bundle_utils)\.py)$'
+      - id: audit-tui-catalog
+        name: Audit TUI Component Catalog Accessibility
+        entry: uv run python -m app.ui.catalog --audit-only
+        language: system
+        pass_filenames: false
+        files: '^(app/ui/.*\.(py|tcss)|app/plugins/.*/tui_views\.py)$'
 
 

@@ -8,8 +8,15 @@ for inspecting components and running automated accessibility audits via
 import argparse
 import asyncio
 import contextlib
+import os
 import sys
+from collections.abc import Generator
 from typing import Any
+
+import keyring
+import keyring.core
+from keyring.backend import KeyringBackend
+from keyring.backends.fail import Keyring as FailKeyring
 
 from app.config import AppSettings
 from app.plugins.clinical_compliance.tui_views import CROForensicModal
@@ -448,27 +455,63 @@ async def _audit_components_async(
     return scanned_count, all_violations
 
 
+DEFAULT_HEADLESS_KEYRING_BACKEND = "keyring.backends.fail.Keyring"
+
+
+@contextlib.contextmanager
+def _headless_keyring_guard() -> Generator[None, None, None]:
+    """Default ``PYTHON_KEYRING_BACKEND`` to ``fail.Keyring`` for headless audits."""
+    prev_env = os.environ.get("PYTHON_KEYRING_BACKEND")
+    has_explicit_env = bool(prev_env and prev_env.strip())
+    prev_backend = getattr(keyring.core, "_keyring_backend", None)
+    overrode_env = False
+    overrode_backend = False
+
+    if not has_explicit_env:
+        os.environ["PYTHON_KEYRING_BACKEND"] = DEFAULT_HEADLESS_KEYRING_BACKEND
+        overrode_env = True
+        if isinstance(prev_backend, KeyringBackend) and not isinstance(
+            prev_backend, FailKeyring
+        ):
+            keyring.set_keyring(FailKeyring())
+            overrode_backend = True
+
+    try:
+        yield
+    finally:
+        if overrode_env:
+            if prev_env is None:
+                os.environ.pop("PYTHON_KEYRING_BACKEND", None)
+            else:
+                os.environ["PYTHON_KEYRING_BACKEND"] = prev_env
+        if overrode_backend and isinstance(prev_backend, KeyringBackend):
+            keyring.set_keyring(prev_backend)
+        elif overrode_env and prev_backend is None:
+            setattr(keyring.core, "_keyring_backend", None)
+
+
 def run_catalog_audit(
     component_id: str | None = None, settings: AppSettings | None = None
 ) -> tuple[int, list[A11yViolation]]:
     """Execute headless accessibility audit against all or specified component(s)."""
-    settings_obj = settings or _build_default_settings()
-    registry = get_catalog_registry()
+    with _headless_keyring_guard():
+        settings_obj = settings or _build_default_settings()
+        registry = get_catalog_registry()
 
-    if component_id:
-        norm_id = component_id.strip().lower()
-        filtered = [
-            c
-            for c in registry
-            if c["id"].lower() == norm_id or c["name"].lower() == norm_id
-        ]
-        if not filtered:
-            raise ValueError(f"Unknown component identifier: '{component_id}'")
-        target_components = filtered
-    else:
-        target_components = registry
+        if component_id:
+            norm_id = component_id.strip().lower()
+            filtered = [
+                c
+                for c in registry
+                if c["id"].lower() == norm_id or c["name"].lower() == norm_id
+            ]
+            if not filtered:
+                raise ValueError(f"Unknown component identifier: '{component_id}'")
+            target_components = filtered
+        else:
+            target_components = registry
 
-    return asyncio.run(_audit_components_async(target_components, settings_obj))
+        return asyncio.run(_audit_components_async(target_components, settings_obj))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -506,14 +549,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.audit_only:
         print("Starting headless Textual TUI accessibility audit...")
-        try:
-            total_scans, violations = run_catalog_audit(component_id=args.component)
-        except ValueError as err:
-            print(f"Error: {err}", file=sys.stderr)
-            return 1
-        except Exception as err:  # noqa: BLE001
-            print(f"Audit execution error: {err}", file=sys.stderr)
-            return 1
+        with _headless_keyring_guard():
+            try:
+                total_scans, violations = run_catalog_audit(component_id=args.component)
+            except ValueError as err:
+                print(f"Error: {err}", file=sys.stderr)
+                return 1
+            except Exception as err:  # noqa: BLE001
+                print(f"Audit execution error: {err}", file=sys.stderr)
+                return 1
 
         if violations:
             print(
