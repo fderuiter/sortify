@@ -44,8 +44,44 @@ jobs:
         python-version: "3.12"
 
     - name: Install dependencies
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        GITHUB_REF_FULL: ${{ github.ref }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        uv sync --frozen --group dev --group docs
+        if [ "$EVENT_NAME" != "pull_request" ] && [ "$GITHUB_REF_FULL" = "refs/heads/main" ]; then
+          BUILD_FLAG="--no-build"
+        else
+          BUILD_FLAG="--build"
+          DIFF_BASE=""
+          DIFF_HEAD=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            DIFF_BASE="$BASE_SHA"
+            DIFF_HEAD="$HEAD_SHA"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 \
+              || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main >/dev/null 2>&1; then
+              DIFF_BASE="refs/remotes/origin/main"
+              DIFF_HEAD="HEAD"
+            fi
+          fi
+          if [ -n "$DIFF_BASE" ] && [ -n "$DIFF_HEAD" ] \
+            && MERGE_BASE="$(git merge-base "$DIFF_BASE" "$DIFF_HEAD" 2>/dev/null)" \
+            && CHANGED_FILES="$(git diff --name-only --no-renames "$MERGE_BASE" "$DIFF_HEAD" 2>/dev/null)"; then
+            if ! printf '%s\n' "$CHANGED_FILES" | grep -Eq '^((docs|app|scripts)/|mkdocs\.yml$|[^/]+\.[mM][dD]$|sandbox_cli\.py$|network_rules\.json$|pyproject\.toml$|uv\.lock$|\.github/workflows/(ci|docs)\.yml$)'; then
+              BUILD_FLAG="--no-build"
+            fi
+          fi
+        fi
+        if [ -n "${GITHUB_ENV:-}" ]; then
+          printf 'DOCS_BUILD_FLAG=%s\n' "$BUILD_FLAG" >> "$GITHUB_ENV"
+        fi
+        SYNC_ARGS=(--group dev)
+        if [ "$BUILD_FLAG" = "--build" ]; then
+          SYNC_ARGS+=(--group docs)
+        fi
+        uv sync --frozen "${SYNC_ARGS[@]}"
 
     - name: Run Dependency Audit
       run: |
@@ -178,13 +214,30 @@ jobs:
         GITHUB_REF_FULL: ${{ github.ref }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
       run: |
-        BUILD_FLAG="--build"
-        if [ "$EVENT_NAME" = "pull_request" ] && [ "$GITHUB_REF_FULL" != "refs/heads/main" ]; then
-          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] \
-            && MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null)" \
-            && CHANGED_FILES="$(git diff --name-only --no-renames "$MERGE_BASE" "$HEAD_SHA" 2>/dev/null)"; then
-            if ! printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(docs/|mkdocs\.yml$|[^/]+\.[mM][dD]$|scripts/(generate_docs|mkdocs_site_validator)\.py$)'; then
+        if [ -n "${DOCS_BUILD_FLAG:-}" ]; then
+          BUILD_FLAG="$DOCS_BUILD_FLAG"
+        elif [ "$EVENT_NAME" != "pull_request" ] && [ "$GITHUB_REF_FULL" = "refs/heads/main" ]; then
+          BUILD_FLAG="--no-build"
+        else
+          BUILD_FLAG="--build"
+          DIFF_BASE=""
+          DIFF_HEAD=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            DIFF_BASE="$BASE_SHA"
+            DIFF_HEAD="$HEAD_SHA"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 \
+              || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main >/dev/null 2>&1; then
+              DIFF_BASE="refs/remotes/origin/main"
+              DIFF_HEAD="HEAD"
+            fi
+          fi
+          if [ -n "$DIFF_BASE" ] && [ -n "$DIFF_HEAD" ] \
+            && MERGE_BASE="$(git merge-base "$DIFF_BASE" "$DIFF_HEAD" 2>/dev/null)" \
+            && CHANGED_FILES="$(git diff --name-only --no-renames "$MERGE_BASE" "$DIFF_HEAD" 2>/dev/null)"; then
+            if ! printf '%s\n' "$CHANGED_FILES" | grep -Eq '^((docs|app|scripts)/|mkdocs\.yml$|[^/]+\.[mM][dD]$|sandbox_cli\.py$|network_rules\.json$|pyproject\.toml$|uv\.lock$|\.github/workflows/(ci|docs)\.yml$)'; then
               BUILD_FLAG="--no-build"
             fi
           fi
