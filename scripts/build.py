@@ -14,6 +14,7 @@ from scripts.offline_bundle_utils import (  # noqa: E402
     format_hashes_registry,
     sync_hashes_registry,
 )
+from scripts.prepare_offline import NORMALIZED_ARCHIVE_DATE_TIME  # noqa: E402
 
 PINNED_HASHES = {
     "generative_naming": {
@@ -290,28 +291,73 @@ def bundle_license(dist_dir):
     print(f"Bundled LICENSE into {dist_dir}")
 
 
+SIDECAR_MODEL_CATEGORIES = (
+    ("model", "model_download"),
+    ("easyocr", "easyocr"),
+)
+SIDECAR_STREAM_CHUNK_BYTES = 1024 * 1024
+SIDECAR_ZIP_CREATE_SYSTEM = 3
+SIDECAR_ZIP_EXTERNAL_ATTR = 0o644 << 16
+
+
 def package_sidecar_models():
-    """Package offline_bundle model weights into smart-autosorter-models.zip sidecar artifact."""
+    """Package verified offline_bundle model weights into smart-autosorter-models.zip sidecar artifact."""
+    import shutil
     import zipfile
     from pathlib import Path
 
     offline_bundle = Path("offline_bundle")
-    if not offline_bundle.exists() or not any(offline_bundle.iterdir()):
+    if not offline_bundle.is_dir():
         print(
             "Warning: offline_bundle directory empty or missing. Skipping sidecar packaging."
+        )
+        return
+
+    model_entries: list[tuple[str, Path]] = []
+    for subdir_name, hash_category in SIDECAR_MODEL_CATEGORIES:
+        subdir = offline_bundle / subdir_name
+        if not subdir.is_dir() or subdir.is_symlink():
+            continue
+        for filename in PINNED_HASHES.get(hash_category, {}):
+            candidate = subdir / filename
+            if candidate.is_file() and not candidate.is_symlink():
+                model_entries.append((f"{subdir_name}/{filename}", candidate))
+
+    model_entries.sort(key=lambda item: item[0])
+    if not model_entries:
+        print(
+            "Warning: No verified model files found in offline_bundle. Skipping sidecar packaging."
         )
         return
 
     dist_dir = Path("dist")
     dist_dir.mkdir(parents=True, exist_ok=True)
     zip_path = dist_dir / "smart-autosorter-models.zip"
+    tmp_zip = dist_dir / "smart-autosorter-models.zip.tmp"
 
     print(f"Creating sidecar model package at {zip_path}...")
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        for file_path in sorted(offline_bundle.rglob("*")):
-            if file_path.is_file():
-                rel_path = file_path.relative_to(offline_bundle)
-                zip_file.write(file_path, arcname=rel_path)
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            for arcname, file_path in model_entries:
+                zip_info = zipfile.ZipInfo(
+                    filename=arcname,
+                    date_time=NORMALIZED_ARCHIVE_DATE_TIME,
+                )
+                zip_info.compress_type = zipfile.ZIP_DEFLATED
+                zip_info.create_system = SIDECAR_ZIP_CREATE_SYSTEM
+                zip_info.external_attr = SIDECAR_ZIP_EXTERNAL_ATTR
+                zip_info.file_size = file_path.stat().st_size
+                with (
+                    file_path.open("rb") as src_file,
+                    zip_file.open(zip_info, "w") as dst_file,
+                ):
+                    shutil.copyfileobj(
+                        src_file, dst_file, length=SIDECAR_STREAM_CHUNK_BYTES
+                    )
+        os.replace(tmp_zip, zip_path)
+    finally:
+        if tmp_zip.exists():
+            tmp_zip.unlink()
 
     print(f"Successfully packaged sidecar model archive: {zip_path}")
 

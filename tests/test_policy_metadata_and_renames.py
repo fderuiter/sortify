@@ -952,7 +952,7 @@ def test_rule_edit_and_settings_modals_validate_all_policy_types_and_rename_temp
         tui = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
         async with tui.run_test(size=(100, 38)) as pilot:
             # 1. SettingsModal rejects illegal characters / path separators in RENAME_PATTERN
-            # and clears AI_ASSISTED_NAMING when switching SORTING_STRATEGY away from generative
+            # and preserves AI_ASSISTED_NAMING independently when switching SORTING_STRATEGY
             tui.action_open_settings()
             await pilot.pause()
             s_modal = tui.screen
@@ -970,7 +970,7 @@ def test_rule_edit_and_settings_modals_validate_all_policy_types_and_rename_temp
             await pilot.pause()
             assert settings.RENAME_PATTERN == "{date}_{stem}{extension}"
             assert settings.SORTING_STRATEGY == "default"
-            assert settings.AI_ASSISTED_NAMING is False
+            assert settings.AI_ASSISTED_NAMING is True
 
             # 2. RuleEditModal rejects illegal rename_pattern chars inline and supports
             # promoting a keyword rule to an empty-target duplicate policy

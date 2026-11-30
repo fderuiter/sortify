@@ -388,8 +388,8 @@ class Settings(BaseSettings):
     AI_ASSISTED_NAMING: bool = Field(
         default=False,
         description=(
-            "Whether to use local semantic embeddings and/or the generative LLM model to "
-            "synthesize descriptive folder and file names (requires AI consent and the optional 'ml' extra)."
+            "Whether to rank semantic file keyphrases using local ONNX embeddings "
+            "independently of SORTING_STRATEGY (requires AI consent and the optional 'ml' extra)."
         ),
     )
     RENAME_PATTERN: str = Field(
@@ -833,7 +833,8 @@ class Settings(BaseSettings):
         default="default",
         description=(
             "Document clustering and taxonomy strategy identifier (for example 'default' "
-            "TF-IDF/embedding clustering, 'generative', 'clinical_tmf', or 'clinical_isf')."
+            "TF-IDF/ONNX semantic clustering, 'generative' local GGUF folder naming via "
+            "GENERATIVE_NAMING_PATH, 'clinical_tmf', or 'clinical_isf')."
         ),
     )
     CLINICAL_SMART_RENAMING: bool = Field(

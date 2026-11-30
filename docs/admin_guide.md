@@ -16,7 +16,7 @@ Whether to rename sorted files using extracted document context and dates during
 - **Type**: `bool`
 - **Default**: `False`
 
-Whether to use local semantic embeddings and/or the generative LLM model to synthesize descriptive folder and file names (requires AI consent and the optional 'ml' extra).
+Whether to rank semantic file keyphrases using local ONNX embeddings independently of SORTING_STRATEGY (requires AI consent and the optional 'ml' extra).
 
 ### `RENAME_PATTERN`
 - **Type**: `str`
@@ -305,7 +305,7 @@ Selector used to choose the surviving original file in each byte-identical dupli
 - **Type**: `str`
 - **Default**: `'default'`
 
-Document clustering and taxonomy strategy identifier (for example 'default' TF-IDF/embedding clustering, 'generative', 'clinical_tmf', or 'clinical_isf').
+Document clustering and taxonomy strategy identifier (for example 'default' TF-IDF/ONNX semantic clustering, 'generative' local GGUF folder naming via GENERATIVE_NAMING_PATH, 'clinical_tmf', or 'clinical_isf').
 
 ### `CLINICAL_SMART_RENAMING`
 - **Type**: `bool`
