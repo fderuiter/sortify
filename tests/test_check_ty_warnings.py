@@ -9,8 +9,10 @@ import pytest
 from scripts.check_ty_warnings import (
     PLATFORMS,
     REPO_ROOT,
+    build_reverse_import_graph,
     check,
     check_baseline,
+    expand_reverse_dependents,
     load_ceilings,
     main,
     run_ty_reports_parallel,
@@ -672,6 +674,277 @@ def test_scoped_cli_mode_vs_config_triggers(
     for cfg_file in ("pyproject.toml", "uv.lock", "tests/ty_baseline.json"):
         assert main(["prog", "sandbox_cli.py", cfg_file], repo_root=tmp_path) == 0
         assert recorded_paths[-1] is None
+
+    for full_trigger in ("tests/conftest.py", "app/ui/protocols.py"):
+        assert main(["prog", full_trigger], repo_root=tmp_path) == 0
+        assert recorded_paths[-1] is None
+
+
+def test_scoped_cli_mode_escalates_when_over_half_of_tracked_python_files_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"], cwd=tmp_path, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        (app_dir / name).write_text("VALUE = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "init"], cwd=tmp_path, check=True)
+
+    recorded_paths: list[tuple[str, ...] | None] = []
+
+    def _fake_parallel(
+        _root: Path,
+        platforms: tuple[str, ...] = PLATFORMS,
+        *,
+        paths: list[str] | None = None,
+    ) -> dict[str, tuple[int, list[dict[str, Any]], str]]:
+        recorded_paths.append(tuple(paths) if paths is not None else None)
+        return {plat: (0, [], "") for plat in platforms}
+
+    monkeypatch.setattr(
+        "scripts.check_ty_warnings.run_ty_reports_parallel", _fake_parallel
+    )
+
+    # Exactly half (2 of 4) stays scoped
+    assert main(["prog", "app/a.py", "app/b.py"], repo_root=tmp_path) == 0
+    assert recorded_paths[-1] == ("app/a.py", "app/b.py")
+
+    # Strictly over half (3 of 4) escalates to full-repo check
+    assert main(["prog", "app/a.py", "app/b.py", "app/c.py"], repo_root=tmp_path) == 0
+    assert recorded_paths[-1] is None
+
+
+def test_reverse_import_graph_includes_deferred_and_relative_callers(
+    tmp_path: Path,
+) -> None:
+    repo_graph, _ = build_reverse_import_graph(REPO_ROOT)
+    log_filter_closure = set(
+        expand_reverse_dependents(["app/log_filter.py"], repo_graph)
+    )
+    assert "app/main.py" in log_filter_closure
+    assert "app/ui/modals/session.py" in log_filter_closure
+    assert "tests/test_log_scrubber.py" in log_filter_closure
+
+    # Relative imports and transitive callers in synthetic layout
+    pkg = tmp_path / "app" / "sub"
+    pkg.mkdir(parents=True)
+    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "leaf.py").write_text(
+        "def fn(x: str) -> str:\n    return x\n", encoding="utf-8"
+    )
+    (pkg / "mid.py").write_text(
+        "def run() -> str:\n    from .leaf import fn\n    return fn('ok')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_top.py").write_text(
+        "from app.sub import mid\n\ndef test_it() -> None:\n    assert mid.run() == 'ok'\n",
+        encoding="utf-8",
+    )
+    syn_graph, _ = build_reverse_import_graph(tmp_path)
+    assert expand_reverse_dependents(["app/sub/leaf.py"], syn_graph) == [
+        "app/sub/leaf.py",
+        "app/sub/mid.py",
+        "tests/test_top.py",
+    ]
+
+
+def test_scoped_check_catches_broken_unstaged_callers_including_deferred_imports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
+    )
+    (tmp_path / "app" / "ui" / "modals").mkdir(parents=True)
+    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "app" / "ui" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "app" / "ui" / "modals" / "__init__.py").write_text(
+        "", encoding="utf-8"
+    )
+    # Breaking signature change staged in app/log_filter.py only
+    (tmp_path / "app" / "log_filter.py").write_text(
+        "def scrub_diagnostic_text(text: str, required_scope: int) -> str:\n"
+        "    return f'{text}:{required_scope}'\n",
+        encoding="utf-8",
+    )
+    # Deferred function-local caller modeled on app/main.py:L111-L120
+    (tmp_path / "app" / "main.py").write_text(
+        "def write_smoke_test_error(message: str) -> str:\n"
+        "    from app.log_filter import scrub_diagnostic_text\n"
+        "    return scrub_diagnostic_text(message)\n",
+        encoding="utf-8",
+    )
+    # Module-level caller modeled on app/ui/modals/session.py:L1304-L1332
+    (tmp_path / "app" / "ui" / "modals" / "session.py").write_text(
+        "from app.log_filter import scrub_diagnostic_text\n\n"
+        "def build_payload(title: str) -> str:\n"
+        "    return scrub_diagnostic_text(title)\n",
+        encoding="utf-8",
+    )
+
+    assert main(["prog", "app/log_filter.py"], repo_root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "app/main.py:" in out
+    assert "app/ui/modals/session.py:" in out
+
+
+def test_scoped_per_file_ratchet_flags_fixed_docs_pipeline_ceiling_and_skips_untouched(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
+    )
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir(parents=True)
+    # Untouched baselined file must not be flagged when scoping to test_docs_pipeline.py
+    (tests_dir / "test_untouched.py").write_text("x = 1\n", encoding="utf-8")
+    docs_test = tests_dir / "test_docs_pipeline.py"
+    # Unnarrowed str | None `in` check modeled on tests/test_docs_pipeline.py:L2045-L2048
+    docs_test.write_text(
+        "def check_field(description: str | None, admin_content: str) -> None:\n"
+        "    assert description in admin_content\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "ty_baseline.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {
+                    "tests/test_docs_pipeline.py": {"unsupported-operator": 1},
+                    "tests/test_untouched.py": {"missing-attribute": 2},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert main(["prog", "tests/test_docs_pipeline.py"], repo_root=tmp_path) == 0
+    capsys.readouterr()
+
+    # Fix the diagnostic without updating tests/ty_baseline.json
+    docs_test.write_text(
+        "def check_field(description: str | None, admin_content: str) -> None:\n"
+        "    assert description is not None and description in admin_content\n",
+        encoding="utf-8",
+    )
+    assert main(["prog", "tests/test_docs_pipeline.py"], repo_root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert (
+        "tests/test_docs_pipeline.py [unsupported-operator]: 0 diagnostics is below "
+        "its baseline ceiling of 1" in out
+    )
+    assert "tests/test_untouched.py" not in out
+
+    # Single-OS --platform runs keep enforce_ratchet = False
+    assert (
+        main(
+            ["prog", "--platform", "linux", "tests/test_docs_pipeline.py"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+
+def test_from_pre_commit_skips_non_python_and_validates_staged_deletions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"], cwd=tmp_path, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
+    )
+    (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("Guide\n", encoding="utf-8")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "app" / "log_filter.py").write_text(
+        "def scrub_diagnostic_text(text: str) -> str:\n    return text\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "main.py").write_text(
+        "def run() -> str:\n"
+        "    from app.log_filter import scrub_diagnostic_text\n"
+        "    return scrub_diagnostic_text('ok')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_clean.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_baselined.py").write_text("y = 2\n", encoding="utf-8")
+    (tmp_path / "tests" / "ty_baseline.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {"tests/test_baselined.py": {"unsupported-operator": 1}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "init"], cwd=tmp_path, check=True)
+
+    # 1. Non-Python staged modifications and deletions skip ty entirely
+    (tmp_path / "README.md").write_text("# Updated\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "rm", "--quiet", "docs/guide.md"], cwd=tmp_path, check=True)
+
+    def _forbid_ty(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("ty should not run on non-Python pre-commit invocations")
+
+    monkeypatch.setattr("scripts.check_ty_warnings.run_ty_reports_parallel", _forbid_ty)
+    assert main(["prog", "--from-pre-commit"], repo_root=tmp_path) == 0
+    subprocess.run(["git", "commit", "--quiet", "-m", "docs"], cwd=tmp_path, check=True)
+    monkeypatch.undo()
+
+    # 2. Deleting an unbaselined leaf Python file with no callers passes cleanly
+    subprocess.run(
+        ["git", "rm", "--quiet", "tests/test_clean.py"], cwd=tmp_path, check=True
+    )
+    assert main(["prog", "--from-pre-commit"], repo_root=tmp_path) == 0
+    subprocess.run(
+        ["git", "commit", "--quiet", "-m", "rm clean test"], cwd=tmp_path, check=True
+    )
+    capsys.readouterr()
+
+    # 3. Deleting a baselined test file without updating ty_baseline.json fails
+    subprocess.run(
+        ["git", "rm", "--quiet", "tests/test_baselined.py"], cwd=tmp_path, check=True
+    )
+    assert main(["prog", "--from-pre-commit"], repo_root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "tests/test_baselined.py: file does not exist" in out
+    subprocess.run(
+        ["git", "checkout", "HEAD", "--", "tests/test_baselined.py"],
+        cwd=tmp_path,
+        check=True,
+    )
+
+    # 4. Deleting an imported module catches broken unstaged callers
+    subprocess.run(
+        ["git", "rm", "--quiet", "app/log_filter.py"], cwd=tmp_path, check=True
+    )
+    assert main(["prog", "--from-pre-commit"], repo_root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "app/main.py:" in out
 
 
 def test_live_scoped_checks_pass_across_all_platforms_for_os_branch_tests() -> None:

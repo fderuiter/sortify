@@ -138,6 +138,14 @@ def test_precommit_config_uses_only_offline_local_hooks():
 
     assert "ruff-exception-ceilings" in hooks
 
+    ty_hook = hooks["ty-check"]
+    assert ty_hook.get("language") == "system"
+    assert "scripts/check_ty_warnings.py" in ty_hook.get("entry", "")
+    assert "--from-pre-commit" in ty_hook.get("entry", "")
+    assert ty_hook.get("pass_filenames") is True
+    assert ty_hook.get("always_run") is True
+    assert ty_hook.get("require_serial") is True
+
 
 def test_contributor_onboarding_diagram_spec_is_deduplicated_and_lazy():
     """Verify CONTRIBUTOR_ONBOARDING_SPEC resolves lazily from the single factory with install_git_hooks.py."""
@@ -565,3 +573,103 @@ def test_pr_adding_key_fixture_and_redaction_test_stays_low_risk_eligible():
     assert res.eligible is True
     assert res.risk_level == "low"
     assert "automerge:eligible" in res.labels_to_add
+
+
+def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_files(
+    tmp_path: Path,
+):
+    """Verify ty-check --from-pre-commit catches broken unstaged callers, stale baselines, and git rm deletions."""
+    import json
+
+    from scripts.check_ty_warnings import main as ty_main
+
+    precommit_cfg = yaml.safe_load(
+        (REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    )
+    local_repo = next(r for r in precommit_cfg["repos"] if r["repo"] == "local")
+    ty_hook = next(h for h in local_repo["hooks"] if h["id"] == "ty-check")
+    files_re = re.compile(ty_hook["files"])
+
+    def _run_precommit_ty(repo_dir: Path) -> int:
+        # Mirror pre-commit's invocation with always_run: true and pass_filenames: true
+        staged_non_deleted = [
+            p
+            for p in _git(
+                repo_dir, "diff", "--staged", "--name-only", "--diff-filter=ACMR"
+            ).splitlines()
+            if p.strip() and files_re.search(p.strip())
+        ]
+        return ty_main(
+            ["prog", "--from-pre-commit", *staged_non_deleted], repo_root=repo_dir
+        )
+
+    repo_dir = tmp_path / "ty_hook_repo"
+    _init_temp_repo(repo_dir)
+    (repo_dir / "pyproject.toml").write_text(
+        "[tool.ty.environment]\npython-version = '3.12'\n", encoding="utf-8"
+    )
+    (repo_dir / "README.md").write_text("# Sortify\n", encoding="utf-8")
+    (repo_dir / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "app" / "log_filter.py").write_text(
+        "def scrub_diagnostic_text(text: str, home_dir: str | None = None) -> str:\n"
+        "    return text\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "app" / "main.py").write_text(
+        "def write_smoke_test_error(message: str) -> str:\n"
+        "    from app.log_filter import scrub_diagnostic_text\n"
+        "    return scrub_diagnostic_text(message)\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "tests" / "test_docs_pipeline.py").write_text(
+        "def test_admin_fields(description: str | None = 'field', admin_content: str = 'field') -> None:\n"
+        "    assert description in admin_content\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "tests" / "ty_baseline.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {
+                    "tests/test_docs_pipeline.py": {"unsupported-operator": 1},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _git(repo_dir, "add", ".")
+    _git(repo_dir, "commit", "--quiet", "-m", "seed ty repo")
+
+    # 1. Non-Python README commit skips ty and passes
+    (repo_dir / "README.md").write_text("# Sortify Updated\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md")
+    assert _run_precommit_ty(repo_dir) == 0
+    _git(repo_dir, "commit", "--quiet", "-m", "readme")
+
+    # 2. Breaking signature in app/log_filter.py fails via unstaged caller app/main.py
+    (repo_dir / "app" / "log_filter.py").write_text(
+        "def scrub_diagnostic_text(text: str, home_dir: str) -> str:\n"
+        "    return text\n",
+        encoding="utf-8",
+    )
+    _git(repo_dir, "add", "app/log_filter.py")
+    assert _run_precommit_ty(repo_dir) == 1
+    _git(repo_dir, "checkout", "HEAD", "--", "app/log_filter.py")
+    _git(repo_dir, "reset", "--quiet")
+
+    # 3. Fixing baselined diagnostic in tests/test_docs_pipeline.py fails stale ceiling ratchet
+    (repo_dir / "tests" / "test_docs_pipeline.py").write_text(
+        "def test_admin_fields(description: str | None = 'field', admin_content: str = 'field') -> None:\n"
+        "    assert description is not None and description in admin_content\n",
+        encoding="utf-8",
+    )
+    _git(repo_dir, "add", "tests/test_docs_pipeline.py")
+    assert _run_precommit_ty(repo_dir) == 1
+    _git(repo_dir, "checkout", "HEAD", "--", "tests/test_docs_pipeline.py")
+    _git(repo_dir, "reset", "--quiet")
+
+    # 4. Pure `git rm` of baselined test file runs hook (0 passed filenames) and fails stale baseline
+    _git(repo_dir, "rm", "--quiet", "tests/test_docs_pipeline.py")
+    assert _run_precommit_ty(repo_dir) == 1
+    _git(repo_dir, "reset", "--quiet", "HEAD", "tests/test_docs_pipeline.py")
+    _git(repo_dir, "checkout", "HEAD", "--", "tests/test_docs_pipeline.py")

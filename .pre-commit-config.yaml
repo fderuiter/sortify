@@ -77,9 +77,10 @@ repos:
         files: '^((app|scripts|\.agents)/.*\.py|pyproject\.toml|uv\.lock)$'
       - id: ty-check
         name: Ty Type Check
-        entry: uv run python scripts/check_ty_warnings.py
+        entry: uv run python scripts/check_ty_warnings.py --from-pre-commit
         language: system
         pass_filenames: true
+        always_run: true
         require_serial: true
         files: '^(sandbox_cli\.py|(app|scripts|tests|\.agents)/.*\.py|tests/ty_baseline\.json|pyproject\.toml|uv\.lock)$'
       - id: forbid-cache-files
