@@ -57,7 +57,10 @@ def test_static_checks_validates_docs_without_artifact_upload_or_doc_deploy():
         )
 
     job = jobs["static-checks"]
-    assert "permissions" not in job or job.get("permissions") == {"contents": "read"}
+    assert job.get("permissions") == {
+        "contents": "read",
+        "pull-requests": "read",
+    }
 
     steps = job.get("steps", [])
     checkout_step = next(
@@ -288,7 +291,7 @@ def _run_git(cwd: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
-FAST_STAGE_JOBS = {"security-and-audit", "type-check", "static-checks"}
+FAST_STAGE_JOBS = {"static-checks"}
 GATED_TEST_JOBS = ("build-and-test", "heavy-tests", "verify-offline-bundle")
 
 
@@ -299,31 +302,56 @@ def _needs_set(job: dict) -> set[str]:
     return set(needs)
 
 
+def _ubuntu_latest_allocations(jobs: dict[str, dict]) -> int:
+    total = 0
+    for job in jobs.values():
+        runs_on = job.get("runs-on")
+        if runs_on == "ubuntu-latest":
+            total += 1
+        elif runs_on == "${{ matrix.os }}":
+            os_matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("os", [])
+            total += sum(1 for item in os_matrix if item == "ubuntu-latest")
+    return total
+
+
 def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
-    """Verify first-stage fast checks have no upstream needs and keep least privilege."""
+    """Verify consolidated Stage 1 static-checks runs once on ubuntu-latest with least privilege."""
     workflow = _load_ci_workflow()
     assert workflow.get("permissions") == {"contents": "read"}
 
     jobs = workflow.get("jobs", {})
+    assert "security-and-audit" not in jobs, (
+        "Legacy 'security-and-audit' job must be merged into 'static-checks'"
+    )
+    assert "type-check" not in jobs, (
+        "Legacy 'type-check' job must be merged into 'static-checks'"
+    )
     for job_name in FAST_STAGE_JOBS:
         assert job_name in jobs, f"Missing fast-check job {job_name!r} in ci.yml"
+        assert jobs[job_name].get("runs-on") == "ubuntu-latest"
         assert not _needs_set(jobs[job_name]), (
             f"First-stage job {job_name!r} must run immediately without needs"
         )
+
+    steps = jobs["static-checks"].get("steps", [])
+    assert sum(1 for s in steps if "actions/checkout@" in s.get("uses", "")) == 1
+    assert sum(1 for s in steps if "astral-sh/setup-uv@" in s.get("uses", "")) == 1
+    assert sum(1 for s in steps if "actions/setup-python@" in s.get("uses", "")) == 1
+    assert sum(s.get("run", "").count("uv sync") for s in steps) == 1
 
     pr_read_jobs = [
         name
         for name, job in jobs.items()
         if (job.get("permissions") or {}).get("pull-requests") == "read"
     ]
-    assert pr_read_jobs == ["security-and-audit"], (
-        f"Only 'security-and-audit' should request pull-requests: read, got {pr_read_jobs}"
+    assert pr_read_jobs == ["static-checks"], (
+        f"Only 'static-checks' should request pull-requests: read, got {pr_read_jobs}"
     )
 
 
 @pytest.mark.parametrize("job_name", GATED_TEST_JOBS)
 def test_expensive_test_jobs_gated_behind_fast_checks(job_name: str):
-    """Verify expensive test and bundle jobs wait for all three fast-check jobs."""
+    """Verify expensive test and bundle jobs wait for the consolidated static-checks job."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert job_name in jobs, f"Missing {job_name!r} job in ci.yml"
@@ -338,17 +366,22 @@ def test_expensive_test_jobs_gated_behind_fast_checks(job_name: str):
 
 
 def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
-    """Verify required-ci aggregates all six upstream jobs and fails closed on failure or skip."""
+    """Verify required-ci runs on windows-latest, aggregates all upstream jobs, and fails closed."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert "required-ci" in jobs, "Missing 'required-ci' job in ci.yml"
 
     job = jobs["required-ci"]
     assert job.get("name") == "Required CI"
+    assert job.get("runs-on") == "windows-latest"
     assert job.get("if") == "${{ always() }}"
 
     expected_upstream = FAST_STAGE_JOBS | set(GATED_TEST_JOBS)
     assert _needs_set(job) == expected_upstream
+    assert _ubuntu_latest_allocations(jobs) == 4
+    assert [
+        name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
+    ] == ["static-checks", "heavy-tests", "verify-offline-bundle"]
 
     steps = job.get("steps", [])
     gate_step = next(
@@ -433,27 +466,32 @@ def test_verify_offline_bundle_frozen_and_ml_verification():
 
 
 def test_type_check_job_installs_all_groups_emits_annotations_and_enforces_ratchet():
-    """Verify type-check preserves job ID/name, installs scoped dev group, emits GitHub annotations, and enforces multi-platform check_ty_warnings.py."""
+    """Verify consolidated static-checks installs dev/docs groups, emits GitHub annotations, and enforces multi-platform check_ty_warnings.py."""
     from scripts.check_ty_warnings import PLATFORMS
 
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
-    assert "type-check" in jobs, "Missing 'type-check' job in ci.yml"
+    assert "type-check" not in jobs, (
+        "type-check must be consolidated into static-checks"
+    )
+    assert "static-checks" in jobs, "Missing 'static-checks' job in ci.yml"
 
-    job = jobs["type-check"]
-    assert job.get("name") == "Type Check (ty)"
+    job = jobs["static-checks"]
+    assert job.get("name") == "Static Checks"
     steps = job.get("steps", [])
 
     sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
-    assert sync_step is not None, "Missing uv sync step in type-check"
-    assert sync_step.get("run", "").strip() == "uv sync --frozen --group dev"
+    assert sync_step is not None, "Missing uv sync step in static-checks"
+    assert (
+        sync_step.get("run", "").strip() == "uv sync --frozen --group dev --group docs"
+    )
 
     ratchet_step = next(
         (s for s in steps if "scripts/check_ty_warnings.py" in s.get("run", "")),
         None,
     )
     assert ratchet_step is not None, (
-        "Missing 'scripts/check_ty_warnings.py' step in type-check"
+        "Missing 'scripts/check_ty_warnings.py' step in static-checks"
     )
     assert "--github-annotations" in ratchet_step.get("run", "")
     assert set(PLATFORMS) == {"linux", "darwin", "win32"}
@@ -832,7 +870,7 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
 
 
 def test_ci_workflow_branch_concurrency_and_main_protection():
-    """Verify pull_request and workflow_dispatch share branch concurrency while main runs finish intact."""
+    """Verify pull_request, push, and workflow_dispatch share branch concurrency and cancel superseded runs."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
@@ -845,22 +883,35 @@ def test_ci_workflow_branch_concurrency_and_main_protection():
     # Fork PRs cannot collide with same-named branches (e.g. 'main') in the base repository
     assert "github.event.pull_request.head.repo.full_name != github.repository" in group
 
-    cancel_expr = str(concurrency.get("cancel-in-progress", ""))
-    assert cancel_expr == "${{ github.ref != 'refs/heads/main' }}"
+    assert concurrency.get("cancel-in-progress") is True
 
 
 def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path):
-    """Verify workflow_dispatch scopes gitleaks to branch commits rather than full repo history."""
+    """Verify consolidated static-checks preserves audit/actionlint steps and scopes gitleaks on workflow_dispatch."""
     import json
 
     workflow = _load_ci_workflow()
-    steps = workflow["jobs"]["security-and-audit"]["steps"]
+    assert "security-and-audit" not in workflow["jobs"]
+    steps = workflow["jobs"]["static-checks"]["steps"]
+
+    audit_step = next(
+        (s for s in steps if "uv audit" in s.get("run", "")),
+        None,
+    )
+    assert audit_step is not None, "Missing 'uv audit' step in static-checks"
+    assert "--ignore-until-fixed GHSA-w8v5-vhqr-4h9v" in audit_step.get("run", "")
+
+    actionlint_step = next(
+        (s for s in steps if "raven-actions/actionlint@" in s.get("uses", "")),
+        None,
+    )
+    assert actionlint_step is not None, "Missing actionlint step in static-checks"
 
     scope_step = next(
         (s for s in steps if s.get("id") == "scope-gitleaks"),
         None,
     )
-    assert scope_step is not None, "Missing 'scope-gitleaks' step in security-and-audit"
+    assert scope_step is not None, "Missing 'scope-gitleaks' step in static-checks"
     assert scope_step.get("if") == "github.event_name == 'workflow_dispatch'"
     assert scope_step.get("shell") == "python"
 
@@ -868,9 +919,7 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
         (s for s in steps if "gitleaks/gitleaks-action@" in s.get("uses", "")),
         None,
     )
-    assert gitleaks_step is not None, (
-        "Missing gitleaks-action step in security-and-audit"
-    )
+    assert gitleaks_step is not None, "Missing gitleaks-action step in static-checks"
     assert steps.index(scope_step) < steps.index(gitleaks_step)
 
     gitleaks_env = gitleaks_step.get("env") or {}
