@@ -4,6 +4,7 @@ import asyncio
 import time
 
 import pytest
+from textual.widgets import Tree
 
 from app.core.verifier import VerificationEngine
 from app.ui.tui import AutoSorterTUI
@@ -76,21 +77,21 @@ def test_checkboxes_render_in_tree(sample_plan):
             tree = app.query_one("#plan-tree")
 
             folder_labels = [str(node.label) for node in tree.root.children]
-            assert any("[x] 📁 Documents" in label for label in folder_labels)
-            assert any("[x] 📁 Invoices" in label for label in folder_labels)
+            assert any("[ ] [✓] 📁 Documents" in label for label in folder_labels)
+            assert any("[ ] [✓] 📁 Invoices" in label for label in folder_labels)
 
             doc_node = next(
                 n for n in tree.root.children if "Documents" in str(n.label)
             )
             file_labels = [str(child.label) for child in doc_node.children]
-            assert any("[x] 📄 draft_1.docx" in label for label in file_labels)
-            assert any("[x] 📄 draft_2.docx" in label for label in file_labels)
+            assert any("[ ] [✓] 📄 draft_1.docx" in label for label in file_labels)
+            assert any("[ ] [✓] 📄 draft_2.docx" in label for label in file_labels)
 
     asyncio.run(_test())
 
 
 def test_spacebar_toggles_single_file_node(sample_plan):
-    """Verify Spacebar toggles checkbox selection for a highlighted file node."""
+    """Verify Spacebar toggles transient edit selection without altering plan inclusion."""
 
     async def _test():
         app = AutoSorterTUI(settings=MockSettings(), base_dir="/app/sample")
@@ -108,6 +109,7 @@ def test_spacebar_toggles_single_file_node(sample_plan):
             app.active_tree_node = file_node
 
             assert file_node.data["info"]["is_checked"] is True
+            assert file_node.data["info"].get("is_selected", False) is False
 
             app.action_toggle_selection()
             await pilot.pause()
@@ -117,14 +119,16 @@ def test_spacebar_toggles_single_file_node(sample_plan):
             )
             file_node_updated = doc_folder_updated.children[0]
 
-            assert file_node_updated.data["info"]["is_checked"] is False
-            assert "[ ]" in str(file_node_updated.label)
+            assert file_node_updated.data["info"]["is_selected"] is True
+            assert file_node_updated.data["info"]["is_checked"] is True
+            assert "[●] [✓]" in str(file_node_updated.label)
+            assert "[◐] [✓] 📁 Documents" in str(doc_folder_updated.label)
 
     asyncio.run(_test())
 
 
 def test_spacebar_toggles_folder_group(sample_plan):
-    """Verify Spacebar toggles checkbox selection for all items in a folder group simultaneously."""
+    """Verify Spacebar toggles edit selection for all items in a folder group simultaneously."""
 
     async def _test():
         app = AutoSorterTUI(settings=MockSettings(), base_dir="/app/sample")
@@ -142,6 +146,7 @@ def test_spacebar_toggles_folder_group(sample_plan):
 
             for child in doc_folder.children:
                 assert child.data["info"]["is_checked"] is True
+                assert child.data["info"].get("is_selected", False) is False
 
             app.action_toggle_selection()
             await pilot.pause()
@@ -151,9 +156,10 @@ def test_spacebar_toggles_folder_group(sample_plan):
             )
 
             for child in doc_folder_updated.children:
-                assert child.data["info"]["is_checked"] is False
+                assert child.data["info"]["is_selected"] is True
+                assert child.data["info"]["is_checked"] is True
 
-            assert "[ ] 📁 Documents" in str(doc_folder_updated.label)
+            assert "[●] [✓] 📁 Documents" in str(doc_folder_updated.label)
 
             app.active_tree_node = doc_folder_updated
             app.action_toggle_selection()
@@ -164,15 +170,16 @@ def test_spacebar_toggles_folder_group(sample_plan):
             )
 
             for child in doc_folder_restored.children:
+                assert child.data["info"]["is_selected"] is False
                 assert child.data["info"]["is_checked"] is True
 
-            assert "[x] 📁 Documents" in str(doc_folder_restored.label)
+            assert "[ ] [✓] 📁 Documents" in str(doc_folder_restored.label)
 
     asyncio.run(_test())
 
 
 def test_bulk_exclusion_scenario(sample_plan):
-    """Verify Scenario: Bulk Exclusion across checked items."""
+    """Verify Scenario: Bulk Exclusion across selected items."""
 
     async def _test():
         app = AutoSorterTUI(settings=MockSettings(), base_dir="/app/sample")
@@ -181,11 +188,13 @@ def test_bulk_exclusion_scenario(sample_plan):
         async with app.run_test() as pilot:
             app.rebuild_tree()
             await pilot.pause()
+            tree = app.query_one("#plan-tree", Tree)
 
-            for fi in sample_plan["Invoices"].values():
-                fi["is_checked"] = False
-
-            app.rebuild_tree()
+            doc_folder = next(
+                n for n in tree.root.children if "Documents" in str(n.label)
+            )
+            app.active_tree_node = doc_folder
+            app.action_toggle_selection()
             await pilot.pause()
 
             app.action_exclude_selected()
@@ -194,6 +203,9 @@ def test_bulk_exclusion_scenario(sample_plan):
             for fi in sample_plan["Documents"].values():
                 assert fi["is_excluded"] is True
                 assert fi["is_checked"] is False
+            for fi in sample_plan["Invoices"].values():
+                assert fi["is_excluded"] is False
+                assert fi["is_checked"] is True
 
             exec_plan = app._get_executable_plan()
             assert "Documents" not in exec_plan or len(exec_plan["Documents"]) == 0
@@ -217,6 +229,8 @@ def test_bulk_inclusion_scenario(sample_plan):
             app.rebuild_tree()
             await pilot.pause()
 
+            app.action_toggle_select_all()
+            await pilot.pause()
             app.action_include_selected()
             await pilot.pause()
 
@@ -229,7 +243,7 @@ def test_bulk_inclusion_scenario(sample_plan):
 
 
 def test_bulk_reassign_action(sample_plan):
-    """Verify Bulk Reassign moves checked items to a target folder in plan."""
+    """Verify Bulk Reassign moves selected items to a target folder in plan."""
 
     async def _test():
         app = AutoSorterTUI(settings=MockSettings(), base_dir="/app/sample")
@@ -238,11 +252,13 @@ def test_bulk_reassign_action(sample_plan):
         async with app.run_test() as pilot:
             app.rebuild_tree()
             await pilot.pause()
+            tree = app.query_one("#plan-tree", Tree)
 
-            for fi in sample_plan["Invoices"].values():
-                fi["is_checked"] = False
-
-            app.rebuild_tree()
+            doc_folder = next(
+                n for n in tree.root.children if "Documents" in str(n.label)
+            )
+            app.active_tree_node = doc_folder
+            app.action_toggle_selection()
             await pilot.pause()
 
             target_files = app._get_target_file_infos()
@@ -283,7 +299,7 @@ def test_bulk_reassign_action(sample_plan):
 
 
 def test_toggle_select_all_action(sample_plan):
-    """Verify 'a' key toggles select all and deselect all."""
+    """Verify 'a' key toggles select all and deselect all without unchecking plan inclusion."""
 
     async def _test():
         app = AutoSorterTUI(settings=MockSettings(), base_dir="/app/sample")
@@ -297,11 +313,13 @@ def test_toggle_select_all_action(sample_plan):
             await pilot.pause()
 
             all_files = app._collect_file_nodes_from_dict(app.plan)
-            assert all(f["is_checked"] is False for f in all_files)
+            assert all(f["is_selected"] is True for f in all_files)
+            assert all(f["is_checked"] is True for f in all_files)
 
             app.action_toggle_select_all()
             await pilot.pause()
 
+            assert all(f["is_selected"] is False for f in all_files)
             assert all(f["is_checked"] is True for f in all_files)
 
     asyncio.run(_test())

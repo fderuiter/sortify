@@ -327,23 +327,25 @@ def test_tui_tree_filter_select_all_only_affects_visible_nodes(temp_workspace):
             tree.focus()
             await pilot.pause(0.05)
 
-            # All visible files (invoice_1, invoice_2) are checked, so pressing 'a' deselects visible items
+            # Visible files start unselected for edit, so pressing 'a' selects visible items only
             await pilot.press("a")
             await pilot.pause(0.05)
 
-            # Verify visible invoice files were unchecked
-            assert file1["is_checked"] is False
-            assert file2["is_checked"] is False
-            # Verify hidden photo file remains checked
-            assert file3["is_checked"] is True
-
-            # Pressing 'a' again re-selects visible items
-            await pilot.press("a")
-            await pilot.pause(0.05)
-
+            # Verify visible invoice files were selected while hidden photo file remains unselected
+            assert file1["is_selected"] is True
+            assert file2["is_selected"] is True
+            assert file3.get("is_selected", False) is False
             assert file1["is_checked"] is True
             assert file2["is_checked"] is True
             assert file3["is_checked"] is True
+
+            # Pressing 'a' again deselects visible items
+            await pilot.press("a")
+            await pilot.pause(0.05)
+
+            assert file1["is_selected"] is False
+            assert file2["is_selected"] is False
+            assert file3.get("is_selected", False) is False
 
     asyncio.run(_test())
 
@@ -1182,8 +1184,12 @@ def test_search_input_handoff_keys_flush_timer_keep_filter_and_enable_tree_actio
 
             await pilot.press("space")
             await pilot.pause(0.02)
-            assert app.plan["Finance"]["invoice_2026.pdf"]["is_checked"] is False
-            assert app.plan["Finance"]["notes_draft.txt"]["is_checked"] is True
+            assert app.plan["Finance"]["invoice_2026.pdf"]["is_selected"] is True
+            assert app.plan["Finance"]["invoice_2026.pdf"]["is_checked"] is True
+            assert (
+                app.plan["Finance"]["notes_draft.txt"].get("is_selected", False)
+                is False
+            )
 
             await pilot.press("x")
             await pilot.pause(0.02)
@@ -1210,8 +1216,12 @@ def test_search_input_handoff_keys_flush_timer_keep_filter_and_enable_tree_actio
             # Select/Deselect All ('a') only affects visible filtered matches
             await pilot.press("a")
             await pilot.pause(0.02)
-            assert app.plan["Finance"]["invoice_2026.pdf"]["is_checked"] is False
-            assert app.plan["Finance"]["notes_draft.txt"]["is_checked"] is True
+            assert app.plan["Finance"]["invoice_2026.pdf"]["is_selected"] is False
+            assert app.plan["Finance"]["invoice_2026.pdf"]["is_checked"] is True
+            assert (
+                app.plan["Finance"]["notes_draft.txt"].get("is_selected", False)
+                is False
+            )
 
             # Reassign ('r') opens ReassignModal and Escape closes modal without clearing search filter
             await pilot.press("r")
@@ -1275,8 +1285,12 @@ def test_folder_actions_during_active_filter_only_affect_visible_matches(
 
             await pilot.press("space")
             await pilot.pause(0.05)
-            assert app.plan["Finance"]["Q1"]["invoice_2026.pdf"]["is_checked"] is False
-            assert app.plan["Finance"]["Q1"]["notes_draft.txt"]["is_checked"] is True
+            assert app.plan["Finance"]["Q1"]["invoice_2026.pdf"]["is_selected"] is True
+            assert app.plan["Finance"]["Q1"]["invoice_2026.pdf"]["is_checked"] is True
+            assert (
+                app.plan["Finance"]["Q1"]["notes_draft.txt"].get("is_selected", False)
+                is False
+            )
 
             await pilot.press("x")
             await pilot.pause(0.05)

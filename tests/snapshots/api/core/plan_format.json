@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "837b9bd39adc5f7af9c39d05c8710406b0406914d4ce574793df7ad64548ab7b"
+    "checksum": "0c10f7069f3a719565e1f2da999041b4f29205671aff1cdb079a2556ab8aa3b1"
   },
   "classes": [],
   "functions": [
@@ -49,6 +49,11 @@
           "annotation": "int",
           "default": "0",
           "name": "trashed_remaining"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "missing_count"
         }
       ],
       "returns": "tuple[str, str]"

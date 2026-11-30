@@ -834,7 +834,8 @@ class HistoryManager:
         ]
         items = []
         for m in active_moves:
-            sz = m.size
+            recorded_size = m.size
+            sz = recorded_size
             if sz is None and m.dst and os.path.exists(m.dst):
                 try:
                     sz = os.path.getsize(m.dst)
@@ -846,6 +847,9 @@ class HistoryManager:
                     "source_path": m.src,
                     "target_path": m.dst,
                     "size": sz,
+                    "recorded_size": recorded_size,
+                    "src_sha256": m.src_sha256,
+                    "displaced": m.displaced,
                     "status": m.state,
                 }
             )
@@ -1108,10 +1112,17 @@ class HistoryManager:
         session_id: str,
         db=None,
         selected_step_ids: Collection[int | str] | None = None,
+        *,
+        ignore_missing: bool = False,
+        allow_missing: bool = False,
     ) -> int:
         """Unwind completed relocation steps in reverse order using the canonical move ledger."""
         return self._unwind_session_internal(
-            session_id, db=db, selected_step_ids=selected_step_ids
+            session_id,
+            db=db,
+            selected_step_ids=selected_step_ids,
+            ignore_missing=ignore_missing,
+            allow_missing=allow_missing,
         )
 
     def _unwind_session_internal(
@@ -1119,7 +1130,11 @@ class HistoryManager:
         session_id: str,
         db=None,
         selected_step_ids: Collection[int | str] | None = None,
+        *,
+        ignore_missing: bool = False,
+        allow_missing: bool = False,
     ) -> int:
+        effective_allow_missing = bool(allow_missing or ignore_missing)
         if db and hasattr(db, "invalidate_cache"):
             db.invalidate_cache()
         moves = self.moves.list_moves(session_id)
@@ -1174,6 +1189,7 @@ class HistoryManager:
             db=db,
             is_partial=is_partial,
             delete_unwound=delete_unwound,
+            allow_missing=effective_allow_missing,
         )
 
     def _replay_moves_backwards(
@@ -1183,6 +1199,7 @@ class HistoryManager:
         db=None,
         is_partial: bool = False,
         delete_unwound: bool | None = None,
+        allow_missing: bool = False,
     ) -> int:
         """Undo a session by walking its ``moves`` rows from last to first (ADR 0006).
 
@@ -1291,7 +1308,9 @@ class HistoryManager:
 
         dirs_to_prune = set()
         restored = 0
-        conflicts = []
+        conflicts: list[str] = []
+        missing_targets: list[str] = []
+        unwound_seqs: list[int] = []
         failures: list[Exception] = []
         doc_path_updates: list[dict[str, Any]] = []
 
@@ -1379,6 +1398,7 @@ class HistoryManager:
             dirs_to_prune.add(os.path.dirname(move.dst))
             try:
                 moved = _find_moved_file(move, claimed)
+                is_conflict = False
                 # Rows the mover wrote carry the size of the bytes it hashed; rows
                 # imported from step_ledger may hold a text hash instead (#844).
                 if (
@@ -1390,6 +1410,7 @@ class HistoryManager:
                         f"Undo conflict: {moved} changed since the sort; left it in place."
                     )
                     conflicts.append(moved)
+                    is_conflict = True
                     moved = None
                 if moved:
                     claimed.add(moved)
@@ -1398,6 +1419,7 @@ class HistoryManager:
                     if is_synthetic_src:
                         resilient_remove(moved)
                         restored += 1
+                        unwound_seqs.append(move.seq)
                         doc_root = _best_root_for(moved)
                         if doc_root:
                             rel_moved = safe_relpath(moved, doc_root).replace("\\", "/")
@@ -1435,6 +1457,7 @@ class HistoryManager:
                         if _is_in_session_backup(move.dst):
                             dirs_to_prune.add(os.path.dirname(move.dst))
                         restored += 1
+                        unwound_seqs.append(move.seq)
                         doc_root = _best_root_for(restored_to) or _best_root_for(moved)
                         if db and doc_root:
                             doc_path_updates.append(
@@ -1454,7 +1477,19 @@ class HistoryManager:
                             )
                             if len(doc_path_updates) >= UNDO_BATCH_SIZE:
                                 _flush_doc_updates()
-                if move.displaced and os.path.lexists(move.displaced):
+                elif not is_conflict:
+                    if move.state in (INTENT, FAILED):
+                        # Never completed a sort move on disk; keep terminal failed rows auditable.
+                        pass
+                    elif allow_missing:
+                        unwound_seqs.append(move.seq)
+                    else:
+                        missing_targets.append(move.dst)
+                if (
+                    not is_conflict
+                    and move.displaced
+                    and os.path.lexists(move.displaced)
+                ):
                     dirs_to_prune.add(os.path.dirname(move.displaced))
                     put_back = resilient_move(move.displaced, move.dst)
                     if not _is_same_restored_path(put_back, move.dst):
@@ -1466,10 +1501,11 @@ class HistoryManager:
                 logging.error(f"Failed to undo move {session_id}#{move.seq}: {err}")
                 failures.append(err)
 
+        has_remaining_missing = bool(missing_targets and not allow_missing)
         for root_dir in effective_roots:
             if not root_dir:
                 continue
-            if not is_partial:
+            if not is_partial and not has_remaining_missing:
                 restored += _restore_trapped_branch_files(
                     root_dir,
                     session_id,
@@ -1480,62 +1516,29 @@ class HistoryManager:
             if os.path.exists(root_dir):
                 _remove_staging_leftovers(root_dir)
                 _prune_emptied_dirs(dirs_to_prune, root_dir)
-                if not failures and not conflicts and not is_partial:
+                if (
+                    not failures
+                    and not conflicts
+                    and not is_partial
+                    and not has_remaining_missing
+                ):
                     _purge_overwrite_backups(root_dir, session_id)
 
-        if failures:
-            if doc_path_updates:
-                _flush_doc_updates()
-            try:
-                self._transition_session_status(
-                    session_id,
-                    FAILED_STATUS,
-                    error_details=str(failures[0]),
-                    metadata={"failures_count": len(failures)},
-                )
-            except Exception as st_err:
-                logging.warning(
-                    f"Could not transition session {session_id} to failed: {st_err}"
-                )
-            perm_err = PermissionError(
-                f"Recovery incomplete: {len(failures)} move(s) failed to undo. "
-                f"Error: {failures[0]}"
-            )
-            setattr(perm_err, "_session_marked_failed", True)
-            raise perm_err
-        if conflicts:
-            if doc_path_updates:
-                _flush_doc_updates()
-            try:
-                self._transition_session_status(
-                    session_id,
-                    FAILED_STATUS,
-                    error_details=f"Rollback incomplete: file hash mismatch for {len(conflicts)} file(s)",
-                    metadata={"conflicts_count": len(conflicts)},
-                )
-            except Exception as st_err:
-                logging.warning(
-                    f"Could not transition session {session_id} to failed: {st_err}"
-                )
-            val_err = ValueError(
-                f"Rollback incomplete: file hash mismatch for {len(conflicts)} file(s) "
-                f"that changed since the sort, left in place (e.g. {conflicts[0]})."
-            )
-            setattr(val_err, "_session_marked_failed", True)
-            raise val_err
-
-        unwound_seqs = [m.seq for m in moves]
-
-        def _finish_session_status(wconn) -> None:
+        def _delete_unwound_rows(wconn) -> int:
             prev_row = wconn.execute(
                 "SELECT status FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
             prev_status = prev_row[0] if prev_row else None
+            has_unprocessed = bool(
+                is_partial or has_remaining_missing or conflicts or failures
+            )
             should_delete = (
-                bool(is_partial or prev_status == PARTIALLY_ROLLED_BACK)
+                bool(has_unprocessed or prev_status == PARTIALLY_ROLLED_BACK)
                 if delete_unwound is None
                 else bool(
-                    delete_unwound or is_partial or prev_status == PARTIALLY_ROLLED_BACK
+                    delete_unwound
+                    or has_unprocessed
+                    or prev_status == PARTIALLY_ROLLED_BACK
                 )
             )
             if should_delete and unwound_seqs:
@@ -1548,13 +1551,81 @@ class HistoryManager:
                 "SELECT COUNT(*) FROM moves WHERE session_id = ? AND state IN ('done', 'verified')",
                 (session_id,),
             ).fetchone()
-            remaining_active = int(rem_row[0]) if rem_row else 0
-            status_to_set = (
-                PARTIALLY_ROLLED_BACK
-                if (is_partial and remaining_active > 0)
-                else ROLLED_BACK
+            return int(rem_row[0]) if rem_row else 0
+
+        if failures:
+
+            def _fail_ops(wconn) -> None:
+                _delete_unwound_rows(wconn)
+                try:
+                    self._transition_session_status(
+                        session_id,
+                        FAILED_STATUS,
+                        conn=wconn,
+                        error_details=str(failures[0]),
+                        metadata={
+                            "failures_count": len(failures),
+                            "incomplete_undo": True,
+                        },
+                    )
+                except Exception as st_err:
+                    logging.warning(
+                        f"Could not transition session {session_id} to failed: {st_err}"
+                    )
+
+            _flush_doc_updates(extra_conn_ops=_fail_ops)
+            perm_err = PermissionError(
+                f"Recovery incomplete: {len(failures)} move(s) failed to undo. "
+                f"Error: {failures[0]}"
             )
-            self._transition_session_status(session_id, status_to_set, conn=wconn)
+            setattr(perm_err, "_session_marked_failed", True)
+            raise perm_err
+        if conflicts:
+            conflict_err_msg = (
+                f"Rollback incomplete: file hash mismatch for {len(conflicts)} file(s) "
+                f"that changed since the sort, left in place (e.g. {conflicts[0]})."
+            )
+
+            def _conflict_ops(wconn) -> None:
+                _delete_unwound_rows(wconn)
+                try:
+                    self._transition_session_status(
+                        session_id,
+                        PARTIALLY_ROLLED_BACK,
+                        conn=wconn,
+                        error_details=conflict_err_msg,
+                        metadata={
+                            "conflicts_count": len(conflicts),
+                            "conflict_paths": list(conflicts[:10]),
+                            "missing_targets_count": len(missing_targets),
+                            "incomplete_undo": True,
+                        },
+                    )
+                except Exception as st_err:
+                    logging.warning(
+                        f"Could not transition session {session_id} to partially_rolled_back: {st_err}"
+                    )
+
+            _flush_doc_updates(extra_conn_ops=_conflict_ops)
+            val_err = ValueError(conflict_err_msg)
+            setattr(val_err, "_session_marked_failed", True)
+            raise val_err
+
+        def _finish_session_status(wconn) -> None:
+            remaining_active = _delete_unwound_rows(wconn)
+            must_stay_partial = bool(
+                has_remaining_missing or (is_partial and remaining_active > 0)
+            )
+            status_to_set = PARTIALLY_ROLLED_BACK if must_stay_partial else ROLLED_BACK
+            meta: dict[str, Any] | None = None
+            if has_remaining_missing:
+                meta = {
+                    "missing_targets_count": len(missing_targets),
+                    "missing_targets": list(missing_targets[:10]),
+                }
+            self._transition_session_status(
+                session_id, status_to_set, conn=wconn, metadata=meta
+            )
 
         _flush_doc_updates(extra_conn_ops=_finish_session_status)
 
@@ -1574,6 +1645,9 @@ class HistoryManager:
         self,
         session_id: str,
         selected_step_ids: Collection[int | str] | None = None,
+        ignore_missing: bool = False,
+        *,
+        allow_missing: bool = False,
     ):
         """Undo a session solely by replaying its recorded moves backwards (ADR 0006)."""
         if hasattr(self.db, "invalidate_cache"):
@@ -1592,7 +1666,11 @@ class HistoryManager:
 
         try:
             return self._unwind_session_internal(
-                session_id, db=self.db, selected_step_ids=selected_step_ids
+                session_id,
+                db=self.db,
+                selected_step_ids=selected_step_ids,
+                ignore_missing=ignore_missing,
+                allow_missing=allow_missing,
             )
         except Exception as exc:
             if not getattr(exc, "_session_marked_failed", False):
@@ -1758,22 +1836,31 @@ class HistoryManager:
         *,
         session_id: str | None = None,
         ignore_missing: bool = False,
+        allow_missing: bool = False,
     ) -> dict[str, Any]:
         """Simulate pre-flight rollback outcomes for a sequence of move step records."""
         from app.core.mover import get_safe_path
         from app.core.resilient_file_ops import same_file_content
 
+        effective_allow_missing = bool(allow_missing or ignore_missing)
         analyzed_steps = []
         clean_count = 0
         identical_count = 0
         collision_count = 0
         missing_count = 0
+        hash_mismatch_count = 0
 
         for step in steps_to_analyze:
             step_id = step.get("step_id")
             source_path = step.get("source_path") or step.get("original_path") or ""
-            target_path = step.get("target_path") or ""
+            target_path = step.get("target_path") or step.get("dst") or ""
             size = step.get("size")
+            recorded_size = (
+                step.get("recorded_size")
+                if "recorded_size" in step
+                else step.get("size")
+            )
+            src_sha256 = step.get("src_sha256")
 
             target_exists = bool(target_path and os.path.lexists(target_path))
             source_exists = bool(source_path and os.path.lexists(source_path))
@@ -1782,8 +1869,21 @@ class HistoryManager:
                 st = "MISSING_TARGET"
                 is_coll = False
                 restoration_path = source_path
-                det = "Sorted target file is missing on disk"
+                if effective_allow_missing:
+                    det = "Sorted target file is missing; will be skipped (allow_missing enabled)"
+                else:
+                    det = "Sorted target file is missing; session will stay partially_rolled_back until remounted"
                 missing_count += 1
+            elif (
+                recorded_size is not None
+                and src_sha256
+                and not _holds_bytes(target_path, str(src_sha256))
+            ):
+                st = "HASH_MISMATCH"
+                is_coll = False
+                restoration_path = target_path
+                det = "File modified after sort (SHA-256 mismatch); protected and left in place"
+                hash_mismatch_count += 1
             elif source_exists:
                 if same_file_content(source_path, target_path):
                     st = "IDENTICAL_EXISTS"
@@ -1823,6 +1923,7 @@ class HistoryManager:
                     "status": st,
                     "collision": is_coll,
                     "size": size,
+                    "src_sha256": src_sha256,
                     "detail": det,
                 }
             )
@@ -1837,10 +1938,13 @@ class HistoryManager:
                 "identical_exists": identical_count,
                 "collision": collision_count,
                 "missing_target": missing_count,
+                "hash_mismatch": hash_mismatch_count,
             },
             "has_collisions": collision_count > 0,
             "has_missing": missing_count > 0,
-            "ignore_missing": ignore_missing,
+            "has_hash_mismatches": hash_mismatch_count > 0,
+            "ignore_missing": effective_allow_missing,
+            "allow_missing": effective_allow_missing,
             "steps": analyzed_steps,
         }
 
@@ -1849,6 +1953,8 @@ class HistoryManager:
         session_id: str,
         selected_step_ids: Collection[int | str] | None = None,
         ignore_missing: bool = False,
+        *,
+        allow_missing: bool = False,
     ) -> dict[str, Any]:
         """Simulate pre-flight session rollback without making any disk modifications."""
         all_moves = self.get_session_moves(session_id)
@@ -1860,10 +1966,12 @@ class HistoryManager:
         else:
             steps_to_analyze = list(all_moves)
 
+        effective_allow_missing = bool(allow_missing or ignore_missing)
         return self.simulate_rollback_steps(
             steps_to_analyze,
             session_id=session_id,
-            ignore_missing=ignore_missing,
+            ignore_missing=effective_allow_missing,
+            allow_missing=effective_allow_missing,
         )
 
 

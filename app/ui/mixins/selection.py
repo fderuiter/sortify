@@ -5,6 +5,10 @@ from typing import Any
 
 from textual.widgets.tree import TreeNode
 
+from app.ui.mixins.tree_view import (
+    _is_structured_tree_query,
+    resolve_file_selection_id,
+)
 from app.ui.modals.edit import (
     NewFolderModal,
     ReassignModal,
@@ -381,6 +385,50 @@ class SelectionActionsMixin:
         if node not in self.visual_selected_nodes:
             self.visual_selected_nodes.append(node)
 
+    def extend_shift_range_selection(
+        self: TUIHostProtocol,
+        anchor_node: TreeNode[Any] | None,
+        target_node: TreeNode[Any] | None,
+    ) -> None:
+        """Extend transient edit selection across ``anchor_node`` and ``target_node`` [Shift+Up/Down]."""
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
+        query = self._get_current_search_query()
+        added_any = False
+        for node in (anchor_node, target_node):
+            if node is None:
+                continue
+            data = getattr(node, "data", None)
+            if not isinstance(data, dict) or data.get("is_empty_state"):
+                continue
+            if data.get("is_file"):
+                info = data.get("info")
+                file_infos = [info] if isinstance(info, dict) else []
+            else:
+                file_infos = collect_scoped_file_nodes(
+                    self,
+                    data.get("info", {}),
+                    current_folder=str(data.get("folder") or ""),
+                    query=query,
+                )
+            for fi in file_infos:
+                _, found_k = _find_key_for_info(self.plan, fi)
+                pid = resolve_file_selection_id(
+                    self,
+                    fi,
+                    str(fi.get("key") or found_k or ""),
+                    str(fi.get("folder") or ""),
+                )
+                if pid:
+                    self.selected_paths.add(pid)
+                    fi["is_selected"] = True
+                    added_any = True
+        if added_any:
+            self.refresh_tree_selection_markers()
+            self.announce(
+                f"Extended selection to {len(self.selected_paths)} file item(s)."
+            )
+
     def action_visual_range_select(self: TUIHostProtocol) -> None:
         """Toggle visual range selection mode [V]."""
         if self._is_text_control_focused():
@@ -391,16 +439,21 @@ class SelectionActionsMixin:
             node = self._get_active_node()
             if node:
                 self.visual_selected_nodes.append(node)
+            self.refresh_tree_selection_markers()
             self.announce(
-                "Visual range selection mode enabled. Move cursor [j/k] to extend range."
+                "Visual range selection mode enabled. Move cursor [j/k/Up/Down] to extend range."
             )
         else:
+            self.visual_selected_nodes = []
+            self.refresh_tree_selection_markers()
             self.announce("Visual range selection mode disabled.")
 
     def action_toggle_selection(self: TUIHostProtocol) -> None:
-        """Toggle checkbox selection for active node, folder group, or visual range [Space]."""
+        """Toggle transient edit selection ``[●]``/``[ ]`` for active node, folder, or visual range [Space]."""
         if self._is_text_control_focused():
             return
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
 
         nodes_to_toggle = []
         if self.visual_select_active and self.visual_selected_nodes:
@@ -413,99 +466,187 @@ class SelectionActionsMixin:
                 nodes_to_toggle = [active_node]
 
         if not nodes_to_toggle:
-            self.announce("Select a tree node to toggle checkbox [Space].")
+            self.announce("Select a tree node to toggle edit selection [Space].")
             return
 
         query = self._get_current_search_query()
         file_infos_to_toggle: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
         for n in nodes_to_toggle:
             data = getattr(n, "data", None)
-            if not data or not isinstance(data, dict):
+            if not data or not isinstance(data, dict) or data.get("is_empty_state"):
                 continue
             if data.get("is_file"):
-                file_infos_to_toggle.append(data["info"])
+                fi = data["info"]
+                if isinstance(fi, dict) and id(fi) not in seen_ids:
+                    seen_ids.add(id(fi))
+                    file_infos_to_toggle.append(fi)
             else:
                 info_dict = data.get("info", {})
-                file_infos_to_toggle.extend(
-                    collect_scoped_file_nodes(
-                        self,
-                        info_dict,
-                        current_folder=str(data.get("folder") or ""),
-                        query=query,
-                    )
-                )
+                for fi in collect_scoped_file_nodes(
+                    self,
+                    info_dict,
+                    current_folder=str(data.get("folder") or ""),
+                    query=query,
+                ):
+                    if id(fi) not in seen_ids:
+                        seen_ids.add(id(fi))
+                        file_infos_to_toggle.append(fi)
 
         if not file_infos_to_toggle:
             self.announce("No file nodes found to toggle.")
             return
 
-        all_checked = all(
-            fi.get("is_checked", True) and not fi.get("is_excluded", False)
-            for fi in file_infos_to_toggle
-        )
-        new_checked = not all_checked
-
+        toggle_pids: list[tuple[dict[str, Any], str]] = []
         for fi in file_infos_to_toggle:
-            fi["is_checked"] = new_checked
-            if new_checked:
-                fi["is_excluded"] = False
             _, found_k = _find_key_for_info(self.plan, fi)
-            db_b, doc_rel, abs_fp = _resolve_source_identity(
-                self, file_key=found_k, filepath=fi.get("filepath"), info=fi
-            )
-            _record_manual_edit(
+            pid = resolve_file_selection_id(
                 self,
-                db_b,
-                doc_rel,
-                abs_fp,
-                is_checked=fi["is_checked"],
-                is_excluded=bool(fi.get("is_excluded", False)),
+                fi,
+                str(fi.get("key") or found_k or ""),
+                str(fi.get("folder") or ""),
             )
+            toggle_pids.append((fi, pid))
 
-        self.rebuild_tree()
-        status_str = "checked [x]" if new_checked else "unchecked [ ]"
+        all_selected = all(pid in self.selected_paths for _, pid in toggle_pids)
+        new_selected = not all_selected
+
+        for fi, pid in toggle_pids:
+            fi["is_selected"] = new_selected
+            if new_selected:
+                self.selected_paths.add(pid)
+            else:
+                self.selected_paths.discard(pid)
+
+        self.rebuild_tree(run_validation=False)
+        status_str = "selected [●]" if new_selected else "unselected [ ]"
         self.announce(
             f"Toggled {len(file_infos_to_toggle)} document item(s) to {status_str}."
         )
 
-    def _get_target_file_infos(self: TUIHostProtocol) -> list[dict[str, Any]]:
-        """Return checked file info dicts, or active/focused node file infos if none checked."""
+    def _commit_visual_range_selection(self: TUIHostProtocol) -> list[dict[str, Any]]:
+        """Commit active ``visual_selected_nodes`` into ``selected_paths`` and clear visual mode."""
+        if not (self.visual_select_active and self.visual_selected_nodes):
+            return []
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
         query = self._get_current_search_query()
-        all_files = collect_scoped_file_nodes(self, self.plan, query=query)
-        checked_files = [
-            f
-            for f in all_files
-            if f.get("is_checked", True) and not f.get("is_excluded", False)
-        ]
-        if checked_files:
-            return checked_files
+        committed: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        for n in list(self.visual_selected_nodes):
+            data = getattr(n, "data", None)
+            if not isinstance(data, dict) or data.get("is_empty_state"):
+                continue
+            if data.get("is_file"):
+                fi = data.get("info")
+                candidates = [fi] if isinstance(fi, dict) else []
+            else:
+                candidates = collect_scoped_file_nodes(
+                    self,
+                    data.get("info", {}),
+                    current_folder=str(data.get("folder") or ""),
+                    query=query,
+                )
+            for fi in candidates:
+                if id(fi) not in seen_ids:
+                    seen_ids.add(id(fi))
+                    _, found_k = _find_key_for_info(self.plan, fi)
+                    pid = resolve_file_selection_id(
+                        self,
+                        fi,
+                        str(fi.get("key") or found_k or ""),
+                        str(fi.get("folder") or ""),
+                    )
+                    if pid:
+                        self.selected_paths.add(pid)
+                    fi["is_selected"] = True
+                    committed.append(fi)
+        self.visual_select_active = False
+        self.visual_selected_nodes = []
+        return committed
+
+    def _resolve_target_file_infos(
+        self: TUIHostProtocol, *, include_excluded_on_root: bool = False
+    ) -> list[dict[str, Any]]:
+        """Resolve edit targets from ``selected_paths``/visual range, else focused file/folder subtree."""
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
+        committed_visual = SelectionActionsMixin._commit_visual_range_selection(self)
+        query = self._get_current_search_query()
+        visible_files = collect_scoped_file_nodes(self, self.plan, query=query)
+
+        if self.selected_paths:
+            selected_visible: list[dict[str, Any]] = []
+            for f in visible_files:
+                _, found_k = _find_key_for_info(self.plan, f)
+                pid = resolve_file_selection_id(
+                    self,
+                    f,
+                    str(f.get("key") or found_k or ""),
+                    str(f.get("folder") or ""),
+                )
+                if pid in self.selected_paths or bool(f.get("is_selected")):
+                    selected_visible.append(f)
+            if selected_visible:
+                return selected_visible
+            if committed_visual:
+                return committed_visual
+            if not query:
+                all_plan_files = self._collect_file_nodes_from_dict(self.plan)
+                selected_all = [
+                    f
+                    for f in all_plan_files
+                    if resolve_file_selection_id(
+                        self,
+                        f,
+                        str(f.get("key") or ""),
+                        str(f.get("folder") or ""),
+                    )
+                    in self.selected_paths
+                ]
+                if selected_all:
+                    return selected_all
 
         active_node = self._get_active_node()
-        if not active_node:
-            return all_files
+        if active_node is not None:
+            data = getattr(active_node, "data", None)
+            if isinstance(data, dict) and not data.get("is_empty_state"):
+                if data.get("is_file"):
+                    info = data["info"]
+                    if (
+                        query
+                        and visible_files
+                        and all(info is not f for f in visible_files)
+                    ):
+                        return []
+                    return [info]
+                folder_files = collect_scoped_file_nodes(
+                    self,
+                    data.get("info", {}),
+                    current_folder=str(data.get("folder") or ""),
+                    query=query,
+                )
+                return folder_files
 
-        data = getattr(active_node, "data", None)
-        if not data or not isinstance(data, dict):
-            return all_files
+        if include_excluded_on_root:
+            return visible_files
+        included_visible = [
+            f
+            for f in visible_files
+            if f.get("is_checked", True) and not f.get("is_excluded", False)
+        ]
+        return included_visible if included_visible else visible_files
 
-        if data.get("is_file"):
-            info = data["info"]
-            if query and all_files and all(info is not f for f in all_files):
-                return all_files
-            return [info]
-        else:
-            folder_files = collect_scoped_file_nodes(
-                self,
-                data.get("info", {}),
-                current_folder=str(data.get("folder") or ""),
-                query=query,
-            )
-            return folder_files if folder_files else all_files
+    def _get_target_file_infos(self: TUIHostProtocol) -> list[dict[str, Any]]:
+        """Return selected file info dicts, or focused file/folder subtree when none selected."""
+        return SelectionActionsMixin._resolve_target_file_infos(self)
 
     def action_exclude_selected(self: TUIHostProtocol) -> None:
-        """Bulk exclude checked items or active node [X]."""
+        """Exclude selected items or focused file/folder from sorting plan [X]."""
         if self._is_text_control_focused():
             return
+        if not hasattr(self, "excluded_paths") or self.excluded_paths is None:
+            self.excluded_paths = set()
 
         target_files = self._get_target_file_infos()
         if not target_files:
@@ -516,6 +657,14 @@ class SelectionActionsMixin:
             fi["is_checked"] = False
             fi["is_excluded"] = True
             _, found_k = _find_key_for_info(self.plan, fi)
+            pid = resolve_file_selection_id(
+                self,
+                fi,
+                str(fi.get("key") or found_k or ""),
+                str(fi.get("folder") or ""),
+            )
+            if pid:
+                self.excluded_paths.add(pid)
             db_b, doc_rel, abs_fp = _resolve_source_identity(
                 self, file_key=found_k, filepath=fi.get("filepath"), info=fi
             )
@@ -532,11 +681,15 @@ class SelectionActionsMixin:
         self.announce(f"Excluded {len(target_files)} file(s) from sorting plan.")
 
     def action_include_selected(self: TUIHostProtocol) -> None:
-        """Bulk include selected items or active node [I]."""
+        """Include selected items or focused file/folder in sorting plan [I]."""
         if self._is_text_control_focused():
             return
+        if not hasattr(self, "excluded_paths") or self.excluded_paths is None:
+            self.excluded_paths = set()
 
-        target_files = self._get_target_file_infos()
+        target_files = SelectionActionsMixin._resolve_target_file_infos(
+            self, include_excluded_on_root=True
+        )
         if not target_files:
             self.announce("No file items available to include.")
             return
@@ -545,6 +698,14 @@ class SelectionActionsMixin:
             fi["is_checked"] = True
             fi["is_excluded"] = False
             _, found_k = _find_key_for_info(self.plan, fi)
+            pid = resolve_file_selection_id(
+                self,
+                fi,
+                str(fi.get("key") or found_k or ""),
+                str(fi.get("folder") or ""),
+            )
+            if pid:
+                self.excluded_paths.discard(pid)
             db_b, doc_rel, abs_fp = _resolve_source_identity(
                 self, file_key=found_k, filepath=fi.get("filepath"), info=fi
             )
@@ -796,9 +957,11 @@ class SelectionActionsMixin:
         )
 
     def action_toggle_select_all(self: TUIHostProtocol) -> None:
-        """Toggle Select All / Deselect All file nodes in plan [A]."""
+        """Toggle Select All / Deselect All transient edit selection in plan [A]."""
         if self._is_text_control_focused():
             return
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
 
         all_files = self._collect_file_nodes_from_dict(self.plan)
         if not all_files:
@@ -819,30 +982,28 @@ class SelectionActionsMixin:
             )
             return
 
-        all_checked = all(
-            f.get("is_checked", True) and not f.get("is_excluded", False)
-            for f in target_files
-        )
-        new_state = not all_checked
-
+        target_pids: list[tuple[dict[str, Any], str]] = []
         for f in target_files:
-            f["is_checked"] = new_state
-            if new_state:
-                f["is_excluded"] = False
             _, found_k = _find_key_for_info(self.plan, f)
-            db_b, doc_rel, abs_fp = _resolve_source_identity(
-                self, file_key=found_k, filepath=f.get("filepath"), info=f
-            )
-            _record_manual_edit(
+            pid = resolve_file_selection_id(
                 self,
-                db_b,
-                doc_rel,
-                abs_fp,
-                is_checked=new_state,
-                is_excluded=bool(f.get("is_excluded", False)),
+                f,
+                str(f.get("key") or found_k or ""),
+                str(f.get("folder") or ""),
             )
+            target_pids.append((f, pid))
 
-        self.rebuild_tree(run_validation=True)
+        all_selected = all(pid in self.selected_paths for _, pid in target_pids)
+        new_state = not all_selected
+
+        for f, pid in target_pids:
+            f["is_selected"] = new_state
+            if new_state:
+                self.selected_paths.add(pid)
+            else:
+                self.selected_paths.discard(pid)
+
+        self.rebuild_tree(run_validation=False)
 
         if query:
             hidden_count = len(all_files) - len(target_files)
@@ -857,14 +1018,71 @@ class SelectionActionsMixin:
             status_str = "Selected all" if new_state else "Deselected all"
             self.announce(f"{status_str} {len(all_files)} file item(s).")
 
+    def action_invert_selection(self: TUIHostProtocol) -> None:
+        """Invert transient edit selection across visible file items in ``#plan-tree``."""
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
+
+        all_files = self._collect_file_nodes_from_dict(self.plan)
+        if not all_files:
+            self.announce("No file items available to invert selection.")
+            return
+
+        query = self._get_current_search_query()
+        target_files = (
+            self._collect_visible_file_nodes_from_dict(self.plan, query=query)
+            if query
+            else all_files
+        )
+        if not target_files:
+            self.announce(
+                f"No visible file items matching '{query}' to invert selection."
+            )
+            return
+
+        now_selected = 0
+        for f in target_files:
+            _, found_k = _find_key_for_info(self.plan, f)
+            pid = resolve_file_selection_id(
+                self,
+                f,
+                str(f.get("key") or found_k or ""),
+                str(f.get("folder") or ""),
+            )
+            if pid in self.selected_paths:
+                self.selected_paths.discard(pid)
+                f["is_selected"] = False
+            else:
+                self.selected_paths.add(pid)
+                f["is_selected"] = True
+                now_selected += 1
+
+        self.rebuild_tree(run_validation=False)
+        self.announce(
+            f"Inverted selection: {now_selected} of {len(target_files)} visible file item(s) selected."
+        )
+
     def _get_executable_plan(
         self: TUIHostProtocol,
         plan_dict: dict[str, Any] | None = None,
         _prefix: str = "",
+        *,
+        visible_only: bool = False,
+        _visible_ids: set[int] | None = None,
     ) -> dict[str, Any]:
-        """Return filtered plan dictionary containing checked files and manual empty folders."""
+        """Return filtered plan dictionary containing included files and manual empty folders."""
+        root_call = plan_dict is None
         if plan_dict is None:
             plan_dict = self.plan
+
+        query = self._get_current_search_query() if visible_only else ""
+        if visible_only and query and root_call and _visible_ids is None:
+            _visible_ids = {
+                id(f)
+                for f in self._collect_visible_file_nodes_from_dict(
+                    plan_dict, query=query
+                )
+            }
 
         manual_folders: set[str] = set(
             getattr(self, "_manual_empty_folders", None) or set()
@@ -872,6 +1090,8 @@ class SelectionActionsMixin:
         result: dict[str, Any] = {}
         for k, v in plan_dict.items():
             if isinstance(v, dict) and v.get("__type__") == "file":
+                if _visible_ids is not None and id(v) not in _visible_ids:
+                    continue
                 is_checked = v.get("is_checked", True)
                 is_excluded = v.get("is_excluded", False)
                 is_neg_rated = str(v.get("rating") or "").lower() == "negative"
@@ -879,73 +1099,192 @@ class SelectionActionsMixin:
                     result[k] = v
             elif isinstance(v, dict):
                 sub_path = f"{_prefix}/{k}" if _prefix else k
-                sub = self._get_executable_plan(v, _prefix=sub_path)
-                if sub or sub_path in manual_folders:
+                sub = SelectionActionsMixin._get_executable_plan(
+                    self,
+                    v,
+                    _prefix=sub_path,
+                    visible_only=visible_only,
+                    _visible_ids=_visible_ids,
+                )
+                manual_match = sub_path in manual_folders and (
+                    not query
+                    or (
+                        not _is_structured_tree_query(query)
+                        and query in sub_path.lower()
+                    )
+                )
+                if sub or manual_match:
                     result[k] = sub
             else:
                 result[k] = v
         return result
 
     def action_toggle_lock(self: TUIHostProtocol) -> None:
-        """Toggle node lock state [Ctrl+L]."""
+        """Toggle node lock state for selected files or focused file/folder [Ctrl+L]."""
         if self._is_text_control_focused(allow_tree_search=True):
             return
+
+        SelectionActionsMixin._commit_visual_range_selection(self)
         node = self._get_active_node()
-        if not node or not node.data or not node.data.get("is_file"):
-            self.announce("Select a file node to toggle lock [Ctrl+L].")
+        has_selection = bool(getattr(self, "selected_paths", None))
+
+        target_files: list[dict[str, Any]] = []
+        if has_selection:
+            target_files = self._get_target_file_infos()
+        elif (
+            node and isinstance(node.data, dict) and not node.data.get("is_empty_state")
+        ):
+            if node.data.get("is_file"):
+                info_obj = node.data.get("info")
+                if isinstance(info_obj, dict):
+                    target_files = [info_obj]
+            else:
+                query = self._get_current_search_query()
+                target_files = collect_scoped_file_nodes(
+                    self,
+                    node.data.get("info", {}),
+                    current_folder=str(node.data.get("folder") or ""),
+                    query=query,
+                )
+
+        if not target_files:
+            self.announce("Select a file or folder node to toggle lock [Ctrl+L].")
             return
 
-        data = node.data
-        file_key = data["key"]
-        filepath = data["filepath"]
-        folder = data["folder"]
-        info_dict = data.get("info") if isinstance(data.get("info"), dict) else None
-        db_base, doc_relpath, abs_fp = _resolve_source_identity(
-            self, file_key=file_key, filepath=filepath, info=info_dict
-        )
-
-        if data.get("is_locked"):
-            self.locked_files.pop(file_key, None)
-            self.locked_files.pop(filepath, None)
-            if doc_relpath:
-                self.locked_files.pop(doc_relpath, None)
-            data["is_locked"] = False
-            if isinstance(info_dict, dict):
-                info_dict["is_locked"] = False
-            if self.app_session and doc_relpath:
-                self.app_session.db.set_user_verified_target_path(
-                    db_base, doc_relpath, None
-                )
-            _record_manual_edit(
-                self,
-                db_base,
-                doc_relpath,
-                abs_fp,
-                folder=None,
-                target_filename=None,
-                is_locked=False,
+        def _is_info_locked(fi: dict[str, Any]) -> bool:
+            _, found_k = _find_key_for_info(self.plan, fi)
+            fkey = str(fi.get("key") or found_k or "")
+            fp = str(fi.get("filepath") or "")
+            _, d_rel, _ = _resolve_source_identity(
+                self, file_key=fkey, filepath=fp or None, info=fi
             )
-            msg = f"Unlocked file '{file_key}'"
-        else:
-            self.locked_files[file_key] = folder
-            if doc_relpath:
-                self.locked_files[doc_relpath] = folder
-            data["is_locked"] = True
-            locked_tf: str | None = None
-            if isinstance(info_dict, dict):
-                info_dict["is_locked"] = True
-                if info_dict.get("target_filename"):
-                    locked_tf = str(info_dict["target_filename"])
-            if self.app_session and doc_relpath:
-                self.app_session.db.set_user_verified_target_path(
-                    db_base, doc_relpath, folder, target_name=locked_tf
+            return (
+                bool(fi.get("is_locked"))
+                or (bool(fkey) and fkey in self.locked_files)
+                or (bool(fp) and fp in self.locked_files)
+                or (bool(d_rel) and d_rel in self.locked_files)
+                or (
+                    not has_selection
+                    and len(target_files) == 1
+                    and node is not None
+                    and isinstance(node.data, dict)
+                    and node.data.get("is_file")
+                    and bool(node.data.get("is_locked"))
                 )
-            edit_kwargs: dict[str, Any] = {"folder": folder, "is_locked": True}
-            if locked_tf:
-                edit_kwargs["target_filename"] = locked_tf
-                edit_kwargs["confirmed"] = True
-            _record_manual_edit(self, db_base, doc_relpath, abs_fp, **edit_kwargs)
-            msg = f"Locked file '{file_key}' to folder '{folder}'"
+            )
+
+        all_locked = all(_is_info_locked(fi) for fi in target_files)
+        should_lock = not all_locked
+
+        last_key = ""
+        last_folder = ""
+        for fi in target_files:
+            found_folder, found_k = _find_key_for_info(self.plan, fi)
+            file_key = str(
+                found_k
+                or fi.get("key")
+                or (
+                    node.data.get("key")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                    )
+                    else ""
+                )
+                or ""
+            )
+            folder = str(
+                found_folder
+                or fi.get("folder")
+                or (
+                    node.data.get("folder")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                    )
+                    else ""
+                )
+                or ""
+            )
+            filepath = str(
+                fi.get("filepath")
+                or (
+                    node.data.get("filepath")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                    )
+                    else ""
+                )
+                or ""
+            )
+            last_key = file_key
+            last_folder = folder
+            db_base, doc_relpath, abs_fp = _resolve_source_identity(
+                self, file_key=file_key, filepath=filepath or None, info=fi
+            )
+            if not should_lock:
+                self.locked_files.pop(file_key, None)
+                if filepath:
+                    self.locked_files.pop(filepath, None)
+                if doc_relpath:
+                    self.locked_files.pop(doc_relpath, None)
+                fi["is_locked"] = False
+                if self.app_session and doc_relpath:
+                    self.app_session.db.set_user_verified_target_path(
+                        db_base, doc_relpath, None
+                    )
+                _record_manual_edit(
+                    self,
+                    db_base,
+                    doc_relpath,
+                    abs_fp,
+                    folder=None,
+                    target_filename=None,
+                    is_locked=False,
+                )
+            else:
+                if file_key:
+                    self.locked_files[file_key] = folder
+                if doc_relpath:
+                    self.locked_files[doc_relpath] = folder
+                fi["is_locked"] = True
+                locked_tf = (
+                    str(fi["target_filename"]) if fi.get("target_filename") else None
+                )
+                if self.app_session and doc_relpath:
+                    self.app_session.db.set_user_verified_target_path(
+                        db_base, doc_relpath, folder, target_name=locked_tf
+                    )
+                edit_kwargs: dict[str, Any] = {"folder": folder, "is_locked": True}
+                if locked_tf:
+                    edit_kwargs["target_filename"] = locked_tf
+                    edit_kwargs["confirmed"] = True
+                _record_manual_edit(self, db_base, doc_relpath, abs_fp, **edit_kwargs)
+
+        if (
+            node is not None
+            and isinstance(node.data, dict)
+            and node.data.get("is_file")
+            and node.data.get("info") in target_files
+        ):
+            node.data["is_locked"] = should_lock
+
+        if len(target_files) == 1:
+            msg = (
+                f"Locked file '{last_key}' to folder '{last_folder}'"
+                if should_lock
+                else f"Unlocked file '{last_key}'"
+            )
+        else:
+            action_word = "Locked" if should_lock else "Unlocked"
+            msg = f"{action_word} {len(target_files)} file(s) in sorting plan."
 
         self.announce(msg)
         self.rebuild_tree()
@@ -1103,15 +1442,174 @@ class SelectionActionsMixin:
         _walk_plan(self.plan)
         return entries
 
+    def _get_selected_file_entries(self: TUIHostProtocol) -> list[dict[str, Any]]:
+        """Collect metadata entries for files in ``selected_paths`` (scoped to active filter)."""
+        selected_set: set[str] = set(getattr(self, "selected_paths", None) or set())
+        if not selected_set:
+            return []
+
+        from textual.widgets import Tree
+
+        from app.core.pattern_formatter import resolve_disk_file_date
+
+        entries: list[dict[str, Any]] = []
+        query = self._get_current_search_query()
+        visible_id_set: set[int] | None = None
+        if query and isinstance(self.plan, dict):
+            visible_id_set = {
+                id(f)
+                for f in self._collect_visible_file_nodes_from_dict(
+                    self.plan, query=query
+                )
+            }
+
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree = tree_matches.first(Tree)
+            seen_ids: set[int] = set()
+
+            def _walk_sel(node: TreeNode[Any]) -> None:
+                data = getattr(node, "data", None)
+                if isinstance(data, dict) and data.get("is_file"):
+                    info = data.get("info")
+                    info_dict = info if isinstance(info, dict) else {}
+                    if (
+                        visible_id_set is not None
+                        and id(info_dict) not in visible_id_set
+                    ):
+                        return
+                    entry_key = str(
+                        data.get("key") or info_dict.get("target_filename") or ""
+                    )
+                    entry_folder = str(
+                        data.get("folder") or info_dict.get("folder", "")
+                    )
+                    pid = resolve_file_selection_id(
+                        self, info_dict, entry_key, entry_folder
+                    )
+                    if pid in selected_set or bool(info_dict.get("is_selected")):
+                        info_id = id(info_dict) if info_dict else id(data)
+                        if info_id not in seen_ids:
+                            seen_ids.add(info_id)
+                            resolved_fp = _resolve_source_disk_path(
+                                getattr(self, "base_dir", None),
+                                entry_key,
+                                entry_folder,
+                                info_dict,
+                                explicit_fp=data.get("filepath"),
+                            )
+                            resolved_date = str(
+                                info_dict.get("date")
+                                or info_dict.get("file_date")
+                                or resolve_disk_file_date(
+                                    resolved_fp,
+                                    base_dir=getattr(self, "base_dir", None),
+                                )
+                                or ""
+                            )
+                            _, doc_rel, _ = _resolve_source_identity(
+                                self,
+                                file_key=entry_key,
+                                filepath=resolved_fp,
+                                info=info_dict,
+                            )
+                            entries.append(
+                                {
+                                    "key": entry_key,
+                                    "folder": entry_folder,
+                                    "info": info_dict,
+                                    "filepath": resolved_fp,
+                                    "source_path": info_dict.get("source_path")
+                                    or doc_rel,
+                                    "date": resolved_date,
+                                    "file_date": resolved_date,
+                                    "category": entry_folder,
+                                    "node_data": data,
+                                }
+                            )
+                for child in node.children:
+                    _walk_sel(child)
+
+            _walk_sel(tree.root)
+            if entries:
+                return entries
+
+        if not isinstance(self.plan, dict):
+            return entries
+
+        seen_plan_ids: set[int] = set()
+
+        def _walk_plan_sel(d: dict[str, Any], current_folder: str = "") -> None:
+            for k, v in d.items():
+                if isinstance(v, dict):
+                    if v.get("__type__") == "file":
+                        if visible_id_set is not None and id(v) not in visible_id_set:
+                            continue
+                        pid = resolve_file_selection_id(
+                            self, v, k, str(v.get("folder") or current_folder)
+                        )
+                        if pid in selected_set or bool(v.get("is_selected")):
+                            vid = id(v)
+                            if vid not in seen_plan_ids:
+                                seen_plan_ids.add(vid)
+                                fp = _resolve_source_disk_path(
+                                    getattr(self, "base_dir", None),
+                                    k,
+                                    str(v.get("folder") or current_folder),
+                                    v,
+                                    explicit_fp=v.get("filepath"),
+                                )
+                                resolved_date = str(
+                                    v.get("date")
+                                    or v.get("file_date")
+                                    or resolve_disk_file_date(
+                                        fp,
+                                        base_dir=getattr(self, "base_dir", None),
+                                    )
+                                    or ""
+                                )
+                                _, doc_rel_p, _ = _resolve_source_identity(
+                                    self, file_key=k, filepath=fp, info=v
+                                )
+                                fld = str(v.get("folder") or current_folder)
+                                entries.append(
+                                    {
+                                        "key": k,
+                                        "folder": fld,
+                                        "info": v,
+                                        "filepath": fp,
+                                        "source_path": v.get("source_path")
+                                        or doc_rel_p,
+                                        "date": resolved_date,
+                                        "file_date": resolved_date,
+                                        "category": fld,
+                                    }
+                                )
+                    else:
+                        sub = f"{current_folder}/{k}" if current_folder else k
+                        _walk_plan_sel(v, sub)
+
+        _walk_plan_sel(self.plan)
+        return entries
+
     def action_rename_node(self: TUIHostProtocol) -> None:
-        """Rename file or folder category node [F2]."""
+        """Rename selected file(s) or focused file/folder category node [F2]."""
         if self._is_text_control_focused(allow_tree_search=True):
             return
 
+        SelectionActionsMixin._commit_visual_range_selection(self)
+        selected_entries = SelectionActionsMixin._get_selected_file_entries(self)
+        selected_keys = [e["key"] for e in selected_entries if e.get("key")]
         node = self._get_active_node()
 
-        # If a folder category node is explicitly focused, preserve folder rename workflow
-        if node and node.data and not node.data.get("is_file"):
+        # If no edit selection is active and a folder category node is focused, rename folder
+        if (
+            not selected_keys
+            and node
+            and node.data
+            and not node.data.get("is_file")
+            and not node.data.get("is_empty_state")
+        ):
             data = node.data
             old_name = str(data.get("key") or "")
             old_folder_path = str(data.get("folder") or old_name)
@@ -1312,10 +1810,10 @@ class SelectionActionsMixin:
             self.push_screen(modal, on_folder_renamed)
             return
 
-        checked_entries = self._get_checked_file_entries()
-        checked_keys = [e["key"] for e in checked_entries if e.get("key")]
+        checked_entries = selected_entries
+        checked_keys = selected_keys
 
-        # Branch to batch rename when multiple files are checked
+        # Branch to batch rename when multiple files are selected for edit
         if len(checked_keys) > 1:
             first_folder = checked_entries[0].get("folder", "")
             default_batch_pattern = (
@@ -1520,20 +2018,42 @@ class SelectionActionsMixin:
             self.push_screen(modal, on_batch_renamed)
             return
 
-        # Single file rename workflow
-        if not node or not node.data:
+        # Single file rename workflow (either 1 selected file or focused file node)
+        raw_data: dict[str, Any] | None = None
+        if len(checked_entries) == 1:
+            single_entry = checked_entries[0]
+            existing_node_data = single_entry.get("node_data")
+            if isinstance(existing_node_data, dict):
+                raw_data = existing_node_data
+            else:
+                raw_data = {
+                    "is_file": True,
+                    "key": single_entry.get("key"),
+                    "folder": single_entry.get("folder", ""),
+                    "filepath": single_entry.get("filepath"),
+                    "date": single_entry.get("date"),
+                    "file_date": single_entry.get("file_date"),
+                    "info": single_entry.get("info", {}),
+                }
+        elif (
+            node and isinstance(node.data, dict) and not node.data.get("is_empty_state")
+        ):
+            raw_data = node.data
+
+        if not raw_data:
             self.announce("Select a file or folder node to rename [F2].")
             return
 
-        data = node.data
+        data: dict[str, Any] = raw_data
         is_file = data.get("is_file")
-        old_name = data.get("key")
+        old_name = str(data.get("key") or "")
 
         if is_file:
             from app.core.pattern_formatter import resolve_disk_file_date
 
             folder_cat = data.get("folder", "")
-            info_dict = data.get("info") if isinstance(data.get("info"), dict) else {}
+            raw_info = data.get("info")
+            info_dict: dict[str, Any] = raw_info if isinstance(raw_info, dict) else {}
             filepath = _resolve_source_disk_path(
                 getattr(self, "base_dir", None),
                 str(old_name or ""),
@@ -1869,112 +2389,217 @@ class SelectionActionsMixin:
 
     def _set_rating_for_selected(self: TUIHostProtocol, rating: str) -> None:
         host: Any = self
+        if not hasattr(host, "excluded_paths") or host.excluded_paths is None:
+            host.excluded_paths = set()
+
+        SelectionActionsMixin._commit_visual_range_selection(host)
         node = host._get_active_node()
-        if not node or not node.data or not node.data.get("is_file"):
-            host.announce("Select a file node to rate [+][-].")
+        has_selection = bool(getattr(host, "selected_paths", None))
+
+        target_files: list[dict[str, Any]] = []
+        if has_selection:
+            target_files = host._get_target_file_infos()
+        elif (
+            node and isinstance(node.data, dict) and not node.data.get("is_empty_state")
+        ):
+            if node.data.get("is_file"):
+                info_obj = node.data.get("info")
+                if isinstance(info_obj, dict):
+                    target_files = [info_obj]
+            else:
+                query = host._get_current_search_query()
+                target_files = collect_scoped_file_nodes(
+                    host,
+                    node.data.get("info", {}),
+                    current_folder=str(node.data.get("folder") or ""),
+                    query=query,
+                )
+
+        if not target_files:
+            host.announce("Select a file or folder node to rate [+][-].")
             return
 
         from app.core.path_utils import safe_relpath
 
-        data = node.data
-        filepath = data["filepath"]
-        info = data.get("info") if isinstance(data.get("info"), dict) else {}
-        raw_src = info.get("source_path") or data.get("key") or filepath
-        if isinstance(raw_src, str) and "::" in raw_src:
-            raw_src = raw_src.split("::", 1)[1]
-        if (
-            getattr(host, "base_dir", None)
-            and isinstance(raw_src, str)
-            and os.path.isabs(raw_src)
-        ):
-            rel = safe_relpath(raw_src, host.base_dir)
-            doc_relpath = (
-                rel.replace("\\", "/")
-                if not rel.startswith("..")
-                else str(data.get("key") or filepath)
-            )
-        else:
-            doc_relpath = str(raw_src).replace("\\", "/")
-
-        current = (
-            host._ratings_cache.get(filepath)
-            or host._ratings_cache.get(doc_relpath)
-            or data.get("rating")
-        )
-
-        rating_to_set = None if current == rating else rating
-        if rating_to_set:
-            host._ratings_cache[filepath] = rating_to_set
-            host._ratings_cache[doc_relpath] = rating_to_set
-        else:
-            host._ratings_cache.pop(filepath, None)
-            host._ratings_cache.pop(doc_relpath, None)
-        if isinstance(info, dict):
-            info["rating"] = rating_to_set
-
-        current_folder = data.get("folder") or (
-            info.get("folder") if isinstance(info, dict) else None
-        )
-        db_b, doc_rel_ident, abs_fp = _resolve_source_identity(
-            host,
-            file_key=str(data.get("key") or ""),
-            filepath=filepath,
-            info=info if isinstance(info, dict) else None,
-        )
-        if rating_to_set == "negative":
-            host.locked_files.pop(str(data.get("key", "")), None)
-            host.locked_files.pop(doc_relpath, None)
-            host.locked_files.pop(filepath, None)
-            if isinstance(info, dict):
-                info["is_locked"] = False
-                info["is_checked"] = False
-                info["is_excluded"] = True
-            data["is_locked"] = False
-            data["is_checked"] = False
-            data["is_excluded"] = True
-            _record_manual_edit(
-                host,
-                db_b,
-                doc_rel_ident or doc_relpath,
-                abs_fp,
-                is_checked=False,
-                is_excluded=True,
-                is_locked=False,
-            )
-        elif current == "negative" and rating_to_set != "negative":
-            if isinstance(info, dict):
-                info["is_excluded"] = False
-                info["is_checked"] = True
-            data["is_excluded"] = False
-            data["is_checked"] = True
-            _record_manual_edit(
-                host,
-                db_b,
-                doc_rel_ident or doc_relpath,
-                abs_fp,
-                is_checked=True,
-                is_excluded=False,
-            )
-
-        if host.app_session:
-            host.app_session.db.set_document_rating(
-                host.base_dir, doc_relpath, rating_to_set
-            )
-            if rating_to_set == "negative" and current_folder:
-                host.app_session.db.set_user_verified_target_path(
-                    host.base_dir, doc_relpath, f"!{current_folder}"
+        def _resolve_rating_context(
+            fi: dict[str, Any],
+        ) -> tuple[str, str, str, str, Any]:
+            found_folder, found_k = _find_key_for_info(host.plan, fi)
+            fkey = str(
+                found_k
+                or fi.get("key")
+                or (
+                    node.data.get("key")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                    )
+                    else ""
                 )
-            elif current == "negative" and rating_to_set != "negative":
-                restored_target = (
-                    current_folder
-                    if rating_to_set == "positive" and current_folder
+                or ""
+            )
+            ffolder = str(
+                found_folder
+                or fi.get("folder")
+                or (
+                    node.data.get("folder")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                    )
+                    else ""
+                )
+                or ""
+            )
+            fp = str(
+                fi.get("filepath")
+                or (
+                    node.data.get("filepath")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                    )
+                    else ""
+                )
+                or ""
+            )
+            raw_src = fi.get("source_path") or fkey or fp
+            if isinstance(raw_src, str) and "::" in raw_src:
+                raw_src = raw_src.split("::", 1)[1]
+            if (
+                getattr(host, "base_dir", None)
+                and isinstance(raw_src, str)
+                and os.path.isabs(raw_src)
+            ):
+                rel = safe_relpath(raw_src, host.base_dir)
+                doc_rel = (
+                    rel.replace("\\", "/")
+                    if not rel.startswith("..")
+                    else str(fkey or fp)
+                )
+            else:
+                doc_rel = str(raw_src).replace("\\", "/")
+            curr = (
+                (host._ratings_cache.get(fp) if fp else None)
+                or (host._ratings_cache.get(doc_rel) if doc_rel else None)
+                or fi.get("rating")
+                or (
+                    node.data.get("rating")
+                    if (
+                        not has_selection
+                        and len(target_files) == 1
+                        and node
+                        and isinstance(node.data, dict)
+                        and node.data.get("is_file")
+                    )
                     else None
                 )
-                host.app_session.db.set_user_verified_target_path(
-                    host.base_dir, doc_relpath, restored_target
+            )
+            return fkey, ffolder, fp, doc_rel if doc_rel else "", curr
+
+        contexts = [(fi, *_resolve_rating_context(fi)) for fi in target_files]
+        all_already_rated = all(ctx[5] == rating for ctx in contexts)
+        rating_to_set = None if all_already_rated else rating
+
+        last_key = ""
+        for fi, fkey, current_folder, filepath, doc_relpath, current in contexts:
+            last_key = fkey
+            if rating_to_set:
+                if filepath:
+                    host._ratings_cache[filepath] = rating_to_set
+                if doc_relpath:
+                    host._ratings_cache[doc_relpath] = rating_to_set
+            else:
+                if filepath:
+                    host._ratings_cache.pop(filepath, None)
+                if doc_relpath:
+                    host._ratings_cache.pop(doc_relpath, None)
+            fi["rating"] = rating_to_set
+
+            pid = resolve_file_selection_id(host, fi, fkey, current_folder)
+            db_b, doc_rel_ident, abs_fp = _resolve_source_identity(
+                host,
+                file_key=fkey,
+                filepath=filepath or None,
+                info=fi,
+            )
+            if rating_to_set == "negative":
+                if fkey:
+                    host.locked_files.pop(fkey, None)
+                if doc_relpath:
+                    host.locked_files.pop(doc_relpath, None)
+                if filepath:
+                    host.locked_files.pop(filepath, None)
+                fi["is_locked"] = False
+                fi["is_checked"] = False
+                fi["is_excluded"] = True
+                if pid:
+                    host.excluded_paths.add(pid)
+                _record_manual_edit(
+                    host,
+                    db_b,
+                    doc_rel_ident or doc_relpath,
+                    abs_fp,
+                    is_checked=False,
+                    is_excluded=True,
+                    is_locked=False,
+                )
+            elif current == "negative" and rating_to_set != "negative":
+                fi["is_excluded"] = False
+                fi["is_checked"] = True
+                if pid:
+                    host.excluded_paths.discard(pid)
+                _record_manual_edit(
+                    host,
+                    db_b,
+                    doc_rel_ident or doc_relpath,
+                    abs_fp,
+                    is_checked=True,
+                    is_excluded=False,
                 )
 
-        data["rating"] = rating_to_set
+            if host.app_session and doc_relpath:
+                host.app_session.db.set_document_rating(
+                    host.base_dir, doc_relpath, rating_to_set
+                )
+                if rating_to_set == "negative" and current_folder:
+                    host.app_session.db.set_user_verified_target_path(
+                        host.base_dir, doc_relpath, f"!{current_folder}"
+                    )
+                elif current == "negative" and rating_to_set != "negative":
+                    restored_target = (
+                        current_folder
+                        if rating_to_set == "positive" and current_folder
+                        else None
+                    )
+                    host.app_session.db.set_user_verified_target_path(
+                        host.base_dir, doc_relpath, restored_target
+                    )
+
+        if (
+            node is not None
+            and isinstance(node.data, dict)
+            and node.data.get("is_file")
+            and node.data.get("info") in target_files
+        ):
+            node.data["rating"] = rating_to_set
+            if rating_to_set == "negative":
+                node.data["is_locked"] = False
+                node.data["is_checked"] = False
+                node.data["is_excluded"] = True
+            elif node.data.get("is_excluded"):
+                node.data["is_excluded"] = False
+                node.data["is_checked"] = True
+
         host.rebuild_tree()
-        msg = f"Set rating '{rating_to_set or 'cleared'}' for '{data['key']}'"
+        if len(target_files) == 1:
+            msg = f"Set rating '{rating_to_set or 'cleared'}' for '{last_key}'"
+        else:
+            msg = f"Set rating '{rating_to_set or 'cleared'}' for {len(target_files)} file(s)."
         host.announce(msg)
