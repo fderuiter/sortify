@@ -2894,3 +2894,221 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
 
 
 DirectoryModal = DirectorySelectModal
+
+
+class FilteredExecutionConfirmModal(ResponsiveModalScreen[str | None]):
+    """Confirmation dialog shown when Ctrl+E runs while search hides included plan files."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel dialog", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+    ]
+
+    MODAL_CSS = """
+    .filtered-exec-box {
+        width: 88%;
+        max-width: 86;
+    }
+    .filtered-exec-warning {
+        width: 100%;
+        color: $warning;
+        text-style: bold;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+    .filtered-exec-summary {
+        width: 100%;
+        border: solid $primary;
+        padding: 1 2;
+        margin-bottom: 1;
+        height: auto;
+        background: $boost;
+    }
+    .filtered-exec-stat {
+        width: 100%;
+        color: $text;
+    }
+    .filtered-exec-note {
+        width: 100%;
+        color: $text-muted;
+    }
+    .button-row {
+        min-height: 3;
+    }
+    .button-row Button {
+        min-width: 0;
+        width: auto;
+        padding: 0 1;
+        margin-left: 1;
+    }
+    Button:focus {
+        border: heavy $accent;
+        text-style: bold;
+    }
+    FilteredExecutionConfirmModal {
+        &.compact .filtered-exec-box {
+            width: 96%;
+        }
+        &.compact .filtered-exec-warning {
+            margin-top: 0;
+            margin-bottom: 0;
+        }
+        &.compact .filtered-exec-summary {
+            padding: 0 1;
+            margin-bottom: 0;
+        }
+        &.narrow .button-row {
+            layout: grid;
+            grid-size: 1;
+            grid-rows: auto;
+            height: auto;
+            min-height: 0;
+            margin-top: 0;
+        }
+        &.narrow .button-row Button {
+            width: 100%;
+            height: 1;
+            min-height: 1;
+            border: none;
+            margin: 0;
+            padding: 0 1;
+        }
+    }
+    """
+
+    def __init__(
+        self,
+        filter_query: str = "route:fallback",
+        visible_included_count: int = 3,
+        hidden_included_count: int = 4,
+        total_included_count: int | None = None,
+        hidden_folders: list[str] | None = None,
+    ) -> None:
+        super().__init__()
+        self.filter_query = filter_query
+        self.visible_included_count = max(0, int(visible_included_count))
+        self.hidden_included_count = max(0, int(hidden_included_count))
+        self.total_included_count = (
+            max(0, int(total_included_count))
+            if total_included_count is not None
+            else self.visible_included_count + self.hidden_included_count
+        )
+        self.hidden_folders = [f for f in (hidden_folders or []) if f]
+
+    def compose(self) -> ComposeResult:
+        """Compose filtered execution confirmation dialog."""
+        if self.hidden_folders:
+            shown_folders = ", ".join(self.hidden_folders[:3])
+            extra = (
+                f" (+{len(self.hidden_folders) - 3} more)"
+                if len(self.hidden_folders) > 3
+                else ""
+            )
+            folder_clause = f" in {shown_folders}{extra}"
+        else:
+            folder_clause = ""
+
+        warn_text = (
+            f"Search filter hides {self.hidden_included_count} included file(s)"
+            f"{folder_clause}."
+        )
+
+        with ModalBox(classes="modal-box filtered-exec-box"):
+            with Vertical(classes="modal-body"):
+                yield Heading(
+                    "Confirm Filtered Execution",
+                    level=1,
+                    classes="modal-title",
+                    id="modal-title",
+                )
+                yield Label(
+                    warn_text,
+                    id="lbl-filtered-exec-warning",
+                    classes="filtered-exec-warning",
+                    markup=False,
+                )
+                with Vertical(
+                    id="filtered-exec-summary", classes="filtered-exec-summary"
+                ):
+                    yield Label(
+                        f"Filter Query: {self.filter_query}",
+                        id="lbl-filtered-exec-query",
+                        classes="filtered-exec-stat",
+                        markup=False,
+                    )
+                    yield Label(
+                        f"Matching visible included files: {self.visible_included_count}",
+                        id="lbl-filtered-exec-visible",
+                        classes="filtered-exec-stat",
+                        markup=False,
+                    )
+                    yield Label(
+                        f"Hidden included files: {self.hidden_included_count} "
+                        f"(Total included: {self.total_included_count})",
+                        id="lbl-filtered-exec-hidden",
+                        classes="filtered-exec-stat",
+                        markup=False,
+                    )
+                yield Label(
+                    "Choose whether to move only the visible included files or execute the full plan.",
+                    id="lbl-filtered-exec-note",
+                    classes="filtered-exec-note",
+                    markup=False,
+                )
+            with Horizontal(classes="button-row"):
+                btn_cancel = Button(
+                    "Cancel",
+                    id="btn-filtered-exec-cancel",
+                    variant="default",
+                )
+                btn_cancel.tooltip = "Cancel execution and return to filtered plan tree"
+                yield btn_cancel
+
+                btn_full = Button(
+                    f"Execute Full Plan ({self.total_included_count})",
+                    id="btn-filtered-exec-full",
+                    variant="default",
+                )
+                btn_full.tooltip = f"Execute all {self.total_included_count} included files in the full plan"
+                yield btn_full
+
+                btn_visible = Button(
+                    f"Execute Visible Only ({self.visible_included_count})",
+                    id="btn-filtered-exec-visible",
+                    variant="primary",
+                )
+                btn_visible.tooltip = f"Execute only the {self.visible_included_count} visible included files"
+                yield btn_visible
+
+    def on_mount(self) -> None:
+        """Focus primary action button and announce filtered execution dialog."""
+        super().on_mount()
+        matches = self.query("#btn-filtered-exec-visible")
+        if matches:
+            matches.first(Button).focus()
+        self.announce(
+            f"Confirm Filtered Execution: {self.hidden_included_count} included file(s) hidden by search filter."
+        )
+
+    @on(Button.Pressed, "#btn-filtered-exec-visible")
+    def action_execute_visible(self) -> None:
+        """Confirm executing visible included files only."""
+        self.announce(
+            f"Confirmed executing {self.visible_included_count} visible included file(s)."
+        )
+        self.dismiss("visible")
+
+    @on(Button.Pressed, "#btn-filtered-exec-full")
+    def action_execute_full(self) -> None:
+        """Confirm executing the full unfiltered plan."""
+        self.announce(
+            f"Confirmed executing full plan ({self.total_included_count} included file(s))."
+        )
+        self.dismiss("full")
+
+    @on(Button.Pressed, "#btn-filtered-exec-cancel")
+    def action_cancel(self) -> None:
+        """Cancel filtered execution confirmation dialog."""
+        self.announce("Cancelled filtered execution.")
+        self.dismiss(None)

@@ -530,10 +530,8 @@ def test_tui_f2_single_and_batch_rename_use_historical_disk_timestamp(tmp_path):
                 == "2021-08-19_IMG_1001.jpg"
             )
 
-            # 2. Batch F2 rename across both checked files uses each file's own disk date + RENAME_PATTERN default
-            app.plan["Photos"]["2021-08-19_IMG_1001.jpg"]["is_checked"] = True
-            app.plan["Photos"]["IMG_1002.jpg"]["is_checked"] = True
-            app.rebuild_tree()
+            # 2. Batch F2 rename across both selected files uses each file's own disk date + RENAME_PATTERN default
+            app.action_toggle_select_all()
             await pilot.pause()
             app.action_rename_node()
             await pilot.pause()
