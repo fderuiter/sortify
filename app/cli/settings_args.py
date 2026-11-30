@@ -39,6 +39,31 @@ def validate_cross_level_cli_flags(
             parser.error(
                 f"unrecognized arguments: --detect-original-by (not supported with '{subcmd}')"
             )
+        if getattr(ns, "max_depth", None) is not None:
+            parser.error(
+                f"unrecognized arguments: --max-depth (not supported with '{subcmd}')"
+            )
+        if bool(getattr(ns, "recursive", False)):
+            parser.error(
+                f"unrecognized arguments: --recursive (not supported with '{subcmd}')"
+            )
+        if bool(getattr(ns, "no_recursive", False)):
+            parser.error(
+                f"unrecognized arguments: --no-recursive (not supported with '{subcmd}')"
+            )
+
+
+def _parse_scan_max_depth(raw: str) -> int:
+    """Parse and validate CLI ``--max-depth`` integer bounds (``0..20``)."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: '{raw}'") from exc
+    if value < 0 or value > 20:
+        raise argparse.ArgumentTypeError(
+            f"invalid --max-depth value '{raw}': must be between 0 and 20"
+        )
+    return value
 
 
 def add_settings_source_args(
@@ -179,6 +204,25 @@ def build_sort_override_parent() -> argparse.ArgumentParser:
         Parent parser with ``add_help=False`` ready for ``parents=[...]``.
     """
     parent = argparse.ArgumentParser(add_help=False)
+    depth_group = parent.add_mutually_exclusive_group()
+    depth_group.add_argument(
+        "--max-depth",
+        type=_parse_scan_max_depth,
+        default=None,
+        help="Maximum subfolder recursion depth for this run (0 to 20)",
+    )
+    depth_group.add_argument(
+        "--recursive",
+        action="store_true",
+        default=False,
+        help="Scan subfolders recursively for this run (up to depth 20)",
+    )
+    depth_group.add_argument(
+        "--no-recursive",
+        action="store_true",
+        default=False,
+        help="Scan top-level files only for this run (depth 0)",
+    )
     parent.add_argument(
         "--max-folders",
         type=int,

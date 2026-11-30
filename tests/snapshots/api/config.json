@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "63b1861087caba47ba2c5dd310652516afa9f6fe0998d83ae3e2c82b3de9c03d"
+    "checksum": "a914d8be7e2a823a1617e2959ac38e5958839d06234aacbb807a263a2b035313"
   },
   "classes": [
     {
@@ -422,6 +422,27 @@
             }
           ],
           "returns": "dict[str, dict[str, Any]]"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@field_validator('IGNORED_DIRS', mode='before')",
+            "@classmethod"
+          ],
+          "name": "validate_ignored_dirs",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "list[str]",
+              "default": null,
+              "name": "v"
+            }
+          ],
+          "returns": "list[str]"
         },
         {
           "async": false,
