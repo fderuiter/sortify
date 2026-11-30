@@ -184,8 +184,19 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
     model_dir = getattr(args, "model_dir", None)
 
     if action == "status":
+        from app.core.downloader import inspect_generative_runtime_state
+
         runtime = get_ai_runtime_state(settings=settings, model_dir=model_dir)
+        gen_runtime = inspect_generative_runtime_state()
         onnx_ready = bool(runtime["onnxruntime_available"])
+        onnx_capability_ready = bool(runtime["verified"] and onnx_ready)
+        if onnx_capability_ready:
+            onnx_cap_status = "READY"
+        elif runtime["verified"] and not onnx_ready:
+            onnx_cap_status = "MISSING_ML_EXTRA"
+        else:
+            onnx_cap_status = str(runtime["bundle_status"]).upper()
+
         payload = {
             "status": "ok",
             "ai_state": runtime["state"],
@@ -199,6 +210,27 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
             "onnxruntime_available": onnx_ready,
             "proxy_configured": bool(getattr(settings, "PROXY", "")),
             "files": runtime["files"],
+            "onnx_embeddings": {
+                "ready": onnx_capability_ready,
+                "status": onnx_cap_status,
+                "verified": bool(runtime["verified"]),
+                "onnxruntime_available": onnx_ready,
+                "model_dir": runtime["model_dir"],
+                "size_bytes": runtime["size_bytes"],
+                "detail": runtime["detail"],
+            },
+            "generative_naming": {
+                "ready": bool(gen_runtime["ready"]),
+                "status": gen_runtime["status"],
+                "gguf_valid": bool(gen_runtime["gguf_valid"]),
+                "llama_cpp_available": bool(gen_runtime["llama_cpp_available"]),
+                "source": gen_runtime["source"],
+                "model_path": gen_runtime["model_path"],
+                "gguf_file": gen_runtime["gguf_file"],
+                "size_bytes": gen_runtime["size_bytes"],
+                "recovery_action": gen_runtime["recovery_action"],
+                "detail": gen_runtime["detail"],
+            },
         }
         if is_json:
             print(json.dumps(payload, indent=2))
@@ -219,6 +251,24 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 else "Not installed — install smart-autosorter[ml] (offline TF-IDF fallback)"
             )
             print(f"ONNX Runtime:      {onnx_text}")
+            onnx_row_text = (
+                "Ready (semantic clustering & AI Assisted Naming)"
+                if onnx_capability_ready
+                else f"{onnx_cap_status} ({runtime['detail']})"
+            )
+            print(f"ONNX Embeddings:   {onnx_row_text}")
+            llama_text = (
+                "Available"
+                if gen_runtime["llama_cpp_available"]
+                else "Not installed — install smart-autosorter[ml]"
+            )
+            print(
+                f"Generative GGUF:   {gen_runtime['status']} ({gen_runtime['detail']})"
+            )
+            print(
+                f"GGUF Location:     {gen_runtime['gguf_file'] or gen_runtime['model_path']}"
+            )
+            print(f"llama.cpp Runtime: {llama_text}")
         sys.exit(0)
 
     if action == "download":

@@ -168,6 +168,8 @@ class DownloadManager(LifecycleTelemetryMixin):
                 cls._instance = None
         with _ONNXRUNTIME_PROBE_LOCK:
             _ONNXRUNTIME_PROBE_CACHE.clear()
+        with _LLAMA_CPP_PROBE_LOCK:
+            _LLAMA_CPP_PROBE_CACHE.clear()
 
     def __init__(self, settings=None):
         self._status = DownloadState.IDLE
@@ -1035,6 +1037,8 @@ _VERIFICATION_CACHE_LOCK = threading.Lock()
 _VERIFICATION_CACHE: dict[str, tuple[tuple[Any, ...], bool, str, str]] = {}
 _ONNXRUNTIME_PROBE_LOCK = threading.Lock()
 _ONNXRUNTIME_PROBE_CACHE: dict[tuple[tuple[str, ...], int], bool] = {}
+_LLAMA_CPP_PROBE_LOCK = threading.Lock()
+_LLAMA_CPP_PROBE_CACHE: dict[tuple[tuple[str, ...], int], bool] = {}
 
 
 def _clear_stale_redownload_health() -> None:
@@ -1484,4 +1488,300 @@ def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
         "removed": bool(removed_files) or not os.path.exists(resolved_dir),
         "removed_files": sorted(removed_files),
         "freed_bytes": freed_bytes,
+    }
+
+
+def is_llama_cpp_available() -> bool:
+    """Return True when ``llama_cpp`` (``llama-cpp-python``) is importable.
+
+    Probes ``llama_cpp`` lazily inside the function body and caches lookup
+    results by ``(tuple(sys.path), id(importlib.util.find_spec))`` so TUI
+    modals and CLI status checks never import optional ML packages at module
+    import time.
+
+    Returns
+    -------
+    bool
+        True when ``llama_cpp`` is available for local GGUF inference.
+    """
+    import importlib.util
+    import sys
+
+    if "llama_cpp" in sys.modules:
+        return sys.modules["llama_cpp"] is not None
+
+    cache_key = (tuple(sys.path), id(importlib.util.find_spec))
+    with _LLAMA_CPP_PROBE_LOCK:
+        cached = _LLAMA_CPP_PROBE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    available = False
+    try:
+        spec = importlib.util.find_spec("llama_cpp")
+    except (ImportError, ValueError, AttributeError):
+        spec = None
+
+    if spec is not None:
+        if getattr(spec, "loader", None) is None:
+            available = True
+        else:
+            try:
+                import llama_cpp as _llama_cpp  # noqa: F401
+
+                available = True
+            except (ImportError, OSError, RuntimeError, ValueError):
+                available = False
+
+    with _LLAMA_CPP_PROBE_LOCK:
+        _LLAMA_CPP_PROBE_CACHE[cache_key] = available
+    return available
+
+
+def find_first_gguf_file(model_path: str | None) -> str | None:
+    """Locate a ``.gguf`` model file from a direct file path or directory tree.
+
+    Parameters
+    ----------
+    model_path : str | None
+        Path to either a ``.gguf`` file or a directory containing ``.gguf`` weights.
+
+    Returns
+    -------
+    str | None
+        Absolute path to the first ``.gguf`` file found, or ``None``.
+    """
+    if not model_path or not os.path.exists(model_path):
+        return None
+    if os.path.isfile(model_path):
+        return (
+            os.path.abspath(model_path)
+            if model_path.lower().endswith(".gguf")
+            else None
+        )
+    if os.path.isdir(model_path):
+        for root, dirs, files in os.walk(model_path):
+            dirs.sort()
+            for fname in sorted(files):
+                if fname.lower().endswith(".gguf"):
+                    return os.path.abspath(os.path.join(root, fname))
+    return None
+
+
+def validate_gguf_file(file_path: str | None) -> tuple[bool, str]:
+    """Validate that ``file_path`` is a readable ``.gguf`` binary with a valid GGUF header.
+
+    Checks the 24-byte GGUF preamble (4-byte ``GGUF`` ASCII magic, 4-byte uint32
+    format version in ``1..10``, 8-byte tensor count, and 8-byte metadata KV count)
+    without comparing against pinned remote SHA-256 digests.
+
+    Parameters
+    ----------
+    file_path : str | None
+        Filesystem path to inspect.
+
+    Returns
+    -------
+    tuple[bool, str]
+        ``(is_valid, detail_message)``.
+    """
+    import struct
+
+    if not file_path:
+        return False, "No .gguf file configured."
+    if not file_path.lower().endswith(".gguf"):
+        return False, f"File does not have a .gguf extension: '{file_path}'."
+    if not os.path.isfile(file_path):
+        return False, f"GGUF file not found on disk: '{file_path}'."
+    try:
+        size_bytes = os.path.getsize(file_path)
+        if size_bytes < 24:
+            return (
+                False,
+                f"Invalid GGUF file '{os.path.basename(file_path)}' (truncated header: {size_bytes} bytes).",
+            )
+        with open(file_path, "rb") as fh:
+            header = fh.read(24)
+    except OSError as exc:
+        return False, f"Cannot read GGUF file '{file_path}': {exc}"
+
+    if len(header) < 24 or header[:4] != b"GGUF":
+        return (
+            False,
+            f"Invalid GGUF magic header in '{os.path.basename(file_path)}' (expected 'GGUF').",
+        )
+    (version,) = struct.unpack("<I", header[4:8])
+    if version < 1 or version > 10:
+        return (
+            False,
+            f"Unsupported GGUF format version {version} in '{os.path.basename(file_path)}'.",
+        )
+    return True, f"Valid GGUF v{version} weights ({os.path.basename(file_path)})."
+
+
+def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str, Any]:
+    """Inspect local GGUF generative folder-naming readiness and ``llama_cpp`` availability.
+
+    Custom paths supplied via ``GENERATIVE_NAMING_PATH`` (file or directory) are
+    validated structurally via :func:`validate_gguf_file` without failing against
+    pinned ``HASHES["generative_naming"]`` digests. Managed bundle directories also
+    verify ``SharedModelRegistry.verify_integrity("generative_naming", ...)``.
+
+    Parameters
+    ----------
+    model_path : str | None, optional
+        Explicit generative model path override. When omitted, resolves
+        ``GENERATIVE_NAMING_PATH`` followed by local/user ``generative_naming`` directories.
+
+    Returns
+    -------
+    dict[str, Any]
+        Structured readiness report with ``ready``, ``status``, ``gguf_valid``,
+        ``llama_cpp_available``, ``is_custom_path``, ``source``, ``model_path``,
+        ``gguf_file``, ``size_bytes``, ``recovery_action``, and ``detail``.
+    """
+    from app.core.path_utils import get_base_path, get_meipass_dir
+    from app.core.shared_registry import SharedModelRegistry
+
+    llama_available = is_llama_cpp_available()
+    env_gen_raw = (os.environ.get("GENERATIVE_NAMING_PATH") or "").strip()
+
+    is_custom = False
+    source = "unconfigured"
+    resolved_path: str | None = None
+
+    if model_path:
+        resolved_path = os.path.abspath(model_path)
+        if env_gen_raw and resolved_path == os.path.abspath(env_gen_raw):
+            is_custom = True
+            source = "custom_env"
+        elif os.path.isfile(resolved_path) and resolved_path.lower().endswith(".gguf"):
+            is_custom = True
+            source = "custom_file"
+        else:
+            source = "managed_bundle"
+    elif env_gen_raw:
+        resolved_path = os.path.abspath(env_gen_raw)
+        is_custom = True
+        source = "custom_env"
+    else:
+        candidates: list[str] = []
+        meipass = get_meipass_dir()
+        if meipass:
+            candidates.append(
+                os.path.join(meipass, "offline_bundle", "generative_naming")
+            )
+        base_path = get_base_path(__file__)
+        candidates.append(
+            os.path.join(base_path, "offline_bundle", "generative_naming")
+        )
+        try:
+            from app.config import get_app_dir
+
+            app_dir = get_app_dir()
+            candidates.append(str(app_dir / "generative_naming"))
+            default_gen_dir = str(app_dir / "models" / "generative_naming")
+            candidates.append(default_gen_dir)
+        except (OSError, ValueError, RuntimeError):
+            default_gen_dir = os.path.expanduser(
+                "~/.smart-autosorter/models/generative_naming"
+            )
+            candidates.append(default_gen_dir)
+
+        for cand in candidates:
+            if cand and os.path.exists(cand):
+                resolved_path = os.path.abspath(cand)
+                source = "managed_bundle"
+                break
+        if resolved_path is None:
+            resolved_path = os.path.abspath(default_gen_dir)
+
+    gguf_file: str | None = None
+    size_bytes = 0
+    gguf_valid = False
+    status = "NOT_CONFIGURED"
+    recovery_action: str | None = "CONFIGURE_GENERATIVE_MODEL"
+    detail = (
+        "Not configured. Set GENERATIVE_NAMING_PATH=/path/to/model.gguf "
+        "and install 'smart-autosorter[ml]'."
+    )
+
+    if not resolved_path or not os.path.exists(resolved_path):
+        if is_custom:
+            detail = (
+                f"GENERATIVE_NAMING_PATH does not exist: '{resolved_path}'. "
+                "Point GENERATIVE_NAMING_PATH to a valid local .gguf file or directory "
+                "and install 'smart-autosorter[ml]'."
+            )
+    else:
+        gguf_file = find_first_gguf_file(resolved_path)
+        if not gguf_file:
+            detail = (
+                f"No .gguf weights found in '{resolved_path}'. "
+                "Set GENERATIVE_NAMING_PATH to a valid local .gguf file or directory "
+                "and install 'smart-autosorter[ml]'."
+            )
+        else:
+            with contextlib.suppress(OSError):
+                size_bytes = int(os.path.getsize(gguf_file))
+            header_ok, header_detail = validate_gguf_file(gguf_file)
+            if not header_ok:
+                status = "INVALID_WEIGHTS"
+                detail = (
+                    f"{header_detail} Supply valid .gguf weights via "
+                    "GENERATIVE_NAMING_PATH and install 'smart-autosorter[ml]'."
+                )
+            elif not is_custom:
+                bundle_dir = (
+                    resolved_path
+                    if os.path.isdir(resolved_path)
+                    else os.path.dirname(resolved_path)
+                )
+                try:
+                    SharedModelRegistry.get_instance().verify_integrity(
+                        "generative_naming", bundle_dir
+                    )
+                    gguf_valid = True
+                    detail = header_detail
+                except (ModelVerificationError, OSError, ValueError) as exc:
+                    status = "INVALID_WEIGHTS"
+                    detail = (
+                        f"Generative bundle verification failed: {exc}. "
+                        "Supply valid local .gguf weights via GENERATIVE_NAMING_PATH."
+                    )
+            else:
+                gguf_valid = True
+                detail = header_detail
+
+    if gguf_valid and llama_available:
+        ready = True
+        status = "READY"
+        recovery_action = None
+        detail = (
+            f"Ready — {os.path.basename(gguf_file or resolved_path or 'model.gguf')} "
+            "verified and llama-cpp-python available."
+        )
+    elif gguf_valid and not llama_available:
+        ready = False
+        status = "MISSING_ML_EXTRA"
+        recovery_action = "INSTALL_ML_EXTRA"
+        detail = (
+            f"Local GGUF weights verified ({os.path.basename(gguf_file or 'model.gguf')}), "
+            "but llama-cpp-python is missing. Install 'smart-autosorter[ml]' (uv sync --extra ml)."
+        )
+    else:
+        ready = False
+
+    return {
+        "ready": ready,
+        "status": status,
+        "gguf_valid": gguf_valid,
+        "llama_cpp_available": llama_available,
+        "is_custom_path": is_custom,
+        "source": source,
+        "model_path": resolved_path,
+        "gguf_file": gguf_file,
+        "size_bytes": size_bytes,
+        "recovery_action": recovery_action,
+        "detail": detail,
     }

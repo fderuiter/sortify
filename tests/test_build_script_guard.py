@@ -491,20 +491,32 @@ def test_build_script_target_verification_success(tmp_path):
 
 
 def test_package_sidecar_models(tmp_path):
-    """Verify that package_sidecar_models packages offline_bundle files into smart-autosorter-models.zip."""
+    """Verify package_sidecar_models writes sorted POSIX entries with normalized ZipInfo and excludes non-model files."""
     import os
     import zipfile
 
     from scripts.build import package_sidecar_models
+    from scripts.prepare_offline import NORMALIZED_ARCHIVE_DATE_TIME
 
     offline_bundle = tmp_path / "offline_bundle"
     model_dir = offline_bundle / "model"
     easyocr_dir = offline_bundle / "easyocr"
+    wheels_dir = offline_bundle / "wheels"
     model_dir.mkdir(parents=True)
     easyocr_dir.mkdir(parents=True)
+    wheels_dir.mkdir(parents=True)
 
-    (model_dir / "model.onnx").write_text("onnx_data")
-    (easyocr_dir / "english_g2.pth").write_text("pth_data")
+    (model_dir / "model.onnx").write_text("onnx_data", encoding="utf-8")
+    (model_dir / "config.json").write_text("{}", encoding="utf-8")
+    (easyocr_dir / "english_g2.pth").write_text("pth_data", encoding="utf-8")
+
+    # Non-model files in offline_bundle that must be excluded
+    (offline_bundle / "requirements.txt").write_text("numpy==2.0.0\n", encoding="utf-8")
+    (offline_bundle / "app_wheel.txt").write_text(
+        "smart-autosorter==0.1.0\n", encoding="utf-8"
+    )
+    (wheels_dir / "smart_autosorter-0.1.0-py3-none-any.whl").write_bytes(b"wheel_bytes")
+    (model_dir / "unverified_extra.bin").write_bytes(b"untracked")
 
     original_cwd = os.getcwd()
     os.chdir(tmp_path)
@@ -518,16 +530,170 @@ def test_package_sidecar_models(tmp_path):
 
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = zf.namelist()
-            assert (
-                "model/model.onnx" in names
-                or "model/model.onnx".replace("/", os.sep) in names
-            )
-            assert (
-                "easyocr/english_g2.pth" in names
-                or "easyocr/english_g2.pth".replace("/", os.sep) in names
-            )
+            assert names == [
+                "easyocr/english_g2.pth",
+                "model/config.json",
+                "model/model.onnx",
+            ]
+            for info in zf.infolist():
+                assert info.date_time == NORMALIZED_ARCHIVE_DATE_TIME
+                assert info.create_system == 3
+                assert info.external_attr == (0o644 << 16)
+                assert info.compress_type == zipfile.ZIP_DEFLATED
+            assert zf.read("model/model.onnx") == b"onnx_data"
+            assert zf.read("easyocr/english_g2.pth") == b"pth_data"
     finally:
         os.chdir(original_cwd)
+
+
+def test_package_sidecar_models_identical_digests_across_timestamps(
+    tmp_path, monkeypatch
+):
+    """Verify package_sidecar_models produces byte-identical archives regardless of file mtimes."""
+    import hashlib
+    import os
+
+    from scripts.build import package_sidecar_models
+
+    digests = []
+    for run_name, mtime in (("run_a", 1_609_459_200), ("run_b", 1_798_761_600)):
+        workspace = tmp_path / run_name
+        model_dir = workspace / "offline_bundle" / "model"
+        easyocr_dir = workspace / "offline_bundle" / "easyocr"
+        model_dir.mkdir(parents=True)
+        easyocr_dir.mkdir(parents=True)
+
+        onnx_file = model_dir / "model.onnx"
+        pth_file = easyocr_dir / "craft_mlt_25k.pth"
+        req_file = workspace / "offline_bundle" / "requirements.txt"
+
+        onnx_file.write_bytes(b"deterministic-onnx-weights" * 128)
+        pth_file.write_bytes(b"deterministic-easyocr-weights" * 128)
+        req_file.write_text(f"# timestamp {mtime}\n", encoding="utf-8")
+
+        os.utime(onnx_file, (mtime, mtime))
+        os.utime(pth_file, (mtime + 3600, mtime + 3600))
+        os.utime(req_file, (mtime + 7200, mtime + 7200))
+
+        monkeypatch.chdir(workspace)
+        package_sidecar_models()
+
+        zip_bytes = (workspace / "dist" / "smart-autosorter-models.zip").read_bytes()
+        digests.append(hashlib.sha256(zip_bytes).hexdigest())
+
+    assert digests[0] == digests[1]
+
+
+def test_package_sidecar_models_skips_when_only_requirements_or_empty(
+    tmp_path, monkeypatch, capsys
+):
+    """Verify package_sidecar_models logs a warning and skips archive creation when no verified models exist."""
+    from scripts.build import package_sidecar_models
+
+    # Case 1: offline_bundle contains only tracked requirements.txt, app_wheel.txt, and wheels/
+    req_only = tmp_path / "req_only"
+    bundle = req_only / "offline_bundle"
+    (bundle / "wheels").mkdir(parents=True)
+    (bundle / "requirements.txt").write_text("numpy==2.0.0\n", encoding="utf-8")
+    (bundle / "app_wheel.txt").write_text("smart-autosorter==0.1.0\n", encoding="utf-8")
+    (bundle / "wheels" / "dummy.whl").write_bytes(b"wheel")
+
+    monkeypatch.chdir(req_only)
+    package_sidecar_models()
+    out_req_only = capsys.readouterr().out
+    assert "Warning:" in out_req_only
+    assert "Skipping sidecar packaging" in out_req_only
+    assert not (req_only / "dist" / "smart-autosorter-models.zip").exists()
+
+    # Case 2: offline_bundle missing altogether
+    missing_dir = tmp_path / "missing"
+    missing_dir.mkdir()
+    monkeypatch.chdir(missing_dir)
+    package_sidecar_models()
+    out_missing = capsys.readouterr().out
+    assert "Warning:" in out_missing
+    assert "Skipping sidecar packaging" in out_missing
+    assert not (missing_dir / "dist" / "smart-autosorter-models.zip").exists()
+
+
+def test_package_sidecar_models_streams_in_fixed_chunks(tmp_path, monkeypatch):
+    """Verify package_sidecar_models streams files into ZipFile in fixed chunks."""
+    import shutil
+    import zipfile
+    from typing import Any
+
+    from scripts.build import SIDECAR_STREAM_CHUNK_BYTES, package_sidecar_models
+
+    model_dir = tmp_path / "offline_bundle" / "model"
+    model_dir.mkdir(parents=True)
+    payload = b"chunked-model-weight-" * 70000  # > 1 MiB
+    (model_dir / "model.onnx").write_bytes(payload)
+
+    observed_lengths: list[int] = []
+    real_copyfileobj = shutil.copyfileobj
+
+    def spy_copyfileobj(fsrc: Any, fdst: Any, length: int = 0) -> None:
+        observed_lengths.append(length)
+        real_copyfileobj(fsrc, fdst, length)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shutil, "copyfileobj", spy_copyfileobj)
+    package_sidecar_models()
+
+    assert observed_lengths == [SIDECAR_STREAM_CHUNK_BYTES]
+    with zipfile.ZipFile(tmp_path / "dist" / "smart-autosorter-models.zip", "r") as zf:
+        assert zf.read("model/model.onnx") == payload
+
+
+def test_package_sidecar_models_hydrates_without_unverified_files(
+    tmp_path, monkeypatch
+):
+    """Verify archives produced by package_sidecar_models hydrate cleanly without extracting requirements.txt."""
+    import hashlib
+
+    from app.core.offline_loader import OfflineModelLoader
+    from app.core.shared_registry import SharedModelRegistry
+    from scripts.build import PINNED_HASHES, package_sidecar_models
+
+    bundle = tmp_path / "offline_bundle"
+    model_dir = bundle / "model"
+    easyocr_dir = bundle / "easyocr"
+    model_dir.mkdir(parents=True)
+    easyocr_dir.mkdir(parents=True)
+    (bundle / "requirements.txt").write_text("numpy==2.0.0\n", encoding="utf-8")
+
+    model_hashes: dict[str, str] = {}
+    for fname in PINNED_HASHES["model_download"]:
+        data = f"payload-{fname}".encode("utf-8")
+        (model_dir / fname).write_bytes(data)
+        model_hashes[fname] = hashlib.sha256(data).hexdigest()
+
+    easyocr_hashes: dict[str, str] = {}
+    for fname in PINNED_HASHES["easyocr"]:
+        data = f"payload-{fname}".encode("utf-8")
+        (easyocr_dir / fname).write_bytes(data)
+        easyocr_hashes[fname] = hashlib.sha256(data).hexdigest()
+
+    monkeypatch.chdir(tmp_path)
+    package_sidecar_models()
+
+    zip_path = tmp_path / "dist" / "smart-autosorter-models.zip"
+    hydrated_dir = tmp_path / "hydrated_bundle"
+
+    SharedModelRegistry._instance = None
+    try:
+        registry = SharedModelRegistry.get_instance()
+        registry.register_expected_hashes("model_download", model_hashes)
+        registry.register_expected_hashes("easyocr", easyocr_hashes)
+
+        assert OfflineModelLoader.hydrate_sidecar_models(
+            sidecar_zip_path=str(zip_path),
+            target_dir=str(hydrated_dir),
+        )
+        assert sorted(p.name for p in hydrated_dir.iterdir()) == ["easyocr", "model"]
+        assert not (hydrated_dir / "requirements.txt").exists()
+    finally:
+        SharedModelRegistry._instance = None
 
 
 def test_verify_scientific_binaries_success(tmp_path):
