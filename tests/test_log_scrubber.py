@@ -281,3 +281,97 @@ def test_scrub_user_home_paths_caching():
     info_after_2 = _get_compiled_home_patterns.cache_info()
     assert info_after_2.hits == hits_before + 1
     assert res1 == res2 == "Accessing <USER_HOME>/data.txt"
+
+
+def test_cli_main_does_not_leak_log_scrubbing_filters_onto_root_logger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated in-process CLI main() runs detach LogScrubbingFilter instances on exit."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.main import (
+        _close_tracked_log_handlers,
+        _configure_settings_and_logging,
+        main,
+    )
+
+    ws = tmp_path / "cli_ws"
+    ws.mkdir()
+    (ws / "note.txt").write_text("sample note", encoding="utf-8")
+    settings_path = tmp_path / "cli_settings.json"
+
+    root_logger = logging.getLogger()
+    sentinel_handler = logging.NullHandler()
+    root_logger.addHandler(sentinel_handler)
+    try:
+        for _ in range(5):
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "sortify",
+                        "--settings-file",
+                        str(settings_path),
+                        "scan",
+                        str(ws),
+                        "--json",
+                    ],
+                ),
+                pytest.raises(SystemExit),
+            ):
+                main()
+
+        assert not any(isinstance(f, LogScrubbingFilter) for f in root_logger.filters)
+        assert not any(
+            isinstance(f, LogScrubbingFilter) for f in sentinel_handler.filters
+        )
+
+        # Direct calls without tracked_filters remain idempotent rather than stacking duplicates
+        tracked_handlers: list[logging.Handler] = []
+        tracked_filters: list[tuple[logging.Filterer, logging.Filter]] = []
+        args = SimpleNamespace(
+            settings_file=str(settings_path),
+            profile=None,
+            max_workers=None,
+            max_folders=None,
+            max_depth=None,
+            max_features=None,
+            contextual_renaming=None,
+            preserve_hierarchy=None,
+            cleanup_empty_folders=None,
+            conflict_policy=None,
+            sorting_strategy=None,
+            coherence_threshold=None,
+            vision_engine=None,
+            ocr_languages=None,
+            ocr_gpu_enabled=None,
+            audio_gpu_enabled=None,
+            audio_max_workers=None,
+            accept_ai_consent=False,
+            decline_ai_consent=False,
+            non_interactive=True,
+            skip_wizard=True,
+        )
+        try:
+            _configure_settings_and_logging(
+                args,
+                tracked_handlers=tracked_handlers,
+                tracked_filters=tracked_filters,
+            )
+            _configure_settings_and_logging(
+                args,
+                tracked_handlers=tracked_handlers,
+                tracked_filters=tracked_filters,
+            )
+            assert (
+                sum(isinstance(f, LogScrubbingFilter) for f in root_logger.filters) == 1
+            )
+            assert (
+                sum(isinstance(f, LogScrubbingFilter) for f in sentinel_handler.filters)
+                == 1
+            )
+        finally:
+            _close_tracked_log_handlers(tracked_handlers, tracked_filters)
+    finally:
+        root_logger.removeHandler(sentinel_handler)
