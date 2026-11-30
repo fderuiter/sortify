@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, call
 
 import pytest
-import requests
 import yaml
 
 from scripts.auto_merge_controller import (
@@ -16,7 +19,9 @@ from scripts.auto_merge_controller import (
     GitHubClient,
     automerge_label_applied_by_maintainer,
     build_pr_metadata,
+    has_docs_input_changes,
     is_base_repo_branch,
+    is_docs_input_path,
     is_pr_eligible_for_automerge,
     main,
     parse_args,
@@ -137,6 +142,92 @@ def test_process_queue_merges_eligible_pr():
         call("ci.yml", "main"),
         call("docs.yml", "main"),
     ]
+
+
+def test_process_queue_skips_docs_dispatch_after_merging_test_only_pr(caplog):
+    client = MagicMock(spec=GitHubClient)
+    client.list_open_pull_requests.return_value = [
+        {
+            "number": 206,
+            "labels": [{"name": "automerge:eligible"}, {"name": "automerge"}],
+            "draft": False,
+        }
+    ]
+    client.get_pull_request.return_value = {
+        "number": 206,
+        "title": "test: expand analyzer unit tests",
+        "draft": False,
+        "state": "open",
+        "head": {
+            "sha": "sha_tests_206",
+            "ref": "test/analyzer-coverage",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "base": {
+            "ref": "main",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "mergeable": True,
+        "mergeable_state": "clean",
+        "user": {"login": "fderuiter"},
+        "labels": [{"name": "automerge:eligible"}, {"name": "automerge"}],
+    }
+    client.get_commit_verification.return_value = {
+        "verified": True,
+        "reason": "valid",
+    }
+    _stub_pr_contents(client, ["tests/test_analyzer.py", "tests/conftest.py"])
+    client.list_issue_events.return_value = [_label_event("fderuiter")]
+    client.get_collaborator_permission.return_value = "admin"
+    client.get_required_ci_conclusion.return_value = "success"
+    client.merge_pull_request.return_value = True
+
+    with caplog.at_level("INFO"):
+        res = process_auto_merge_queue(client)
+    assert res.action == AutoMergeAction.MERGED
+    assert res.pr_id == 206
+    assert client.dispatch_workflow.call_args_list == [
+        call("ci.yml", "main"),
+    ]
+    assert "Skipping 'docs.yml' dispatch on 'main'" in caplog.text
+
+
+def test_is_docs_input_path_and_has_docs_input_changes():
+    for doc_path in (
+        "docs/guide.md",
+        "docs/assets/diagrams/core.svg",
+        "mkdocs.yml",
+        "README.md",
+        "CONTRIBUTING.MD",
+        "app/main.py",
+        "app/core/analyzer.py",
+        "scripts/prepare_offline.py",
+        "sandbox_cli.py",
+        "network_rules.json",
+        "pyproject.toml",
+        "uv.lock",
+        ".github/workflows/docs.yml",
+        "./app/main.py",
+    ):
+        assert is_docs_input_path(doc_path) is True, f"Expected True for {doc_path!r}"
+
+    for non_doc_path in (
+        "tests/test_analyzer.py",
+        "tests/README.md",
+        "offline_bundle/requirements.txt",
+        ".github/workflows/ci.yml",
+        ".github/pull_request_template.md",
+        ".pre-commit-config.yaml",
+    ):
+        assert is_docs_input_path(non_doc_path) is False, (
+            f"Expected False for {non_doc_path!r}"
+        )
+
+    assert (
+        has_docs_input_changes(["tests/test_a.py", "offline_bundle/requirements.txt"])
+        is False
+    )
+    assert has_docs_input_changes(["tests/test_a.py", "app/main.py"]) is True
 
 
 def test_process_queue_updates_behind_branch():
@@ -977,7 +1068,7 @@ def test_process_queue_polls_until_new_head_sha_before_dispatching_ci():
     # Initial fetch, transient poll error, old SHA, then updated SHA
     client.get_pull_request.side_effect = [
         behind_pr,
-        requests.ConnectionError("transient"),
+        urllib.error.URLError("transient"),
         behind_pr,
         updated_pr,
     ]
@@ -1028,6 +1119,16 @@ def test_process_queue_skips_ci_dispatch_when_head_sha_does_not_advance(caplog):
     assert "did not advance" in caplog.text
 
 
+def _http_error(code: int, msg: str = "HTTP Error") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "https://api.github.com/repos/fderuiter/sortify",
+        code,
+        msg,
+        Message(),
+        None,
+    )
+
+
 def test_process_queue_logs_transient_post_merge_dispatch_error_without_failing(caplog):
     client = MagicMock(spec=GitHubClient)
     client.list_open_pull_requests.return_value = [
@@ -1055,7 +1156,7 @@ def test_process_queue_logs_transient_post_merge_dispatch_error_without_failing(
     _stub_pr_contents(client, ["docs/guide.md"])
     client.get_required_ci_conclusion.return_value = "success"
     client.merge_pull_request.return_value = True
-    client.dispatch_workflow.side_effect = requests.HTTPError("503 Service Unavailable")
+    client.dispatch_workflow.side_effect = _http_error(503, "Service Unavailable")
 
     res = process_auto_merge_queue(client)
     assert res.action == AutoMergeAction.MERGED
@@ -1096,7 +1197,7 @@ def test_process_queue_dispatches_docs_workflow_even_when_ci_dispatch_fails(capl
     client.get_required_ci_conclusion.return_value = "success"
     client.merge_pull_request.return_value = True
     client.dispatch_workflow.side_effect = [
-        requests.HTTPError("502 Bad Gateway"),
+        _http_error(502, "Bad Gateway"),
         None,
     ]
 
@@ -1125,9 +1226,19 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     )
     assert workflow.get("permissions") == {"contents": "read"}
 
+    check_job = workflow["jobs"]["check-queue"]
+    assert "concurrency" not in check_job
+    assert check_job["timeout-minutes"] == 5
+    assert check_job["permissions"] == {"pull-requests": "read"}
+    assert check_job["outputs"] == {
+        "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
+    }
+
     job = workflow["jobs"]["auto-merge"]
     job_keys = list(job.keys())
-    assert "if" in job_keys and "concurrency" in job_keys
+    assert job["needs"] == ["check-queue"]
+    assert job["if"] == "needs.check-queue.outputs.has_eligible == 'true'"
+    assert job_keys.index("concurrency") > job_keys.index("needs")
     assert job_keys.index("concurrency") > job_keys.index("if")
     assert job["concurrency"] == {
         "group": "auto-merge-controller",
@@ -1422,74 +1533,137 @@ def test_reclassify_pr_rejection_blocks_pr_and_skips_subsequent_polls():
     assert client.get_pull_request.call_count == 1
 
 
-def test_github_client_remove_label_and_get_file_content(monkeypatch):
+class _FakeHTTPResponse:
+    def __init__(self, body: str | bytes = b"") -> None:
+        self._body = body.encode("utf-8") if isinstance(body, str) else body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        return False
+
+
+def test_github_client_remove_label_and_get_file_content(monkeypatch, caplog):
     client = GitHubClient("tok", "fderuiter", "sortify")
-    deleted_urls: list[str] = []
+    captured_requests: list[urllib.request.Request] = []
 
-    def _make_response(status_code: int = 200, text: str = "") -> requests.Response:
-        resp = requests.Response()
-        resp.status_code = status_code
-        resp._content = text.encode("utf-8")
-        resp.encoding = "utf-8"
-        return resp
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 30):
+        captured_requests.append(req)
+        assert timeout == 30
+        assert req.get_header("User-agent") == GitHubClient.USER_AGENT
+        assert req.get_header("Authorization") == "Bearer tok"
+        if req.get_method() == "DELETE":
+            if req.full_url.endswith("/network_fail"):
+                raise urllib.error.URLError("dns failure")
+            raise _http_error(404, "Not Found")
+        if "ref=missing_sha" in req.full_url:
+            raise _http_error(404, "Not Found")
+        if "/compare/" in req.full_url:
+            if "missing_base" in req.full_url:
+                raise _http_error(404, "Not Found")
+            if "unprocessable_base" in req.full_url:
+                raise _http_error(422, "Unprocessable Entity")
+            if "empty_sha" in req.full_url:
+                return _FakeHTTPResponse("{}")
+            return _FakeHTTPResponse(
+                '{"merge_base_commit": {"sha": "merge_base_deadbeef"}}'
+            )
+        return _FakeHTTPResponse("version = 1\n")
 
-    def fake_delete(url, headers=None, timeout=None):
-        deleted_urls.append(url)
-        return _make_response(status_code=404)
-
-    monkeypatch.setattr(requests, "delete", fake_delete)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     client.remove_label(42, "automerge:eligible")
-    assert deleted_urls == [
-        "https://api.github.com/repos/fderuiter/sortify/issues/42/labels/automerge%3Aeligible"
-    ]
+    assert len(captured_requests) == 1
+    assert captured_requests[0].get_method() == "DELETE"
+    assert (
+        captured_requests[0].full_url
+        == "https://api.github.com/repos/fderuiter/sortify/issues/42/labels/automerge%3Aeligible"
+    )
 
-    captured_url: list[str] = []
-    captured_headers: dict[str, str] = {}
-    captured_params: dict[str, str] = {}
+    client.remove_label(42, "network_fail")
+    assert "Failed to remove label 'network_fail' from PR #42" in caplog.text
 
-    def fake_get(url, headers=None, params=None, timeout=None):
-        captured_url.append(url)
-        if headers:
-            captured_headers.update(headers)
-        if params:
-            captured_params.update(params)
-        if params and params.get("ref") == "missing_sha":
-            return _make_response(status_code=404)
-        return _make_response(status_code=200, text="version = 1\n")
-
-    monkeypatch.setattr(requests, "get", fake_get)
+    captured_requests.clear()
     content = client.get_file_content("uv.lock", "abc123")
     assert content == "version = 1\n"
-    assert captured_url == [
-        "https://api.github.com/repos/fderuiter/sortify/contents/uv.lock"
-    ]
-    assert captured_params == {"ref": "abc123"}
-    assert captured_headers["Accept"] == "application/vnd.github.raw+json"
+    assert len(captured_requests) == 1
+    assert (
+        captured_requests[0].full_url
+        == "https://api.github.com/repos/fderuiter/sortify/contents/uv.lock?ref=abc123"
+    )
+    assert (
+        captured_requests[0].get_header("Accept") == "application/vnd.github.raw+json"
+    )
     assert client.get_file_content("uv.lock", "missing_sha") is None
 
-    compare_urls: list[str] = []
-
-    def fake_compare_get(url, headers=None, params=None, timeout=None):
-        compare_urls.append(url)
-        if "missing_base" in url:
-            return _make_response(status_code=404)
-        if "empty_sha" in url:
-            return _make_response(status_code=200, text="{}")
-        return _make_response(
-            status_code=200,
-            text='{"merge_base_commit": {"sha": "merge_base_deadbeef"}}',
-        )
-
-    monkeypatch.setattr(requests, "get", fake_compare_get)
+    captured_requests.clear()
     assert (
         client.get_merge_base_sha("base_sha_1", "head_sha_2") == "merge_base_deadbeef"
     )
-    assert compare_urls[0] == (
+    assert captured_requests[0].full_url == (
         "https://api.github.com/repos/fderuiter/sortify/compare/base_sha_1...head_sha_2"
     )
     assert client.get_merge_base_sha("missing_base", "head_sha_2") is None
+    assert client.get_merge_base_sha("unprocessable_base", "head_sha_2") is None
     assert client.get_merge_base_sha("empty_sha", "head_sha_2") is None
     assert client.get_merge_base_sha("", "head_sha_2") is None
+
+
+def test_github_client_urllib_204_dispatch_and_422_conflict_handling(monkeypatch):
+    client = GitHubClient("tok", "fderuiter", "sortify")
+    seen: list[tuple[str, str, bytes | None, str | None]] = []
+
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 30):
+        raw_body = req.data if isinstance(req.data, bytes) else None
+        seen.append(
+            (
+                req.get_method(),
+                req.full_url,
+                raw_body,
+                req.get_header("User-agent"),
+            )
+        )
+        if req.full_url.endswith("/dispatches"):
+            return _FakeHTTPResponse(b"")
+        if req.full_url.endswith("/pulls/10/update-branch"):
+            raise _http_error(422, "Unprocessable Entity")
+        if req.full_url.endswith("/pulls/11/update-branch"):
+            raise _http_error(500, "Internal Server Error")
+        if req.full_url.endswith("/pulls/12/update-branch"):
+            return _FakeHTTPResponse(b'{"message": "Updating pull request branch."}')
+        if req.full_url.endswith("/pulls/13/merge"):
+            raise _http_error(405, "Method Not Allowed")
+        if req.full_url.endswith("/pulls/14/merge"):
+            return _FakeHTTPResponse(b'{"merged": true}')
+        return _FakeHTTPResponse(b"[]")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    # 204 No Content response on workflow dispatch should not raise JSONDecodeError
+    client.dispatch_workflow("ci.yml", "main")
+    method, url, body, user_agent = seen[-1]
+    assert method == "POST"
+    assert (
+        url
+        == "https://api.github.com/repos/fderuiter/sortify/actions/workflows/ci.yml/dispatches"
+    )
+    assert body is not None and json.loads(body.decode("utf-8")) == {"ref": "main"}
+    assert user_agent == GitHubClient.USER_AGENT
+
+    # 422 on update_branch returns False without raising; 500 re-raises; 202/200 returns True
+    assert client.update_branch(10, "sha10") is False
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        client.update_branch(11, "sha11")
+    assert exc_info.value.code == 500
+    assert client.update_branch(12, "sha12") is True
+
+    # merge_pull_request returns False on HTTPError and True on success
+    assert client.merge_pull_request(13, "sha13", "title", "msg") is False
+    assert client.merge_pull_request(14, "sha14", "title", "msg") is True
+    assert client.list_open_pull_requests() == []
 
 
 def test_build_pr_metadata_evaluates_grouped_dependabot_lockfile_diffs():
@@ -1994,7 +2168,7 @@ updated-dependencies:
 
 
 def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync():
-    """Verify auto-merge-controller.yml checks open PRs before checkout and runs with --no-project --with requests."""
+    """Verify auto-merge-controller.yml isolates check-queue read-only and runs stdlib Python 3.12 without uv."""
     workflow_path = (
         Path(__file__).resolve().parents[1]
         / ".github"
@@ -2002,9 +2176,15 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
         / "auto-merge-controller.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["auto-merge"]["steps"]
-
-    check_step = steps[0]
+    check_job = workflow["jobs"]["check-queue"]
+    assert check_job["permissions"] == {"pull-requests": "read"}
+    assert check_job["timeout-minutes"] == 5
+    assert check_job["outputs"] == {
+        "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
+    }
+    check_steps = check_job["steps"]
+    assert len(check_steps) == 1
+    check_step = check_steps[0]
     assert check_step.get("id") == "check-queue"
     assert "actions/github-script@" in check_step.get("uses", "")
     script = (check_step.get("with") or {}).get("script", "")
@@ -2012,15 +2192,17 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
     assert "automerge:eligible" in script
     assert "has_eligible" in script
 
-    checkout_step = next(s for s in steps if "actions/checkout@" in s.get("uses", ""))
-    assert steps.index(check_step) < steps.index(checkout_step)
+    merge_job = workflow["jobs"]["auto-merge"]
+    assert merge_job["needs"] == ["check-queue"]
+    assert merge_job["if"] == "needs.check-queue.outputs.has_eligible == 'true'"
+    steps = merge_job["steps"]
+    assert any("actions/checkout@" in s.get("uses", "") for s in steps)
+    assert not any("astral-sh/setup-uv@" in s.get("uses", "") for s in steps)
+    setup_py = next(s for s in steps if "actions/setup-python@" in s.get("uses", ""))
+    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
 
-    for step in steps[1:]:
-        assert step.get("if") == "steps.check-queue.outputs.has_eligible == 'true'"
-        assert "uv sync" not in step.get("run", "")
+    for step in steps:
+        assert "uv " not in step.get("run", "")
 
     run_step = next(s for s in steps if s.get("name") == "Run Auto-Merge Controller")
-    assert (
-        run_step.get("run", "").strip()
-        == "uv run --no-project --with requests python -m scripts.auto_merge_controller"
-    )
+    assert run_step.get("run", "").strip() == "python -m scripts.auto_merge_controller"

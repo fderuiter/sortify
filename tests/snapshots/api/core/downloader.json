@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "8126c9a0212c556952350fdfd84a4e64cab68cf4f920af531432fe3e7460b56e"
+    "checksum": "a5aecbbbbafe3d98def135bf6d0c743b8cb9c1a8c73a2b5d4a92cbff53bd4b4a"
   },
   "classes": [
     {
@@ -287,6 +287,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "find_first_gguf_file",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "model_path"
+        }
+      ],
+      "returns": "str | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "get_ai_runtime_state",
       "parameters": [
         {
@@ -305,6 +318,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "inspect_generative_runtime_state",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "model_path"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "inspect_local_model_bundle",
       "parameters": [
         {
@@ -314,6 +340,13 @@
         }
       ],
       "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "is_llama_cpp_available",
+      "parameters": [],
+      "returns": "bool"
     },
     {
       "async": false,
@@ -442,6 +475,19 @@
         }
       ],
       "returns": null
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "validate_gguf_file",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": null,
+          "name": "file_path"
+        }
+      ],
+      "returns": "tuple[bool, str]"
     },
     {
       "async": false,
