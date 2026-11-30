@@ -7,22 +7,22 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# A new push or controller branch update supersedes any in-progress run on the
-# same feature branch across pull_request and workflow_dispatch. On main, an
-# in-progress run always finishes intact; only the newest waiting run is kept.
+# A new push or workflow_dispatch supersedes any in-progress run in the same
+# branch concurrency group, including on main (documentation deployment runs
+# independently in .github/workflows/docs.yml).
 concurrency:
   group: ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 # Least privilege: jobs that need more ask for it themselves.
 permissions:
   contents: read
 
 jobs:
-  security-and-audit:
-    name: Security & Audit
+  static-checks:
+    name: Static Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read  # gitleaks-action lists the PR's commits
@@ -45,7 +45,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        uv sync --frozen --only-group dev --no-install-project
+        uv sync --frozen --group dev --group docs
 
     - name: Run Dependency Audit
       run: |
@@ -126,58 +126,9 @@ jobs:
     - name: Workflow Linting
       uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
 
-  type-check:
-    name: Type Check (ty)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      with:
-        version: "0.13.1"
-        enable-cache: true
-
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: "3.12"
-
-    - name: Install dependencies
-      run: |
-        uv sync --frozen --group dev
-
     - name: Run Multi-Platform ty Guardrail
       run: |
         uv run python scripts/check_ty_warnings.py --github-annotations
-
-  static-checks:
-    name: Static Checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-        fetch-depth: 0
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      with:
-        version: "0.13.1"
-        enable-cache: true
-
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: "3.12"
-
-    - name: Install dependencies
-      run: |
-        uv sync --frozen --group dev --group docs
 
     - name: Lint with Ruff
       run: |
@@ -242,7 +193,7 @@ jobs:
 
   build-and-test:
     name: Build & Test
-    needs: [security-and-audit, type-check, static-checks]
+    needs: [static-checks]
     strategy:
       # Let every OS finish so a failure on one doesn't hide the others' results.
       fail-fast: false
@@ -355,7 +306,7 @@ jobs:
 
   heavy-tests:
     name: Heavy Tests
-    needs: [security-and-audit, type-check, static-checks]
+    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -406,7 +357,7 @@ jobs:
 
   verify-offline-bundle:
     name: Verify Offline Bundle
-    needs: [security-and-audit, type-check, static-checks]
+    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -501,9 +452,9 @@ jobs:
 
   required-ci:
     name: Required CI
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 5
-    needs: [security-and-audit, type-check, static-checks, build-and-test, heavy-tests, verify-offline-bundle]
+    needs: [static-checks, build-and-test, heavy-tests, verify-offline-bundle]
     if: ${{ always() }}
     steps:
       - name: Verify Required Gates
