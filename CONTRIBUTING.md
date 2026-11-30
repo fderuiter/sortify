@@ -19,7 +19,7 @@ Dependency groups (PEP 735, in `pyproject.toml`):
 
 | Group | Used for |
 |---|---|
-| `dev` | pytest, ruff, ty, pre-commit, pre-commit-hooks and the repo validators |
+| `dev` | pytest, ruff, ty, pre-commit, pre-commit-hooks, actionlint-py and the repo validators |
 | `docs` | MkDocs site build |
 | `build` | PyInstaller executables (`scripts/build.py`) |
 
@@ -47,12 +47,12 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 
 ## What the hooks and CI check
 
-`.pre-commit-config.yaml` runs offline `uv`-provisioned local hooks: file hygiene (`pre-commit-hooks`), ruff (lint, format, and exception ceilings), staged and non-ignored working-tree secret detection (`gitleaks` and `gitleaks-dir` via `scripts/run_secret_scan.py` with `.gitleaks.toml`, delegating to `gitleaks` when installed on `PATH` and running offline Python credential/entropy rules otherwise), workflow linting (`actionlint` via `scripts/run_actionlint.py`, delegating to `actionlint` when installed and running offline YAML checks otherwise), ty (3-OS type check), headless TUI catalog accessibility (`audit-tui-catalog`), offline lockfile verification (`verify-offline-lockfile`), plus the repo's own read-only validators in `scripts/` across the repository:
+`.pre-commit-config.yaml` runs offline `uv`-provisioned local hooks: file hygiene (`pre-commit-hooks`), ruff (lint, format, and exception ceilings), staged and non-ignored working-tree secret detection (`gitleaks` and `gitleaks-dir` via `scripts/run_secret_scan.py` with `.gitleaks.toml`, delegating to `gitleaks` when installed on `PATH` and running offline Python credential/entropy rules otherwise), workflow linting (`actionlint` provisioned via `actionlint-py` and executed by `scripts/run_actionlint.py` with `.github/actionlint.yaml`, falling back to offline YAML checks when `actionlint` is absent or `--offline` is passed), ty (3-OS type check), headless TUI catalog accessibility (`audit-tui-catalog`), offline lockfile verification (`verify-offline-lockfile`), plus the repo's own read-only validators in `scripts/` across the repository:
 
 | Hook | Script | Fails when |
 |---|---|---|
 | `gitleaks` / `gitleaks-dir` | `uv run python scripts/run_secret_scan.py --mode staged --config .gitleaks.toml` / `uv run python scripts/run_secret_scan.py --mode working-tree --config .gitleaks.toml` | staged diffs (including force-staged files) or any non-ignored working-tree file match credential rules outside the scoped allowlists in `.gitleaks.toml` |
-| `actionlint` | `uv run python scripts/run_actionlint.py` | a workflow under `.github/workflows/` fails `actionlint` (when installed) or offline safe YAML and workflow-schema validation |
+| `actionlint` | `uv run python scripts/run_actionlint.py` | a workflow under `.github/workflows/` or `.github/actionlint.yaml` fails the `uv`-provisioned `actionlint` binary (or offline safe YAML and workflow-schema validation when `--offline` is passed) |
 | `ruff-exception-ceilings` | `uv run python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `app/`, `scripts/`, or `.agents/` drift above or below `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
 | `ty-check` | `uv run python scripts/check_ty_warnings.py` | type errors appear outside `tests/`, per-file ceilings in `[tool.sortify.ty-warning-ceilings]` drift, or test `(file, rule)` counts exceed `tests/ty_baseline.json` across `linux`, `darwin`, and `win32` |
 | `validate-docs` | `uv run python scripts/generate_docs.py --check --no-build --local-only` | generated docs (`docs/api_reference.md`, `docs/ui.md`, `docs/admin_guide.md`, `docs/keyboard_shortcuts.md`, `SECURITY.md`, `app/config_schema.json`) are stale, or a handwritten doc links to a missing path |

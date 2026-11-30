@@ -921,8 +921,10 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     result.get("degradation_reason")
                     or "Generative naming model degraded to rule-based fallback"
                 )
-                recovery = (
-                    result.get("suggested_recovery_action") or "RE_DOWNLOAD_MODEL"
+                recovery = result.get("suggested_recovery_action") or (
+                    "CONFIGURE_GENERATIVE_MODEL"
+                    if isinstance(self, GenerativeNamingStrategy)
+                    else "RE_DOWNLOAD_MODEL"
                 )
                 if hasattr(self, "_record_degraded_fallback"):
                     cast(Any, self)._record_degraded_fallback(reason, recovery)
@@ -1180,12 +1182,12 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
 
 
 def is_gguf_model_dir(model_path: str | None) -> bool:
-    """Check recursively if the given path contains any GGUF files.
+    """Check recursively if the given path is or contains any GGUF files.
 
     Parameters
     ----------
     model_path : str
-        The folder path to scan recursively.
+        The file or folder path to scan recursively.
 
     Returns
     -------
@@ -1194,6 +1196,8 @@ def is_gguf_model_dir(model_path: str | None) -> bool:
     """
     if not model_path or not os.path.exists(model_path):
         return False
+    if os.path.isfile(model_path):
+        return model_path.lower().endswith(".gguf")
     for root, _, files in os.walk(model_path):
         for file in files:
             if file.lower().endswith(".gguf"):
@@ -1408,13 +1412,20 @@ def gguf_worker_main(
     grammar_cache = BoundedMemoryCache(max_size=max_grammar_cache_size)
 
     gguf_file = None
-    for root, _, files in os.walk(model_path):
-        for file in files:
-            if file.lower().endswith(".gguf"):
-                gguf_file = os.path.join(root, file)
+    if (
+        isinstance(model_path, str)
+        and model_path.lower().endswith(".gguf")
+        and os.path.isfile(model_path)
+    ):
+        gguf_file = model_path
+    else:
+        for root, _, files in os.walk(model_path):
+            for file in files:
+                if file.lower().endswith(".gguf"):
+                    gguf_file = os.path.join(root, file)
+                    break
+            if gguf_file:
                 break
-        if gguf_file:
-            break
 
     if not gguf_file:
         output_queue.put({"error": "No .gguf file found"})
@@ -1590,19 +1601,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             and not (self._gguf_active and not self._gguf_failed)
             and not is_prompt_dump_enabled()
         ):
-            if not self.model_path or not os.path.exists(self.model_path):
-                self._record_degraded_fallback(
-                    f"Model path does not exist: '{self.model_path}'"
-                )
-            else:
-                try:
-                    from app.core.shared_registry import SharedModelRegistry
-
-                    SharedModelRegistry.get_instance().verify_integrity(
-                        "generative_naming", self.model_path
-                    )
-                except Exception as e:
-                    self._record_degraded_fallback(str(e))
+            self._validate_generative_runtime_before_plan()
 
         plan, error = super().generate_plan(
             filenames,
@@ -1904,30 +1903,13 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         try:
             if not self.model_path or not os.path.exists(self.model_path):
                 reason = f"Model path does not exist: '{self.model_path}'"
-                self.is_degraded = True
-                self.degradation_state = "DEGRADED_FALLBACK"
-                self.degradation_reason = reason
-                self.suggested_recovery_action = "RE_DOWNLOAD_MODEL"
-                registry.record_model_health(
-                    "generative_naming",
-                    status="DEGRADED_FALLBACK",
-                    failure_reason=reason,
-                    suggested_recovery_action="RE_DOWNLOAD_MODEL",
-                )
+                self._record_degraded_fallback(reason, "CONFIGURE_GENERATIVE_MODEL")
                 return None
             gen, task, tok = registry.get_generative_model(self.model_path)
             if gen is None:
                 reason = f"Failed to initialize generative model at '{self.model_path}'"
-                self.is_degraded = True
-                self.degradation_state = "DEGRADED_FALLBACK"
-                self.degradation_reason = reason
-                self.suggested_recovery_action = "RE_DOWNLOAD_MODEL"
-                registry.record_model_health(
-                    "generative_naming",
-                    status="DEGRADED_FALLBACK",
-                    failure_reason=reason,
-                    suggested_recovery_action="RE_DOWNLOAD_MODEL",
-                )
+                recovery = self._classify_generative_recovery_action(reason)
+                self._record_degraded_fallback(reason, recovery)
                 return None
             self.task = task
             if tok:
@@ -1935,16 +1917,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             self._generator = gen
             return gen
         except Exception as e:
-            self.is_degraded = True
-            self.degradation_state = "DEGRADED_FALLBACK"
-            self.degradation_reason = str(e)
-            self.suggested_recovery_action = "RE_DOWNLOAD_MODEL"
-            registry.record_model_health(
-                "generative_naming",
-                status="DEGRADED_FALLBACK",
-                failure_reason=str(e),
-                suggested_recovery_action="RE_DOWNLOAD_MODEL",
-            )
+            recovery = self._classify_generative_recovery_action(str(e))
+            self._record_degraded_fallback(str(e), recovery)
             logging.error(f"Failed to load generative model in generator property: {e}")
             return None
 
@@ -1957,8 +1931,124 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self._generator = None
         self._model_initialized = False
 
+    def _is_custom_generative_path(self) -> bool:
+        """Return True when ``self.model_path`` points to a user-supplied custom GGUF location."""
+        if bool(getattr(self, "_custom_generative_path", False)):
+            return True
+        if not self.model_path:
+            return False
+        if os.path.isfile(self.model_path) and self.model_path.lower().endswith(
+            ".gguf"
+        ):
+            return True
+        env_gen_raw = (os.environ.get("GENERATIVE_NAMING_PATH") or "").strip()
+        if env_gen_raw:
+            try:
+                resolved_self = os.path.abspath(str(self.model_path))
+                resolved_env = os.path.abspath(env_gen_raw)
+                if resolved_self == resolved_env or resolved_self.startswith(
+                    resolved_env + os.sep
+                ):
+                    return True
+            except (OSError, ValueError):
+                return False
+        return False
+
+    def _classify_generative_recovery_action(self, error_msg: str = "") -> str:
+        """Determine whether recovery requires installing ML extras or configuring local GGUF weights."""
+        from app.core.downloader import (
+            find_first_gguf_file,
+            is_llama_cpp_available,
+            validate_gguf_file,
+        )
+
+        lowered = (error_msg or "").lower()
+        if any(
+            token in lowered
+            for token in (
+                "no module named 'llama_cpp'",
+                'no module named "llama_cpp"',
+                "llama_cpp",
+                "llama-cpp-python",
+                "no module named 'transformers'",
+                "no module named 'torch'",
+            )
+        ):
+            return "INSTALL_ML_EXTRA"
+        gguf_candidate = find_first_gguf_file(self.model_path)
+        if gguf_candidate:
+            valid_gguf, _ = validate_gguf_file(gguf_candidate)
+            if valid_gguf and not is_llama_cpp_available():
+                return "INSTALL_ML_EXTRA"
+        return "CONFIGURE_GENERATIVE_MODEL"
+
+    def _validate_generative_runtime_before_plan(self) -> None:
+        """Pre-validate local GGUF weights and runtime dependencies before plan generation."""
+        from app.core.downloader import (
+            find_first_gguf_file,
+            is_llama_cpp_available,
+            validate_gguf_file,
+        )
+        from app.core.exceptions import ModelVerificationError
+
+        if not self.model_path or not os.path.exists(self.model_path):
+            self._record_degraded_fallback(
+                f"Generative GGUF model not configured or missing at '{self.model_path}'. "
+                "Set GENERATIVE_NAMING_PATH to a local .gguf model.",
+                "CONFIGURE_GENERATIVE_MODEL",
+            )
+            return
+
+        if self._is_custom_generative_path():
+            gguf_file = find_first_gguf_file(self.model_path)
+            valid_gguf, detail = validate_gguf_file(gguf_file)
+            if not valid_gguf:
+                self._record_degraded_fallback(detail, "CONFIGURE_GENERATIVE_MODEL")
+                return
+            if not is_llama_cpp_available():
+                self._record_degraded_fallback(
+                    "Local GGUF weights verified, but llama-cpp-python is not installed. "
+                    "Install 'smart-autosorter[ml]'.",
+                    "INSTALL_ML_EXTRA",
+                )
+            return
+
+        if is_gguf_model_dir(self.model_path):
+            gguf_file = find_first_gguf_file(self.model_path)
+            valid_gguf, detail = validate_gguf_file(gguf_file)
+            if not valid_gguf:
+                self._record_degraded_fallback(detail, "CONFIGURE_GENERATIVE_MODEL")
+                return
+            try:
+                from app.core.shared_registry import SharedModelRegistry
+
+                SharedModelRegistry.get_instance().verify_integrity(
+                    "generative_naming", self.model_path
+                )
+            except (ModelVerificationError, OSError, ValueError, RuntimeError) as exc:
+                self._record_degraded_fallback(str(exc), "CONFIGURE_GENERATIVE_MODEL")
+                return
+            if not is_llama_cpp_available():
+                self._record_degraded_fallback(
+                    "Local GGUF weights verified, but llama-cpp-python is not installed. "
+                    "Install 'smart-autosorter[ml]'.",
+                    "INSTALL_ML_EXTRA",
+                )
+            return
+
+        try:
+            from app.core.shared_registry import SharedModelRegistry
+
+            SharedModelRegistry.get_instance().verify_integrity(
+                "generative_naming", self.model_path
+            )
+        except (ModelVerificationError, OSError, ValueError, RuntimeError) as exc:
+            self._record_degraded_fallback(
+                str(exc), self._classify_generative_recovery_action(str(exc))
+            )
+
     def _record_degraded_fallback(
-        self, reason: str, recovery_action: str = "RE_DOWNLOAD_MODEL"
+        self, reason: str, recovery_action: str = "CONFIGURE_GENERATIVE_MODEL"
     ) -> None:
         """Mark strategy and shared model registry health as DEGRADED_FALLBACK."""
         self.is_degraded = True
@@ -1974,19 +2064,39 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 failure_reason=reason,
                 suggested_recovery_action=recovery_action,
             )
-        except Exception:
-            pass
+        except (OSError, RuntimeError, ValueError):
+            return
 
     def _init_model(self):
         self._model_initialized = True
 
         if not self._gguf_failed and is_gguf_model_dir(self.model_path):
             try:
+                from app.core.downloader import (
+                    find_first_gguf_file,
+                    is_llama_cpp_available,
+                    validate_gguf_file,
+                )
                 from app.core.shared_registry import SharedModelRegistry
 
-                SharedModelRegistry.get_instance().verify_integrity(
-                    "generative_naming", str(self.model_path)
-                )
+                gguf_file = find_first_gguf_file(self.model_path)
+                valid_gguf, gguf_detail = validate_gguf_file(gguf_file)
+                if not valid_gguf:
+                    raise ValueError(gguf_detail)
+
+                if not self._is_custom_generative_path():
+                    SharedModelRegistry.get_instance().verify_integrity(
+                        "generative_naming", str(self.model_path)
+                    )
+
+                if not is_llama_cpp_available():
+                    self._gguf_failed = True
+                    self._record_degraded_fallback(
+                        "Local GGUF weights verified, but llama-cpp-python is not installed. "
+                        "Install 'smart-autosorter[ml]'.",
+                        "INSTALL_ML_EXTRA",
+                    )
+                    return
 
                 self._gguf_active = True
                 self._gguf_session_crypto = EphemeralSessionCrypto()
@@ -1996,7 +2106,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                 try:
                     n_threads = SharedModelRegistry.get_instance().get_thread_limit()
-                except Exception:
+                except (OSError, RuntimeError, ValueError):
                     n_threads = os.cpu_count() or multiprocessing.cpu_count() or 2
 
                 self._gguf_process = multiprocessing.Process(
@@ -2018,7 +2128,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 else:
                     res = raw_res
                 if not isinstance(res, dict) or "error" in res:
-                    raise Exception(
+                    raise RuntimeError(
                         res.get("error")
                         if isinstance(res, dict)
                         else "Unknown initialization error"
@@ -2033,7 +2143,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 return
             except Exception as e:
                 logging.error(f"GGUF initialization failed: {e}")
-                self._record_degraded_fallback(f"GGUF initialization failed: {e}")
+                recovery = self._classify_generative_recovery_action(str(e))
+                self._record_degraded_fallback(
+                    f"GGUF initialization failed: {e}", recovery
+                )
                 self._fallback_to_pytorch()
                 return
 
@@ -2086,8 +2199,13 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         user_gen_path = str(get_app_dir() / "generative_naming")
         user_models_gen_path = str(get_app_dir() / "models" / "generative_naming")
 
-        if not self.model_path or not os.path.exists(
-            os.path.join(self.model_path, "config.json")
+        if (
+            not self.model_path
+            or (
+                os.path.isdir(self.model_path)
+                and not os.path.exists(os.path.join(self.model_path, "config.json"))
+            )
+            or os.path.isfile(self.model_path)
         ):
             from app.core.path_utils import get_meipass_dir
 
@@ -2099,8 +2217,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 if os.path.exists(mei_gen_path):
                     self.model_path = mei_gen_path
 
-            if not self.model_path or not os.path.exists(
-                os.path.join(self.model_path, "config.json")
+            if (
+                not self.model_path
+                or os.path.isfile(self.model_path)
+                or not os.path.exists(os.path.join(self.model_path, "config.json"))
             ):
                 if os.path.exists(local_gen_path):
                     self.model_path = local_gen_path
@@ -2117,15 +2237,29 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self._model_initialized = True
         if self._generator is not None:
             return
-        if not self.model_path or not os.path.exists(self.model_path):
-            reason = (
+        prior_gguf_recovery = (
+            self.suggested_recovery_action
+            if self._gguf_failed and self.is_degraded
+            else None
+        )
+        prior_gguf_reason = (
+            self.degradation_reason if self._gguf_failed and self.is_degraded else None
+        )
+        if (
+            not self.model_path
+            or not os.path.exists(self.model_path)
+            or os.path.isfile(self.model_path)
+        ):
+            reason = prior_gguf_reason or (
                 f"Offline model bundle not found: '{self.model_path}'."
                 if self.model_path
                 else "Offline generative model bundle not found in local or user directories."
             )
             logging.warning(reason)
             if not is_prompt_dump_enabled():
-                self._record_degraded_fallback(reason)
+                self._record_degraded_fallback(
+                    reason, prior_gguf_recovery or "CONFIGURE_GENERATIVE_MODEL"
+                )
             return
 
         from app.core.shared_registry import SharedModelRegistry
@@ -2135,8 +2269,14 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             generator, task, tokenizer = registry.get_generative_model(self.model_path)
             if generator is None:
                 if not is_prompt_dump_enabled():
+                    fail_reason = (
+                        prior_gguf_reason
+                        or f"Failed to initialize generative model at '{self.model_path}'"
+                    )
                     self._record_degraded_fallback(
-                        f"Failed to initialize generative model at '{self.model_path}'"
+                        fail_reason,
+                        prior_gguf_recovery
+                        or self._classify_generative_recovery_action(fail_reason),
                     )
                 self._generator = None
                 return
@@ -2152,7 +2292,12 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         except Exception as e:
             logging.error(f"Failed to load generative model via shared registry: {e}")
             if not is_prompt_dump_enabled():
-                self._record_degraded_fallback(str(e))
+                fail_reason = prior_gguf_reason or str(e)
+                self._record_degraded_fallback(
+                    fail_reason,
+                    prior_gguf_recovery
+                    or self._classify_generative_recovery_action(str(e)),
+                )
             self._generator = None
 
     def _run_prompt(
