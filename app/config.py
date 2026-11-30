@@ -461,6 +461,31 @@ class Settings(BaseSettings):
             "moves complete."
         ),
     )
+    IGNORED_DIRS: list[str] = Field(
+        default_factory=list,
+        description=(
+            "List of relative directory names or wildcard glob patterns (such as "
+            "'vendor/', 'build*/', or 'Archive/**') excluded from recursive scanning, "
+            "folder category discovery, daemon watching, and empty-folder cleanup. "
+            "Absolute paths and '..' traversal segments are rejected."
+        ),
+    )
+    PROTECT_PROJECT_DIRS: bool = Field(
+        default=True,
+        description=(
+            "Whether to automatically skip and protect code project directories "
+            "containing sentinel markers ('.git', 'pyproject.toml', 'package.json', "
+            "'Cargo.toml', 'go.mod', 'node_modules', or 'venv') during recursive scans "
+            "and empty-folder cleanup."
+        ),
+    )
+    RESPECT_SORTIFYIGNORE: bool = Field(
+        default=True,
+        description=(
+            "Whether to load and honor '.sortifyignore' exclusion patterns within "
+            "scanned workspaces during directory traversal, daemon watching, and cleanup."
+        ),
+    )
     SPEAK_ANNOUNCEMENTS: bool = Field(
         default=False,
         description=(
@@ -1069,6 +1094,44 @@ class Settings(BaseSettings):
                     f"Wildcard patterns or glob characters are not allowed in protected path: '{path}'"
                 )
         return v
+
+    @field_validator("IGNORED_DIRS", mode="before")
+    @classmethod
+    def validate_ignored_dirs(cls, v: list[str]) -> list[str]:
+        """Validate that IGNORED_DIRS entries are relative directory names or globs without traversal."""
+        if not isinstance(v, (list, tuple, set)):
+            raise ValueError("IGNORED_DIRS must be a list of strings.")
+        validated: list[str] = []
+        for raw in v:
+            if not isinstance(raw, str):
+                raise ValueError("Each IGNORED_DIRS entry must be a string.")
+            if "\x00" in raw:
+                raise ValueError("IGNORED_DIRS entries cannot contain null bytes.")
+            stripped = raw.strip()
+            cleaned = stripped.replace("\\", "/")
+            if not cleaned:
+                raise ValueError("IGNORED_DIRS entries cannot be empty.")
+            if (
+                cleaned.startswith(("/", "~"))
+                or os.path.isabs(stripped)
+                or (len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":")
+            ):
+                raise ValueError(
+                    f"IGNORED_DIRS entry must be a relative directory pattern: '{raw}'"
+                )
+            while cleaned.startswith("./"):
+                cleaned = cleaned[2:]
+            parts = [seg for seg in cleaned.strip("/").split("/") if seg]
+            if not parts or parts == ["."]:
+                raise ValueError(
+                    f"IGNORED_DIRS entry cannot refer to current root: '{raw}'"
+                )
+            if any(seg == ".." for seg in parts):
+                raise ValueError(
+                    f"IGNORED_DIRS entry cannot contain '..' traversal segments: '{raw}'"
+                )
+            validated.append(cleaned)
+        return validated
 
     @field_validator("RENAME_PATTERN")
     @classmethod
