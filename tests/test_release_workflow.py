@@ -58,6 +58,7 @@ def test_release_workflow_attestations_and_sbom():
         == "dist/${{ matrix.artifact_name }}.sbom.json"
     ]
     assert len(binary_syft_steps) == 1
+    assert "if" not in binary_syft_steps[0]
     syft_with = binary_syft_steps[0].get("with", {})
     assert syft_with.get("path") == "dist/smart-autosorter"
     assert "file" not in syft_with
@@ -72,6 +73,7 @@ def test_release_workflow_attestations_and_sbom():
         == "dist/smart-autosorter-models.zip.sbom.json"
     ]
     assert len(model_syft_steps) == 1
+    assert model_syft_steps[0].get("if") == "runner.os == 'Linux'"
     model_syft_with = model_syft_steps[0].get("with", {})
     assert model_syft_with.get("file") == "dist/smart-autosorter-models.zip"
     assert "path" not in model_syft_with
@@ -83,19 +85,56 @@ def test_release_workflow_attestations_and_sbom():
     ) == "all"
 
     upload_artifact_steps = _steps_using(build_steps, "actions/upload-artifact")
-    assert len(upload_artifact_steps) == 1
+    assert len(upload_artifact_steps) == 2
+
+    os_upload_steps = [
+        s
+        for s in upload_artifact_steps
+        if s.get("with", {}).get("name") == "release-${{ runner.os }}"
+    ]
+    assert len(os_upload_steps) == 1
+    assert "if" not in os_upload_steps[0]
     uploaded_build_paths = {
         line.strip()
-        for line in upload_artifact_steps[0]
-        .get("with", {})
-        .get("path", "")
-        .splitlines()
+        for line in os_upload_steps[0].get("with", {}).get("path", "").splitlines()
         if line.strip()
     }
-    assert "dist/${{ matrix.artifact_name }}.sbom.json" in uploaded_build_paths
-    assert "dist/smart-autosorter-models.zip.sbom.json" in uploaded_build_paths
+    assert uploaded_build_paths == {
+        "dist/${{ matrix.artifact_name }}",
+        "dist/${{ matrix.artifact_name }}.sha256",
+        "dist/${{ matrix.artifact_name }}.sbom.json",
+    }
+
+    model_upload_steps = [
+        s
+        for s in upload_artifact_steps
+        if s.get("with", {}).get("name") == "release-models"
+    ]
+    assert len(model_upload_steps) == 1
+    assert model_upload_steps[0].get("if") == "runner.os == 'Linux'"
+    uploaded_model_paths = {
+        line.strip()
+        for line in model_upload_steps[0].get("with", {}).get("path", "").splitlines()
+        if line.strip()
+    }
+    assert uploaded_model_paths == {
+        "dist/smart-autosorter-models.zip",
+        "dist/smart-autosorter-models.zip.sha256",
+        "dist/smart-autosorter-models.zip.sbom.json",
+    }
 
     publish_steps = publish.get("steps", [])
+
+    download_artifact_steps = _steps_using(publish_steps, "actions/download-artifact")
+    assert len(download_artifact_steps) == 2
+    model_download_steps = [
+        s
+        for s in download_artifact_steps
+        if s.get("with", {}).get("name") == "release-models"
+    ]
+    assert len(model_download_steps) == 1
+    assert model_download_steps[0].get("if") == "matrix.os_name == 'Linux'"
+    assert model_download_steps[0].get("with", {}).get("path") == "dist"
 
     # 3. Build provenance attestation step check
     provenance_steps = _steps_using(publish_steps, "actions/attest-build-provenance")
@@ -147,6 +186,13 @@ def test_release_workflow_attestations_and_sbom():
         == "dist/smart-autosorter-models.zip.sbom.json"
     )
 
+    assert publish_steps.index(model_download_steps[0]) < publish_steps.index(
+        model_prov_steps[0]
+    )
+    assert publish_steps.index(model_download_steps[0]) < publish_steps.index(
+        model_attest_steps[0]
+    )
+
     # 5. Upload Release Artifacts step check
     release_steps = _steps_using(publish_steps, "softprops/action-gh-release")
     assert len(release_steps) > 0, (
@@ -171,11 +217,133 @@ def test_publish_matrix_matches_build_matrix():
 
     upload = _steps_using(jobs["build-binaries"]["steps"], "actions/upload-artifact")
     download = _steps_using(jobs["publish"]["steps"], "actions/download-artifact")
-    assert upload[0]["with"]["name"] == "release-${{ runner.os }}"
-    assert download[0]["with"]["name"] == "release-${{ matrix.os_name }}"
+    assert [s["with"]["name"] for s in upload] == [
+        "release-${{ runner.os }}",
+        "release-models",
+    ]
+    assert [s["with"]["name"] for s in download] == [
+        "release-${{ matrix.os_name }}",
+        "release-models",
+    ]
+    assert upload[1].get("if") == "runner.os == 'Linux'"
+    assert download[1].get("if") == "matrix.os_name == 'Linux'"
     os_names = {e["os_name"] for e in jobs["publish"]["strategy"]["matrix"]["include"]}
     # runner.os values on GitHub-hosted runners
     assert os_names == {"Windows", "Linux", "macOS"}
+
+
+def test_release_workflow_unified_python_checksums_lf_format(tmp_path):
+    """Verify release.yml uses one shell: python checksum step writing lowercase LF .sha256 files."""
+    import hashlib
+    import re
+    import shutil
+    import subprocess
+    import sys
+
+    workflow = _load_release_workflow()
+    build_steps = workflow["jobs"]["build-binaries"]["steps"]
+
+    for step in build_steps:
+        run_body = step.get("run", "")
+        assert "Get-FileHash" not in run_body
+        assert "Out-File" not in run_body
+        assert "shasum -a 256" not in run_body
+
+    checksum_steps = [s for s in build_steps if "checksum" in s.get("name", "").lower()]
+    assert len(checksum_steps) == 1
+    checksum_step = checksum_steps[0]
+    assert "if" not in checksum_step
+    assert checksum_step.get("shell") == "python"
+    assert (checksum_step.get("env") or {}).get(
+        "ARTIFACT_NAME"
+    ) == "${{ matrix.artifact_name }}"
+
+    script = checksum_step.get("run", "")
+    assert "hashlib.sha256" in script
+
+    archive_win_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if s.get("name") == "Package as Archive (Windows)"
+    )
+    archive_unix_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if s.get("name") == "Package as Archive (Unix)"
+    )
+    checksum_idx = build_steps.index(checksum_step)
+    first_sbom_idx = next(
+        i
+        for i, s in enumerate(build_steps)
+        if "anchore/sbom-action" in s.get("uses", "")
+    )
+    assert max(archive_win_idx, archive_unix_idx) < checksum_idx < first_sbom_idx
+
+    sha256_line_re = re.compile(r"^[0-9a-f]{64}  [^\r\n]+\n$")
+
+    for runner_os, artifact_name, expects_models_sha in (
+        ("Windows", "smart-autosorter-Windows.zip", False),
+        ("macOS", "smart-autosorter-macOS.tar.gz", False),
+        ("Linux", "smart-autosorter-Linux.tar.gz", True),
+    ):
+        case_dir = tmp_path / runner_os
+        dist_dir = case_dir / "dist"
+        dist_dir.mkdir(parents=True)
+
+        os_payload = f"binary-archive-{runner_os}".encode("utf-8")
+        models_payload = b"sidecar-models-payload"
+        (dist_dir / artifact_name).write_bytes(os_payload)
+        (dist_dir / "smart-autosorter-models.zip").write_bytes(models_payload)
+
+        env = os.environ.copy()
+        env["ARTIFACT_NAME"] = artifact_name
+        env["RUNNER_OS"] = runner_os
+
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=case_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr or res.stdout
+
+        os_sha_file = dist_dir / f"{artifact_name}.sha256"
+        assert os_sha_file.is_file()
+        raw_bytes = os_sha_file.read_bytes()
+        assert b"\r" not in raw_bytes
+        decoded = raw_bytes.decode("utf-8")
+        assert sha256_line_re.match(decoded)
+        expected_os_hex = hashlib.sha256(os_payload).hexdigest().lower()
+        assert decoded == f"{expected_os_hex}  {artifact_name}\n"
+
+        models_sha_file = dist_dir / "smart-autosorter-models.zip.sha256"
+        if expects_models_sha:
+            assert models_sha_file.is_file()
+            models_raw = models_sha_file.read_bytes()
+            assert b"\r" not in models_raw
+            models_decoded = models_raw.decode("utf-8")
+            assert sha256_line_re.match(models_decoded)
+            expected_models_hex = hashlib.sha256(models_payload).hexdigest().lower()
+            assert (
+                models_decoded
+                == f"{expected_models_hex}  smart-autosorter-models.zip\n"
+            )
+
+            sha256sum_bin = shutil.which("sha256sum")
+            if sha256sum_bin:
+                for sha_path in (os_sha_file, models_sha_file):
+                    chk = subprocess.run(
+                        [sha256sum_bin, "-c", sha_path.name],
+                        cwd=dist_dir,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    assert chk.returncode == 0, chk.stderr or chk.stdout
+        else:
+            assert not models_sha_file.exists()
 
 
 def test_release_builds_and_publishes_once():
