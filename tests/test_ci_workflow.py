@@ -953,7 +953,7 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
 
 
 def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
-    """Verify heavy-tests model-weights cache hashes uv.lock and scripts/build.py without pyproject.toml or restore-keys."""
+    """Verify heavy-tests isolates setup-uv and model-weights caches with runtime model paths and no restore-keys."""
     workflow = _load_ci_workflow()
     steps = workflow["jobs"]["heavy-tests"]["steps"]
     cache_step = next(
@@ -967,11 +967,52 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     )
     assert cache_step is not None, "Missing model-weights cache step in heavy-tests"
     cache_with = cache_step["with"]
-    key = cache_with["key"]
+    key = str(cache_with["key"])
+    assert key.startswith("model-weights-heavy-tests-${{ runner.os }}-")
     assert "'uv.lock'" in key
     assert "'scripts/build.py'" in key
+    assert "'offline_bundle/**'" in key
+    assert "'scripts/prompt_manifest.py'" in key
+    assert "'.github/AGENTS/manifest.json'" in key
     assert "pyproject.toml" not in key
     assert "restore-keys" not in cache_with
+
+    model_cache_paths = {
+        line.strip() for line in str(cache_with["path"]).splitlines() if line.strip()
+    }
+    assert model_cache_paths == {
+        "~/.autosorter/model",
+        "~/.smart-autosorter/model",
+        "~/.EasyOCR/model/",
+        "~/.cache/huggingface",
+    }
+    assert "~/.smart-autosorter/offline_bundle" not in model_cache_paths
+    assert "offline_bundle/" not in model_cache_paths
+
+    release_wf = yaml.safe_load(
+        Path(".github/workflows/release.yml").read_text(encoding="utf-8")
+    )
+    release_cache_keys = {
+        str((s.get("with") or {}).get("key", ""))
+        for s in release_wf["jobs"]["build-binaries"]["steps"]
+        if "actions/cache@" in s.get("uses", "")
+    }
+    assert key not in release_cache_keys
+
+    uv_step = next(
+        (s for s in steps if "astral-sh/setup-uv@" in s.get("uses", "")),
+        None,
+    )
+    assert uv_step is not None, "Missing setup-uv step in heavy-tests"
+    uv_with = uv_step.get("with") or {}
+    assert uv_with.get("enable-cache") is True
+    assert uv_with.get("cache-suffix") == "ml"
+
+    for other_job in (*FAST_STAGE_JOBS, "build-and-test"):
+        for other_step in workflow["jobs"][other_job].get("steps", []):
+            if "astral-sh/setup-uv@" in other_step.get("uses", ""):
+                other_with = other_step.get("with") or {}
+                assert other_with.get("cache-suffix") != "ml"
 
 
 def test_precommit_check_yaml_does_not_enable_global_unsafe_mode():
@@ -1044,14 +1085,46 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     )
     cache_paths = {
         line.strip()
-        for line in offline_cache["with"]["path"].splitlines()
+        for line in str(offline_cache["with"]["path"]).splitlines()
         if line.strip()
     }
-    assert "~/.cache/pip" in cache_paths
-    assert "~/.cache/uv" in cache_paths
-    cache_key = offline_cache["with"]["key"]
-    assert "'offline_bundle/requirements.txt'" in cache_key
-    assert "pyproject.toml" not in cache_key
+    assert cache_paths == {"~/.cache/pip"}
+    assert "~/.cache/uv" not in cache_paths
+    cache_key = str(offline_cache["with"]["key"])
+    assert cache_key.startswith("offline-wheels-${{ runner.os }}-")
+    for expected_input in (
+        "'pyproject.toml'",
+        "'uv.lock'",
+        "'offline_bundle/requirements.txt'",
+        "'scripts/prepare_offline.py'",
+    ):
+        assert expected_input in cache_key
+    restore_keys = {
+        line.strip()
+        for line in str(offline_cache["with"].get("restore-keys", "")).splitlines()
+        if line.strip()
+    }
+    assert restore_keys == {"offline-wheels-${{ runner.os }}-"}
+
+    offline_uv = next(
+        (s for s in offline_steps if "astral-sh/setup-uv@" in s.get("uses", "")),
+        None,
+    )
+    assert offline_uv is not None, "Missing setup-uv step in verify-offline-bundle"
+    offline_uv_with = offline_uv.get("with") or {}
+    assert offline_uv_with.get("enable-cache") is True
+    assert offline_uv_with.get("cache-suffix") == "offline-bundle"
+    raw_dep_glob = str(offline_uv_with.get("cache-dependency-glob", ""))
+    dep_glob_lines = [line.strip() for line in raw_dep_glob.strip().splitlines()]
+    assert dep_glob_lines and all(dep_glob_lines), (
+        "cache-dependency-glob must list non-empty dependency paths"
+    )
+    assert set(dep_glob_lines) == {
+        "pyproject.toml",
+        "uv.lock",
+        "offline_bundle/requirements.txt",
+        "scripts/prepare_offline.py",
+    }
 
 
 def test_static_checks_doc_build_flag_gating(tmp_path: Path):
