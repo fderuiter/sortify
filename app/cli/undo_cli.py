@@ -444,11 +444,13 @@ def execute_undo_command(
 
         selected_step_ids = resolved_ids
 
+    force_flag = bool(getattr(args, "force", False))
     if dry_run_flag:
         preview = preview_session_rollback(
             target_session_id,
             selected_step_ids=selected_step_ids,
-            ignore_missing=bool(getattr(args, "force", False)),
+            ignore_missing=force_flag,
+            allow_missing=force_flag,
         )
         preview["status"] = "success"
         preview["dry_run"] = True
@@ -466,12 +468,16 @@ def execute_undo_command(
                 f"  Total: {preview.get('total_operations', 0)} | "
                 f"Clean: {summary_counts.get('clean', 0)} | "
                 f"Collisions: {summary_counts.get('collision', 0)} | "
-                f"Missing: {summary_counts.get('missing', 0)}"
+                f"Missing: {summary_counts.get('missing_target', 0)} | "
+                f"Hash Mismatches: {summary_counts.get('hash_mismatch', 0)}"
             )
-            for item in preview.get("items", []):
-                marker = str(item.get("status", "clean")).upper()
+            for item in preview.get("steps", []):
+                marker = str(item.get("status", "CLEAN")).upper()
+                dest_display = item.get("restoration_path") or item.get("source_path")
+                detail = item.get("detail")
+                detail_suffix = f" ({detail})" if detail else ""
                 print(
-                    f"  [{item.get('step_id')}] ({marker}) {item.get('target_path')} -> {item.get('source_path')}"
+                    f"  [{item.get('step_id')}] ({marker}) {item.get('target_path')} -> {dest_display}{detail_suffix}"
                 )
         sys.exit(0)
 
@@ -480,6 +486,8 @@ def execute_undo_command(
 
         undo_result = SortPipeline(None, settings=settings).undo(
             target_session_id,
+            ignore_missing=force_flag,
+            allow_missing=force_flag,
             selected_step_ids=selected_step_ids,
         )
         if "error" in undo_result.summary:
@@ -489,6 +497,8 @@ def execute_undo_command(
 
         restored_count = len(undo_result.moved)
         restored_cnt = undo_result.summary.get("restored")
+        missing_count = int(undo_result.summary.get("missing_count") or 0)
+        session_status = str(undo_result.summary.get("session_status") or "")
         trashed_remaining = int(
             undo_result.summary.get("trashed_unrestorable")
             or len(undo_result.trashed)
@@ -497,10 +507,22 @@ def execute_undo_command(
         trash_warning = format_trashed_unrestorable_warning(
             trashed_remaining, session_id=target_session_id
         )
+        missing_warning: str | None = None
+        if missing_count > 0 and not force_flag:
+            missing_warning = (
+                f"{missing_count} missing target file(s) were kept in 'partially_rolled_back' "
+                f"for session '{target_session_id}'. Remount the target folder and re-run 'undo', "
+                "or pass '--force' to skip missing targets and finalize rollback."
+            )
         is_selective = selected_step_ids is not None
-        if is_selective and selected_step_ids is not None:
+        if missing_count > 0 and not force_flag:
+            msg = (
+                f"Partially undid sorting session '{target_session_id}': "
+                f"restored {restored_count} move(s); {missing_count} missing target(s) kept in 'partially_rolled_back'."
+            )
+        elif is_selective and selected_step_ids is not None:
             msg = f"Successfully undid {len(selected_step_ids)} selected move(s) in session '{target_session_id}'."
-        elif restored_count == 0 and trashed_remaining > 0:
+        elif restored_count == 0 and trashed_remaining > 0 and missing_count == 0:
             noun = "copy" if trashed_remaining == 1 else "copies"
             verb_rem = "remains" if trashed_remaining == 1 else "remain"
             msg = (
@@ -513,7 +535,9 @@ def execute_undo_command(
         result: dict[str, Any] = {
             "status": "success",
             "session_id": target_session_id,
+            "session_status": session_status or "rolled_back",
             "restored_count": restored_count,
+            "missing_count": missing_count,
             "trashed_remaining": trashed_remaining,
             "message": msg,
         }
@@ -521,15 +545,23 @@ def execute_undo_command(
             result["restored"] = restored_cnt
         if selected_step_ids is not None:
             result["selected_step_ids"] = selected_step_ids
-        if trash_warning:
-            result["warnings"] = [trash_warning]
+        warnings_list = [w for w in (missing_warning, trash_warning) if w]
+        if warnings_list:
+            result["warnings"] = warnings_list
 
         if json_output:
             sys.stdout.write(json.dumps(result, indent=2) + "\n")
             sys.stdout.flush()
         else:
-            if not (restored_count == 0 and trashed_remaining > 0) and not quiet:
-                if is_selective and selected_step_ids is not None:
+            if (
+                not (
+                    restored_count == 0 and trashed_remaining > 0 and missing_count == 0
+                )
+                and not quiet
+            ):
+                if missing_count > 0 and not force_flag:
+                    print(msg, file=sys.stderr)
+                elif is_selective and selected_step_ids is not None:
                     print(
                         f"Undo completed successfully for {len(selected_step_ids)} selected move(s) in session '{target_session_id}'.",
                         file=sys.stderr,
@@ -539,6 +571,8 @@ def execute_undo_command(
                         f"Undo completed successfully for session '{target_session_id}'.",
                         file=sys.stderr,
                     )
+            if missing_warning and not quiet:
+                print(f"Warning: {missing_warning}", file=sys.stderr)
             if trash_warning:
                 print(trash_warning, file=sys.stderr)
 

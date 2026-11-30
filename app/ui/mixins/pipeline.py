@@ -308,12 +308,15 @@ class SortPipelineMixin:
 
     def action_execute_sort(self: TUIHostProtocol) -> None:
         """Trigger sorting plan execution worker with pre-move duplicate cluster review."""
-        if self._is_text_control_focused(allow_tree_search=True):
+        is_resume = bool(getattr(self, "_pending_resume", False))
+        if not is_resume and self._is_text_control_focused(allow_tree_search=True):
             return
         if not self.plan or not self.app_session:
+            setattr(self, "_pending_resume", False)
             self.announce("No plan available to execute. Run [Ctrl+S] Scan first.")
             return
         if self._announce_if_busy("execute the plan"):
+            setattr(self, "_pending_resume", False)
             return
 
         from app.core.path_utils import collect_empty_plan_folders
@@ -322,7 +325,13 @@ class SortPipelineMixin:
         if not self._has_file_nodes(exec_plan) and not collect_empty_plan_folders(
             exec_plan
         ):
+            setattr(self, "_pending_resume", False)
             self.announce("No checked files in sorting plan to execute.")
+            return
+
+        if is_resume:
+            self._pending_flush_trash = False
+            self.run_execute_worker()
             return
 
         if getattr(self, "has_critical_errors", False):
@@ -1004,6 +1013,8 @@ class SortPipelineMixin:
 
             flush_trash = bool(self._pending_flush_trash)
             self._pending_flush_trash = False
+            resume_exec = bool(getattr(self, "_pending_resume", False))
+            setattr(self, "_pending_resume", False)
 
             settings_model = getattr(self.settings, "_settings_model", None)
             fields_set = getattr(settings_model, "model_fields_set", set()) or set()
@@ -1021,6 +1032,7 @@ class SortPipelineMixin:
             result = self.pipeline.execute(
                 exec_plan,
                 progress_callback=move_progress_cb,
+                resume=resume_exec,
                 flush_trash=flush_trash,
                 flush_trashed_only=flush_trash,
                 error_policy=effective_error_policy,

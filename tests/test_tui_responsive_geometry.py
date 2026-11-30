@@ -484,36 +484,17 @@ def test_rollback_and_audit_report_modals_geometry(
 
         host = _ModalHostApp(settings=settings, base_dir=str(tmp_path))
         async with host.run_test(size=viewport) as pilot:
-            # 1. RollbackConfirmModal Stage 1 & Stage 2
+            # 1. Consolidated RollbackConfirmModal pre-flight view
             rb_modal = RollbackConfirmModal(session_info)
             await host.push_screen(rb_modal)
             await pilot.pause()
 
             rb_box = _find_modal_box(rb_modal)
-            lbl_sel = rb_modal.query_one("#lbl-selection-count", Label)
-            assert (
-                lbl_sel.region.x >= rb_box.region.x
-                and lbl_sel.region.right <= rb_box.region.right
-            )
-
-            _assert_datatable_min_rows(
-                rb_modal.query_one("#rollback-items-table", DataTable), min_rows=3
-            )
-            for btn_id in (
-                "#btn-cancel-rollback",
-                "#btn-preview-dryrun",
-                "#btn-confirm-rollback",
-            ):
-                _assert_button_visible_and_hittestable(
-                    rb_modal, rb_modal.query_one(btn_id, Button), rb_box.region
-                )
-
-            # Transition to Stage 2
-            rb_modal.action_preview_dryrun()
-            await pilot.pause()
             for stat_id in (
+                "#lbl-selection-count",
                 "#lbl-summary-total",
                 "#lbl-summary-clean",
+                "#lbl-summary-hash-mismatches",
                 "#lbl-summary-collisions",
                 "#lbl-summary-missing",
             ):
@@ -523,23 +504,23 @@ def test_rollback_and_audit_report_modals_geometry(
                     stat_lbl.region.x >= rb_box.region.x
                     and stat_lbl.region.right <= rb_box.region.right
                 )
+
             _assert_datatable_min_rows(
-                rb_modal.query_one("#dryrun-diff-table", DataTable), min_rows=3
+                rb_modal.query_one("#rollback-items-table", DataTable), min_rows=3
             )
             for btn_id in (
-                "#btn-back-to-selection",
-                "#btn-cancel-rollback-2",
-                "#btn-execute-rollback",
+                "#btn-cancel-rollback",
+                "#btn-confirm-rollback",
             ):
                 _assert_button_visible_and_hittestable(
                     rb_modal, rb_modal.query_one(btn_id, Button), rb_box.region
                 )
 
-            btn_cancel_rb2 = rb_modal.query_one("#btn-cancel-rollback-2", Button)
+            btn_cancel_rb = rb_modal.query_one("#btn-cancel-rollback", Button)
             await pilot.click(
                 offset=(
-                    btn_cancel_rb2.region.x + btn_cancel_rb2.region.width // 2,
-                    btn_cancel_rb2.region.y + btn_cancel_rb2.region.height // 2,
+                    btn_cancel_rb.region.x + btn_cancel_rb.region.width // 2,
+                    btn_cancel_rb.region.y + btn_cancel_rb.region.height // 2,
                 )
             )
             await pilot.pause()
