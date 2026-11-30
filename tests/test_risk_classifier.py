@@ -21,6 +21,7 @@ from scripts.classify_pr import (
     dependency_update_type_from_dependabot_metadata,
     dependency_update_type_from_diffs,
     dependency_update_type_from_title,
+    has_active_owner_approval,
     main,
     parse_dependabot_updated_dependencies,
     resolve_dependency_update_type,
@@ -1484,6 +1485,10 @@ const github = {
         maybeThrow('listCommits');
         return { data: state.commits || [] };
       },
+      listReviews: async () => {
+        maybeThrow('listReviews');
+        return { data: state.reviews || [] };
+      },
     },
     issues: {
       listLabelsOnIssue: async () => {
@@ -1779,3 +1784,203 @@ def test_classify_workflow_sync_script_posts_completed_status_and_propagates_non
             },
         )
         assert proc_fail.returncode != 0
+
+
+def test_has_active_owner_approval_enforces_latest_head_and_verified_base_merge():
+    owner = {"login": "fderuiter", "type": "User"}
+    other = {"login": "maintainer", "type": "User"}
+
+    # Direct head SHA approval + trailing COMMENTED review stays approved
+    assert (
+        has_active_owner_approval(
+            [
+                {"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"},
+                {"id": 2, "user": owner, "state": "COMMENTED", "commit_id": "sha_v1"},
+            ],
+            "sha_v1",
+        )
+        is True
+    )
+
+    # Non-owner approval is rejected
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": other, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v1",
+        )
+        is False
+    )
+
+    # Subsequent CHANGES_REQUESTED or DISMISSED revokes approval
+    for revoking_state in ("CHANGES_REQUESTED", "DISMISSED"):
+        assert (
+            has_active_owner_approval(
+                [
+                    {
+                        "id": 1,
+                        "user": owner,
+                        "state": "APPROVED",
+                        "commit_id": "sha_v1",
+                    },
+                    {
+                        "id": 2,
+                        "user": owner,
+                        "state": revoking_state,
+                        "commit_id": "sha_v1",
+                    },
+                ],
+                "sha_v1",
+            )
+            is False
+        )
+
+    # Post-approval code commit (1 parent) invalidates prior approval
+    commits_with_code_push = [
+        {
+            "sha": "sha_v1",
+            "parents": [{"sha": "base_0"}],
+            "commit": {"message": "feat: initial", "verification": {"verified": True}},
+        },
+        {
+            "sha": "sha_v2_code",
+            "parents": [{"sha": "sha_v1"}],
+            "commit": {"message": "feat: sneaky", "verification": {"verified": True}},
+        },
+    ]
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v2_code",
+            commits=commits_with_code_push,
+        )
+        is False
+    )
+
+    # Verified GitHub web-flow base-branch merge commit preserves approval
+    commits_with_web_flow_update = [
+        commits_with_code_push[0],
+        {
+            "sha": "sha_v2_merged",
+            "parents": [{"sha": "sha_v1"}, {"sha": "main_tip"}],
+            "committer": {"login": "web-flow"},
+            "commit": {
+                "message": "Merge branch 'main' into feat/protected",
+                "verification": {"verified": True},
+            },
+        },
+    ]
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v2_merged",
+            commits=commits_with_web_flow_update,
+        )
+        is True
+    )
+
+    # Non-web-flow committer on merge commit is rejected
+    spoofed_merge = [
+        commits_with_code_push[0],
+        {
+            "sha": "sha_v2_spoof",
+            "parents": [{"sha": "sha_v1"}, {"sha": "main_tip"}],
+            "committer": {"login": "attacker"},
+            "commit": {
+                "message": "Merge branch 'main' into feat/protected",
+                "verification": {"verified": True},
+            },
+        },
+    ]
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v2_spoof",
+            commits=spoofed_merge,
+        )
+        is False
+    )
+
+
+def test_classify_pr_separates_unreviewed_eligibility_from_owner_approved_queue(
+    tmp_path: Path,
+):
+    # Protected PR with owner approval + automerge: eligible=False, queue_eligible=True
+    approved_protected = PRMetadata(
+        pr_number=1301,
+        title="fix: harden auto-merge controller",
+        author="stitch",
+        labels=["automerge"],
+        changed_files=["scripts/auto_merge_controller.py"],
+        additions=20,
+        deletions=5,
+        all_commits_verified=True,
+        owner_approved=True,
+    )
+    res_ok = classify_pr(approved_protected)
+    assert res_ok.eligible is False
+    assert res_ok.queue_eligible is True
+    assert res_ok.risk_level == "sensitive"
+    assert res_ok.labels_to_add == ["risk:sensitive", "automerge:approved"]
+
+    # Baseline PR with owner approval + automerge: eligible=False, queue_eligible=True
+    approved_baseline = PRMetadata(
+        pr_number=1302,
+        title="chore: sync ty baseline",
+        author="stitch",
+        labels=["automerge"],
+        changed_files=["tests/ty_baseline.json"],
+        additions=2,
+        deletions=4,
+        all_commits_verified=True,
+        owner_approved=True,
+    )
+    res_base = classify_pr(approved_baseline)
+    assert res_base.eligible is False
+    assert res_base.queue_eligible is True
+    assert res_base.labels_to_add == ["risk:baseline-change", "automerge:approved"]
+
+    # Hard blockers (unverified commit, disable-automerge, draft, missing automerge) still block queue_eligible
+    for labels, verified, unverified_shas, is_draft in (
+        (["automerge"], False, ["bad_sha"], False),
+        (["automerge", "disable-automerge"], True, [], False),
+        (["automerge"], True, [], True),
+        ([], True, [], False),
+    ):
+        blocked_meta = PRMetadata(
+            pr_number=1303,
+            title="fix: blocked protected pr",
+            author="stitch",
+            labels=labels,
+            changed_files=["scripts/classify_pr.py"],
+            all_commits_verified=verified,
+            unverified_commit_shas=unverified_shas,
+            is_draft=is_draft,
+            owner_approved=True,
+        )
+        res_blk = classify_pr(blocked_meta)
+        assert res_blk.eligible is False
+        assert res_blk.queue_eligible is False
+        assert "automerge:blocked" in res_blk.labels_to_add
+
+    # Verify classify-pr.yml sync script transitions automerge:blocked -> automerge:approved
+    sync_script = _load_classify_workflow_script("Sync PR Labels & Post Status Check")
+    (tmp_path / "classification_result.json").write_text(
+        json.dumps(res_ok.to_dict()),
+        encoding="utf-8",
+    )
+    proc = _run_github_script_in_node(
+        tmp_path,
+        sync_script,
+        {
+            "pr": {"number": 1301, "head": {"sha": "head_1301"}},
+            "labels": ["automerge", "automerge:blocked", "risk:low"],
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    calls = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert set(calls["removedLabels"]) == {"risk:low", "automerge:blocked"}
+    assert calls["addedLabels"] == ["risk:sensitive", "automerge:approved"]
+    assert (
+        calls["statuses"][0]["description"]
+        == "Approved for serialized merge (sensitive)"
+    )

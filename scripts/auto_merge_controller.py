@@ -26,11 +26,14 @@ from typing import Any
 import requests
 
 from scripts.classify_pr import (
+    ACTIONABLE_REVIEW_STATES,
     BOT_AUTHORS,
     MAINTAINER_PERMISSIONS,
+    OWNER_LOGIN,
     ClassificationResult,
     PRMetadata,
     classify_pr,
+    has_active_owner_approval,
     is_approved_automation_bot,
     resolve_dependency_update_type,
 )
@@ -171,6 +174,10 @@ class GitHubClient:
         """List the commits of a pull request."""
         return self._get_paginated(f"pulls/{pr_number}/commits")
 
+    def list_pull_request_reviews(self, pr_number: int) -> list[dict[str, Any]]:
+        """List reviews submitted on a pull request."""
+        return self._get_paginated(f"pulls/{pr_number}/reviews")
+
     def get_required_ci_conclusion(self, sha: str) -> str | None:
         """Return the conclusion of the latest GitHub Actions ``Required CI`` check run.
 
@@ -260,7 +267,7 @@ class GitHubClient:
 
 
 def is_pr_eligible_for_automerge(pr: dict[str, Any]) -> bool:
-    """Check if PR has automerge eligibility labels."""
+    """Check if PR has unreviewed automerge eligibility labels."""
     labels = [lbl["name"] for lbl in pr.get("labels", [])]
     if (
         "disable-automerge" in labels
@@ -269,6 +276,66 @@ def is_pr_eligible_for_automerge(pr: dict[str, Any]) -> bool:
     ):
         return False
     return "automerge:eligible" in labels
+
+
+def is_pr_owner_approved_candidate(client: GitHubClient, pr: dict[str, Any]) -> bool:
+    """Check if an open PR is an owner-approved candidate for the serialized queue."""
+    labels = [lbl["name"] for lbl in pr.get("labels", [])]
+    if "disable-automerge" in labels or "automerge:conflict" in labels:
+        return False
+    if "automerge:approved" in labels and "automerge:blocked" not in labels:
+        return True
+    if AUTOMERGE_OPT_IN_LABEL not in labels:
+        return False
+
+    pr_number = pr.get("number")
+    if not isinstance(pr_number, int):
+        return False
+
+    try:
+        reviews = client.list_pull_request_reviews(pr_number)
+    except (
+        requests.RequestException,
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        logger.warning(
+            f"Could not fetch reviews while pre-filtering PR #{pr_number}: {exc}"
+        )
+        return False
+
+    owner_reviews: list[dict[str, Any]] = []
+    for review in reviews:
+        if not isinstance(review, dict):
+            continue
+        user = review.get("user")
+        if not isinstance(user, dict):
+            continue
+        login = str(user.get("login") or "").strip()
+        if login.lower() != OWNER_LOGIN.lower():
+            continue
+        if user.get("type") == "Bot" or is_approved_automation_bot(login):
+            continue
+        state = str(review.get("state") or "").strip().upper()
+        if state in ACTIONABLE_REVIEW_STATES:
+            owner_reviews.append(review)
+
+    if not owner_reviews:
+        return False
+    latest = owner_reviews[-1]
+    if str(latest.get("state") or "").strip().upper() != "APPROVED":
+        return False
+    approved_sha = str(latest.get("commit_id") or "").strip()
+    if not approved_sha:
+        return False
+
+    pr_head_sha = str((pr.get("head") or {}).get("sha") or "").strip()
+    if "automerge:blocked" in labels and pr_head_sha and approved_sha != pr_head_sha:
+        return False
+    return True
 
 
 def automerge_label_applied_by_maintainer(client: GitHubClient, pr_number: int) -> bool:
@@ -410,6 +477,34 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
     ):
         labels = [name for name in labels if name != AUTOMERGE_OPT_IN_LABEL]
 
+    owner_approved = False
+    if AUTOMERGE_OPT_IN_LABEL in labels and head_sha:
+        base_ref = (
+            str((full_pr.get("base") or {}).get("ref") or DEFAULT_BASE_BRANCH).strip()
+            or DEFAULT_BASE_BRANCH
+        )
+        try:
+            reviews = client.list_pull_request_reviews(pr_number)
+            owner_approved = has_active_owner_approval(
+                reviews,
+                head_sha,
+                base_ref=base_ref,
+                commits=commits,
+                owner_login=OWNER_LOGIN,
+            )
+        except (
+            requests.RequestException,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            logger.warning(
+                f"Could not verify owner review approval for PR #{pr_number}: {exc}"
+            )
+            owner_approved = False
+
     return PRMetadata(
         pr_number=pr_number,
         title=title,
@@ -434,6 +529,7 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
         author_permission=author_permission,
         author_is_bot=author_is_bot,
         is_fork=is_fork,
+        owner_approved=owner_approved,
     )
 
 
@@ -512,7 +608,13 @@ def process_auto_merge_queue(
     """
     prs = client.list_open_pull_requests()
     eligible_candidates = [
-        pr for pr in prs if is_pr_eligible_for_automerge(pr) and not pr.get("draft")
+        pr
+        for pr in prs
+        if not pr.get("draft")
+        and (
+            is_pr_eligible_for_automerge(pr)
+            or is_pr_owner_approved_candidate(client, pr)
+        )
     ]
 
     if not eligible_candidates:
@@ -531,6 +633,11 @@ def process_auto_merge_queue(
 
         head_sha = full_pr["head"]["sha"]
         mergeable_state = full_pr.get("mergeable_state")
+        current_label_names = {
+            lbl["name"]
+            for lbl in full_pr.get("labels", [])
+            if isinstance(lbl, dict) and "name" in lbl
+        }
 
         logger.info(
             f"Evaluating candidate PR #{pr_number} (head: {head_sha[:8]}, mergeable_state: {mergeable_state})"
@@ -542,6 +649,8 @@ def process_auto_merge_queue(
                 f"PR #{pr_number} has merge conflicts. Applying 'automerge:conflict'."
             )
             client.remove_label(pr_number, "automerge:eligible")
+            if "automerge:approved" in current_label_names:
+                client.remove_label(pr_number, "automerge:approved")
             client.add_labels(pr_number, ["automerge:conflict", "automerge:blocked"])
             continue
 
@@ -553,23 +662,43 @@ def process_auto_merge_queue(
                 f"Head commit {head_sha[:8]} signature verification failed ({reason}) for PR #{pr_number}. Blocking auto-merge."
             )
             client.remove_label(pr_number, "automerge:eligible")
+            if "automerge:approved" in current_label_names:
+                client.remove_label(pr_number, "automerge:approved")
             client.add_labels(pr_number, ["automerge:blocked", "risk:high"])
             continue
 
         # Labels and the classification status can be set by the PR's own
         # workflows, so recompute eligibility from trusted code before acting.
         classification = reclassify_pr(client, full_pr)
-        if not classification.eligible:
+        if not classification.queue_eligible:
             logger.warning(
-                f"PR #{pr_number} is labelled eligible but trusted re-classification "
+                f"PR #{pr_number} is queued/labelled eligible but trusted re-classification "
                 f"blocks it: {'; '.join(classification.blocking_reasons)}"
             )
-            client.remove_label(pr_number, "automerge:eligible")
+            if "automerge:eligible" in current_label_names or not (
+                current_label_names & {"automerge:approved", "automerge:blocked"}
+            ):
+                client.remove_label(pr_number, "automerge:eligible")
+            if "automerge:approved" in current_label_names:
+                client.remove_label(pr_number, "automerge:approved")
             blocked_labels = list(classification.labels_to_add)
             if "automerge:blocked" not in blocked_labels:
                 blocked_labels.append("automerge:blocked")
             client.add_labels(pr_number, blocked_labels)
             continue
+
+        if not classification.eligible:
+            if "automerge:blocked" in current_label_names:
+                client.remove_label(pr_number, "automerge:blocked")
+            if "automerge:eligible" in current_label_names:
+                client.remove_label(pr_number, "automerge:eligible")
+            missing_approved_labels = [
+                lbl
+                for lbl in classification.labels_to_add
+                if lbl not in current_label_names
+            ]
+            if missing_approved_labels:
+                client.add_labels(pr_number, missing_approved_labels)
 
         if full_pr.get("mergeable") is None or mergeable_state == "unknown":
             logger.info(
@@ -591,7 +720,16 @@ def process_auto_merge_queue(
                 logger.warning(
                     f"Branch update failed for PR #{pr_number} due to conflict."
                 )
-                client.remove_label(pr_number, "automerge:eligible")
+                if (
+                    "automerge:eligible" in current_label_names
+                    or classification.eligible
+                ):
+                    client.remove_label(pr_number, "automerge:eligible")
+                if (
+                    "automerge:approved" in current_label_names
+                    or not classification.eligible
+                ):
+                    client.remove_label(pr_number, "automerge:approved")
                 client.add_labels(
                     pr_number, ["automerge:conflict", "automerge:blocked"]
                 )
@@ -626,7 +764,17 @@ def process_auto_merge_queue(
 
         # Execute Squash Merge
         commit_title = f"{full_pr['title']} (#{pr_number})"
-        commit_message = f"Auto-merged low-risk PR #{pr_number}\n\nAuthor: {full_pr['user']['login']}"
+        if classification.eligible:
+            commit_message = (
+                f"Auto-merged low-risk PR #{pr_number}\n\n"
+                f"Author: {full_pr['user']['login']}"
+            )
+        else:
+            commit_message = (
+                f"Auto-merged owner-approved PR #{pr_number}\n\n"
+                f"Author: {full_pr['user']['login']}\n"
+                f"Approved-by: {OWNER_LOGIN}"
+            )
 
         merged = client.merge_pull_request(
             pr_number, head_sha, commit_title, commit_message

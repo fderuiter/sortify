@@ -37,8 +37,8 @@ Thresholds for low-risk opt-in PRs:
 
 *(Note: Resolved review conversations are mandatory and enforced directly by GitHub main branch rulesets.)*
 
-### C. Never Auto-Merge (Human Review Mandatory)
-The controller **fails closed** and blocks auto-merge for PRs touching any of the following sensitive categories:
+### C. Never Unreviewed Auto-Merge (Owner `@fderuiter` Approval Mandatory)
+`scripts/classify_pr.py` separates **unreviewed auto-merge eligibility** (`eligible=True`, label `automerge:eligible`) from **owner-approved serialized queue eligibility** (`queue_eligible=True`, label `automerge:approved`). PRs touching any of the following Tier 3 sensitive or baseline categories **never** receive `automerge:eligible`; they stay blocked (`automerge:blocked`) unless the repository owner (`@fderuiter`) has an active `APPROVED` GitHub pull-request review on the current head commit (preserving approval across verified GitHub `web-flow` base-branch merge updates onto `main`, while rejecting any unapproved post-review commit) **and** a human maintainer has applied the `automerge` label, in which case the serialized controller updates, retests (`Required CI`), and squash-merges them sequentially:
 - Workflow or action configuration (`.github/**`)
 - Documentation build configuration (`mkdocs.yml`, with `scripts/generate_docs.py` rejecting non-allowlisted YAML tags before `mkdocs build`)
 - Local pre-commit hooks, repository git attributes, and custom merge drivers (`.pre-commit-config.yaml`, `.gitattributes`)
