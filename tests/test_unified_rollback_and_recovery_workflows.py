@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -647,3 +648,83 @@ async def test_journaled_retry_does_not_inflate_reversible_step_count(
         await pilot.pause()
         lbl_details = hist.query_one("#lbl-session-details", Label)
         assert "Reversible Steps: 1" in str(lbl_details.render())
+
+
+def test_crash_interrupted_intent_session_is_undoable_via_cli_and_safe_on_reconcile(
+    isolated_store_env: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Crash-interrupted sessions with only 'intent' rows remain undoable via 'undo --latest' and safe across subsequent startup reconciliation."""
+    from app.core.session_catalog import can_undo_session
+
+    ws = isolated_store_env["workspace"]
+    store = isolated_store_env["store"]
+    settings = isolated_store_env["settings"]
+
+    moved_src = ws / "moved_before_crash.txt"
+    moved_dst = ws / "Docs" / "moved_before_crash.txt"
+    unmoved_src = ws / "unmoved_before_crash.txt"
+    preexisting_dst = ws / "Docs" / "unmoved_before_crash.txt"
+
+    moved_dst.parent.mkdir(parents=True, exist_ok=True)
+    moved_dst.write_bytes(b"moved payload")
+    unmoved_src.write_bytes(b"identical payload")
+    preexisting_dst.write_bytes(b"identical payload")
+
+    with acquire_services(store) as services:
+        history = services.history
+        sid = history.start_session(str(ws))
+        history.moves.record_intent(
+            sid,
+            str(moved_src),
+            str(moved_dst),
+            src_sha256=_sha256(b"moved payload"),
+            size=len(b"moved payload"),
+        )
+        history.moves.record_intent(
+            sid,
+            str(unmoved_src),
+            str(preexisting_dst),
+            src_sha256=_sha256(b"identical payload"),
+            size=len(b"identical payload"),
+        )
+
+    sessions = list_sessions(store)
+    sess_entry = next(s for s in sessions if s["session_id"] == sid)
+    assert sess_entry["status"] == "active"
+    assert sess_entry["step_count"] == 2
+    assert sess_entry["file_count"] == 2
+    assert can_undo_session(sess_entry, store=store) is True
+
+    args = argparse.Namespace(
+        session_id=None,
+        latest=True,
+        list_sessions=False,
+        list_moves=False,
+        step_ids=None,
+        files=None,
+        dry_run=False,
+        force=False,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        execute_undo_command(args, settings=settings)
+    assert exc.value.code == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["session_id"] == sid
+    assert payload["session_status"] == "rolled_back"
+    assert payload["restored_count"] == 1
+    assert moved_src.read_bytes() == b"moved payload"
+    assert not moved_dst.exists()
+    assert unmoved_src.read_bytes() == b"identical payload"
+    assert preexisting_dst.read_bytes() == b"identical payload"
+
+    # Subsequent startup reconciliation must not disturb pre-existing files from an already rolled-back session
+    with acquire_services(store) as services:
+        reconciled = services.history.moves.reconcile_incomplete_transactions(
+            db=services.db
+        )
+    assert reconciled == 0
+    assert preexisting_dst.read_bytes() == b"identical payload"

@@ -460,8 +460,8 @@ def query_session_summaries(db_path: str) -> list[SessionSummaryRow]:
     query = (
         "SELECT "
         "s.session_id, s.timestamp, s.base_dir, s.status, "
-        "COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.state IN ('done', 'verified') THEN 1 ELSE 0 END), 0) AS step_count, "
-        "COUNT(DISTINCT CASE WHEN m.id IS NOT NULL AND m.state IN ('done', 'verified') THEN m.src END) AS file_count, "
+        "COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.state IN ('done', 'verified', 'intent') THEN 1 ELSE 0 END), 0) AS step_count, "
+        "COUNT(DISTINCT CASE WHEN m.id IS NOT NULL AND m.state IN ('done', 'verified', 'intent') THEN m.src END) AS file_count, "
         "COALESCE(SUM(CASE WHEN m.state = 'exported_to_trash' THEN 1 ELSE 0 END), 0) AS trashed_count "
         "FROM sessions s "
         "LEFT JOIN moves m ON s.session_id = m.session_id "
@@ -835,12 +835,17 @@ class MoveLedger(LifecycleTelemetryMixin):
             )
             bdir_col = "COALESCE(s.base_dir, '')" if has_sessions else "''"
 
+            not_rolled_back = (
+                "LOWER(COALESCE(s.status, '')) != 'rolled_back'"
+                if has_sessions
+                else "1=1"
+            )
             if aborted_only or failed_only:
                 state_clause = "m.state = 'failed'"
             elif include_failed:
-                state_clause = "m.state IN ('intent', 'failed')"
+                state_clause = f"(m.state = 'failed' OR (m.state = 'intent' AND {not_rolled_back}))"
             else:
-                state_clause = "m.state = 'intent'"
+                state_clause = f"m.state = 'intent' AND {not_rolled_back}"
 
             params: list[Any] = []
             session_clause = ""

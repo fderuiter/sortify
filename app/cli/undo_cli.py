@@ -495,8 +495,10 @@ def execute_undo_command(
 
         from app.core.plan_format import format_trashed_unrestorable_warning
 
-        restored_count = len(undo_result.moved)
         restored_cnt = undo_result.summary.get("restored")
+        restored_count = (
+            len(undo_result.moved) if undo_result.moved else int(restored_cnt or 0)
+        )
         missing_count = int(undo_result.summary.get("missing_count") or 0)
         session_status = str(undo_result.summary.get("session_status") or "")
         trashed_remaining = int(
