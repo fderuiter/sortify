@@ -3,7 +3,7 @@
 import contextlib
 import logging
 import os
-from typing import Any
+from typing import Any, cast
 
 from textual import on
 from textual.app import ComposeResult
@@ -273,6 +273,26 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         padding: 0;
         overflow-y: auto;
     }
+    .readiness-panel {
+        height: auto;
+        width: 100%;
+        padding: 0 1;
+        margin-bottom: 1;
+        border: round $primary;
+    }
+    .readiness-row {
+        width: 100%;
+        color: $text;
+    }
+    .readiness-guidance {
+        width: 100%;
+        color: $warning;
+    }
+    SettingsModal.compact .readiness-panel {
+        padding: 0;
+        margin-bottom: 0;
+        border: none;
+    }
     """
 
     def __init__(self, settings):
@@ -286,6 +306,18 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._preserve_hierarchy_promoted_depth: bool = False
         self._syncing_scan_depth_promotion: bool = False
         self._scan_depth_edited_by_user: bool = False
+        self._syncing_strategy_select: bool = False
+        self._remembered_ai_assisted_val: bool = bool(
+            getattr(settings, "AI_ASSISTED_NAMING", False)
+        )
+        self._generative_ready: bool = False
+        self._generative_state: dict[str, Any] = {}
+        initial_strat = str(
+            getattr(settings, "SORTING_STRATEGY", "default") or "default"
+        )
+        self._last_valid_strategy: str = (
+            "default" if initial_strat == "generative" else initial_strat
+        )
 
     def query_one(self, selector: Any, expect_type: Any = None) -> Any:
         """Query one widget, aliasing alternative switch IDs."""
@@ -503,13 +535,38 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     id="tab-ai-privacy",
                     classes="modal-body",
                 ):
+                    from app.core.downloader import (
+                        get_ai_runtime_state,
+                        inspect_generative_runtime_state,
+                    )
+                    from app.core.plugin_registry import PluginRegistry
+
+                    onnx_state = get_ai_runtime_state(self.settings)
+                    gen_state = inspect_generative_runtime_state()
+                    self._generative_state = gen_state
+                    self._generative_ready = bool(gen_state.get("ready", False))
+
+                    strat = str(
+                        getattr(self.settings, "SORTING_STRATEGY", "default")
+                        or "default"
+                    )
+                    if self._generative_ready and strat == "generative":
+                        self._last_valid_strategy = "generative"
+                    elif strat != "generative":
+                        self._last_valid_strategy = strat
+                    else:
+                        self._last_valid_strategy = "default"
+
+                    gen_option_label = (
+                        "Generative AI (Local GGUF)"
+                        if self._generative_ready
+                        else "Generative AI (Unavailable — Local GGUF Setup Required)"
+                    )
                     yield Heading("Sorting Strategy:", level=2, classes="field-label")
-                    strat = getattr(self.settings, "SORTING_STRATEGY", "default")
                     options = [
                         ("Standard Semantic", "default"),
-                        ("Generative AI", "generative"),
+                        (gen_option_label, "generative"),
                     ]
-                    from app.core.plugin_registry import PluginRegistry
 
                     reg = PluginRegistry.get_instance()
                     reg.load_plugins_from_settings(self.settings)
@@ -523,6 +580,36 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         "Select sorting strategy engine for document classification"
                     )
                     yield sel_strat
+
+                    yield Heading(
+                        "Local AI Capability Readiness:",
+                        level=2,
+                        classes="field-label",
+                    )
+                    onnx_txt, gguf_txt, gguf_guidance_txt = (
+                        self._format_ai_readiness_texts(onnx_state, gen_state)
+                    )
+                    with Vertical(classes="readiness-panel", id="ai-readiness-panel"):
+                        yield Label(
+                            onnx_txt,
+                            id="lbl-onnx-readiness",
+                            classes="readiness-row",
+                            markup=False,
+                        )
+                        yield Label(
+                            gguf_txt,
+                            id="lbl-gguf-readiness",
+                            classes="readiness-row",
+                            markup=False,
+                        )
+                        lbl_guidance = Label(
+                            gguf_guidance_txt,
+                            id="lbl-gguf-setup-guidance",
+                            classes="readiness-guidance",
+                            markup=False,
+                        )
+                        lbl_guidance.display = bool(gguf_guidance_txt)
+                        yield lbl_guidance
 
                     yield Heading(
                         "Compliance & Renaming Toggles:",
@@ -547,10 +634,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                     ai_assisted_val = bool(
                         ai_consent_val
-                        and (
-                            strat == "generative"
-                            or getattr(self.settings, "AI_ASSISTED_NAMING", False)
-                        )
+                        and getattr(self.settings, "AI_ASSISTED_NAMING", False)
                     )
 
                     yield LabeledSwitch(
@@ -565,7 +649,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         value=ai_assisted_val,
                         switch_id="switch-ai-assisted-naming",
                         disabled=not ai_consent_val,
-                        tooltip="Rank semantic keyphrases via local ONNX embeddings or generative AI (requires AI Consent Granted)",
+                        tooltip="Rank semantic file keyphrases via local ONNX embeddings independently of Sorting Strategy (requires AI Consent Granted)",
                     )
 
                     yield LabeledSwitch(
@@ -742,9 +826,99 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 btn_save.tooltip = "Save modified application settings"
                 yield btn_save
 
+    def _format_ai_readiness_texts(
+        self, onnx_state: dict[str, Any], gen_state: dict[str, Any]
+    ) -> tuple[str, str, str]:
+        """Format ONNX and GGUF readiness summary and setup guidance strings."""
+        onnx_verified = bool(onnx_state.get("verified", False))
+        onnx_rt = bool(onnx_state.get("onnxruntime_available", False))
+        if onnx_verified and onnx_rt:
+            onnx_txt = (
+                "ONNX Embeddings: Ready (powers Standard Semantic & AI Assisted Naming)"
+            )
+        elif onnx_verified and not onnx_rt:
+            onnx_txt = "ONNX Embeddings: Weights present, missing 'smart-autosorter[ml]' runtime"
+        else:
+            onnx_txt = "ONNX Embeddings: Not downloaded (use Model Manager; TF-IDF fallback active)"
+
+        gen_status = str(gen_state.get("status") or "NOT_CONFIGURED")
+        if gen_state.get("ready"):
+            gguf_name = os.path.basename(
+                str(
+                    gen_state.get("gguf_file")
+                    or gen_state.get("model_path")
+                    or "model.gguf"
+                )
+            )
+            gguf_txt = f"Generative AI (GGUF): Ready ({gguf_name} + llama_cpp)"
+            guidance_txt = ""
+        elif gen_status == "MISSING_ML_EXTRA":
+            gguf_txt = "Generative AI (GGUF): Disabled — llama-cpp-python missing"
+            guidance_txt = (
+                "Generative AI setup: local GGUF found via GENERATIVE_NAMING_PATH, "
+                "but llama_cpp is missing. Install 'smart-autosorter[ml]' (uv sync --extra ml)."
+            )
+        elif gen_status == "INVALID_WEIGHTS":
+            gguf_txt = "Generative AI (GGUF): Disabled — invalid local GGUF weights"
+            guidance_txt = (
+                f"{gen_state.get('detail') or 'Invalid GGUF weights.'} "
+                "Set GENERATIVE_NAMING_PATH=/path/to/model.gguf and install 'smart-autosorter[ml]'."
+            )
+        else:
+            gguf_txt = (
+                "Generative AI (GGUF): Disabled — local GGUF weights not configured"
+            )
+            guidance_txt = (
+                "Generative AI setup: set GENERATIVE_NAMING_PATH=/path/to/model.gguf "
+                "and install 'smart-autosorter[ml]' (uv sync --extra ml)."
+            )
+        return onnx_txt, gguf_txt, guidance_txt
+
+    def _apply_generative_select_gate(self) -> None:
+        """Disable or enable the 'generative' option inside #select-strategy's OptionList."""
+        from textual.widgets._select import SelectOverlay
+
+        try:
+            sel = self.query_one("#select-strategy", Select)
+            overlay = sel.query_one(SelectOverlay)
+            for idx, (_prompt, val) in enumerate(getattr(sel, "_options", [])):
+                if val == "generative":
+                    if self._generative_ready:
+                        overlay.enable_option_at_index(idx)
+                    else:
+                        overlay.disable_option_at_index(idx)
+                    break
+        except (NoMatches, LookupError, AttributeError, IndexError):
+            return
+
+    def _refresh_ai_readiness_ui(self) -> None:
+        """Re-evaluate ONNX and GGUF readiness and synchronize labels and strategy gate."""
+        from app.core.downloader import (
+            get_ai_runtime_state,
+            inspect_generative_runtime_state,
+        )
+
+        onnx_state = get_ai_runtime_state(self.settings)
+        gen_state = inspect_generative_runtime_state()
+        self._generative_state = gen_state
+        self._generative_ready = bool(gen_state.get("ready", False))
+        onnx_txt, gguf_txt, guidance_txt = self._format_ai_readiness_texts(
+            onnx_state, gen_state
+        )
+        try:
+            self.query_one("#lbl-onnx-readiness", Label).update(onnx_txt)
+            self.query_one("#lbl-gguf-readiness", Label).update(gguf_txt)
+            lbl_guidance = self.query_one("#lbl-gguf-setup-guidance", Label)
+            lbl_guidance.update(guidance_txt)
+            lbl_guidance.display = bool(guidance_txt)
+        except (NoMatches, LookupError, AttributeError):
+            pass
+        self._apply_generative_select_gate()
+
     def on_mount(self) -> None:
         """Focus initial input field on mount and emit announcement."""
         super().on_mount()
+        self._apply_generative_select_gate()
         self.query_one("#input-protected", Input).focus(scroll_visible=False)
         self.query_one(".modal-box", ModalBox).scroll_home(
             animate=False, immediate=True
@@ -917,42 +1091,47 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if self._syncing_ai_switches:
             return
         self._ai_assisted_naming_touched = True
+        self._remembered_ai_assisted_val = bool(event.value)
         state_str = "enabled" if event.value else "disabled"
         if hasattr(self, "announce"):
             self.announce(f"AI assisted naming {state_str}.", priority="polite")
 
     @on(Select.Changed, "#select-strategy")
     def on_strategy_changed(self, event: Select.Changed) -> None:
-        """Synchronize AI Assisted Naming switch when sorting strategy changes."""
-        try:
-            ai_consent_on = bool(self.query_one("#switch-ai-consent", Switch).value)
-        except (NoMatches, LookupError, AttributeError):
-            ai_consent_on = bool(getattr(self.settings, "AI_CONSENT_GRANTED", False))
-        if not ai_consent_on:
-            self._set_ai_assisted_switch_enabled(False, value=False)
+        """Enforce local GGUF readiness gate on Generative AI without mutating AI Assisted Naming."""
+        if self._syncing_strategy_select:
             return
-        if event.value == "generative":
-            self._set_ai_assisted_switch_enabled(True, value=True)
-        else:
-            initial_strat = str(
-                getattr(self.settings, "SORTING_STRATEGY", "default") or "default"
+        selected_val = (
+            "default"
+            if event.value is None or event.value == Select.BLANK
+            else str(event.value)
+        )
+        if selected_val == "generative" and not self._generative_ready:
+            self._syncing_strategy_select = True
+            try:
+                cast(Select[str], event.select).value = self._last_valid_strategy
+            finally:
+                self._syncing_strategy_select = False
+            msg = (
+                "Generative AI is unavailable: set GENERATIVE_NAMING_PATH to a valid "
+                "local .gguf model and install 'smart-autosorter[ml]'."
             )
-            if initial_strat == "generative" and not self._ai_assisted_naming_touched:
-                self._set_ai_assisted_switch_enabled(True, value=False)
+            from app.ui.notifications import notify
+
+            notify(msg, type="warning")
+            if hasattr(self, "announce"):
+                self.announce(msg, priority="assertive")
+            return
+        self._last_valid_strategy = selected_val
 
     @on(Switch.Changed, "#switch-ai-consent")
     def on_ai_consent_changed(self, event: Switch.Changed) -> None:
         """Prompt user confirmation when AI consent switch is toggled off."""
         if event.value:
             self._staged_consent_revocation = False
-            try:
-                strat_now = str(
-                    self.query_one("#select-strategy", Select).value or "default"
-                )
-            except (NoMatches, LookupError, AttributeError):
-                strat_now = "default"
-            restore_val = True if strat_now == "generative" else None
-            self._set_ai_assisted_switch_enabled(True, value=restore_val)
+            self._set_ai_assisted_switch_enabled(
+                True, value=self._remembered_ai_assisted_val
+            )
             return
 
         self._set_ai_assisted_switch_enabled(False, value=False)
@@ -1132,6 +1311,12 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         strat = self.query_one("#select-strategy", Select).value
         if strat == Select.BLANK:
             strat = "default"
+        if strat == "generative" and not self._generative_ready:
+            self._report_settings_error(
+                "Generative AI requires valid local GGUF weights via GENERATIVE_NAMING_PATH "
+                "and optional ML extras ('smart-autosorter[ml]')."
+            )
+            return
 
         try:
             clin_renaming = self.query_one("#switch-clinical-renaming", Switch).value
@@ -1324,9 +1509,6 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._staged_consent_revocation = False
             self._execute_scrub_and_purge()
 
-        initial_strat = str(
-            getattr(self.settings, "SORTING_STRATEGY", "default") or "default"
-        )
         try:
             sw_ai_assisted_val = bool(
                 self.query_one("#switch-ai-assisted-naming", Switch).value
@@ -1336,14 +1518,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 getattr(self.settings, "AI_ASSISTED_NAMING", False)
             )
 
-        if not ai_consent:
-            ai_assisted_naming = False
-        elif strat == "generative":
-            ai_assisted_naming = True
-        elif initial_strat == "generative" and not self._ai_assisted_naming_touched:
-            ai_assisted_naming = False
-        else:
-            ai_assisted_naming = sw_ai_assisted_val
+        ai_assisted_naming = bool(ai_consent and sw_ai_assisted_val)
 
         res = {
             "PROTECTED_PATHS": p_list,
@@ -1382,4 +1557,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def action_open_model_manager(self) -> None:
         """Open model manager modal."""
         if hasattr(self, "app") and self.app:
-            self.app.push_screen(ModelManagerModal(self.settings))
+            self.app.push_screen(
+                ModelManagerModal(self.settings),
+                lambda _res=None: self._refresh_ai_readiness_ui(),
+            )

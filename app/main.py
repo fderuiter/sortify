@@ -825,6 +825,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
         pipeline = SortPipeline(session)
         plan = pipeline.plan(dest_dir=dest_abs)
         scan_diagnostics = pipeline.scan_diagnostics
+        plan_health = _extract_plan_health_telemetry(plan)
 
         if dest_dir and dest_abs:
             plan = reroot_plan(plan, dest_dir, source_dir=str(target_path))
@@ -842,6 +843,9 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     str(Path(dest_dir).resolve()) if dest_dir else str(target_path)
                 ),
                 "scan_diagnostics": scan_diagnostics,
+                "model_status": plan_health["model_status"],
+                "degradation_reason": plan_health["degradation_reason"],
+                "recovery_action": plan_health["recovery_action"],
                 "plan": serializable_plan,
             }
         else:
@@ -865,6 +869,9 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "staged": list(outcome.staged),
                 "trashed": list(outcome.trashed),
                 "scan_diagnostics": scan_diagnostics,
+                "model_status": plan_health["model_status"],
+                "degradation_reason": plan_health["degradation_reason"],
+                "recovery_action": plan_health["recovery_action"],
                 "plan": serializable_plan,
                 "summary": outcome.summary,
             }
@@ -876,6 +883,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             sys.stdout.write(json.dumps(result, indent=2) + "\n")
             sys.stdout.flush()
         else:
+            _emit_cli_degraded_warning_if_needed(plan_health)
             if dry_run:
                 _print_plan_for_humans(
                     serializable_plan,
@@ -951,6 +959,42 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             session.close()
 
 
+def _extract_plan_health_telemetry(plan: Any) -> dict[str, str | None]:
+    """Extract model fallback health telemetry fields from a ``SortingPlan`` or mapping."""
+    model_status = getattr(plan, "model_status", None)
+    degradation_reason = getattr(plan, "degradation_reason", None)
+    recovery_action = getattr(plan, "recovery_action", None) or getattr(
+        plan, "suggested_recovery_action", None
+    )
+    if isinstance(plan, dict):
+        if model_status is None:
+            model_status = plan.get("model_status")
+        if degradation_reason is None:
+            degradation_reason = plan.get("degradation_reason")
+        if recovery_action is None:
+            recovery_action = plan.get("recovery_action") or plan.get(
+                "suggested_recovery_action"
+            )
+    return {
+        "model_status": str(model_status) if model_status else "HEALTHY",
+        "degradation_reason": (str(degradation_reason) if degradation_reason else None),
+        "recovery_action": str(recovery_action) if recovery_action else None,
+    }
+
+
+def _emit_cli_degraded_warning_if_needed(plan_health: dict[str, str | None]) -> None:
+    """Print a human-readable stderr warning when a sorting strategy degraded to fallback mode."""
+    if plan_health.get("model_status") != "DEGRADED_FALLBACK":
+        return
+    reason = plan_health.get("degradation_reason") or "AI model unavailable"
+    recovery = plan_health.get("recovery_action")
+    recovery_suffix = f" Recovery action: {recovery}." if recovery else ""
+    print(
+        f"Warning: Sorting strategy degraded to fallback mode ({reason}).{recovery_suffix}",
+        file=sys.stderr,
+    )
+
+
 def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
     """Execute directory scanning and sorting analysis or launch interactive TUI."""
     import json
@@ -977,6 +1021,7 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
         plan = pipeline.plan(files)
         scan_diag_tracker.merge(pipeline.scan_diagnostics)
         scan_diagnostics = scan_diag_tracker.to_dict()
+        plan_health = _extract_plan_health_telemetry(plan)
         serializable_plan = _make_json_serializable(plan)
 
         _maybe_export_simulation_report(args, plan, base_dir=str(target_path))
@@ -986,6 +1031,9 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             "target_directory": str(target_path),
             "files_scanned": len(files),
             "scan_diagnostics": scan_diagnostics,
+            "model_status": plan_health["model_status"],
+            "degradation_reason": plan_health["degradation_reason"],
+            "recovery_action": plan_health["recovery_action"],
             "plan": serializable_plan,
         }
 
@@ -994,6 +1042,7 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             sys.stdout.write(json.dumps(result, indent=2) + "\n")
             sys.stdout.flush()
         else:
+            _emit_cli_degraded_warning_if_needed(plan_health)
             if not quiet:
                 print(
                     f"Scanned {len(files)} file(s) in '{target_path}'. No files were moved.",

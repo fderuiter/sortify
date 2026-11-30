@@ -14,16 +14,18 @@ created by GitHub Actions, never as a plain commit status. Run it as a module
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
 import time
-from collections.abc import Callable
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
-
-import requests
 
 from scripts.classify_pr import (
     BOT_AUTHORS,
@@ -41,6 +43,17 @@ REQUIRED_CI_CHECK = "Required CI"
 CI_WORKFLOW_FILE = "ci.yml"
 DOCS_WORKFLOW_FILE = "docs.yml"
 POST_MERGE_WORKFLOW_FILES = (CI_WORKFLOW_FILE, DOCS_WORKFLOW_FILE)
+DOCS_EXACT_INPUT_FILES = frozenset(
+    {
+        ".github/workflows/docs.yml",
+        "mkdocs.yml",
+        "sandbox_cli.py",
+        "network_rules.json",
+        "pyproject.toml",
+        "uv.lock",
+    }
+)
+DOCS_INPUT_PREFIXES = ("docs/", "app/", "scripts/")
 DEFAULT_BASE_BRANCH = "main"
 BRANCH_UPDATE_POLL_ATTEMPTS = 6
 BRANCH_UPDATE_POLL_INTERVAL_SECONDS = 2.0
@@ -77,6 +90,8 @@ class AutoMergeResult:
 class GitHubClient:
     """Client for GitHub REST API calls with error handling."""
 
+    USER_AGENT = "sortify-auto-merge-controller"
+
     def __init__(self, token: str, owner: str, repo: str):
         self.token = token
         self.owner = owner
@@ -85,42 +100,82 @@ class GitHubClient:
         self.headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github.v3+json",
+            "User-Agent": self.USER_AGENT,
         }
 
-    def _get(self, endpoint: str, params: dict[str, Any] | None = None) -> Any:
+    def _build_url(self, endpoint: str, params: dict[str, Any] | None = None) -> str:
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
-        resp = requests.get(url, headers=self.headers, params=params, timeout=30)
-        resp.raise_for_status()
-        return resp.json()
+        if params:
+            query = urllib.parse.urlencode(params)
+            if query:
+                url = f"{url}?{query}"
+        return url
+
+    def _request_raw(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_data: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> bytes:
+        url = self._build_url(endpoint, params=params)
+        req_headers = {
+            "User-Agent": self.USER_AGENT,
+            **self.headers,
+            **(headers or {}),
+        }
+        body: bytes | None = None
+        if json_data is not None:
+            body = json.dumps(json_data).encode("utf-8")
+            req_headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read()
+
+    def _get(self, endpoint: str, params: dict[str, Any] | None = None) -> Any:
+        raw = self._request_raw("GET", endpoint, params=params)
+        if not raw or not raw.strip():
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
     def _post(self, endpoint: str, json_data: dict[str, Any]) -> Any:
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
-        resp = requests.post(url, headers=self.headers, json=json_data, timeout=30)
-        resp.raise_for_status()
-        return resp.json() if resp.content else {}
+        raw = self._request_raw("POST", endpoint, json_data=json_data)
+        if not raw or not raw.strip():
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
     def _put(self, endpoint: str, json_data: dict[str, Any]) -> Any:
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
-        resp = requests.put(url, headers=self.headers, json=json_data, timeout=30)
-        resp.raise_for_status()
-        return resp.json() if resp.content else {}
+        raw = self._request_raw("PUT", endpoint, json_data=json_data)
+        if not raw or not raw.strip():
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
     def _delete(self, endpoint: str) -> None:
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
-        resp = requests.delete(url, headers=self.headers, timeout=30)
-        if resp.status_code == 404:
-            return
-        resp.raise_for_status()
+        try:
+            self._request_raw("DELETE", endpoint)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                e.close()
+                return
+            raise
 
     def get_file_content(self, path: str, ref: str) -> str | None:
         """Fetch raw UTF-8 text content of a repository file at a specific git ref."""
-        url = f"{self.base_url}/contents/{path.lstrip('/')}"
-        headers = {**self.headers, "Accept": "application/vnd.github.raw+json"}
-        resp = requests.get(url, headers=headers, params={"ref": ref}, timeout=30)
-        if resp.status_code == 404:
-            return None
-        resp.raise_for_status()
-        return resp.text
+        try:
+            raw = self._request_raw(
+                "GET",
+                f"contents/{path.lstrip('/')}",
+                params={"ref": ref},
+                headers={"Accept": "application/vnd.github.raw+json"},
+            )
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                e.close()
+                return None
+            raise
+        return raw.decode("utf-8")
 
     def list_open_pull_requests(self) -> list[dict[str, Any]]:
         """Fetch list of open pull requests."""
@@ -141,8 +196,9 @@ class GitHubClient:
                 {"expected_head_sha": expected_head_sha},
             )
             return True
-        except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code == 422:
+        except urllib.error.HTTPError as e:
+            if e.code == 422:
+                e.close()
                 logger.warning(
                     f"Merge conflict detected when updating PR #{pr_number}: {e}"
                 )
@@ -228,7 +284,8 @@ class GitHubClient:
                 },
             )
             return True
-        except requests.HTTPError as e:
+        except urllib.error.HTTPError as e:
+            e.close()
             logger.error(f"Failed to merge PR #{pr_number}: {e}")
             return False
 
@@ -238,10 +295,12 @@ class GitHubClient:
 
     def remove_label(self, pr_number: int, label: str) -> None:
         """Remove a label from a PR if present."""
-        encoded = requests.utils.quote(label, safe="")
+        encoded = urllib.parse.quote(label, safe="")
         try:
             self._delete(f"issues/{pr_number}/labels/{encoded}")
-        except requests.RequestException as exc:
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             logger.warning(
                 f"Failed to remove label '{label}' from PR #{pr_number}: {exc}"
             )
@@ -444,6 +503,23 @@ def reclassify_pr(
     return classify_pr(build_pr_metadata(client, full_pr))
 
 
+def is_docs_input_path(path: str) -> bool:
+    """Return True when a repository-relative path affects the MkDocs Pages build."""
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if normalized in DOCS_EXACT_INPUT_FILES:
+        return True
+    if normalized.startswith(DOCS_INPUT_PREFIXES):
+        return True
+    return "/" not in normalized and normalized.lower().endswith(".md")
+
+
+def has_docs_input_changes(changed_files: Iterable[str]) -> bool:
+    """Return True when any changed file in a PR affects documentation inputs."""
+    return any(is_docs_input_path(path) for path in changed_files)
+
+
 def is_base_repo_branch(full_pr: dict[str, Any]) -> bool:
     """Return True only when the PR head branch belongs to the base repository."""
     head = full_pr.get("head")
@@ -490,7 +566,9 @@ def wait_for_updated_head_sha(
             sleep_fn(poll_interval_seconds)
         try:
             refreshed_pr = client.get_pull_request(pr_number)
-        except requests.RequestException as exc:
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             logger.warning(
                 f"Transient error polling PR #{pr_number} after branch update: {exc}"
             )
@@ -558,7 +636,8 @@ def process_auto_merge_queue(
 
         # Labels and the classification status can be set by the PR's own
         # workflows, so recompute eligibility from trusted code before acting.
-        classification = reclassify_pr(client, full_pr)
+        pr_metadata = build_pr_metadata(client, full_pr)
+        classification = classify_pr(pr_metadata)
         if not classification.eligible:
             logger.warning(
                 f"PR #{pr_number} is labelled eligible but trusted re-classification "
@@ -639,7 +718,16 @@ def process_auto_merge_queue(
                 ).strip()
                 or DEFAULT_BASE_BRANCH
             )
-            for workflow_file in POST_MERGE_WORKFLOW_FILES:
+            post_merge_workflows: tuple[str, ...] = (
+                POST_MERGE_WORKFLOW_FILES
+                if has_docs_input_changes(pr_metadata.changed_files)
+                else (CI_WORKFLOW_FILE,)
+            )
+            if DOCS_WORKFLOW_FILE not in post_merge_workflows:
+                logger.info(
+                    f"Skipping '{DOCS_WORKFLOW_FILE}' dispatch on '{base_ref}' after merging PR #{pr_number}: no documentation inputs changed."
+                )
+            for workflow_file in post_merge_workflows:
                 try:
                     client.dispatch_workflow(workflow_file, base_ref)
                     logger.info(

@@ -13,11 +13,20 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/release.yml'
+      - 'LICENSE'
+      - 'app/core/hashes_registry.py'
+      - 'app/core/path_utils.py'
+      - 'app/core/resilient_file_ops.py'
+      - 'app/frozen_runtime.py'
+      - 'docs/**/*.md'
+      - 'docs/assets/diagrams/*.svg'
+      - 'offline_bundle/requirements.txt'
+      - 'pyproject.toml'
       - 'scripts/build.py'
       - 'scripts/check_release_changes.py'
-      - 'smart-autosorter.spec'
+      - 'scripts/offline_bundle_utils.py'
       - 'scripts/verify_pe_dependencies.py'
-      - 'pyproject.toml'
+      - 'smart-autosorter.spec'
       - 'uv.lock'
   workflow_dispatch:
 
@@ -165,26 +174,37 @@ jobs:
         run: |
           tar -czf dist/${{ matrix.artifact_name }} -C dist smart-autosorter
 
-      - name: Generate Checksum (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Generate Checksums
+        shell: python
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact_name }}
         run: |
-          $hash = Get-FileHash -Path dist\${{ matrix.artifact_name }} -Algorithm SHA256
-          $hash.Hash + "  ${{ matrix.artifact_name }}" | Out-File -FilePath dist\${{ matrix.artifact_name }}.sha256 -Encoding ascii
-          if (Test-Path dist\smart-autosorter-models.zip) {
-            $mhash = Get-FileHash -Path dist\smart-autosorter-models.zip -Algorithm SHA256
-            $mhash.Hash + "  smart-autosorter-models.zip" | Out-File -FilePath dist\smart-autosorter-models.zip.sha256 -Encoding ascii
-          }
+          import hashlib
+          import os
+          import sys
+          from pathlib import Path
 
-      - name: Generate Checksum (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          cd dist
-          shasum -a 256 ${{ matrix.artifact_name }} > ${{ matrix.artifact_name }}.sha256
-          if [ -f smart-autosorter-models.zip ]; then
-            shasum -a 256 smart-autosorter-models.zip > smart-autosorter-models.zip.sha256
-          fi
-          cd ..
+          dist_dir = Path("dist")
+          targets = [os.environ["ARTIFACT_NAME"]]
+          runner_os = os.environ.get("RUNNER_OS")
+          is_linux = (
+              runner_os == "Linux"
+              if runner_os is not None
+              else sys.platform.startswith("linux")
+          )
+          if is_linux:
+              targets.append("smart-autosorter-models.zip")
+
+          for filename in targets:
+              artifact_path = dist_dir / filename
+              hasher = hashlib.sha256()
+              with artifact_path.open("rb") as src:
+                  while chunk := src.read(1024 * 1024):
+                      hasher.update(chunk)
+              digest = hasher.hexdigest().lower()
+              checksum_path = dist_dir / f"{filename}.sha256"
+              with checksum_path.open("w", encoding="utf-8", newline="\n") as out:
+                  out.write(f"{digest}  {filename}\n")
 
       - name: Generate CycloneDX SBOM with Syft
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
@@ -196,6 +216,7 @@ jobs:
           upload-release-assets: false
 
       - name: Generate Model CycloneDX SBOM with Syft
+        if: runner.os == 'Linux'
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         env:
           SYFT_FILE_METADATA_SELECTION: all
@@ -214,6 +235,15 @@ jobs:
             dist/${{ matrix.artifact_name }}
             dist/${{ matrix.artifact_name }}.sha256
             dist/${{ matrix.artifact_name }}.sbom.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload model outputs
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-models
+          path: |
             dist/smart-autosorter-models.zip
             dist/smart-autosorter-models.zip.sha256
             dist/smart-autosorter-models.zip.sbom.json
@@ -246,6 +276,13 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ matrix.os_name }}
+          path: dist
+
+      - name: Download model outputs
+        if: matrix.os_name == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-models
           path: dist
 
       - name: Attest Build Provenance

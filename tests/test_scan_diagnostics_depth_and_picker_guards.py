@@ -226,6 +226,9 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     assert payload["files_scanned"] == 0
     assert payload["scan_diagnostics"]["max_depth"] == 2
     assert payload["scan_diagnostics"]["ignored_extension"] == 1
+    assert payload["model_status"] == "HEALTHY"
+    assert "degradation_reason" in payload
+    assert "recovery_action" in payload
 
     # 3. Passing --max-depth 2 discovers nested files cleanly
     code, out, _err = _invoke_cli_inproc(
@@ -269,6 +272,9 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     assert code == 0
     sort_payload = json.loads(out)
     assert sort_payload["scan_diagnostics"]["effective_max_depth"] == 5
+    assert sort_payload["model_status"] == "HEALTHY"
+    assert "degradation_reason" in sort_payload
+    assert "recovery_action" in sort_payload
     plan_str = json.dumps(sort_payload["plan"])
     assert "batch_alpha" in plan_str
     assert "batch_beta" in plan_str

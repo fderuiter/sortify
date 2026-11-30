@@ -175,3 +175,115 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert checkout_with.get("ref") == "refs/heads/main"
     assert checkout_with.get("persist-credentials") is False
     assert "pull_request.head" not in str(checkout_with)
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_uv_sync_enforces_frozen_lockfile(path):
+    """Every uv sync in CI workflows must pass --frozen so uv.lock hashes are enforced."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for step in _steps(workflow):
+        run_script = step.get("run") or ""
+        for match in re.finditer(r"(?:^|[;&|\n])\s*uv\s+sync\b([^\n;|&]*)", run_script):
+            args = match.group(1)
+            assert "--frozen" in args.split(), (
+                f"{path.name}: {step.get('name')!r} runs 'uv sync' without --frozen: {match.group(0).strip()!r}"
+            )
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_workflows_never_use_uv_run_with_unpinned_packages(path):
+    """uv run --with bypasses uv.lock SHA-256 hashes and must never appear in workflows."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for step in _steps(workflow):
+        run_script = step.get("run") or ""
+        assert not re.search(
+            r"\buv\s+run\b[^\n]*\s--with(?:=|\s|-editable\b|-requirements\b)",
+            run_script,
+        ), f"{path.name}: {step.get('name')!r} invokes unpinned 'uv run --with'"
+        assert not re.search(r"\buvx\b", run_script), (
+            f"{path.name}: {step.get('name')!r} invokes unpinned 'uvx'"
+        )
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_workflows_declare_readonly_default_permissions(path):
+    """Every workflow must declare explicit top-level permissions, and code/Python workflows must default to read-only."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    perms = workflow.get("permissions")
+    assert isinstance(perms, dict) and perms, (
+        f"{path.name}: missing explicit top-level permissions mapping"
+    )
+    runs_repo_code_or_python = any(
+        any(
+            action in step.get("uses", "")
+            for action in (
+                "actions/checkout@",
+                "actions/setup-python@",
+                "astral-sh/setup-uv@",
+            )
+        )
+        for step in _steps(workflow)
+    )
+    if runs_repo_code_or_python:
+        assert perms == {"contents": "read"}, (
+            f"{path.name}: workflows checking out code or running Python must default to read-only permissions, got {perms!r}"
+        )
+
+
+def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_job():
+    """auto-merge-controller.yml must poll queues in a read-only job and run auto-merge on stdlib Python 3.12."""
+    path = Path(".github/workflows/auto-merge-controller.yml")
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    assert workflow.get("permissions") == {"contents": "read"}
+    assert "concurrency" not in workflow
+
+    jobs = workflow.get("jobs") or {}
+    assert "check-queue" in jobs
+    assert "auto-merge" in jobs
+
+    check_job = jobs["check-queue"]
+    assert check_job.get("permissions") == {"pull-requests": "read"}
+    assert check_job.get("timeout-minutes") == 5
+    assert "concurrency" not in check_job
+    assert check_job.get("outputs") == {
+        "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
+    }
+    check_job_dump = yaml.safe_dump(check_job)
+    assert "actions/checkout@" not in check_job_dump
+    assert "astral-sh/setup-uv@" not in check_job_dump
+    assert "GITHUB_TOKEN" not in check_job_dump
+
+    merge_job = jobs["auto-merge"]
+    merge_keys = list(merge_job.keys())
+    assert merge_job.get("needs") == ["check-queue"]
+    assert merge_job.get("if") == "needs.check-queue.outputs.has_eligible == 'true'"
+    assert merge_keys.index("needs") < merge_keys.index("concurrency")
+    assert merge_keys.index("if") < merge_keys.index("concurrency")
+    assert merge_job.get("concurrency") == {
+        "group": "auto-merge-controller",
+        "cancel-in-progress": False,
+    }
+    assert merge_job.get("permissions") == {
+        "contents": "write",
+        "pull-requests": "write",
+        "issues": "write",
+        "actions": "write",
+        "checks": "read",
+        "statuses": "read",
+    }
+
+    merge_steps = merge_job.get("steps") or []
+    assert not any("astral-sh/setup-uv@" in s.get("uses", "") for s in merge_steps)
+    setup_py = next(
+        (s for s in merge_steps if "actions/setup-python@" in s.get("uses", "")), None
+    )
+    assert setup_py is not None
+    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+
+    run_step = next(
+        (s for s in merge_steps if s.get("name") == "Run Auto-Merge Controller"), None
+    )
+    assert run_step is not None
+    assert run_step.get("run", "").strip() == "python -m scripts.auto_merge_controller"
+    assert "uv" not in yaml.safe_dump(merge_steps)
