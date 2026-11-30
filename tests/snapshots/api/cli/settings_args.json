@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "d6c4d7ba65566147e886550bea7c2c357d1612db727b6124cd5f1da1004bac95"
+    "checksum": "913ba0da916da5778431d6435a23128944c60af7bd343b5617666c69c7960960"
   },
   "classes": [],
   "cli": [
@@ -144,12 +144,36 @@
         "--max-depth",
         "--scan-max-depth"
       ],
-      "caller": "parent",
+      "caller": "depth_group",
       "keywords": {
         "default": null,
         "dest": "max_depth",
-        "help": "Maximum subfolder recursion depth (0 = top-level files only, up to 20)",
+        "help": "Maximum subfolder recursion depth for this run (0 to 20)",
         "type": "_parse_scan_max_depth"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--recursive"
+      ],
+      "caller": "depth_group",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Scan subfolders recursively for this run (up to depth 20)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--no-recursive"
+      ],
+      "caller": "depth_group",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Scan top-level files only for this run (depth 0)"
       },
       "method": "add_argument"
     },

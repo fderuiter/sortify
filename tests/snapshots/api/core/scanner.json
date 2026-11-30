@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "012a2ba8c8def40670a7c6a3e39cfc78552b459e987a00c27c6b132bd2fb045d"
+    "checksum": "2653915ee0eed9f6bd69cf7eb90c9ddcb105df14ebb9a061c3ea3ee6c32137ef"
   },
   "classes": [
     {
@@ -157,6 +157,21 @@
               "annotation": "str | None",
               "default": "None",
               "name": "base_dir"
+            },
+            {
+              "annotation": "list[str] | tuple[str, ...] | None",
+              "default": "None",
+              "name": "ignored_dirs"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "protect_project_dirs"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "respect_sortifyignore"
             }
           ],
           "returns": "None"
@@ -352,6 +367,75 @@
         {
           "async": false,
           "decorators": [],
+          "name": "is_ignored_dir",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "is_package_bundle",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "is_project_dir",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "is_protected",
           "parameters": [
             {
@@ -398,6 +482,34 @@
         {
           "async": false,
           "decorators": [],
+          "name": "is_sortifyignored",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            },
+            {
+              "annotation": "bool | None",
+              "default": "None",
+              "name": "is_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "matched_ignored_extension",
           "parameters": [
             {
@@ -412,6 +524,29 @@
             }
           ],
           "returns": "str | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "should_preserve_dir",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
         }
       ]
     }

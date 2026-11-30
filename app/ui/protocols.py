@@ -34,6 +34,8 @@ class TUIHostProtocol(Protocol):
     app_session: Any | None
     pipeline: Any | None
     active_tree_node: TreeNode[Any] | None
+    selected_paths: set[str]
+    excluded_paths: set[str]
     visual_select_active: bool
     visual_selected_nodes: list[TreeNode[Any]]
     _wizard_dismissed_this_session: bool
@@ -230,7 +232,12 @@ class TUIHostProtocol(Protocol):
         """Apply verification errors and warnings to UI banners and tree styles."""
         ...
 
-    def run_execute_worker(self) -> Any:
+    def run_execute_worker(
+        self,
+        exec_plan_override: dict[str, Any] | None = None,
+        *,
+        clear_manual_edits: bool = True,
+    ) -> Any:
         """Launch background file relocation worker."""
         ...
 
@@ -240,28 +247,40 @@ class TUIHostProtocol(Protocol):
         """Append ``node`` to the active visual selection range."""
         ...
 
+    def extend_shift_range_selection(
+        self,
+        anchor_node: TreeNode[Any] | None,
+        target_node: TreeNode[Any] | None,
+    ) -> None:
+        """Select scoped file items across ``anchor_node`` and ``target_node`` via Shift+Arrow."""
+        ...
+
     def action_visual_range_select(self) -> None:
         """Toggle visual range selection mode."""
         ...
 
     def action_toggle_selection(self) -> None:
-        """Toggle checkbox state on the active node or visual selection."""
+        """Toggle transient edit selection on the active node or visual selection."""
+        ...
+
+    def action_invert_selection(self) -> None:
+        """Invert transient edit selection across visible file items."""
         ...
 
     def _get_target_file_infos(self) -> list[dict[str, Any]]:
-        """Return checked file info dicts or fall back to the focused node."""
+        """Return selected file info dicts or fall back to the focused node."""
         ...
 
     def action_exclude_selected(self) -> None:
-        """Exclude checked or focused file items from the sorting plan."""
+        """Exclude selected or focused file items from the sorting plan."""
         ...
 
     def action_include_selected(self) -> None:
-        """Include checked or focused file items in the sorting plan."""
+        """Include selected or focused file items in the sorting plan."""
         ...
 
     def action_reassign_selected(self) -> None:
-        """Open reassignment modal for checked or focused file items."""
+        """Open reassignment modal for selected or focused file items."""
         ...
 
     def action_toggle_select_all(self) -> None:
@@ -269,9 +288,13 @@ class TUIHostProtocol(Protocol):
         ...
 
     def _get_executable_plan(
-        self, plan_dict: dict[str, Any] | None = None, _prefix: str = ""
+        self,
+        plan_dict: dict[str, Any] | None = None,
+        _prefix: str = "",
+        *,
+        visible_only: bool = False,
     ) -> dict[str, Any]:
-        """Filter ``plan_dict`` down to checked, non-excluded file entries and manual folders."""
+        """Filter ``plan_dict`` down to included, non-excluded file entries and manual folders."""
         ...
 
     def action_toggle_lock(self) -> None:
@@ -390,4 +413,20 @@ class TUIHostProtocol(Protocol):
 
     def _update_inspector(self, node_or_data: Any = None, announce: bool = True) -> str:
         """Update the metadata inspector and side-by-side path comparison panes."""
+        ...
+
+    def _update_tree_summary_strip(self) -> None:
+        """Refresh the selection and plan inclusion counts in the summary strip above the tree."""
+        ...
+
+    def refresh_tree_selection_markers(self) -> None:
+        """Update tree row selection/inclusion markers and summary strip in place."""
+        ...
+
+    def action_collapse_all(self) -> None:
+        """Collapse all destination folder nodes in the plan tree."""
+        ...
+
+    def action_expand_all(self) -> None:
+        """Expand all destination folder nodes in the plan tree."""
         ...

@@ -310,6 +310,26 @@
       "title": "Cleanup Empty Folders",
       "type": "boolean"
     },
+    "IGNORED_DIRS": {
+      "description": "List of relative directory names or wildcard glob patterns (such as 'vendor/', 'build*/', or 'Archive/**') excluded from recursive scanning, folder category discovery, daemon watching, and empty-folder cleanup. Absolute paths and '..' traversal segments are rejected.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Ignored Dirs",
+      "type": "array"
+    },
+    "PROTECT_PROJECT_DIRS": {
+      "default": true,
+      "description": "Whether to automatically skip and protect code project directories containing sentinel markers ('.git', 'pyproject.toml', 'package.json', 'Cargo.toml', 'go.mod', 'node_modules', or 'venv') during recursive scans and empty-folder cleanup.",
+      "title": "Protect Project Dirs",
+      "type": "boolean"
+    },
+    "RESPECT_SORTIFYIGNORE": {
+      "default": true,
+      "description": "Whether to load and honor '.sortifyignore' exclusion patterns within scanned workspaces during directory traversal, daemon watching, and cleanup.",
+      "title": "Respect Sortifyignore",
+      "type": "boolean"
+    },
     "SPEAK_ANNOUNCEMENTS": {
       "default": false,
       "description": "Whether to emit spoken accessibility announcements in the terminal UI when screen-reader feedback is enabled.",

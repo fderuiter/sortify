@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "5582198f0d4f585ced4c94723544d36d9d7ef8102887a2277e33bd9d057912b7"
+    "checksum": "fd6cd67ad5bd14aba4f4ebb651346f8b9e17977b809d8db9438abe8587198961"
   },
   "classes": [],
   "functions": [
@@ -141,6 +141,11 @@
           "name": "ignore_missing"
         },
         {
+          "annotation": "bool",
+          "default": "False",
+          "name": "allow_missing"
+        },
+        {
           "annotation": "Sequence[dict[str, Any]] | None",
           "default": "None",
           "name": "fallback_items"
@@ -167,6 +172,16 @@
           "annotation": "dict",
           "default": null,
           "name": "session_info"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "allow_missing"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "ignore_missing"
         }
       ],
       "returns": "bool"

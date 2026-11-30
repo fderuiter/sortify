@@ -545,6 +545,22 @@ def test_batch_f2_repeated_edits_do_not_compound_prefix_and_check_per_folder_col
             app.rebuild_tree()
             await pilot.pause()
 
+            tree = app.query_one("#plan-tree", Tree)
+            for folder_node in tree.root.children:
+                folder_node.expand()
+            await pilot.pause()
+            alpha_file_node = tree.root.children[0].children[0]
+            beta_file_node = next(
+                ch
+                for ch in tree.root.children[1].children
+                if (ch.data or {}).get("key") == "notes_beta.txt"
+            )
+            tree.select_node(alpha_file_node)
+            app.action_toggle_selection()
+            tree.select_node(beta_file_node)
+            app.action_toggle_selection()
+            await pilot.pause()
+
             # 1st batch F2 with {category}_{original}
             app.action_rename_node()
             await pilot.pause()

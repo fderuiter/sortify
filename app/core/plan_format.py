@@ -73,9 +73,21 @@ def format_session_rollback_outcome(
     session_id: str,
     restored_count: int,
     trashed_remaining: int = 0,
+    missing_count: int = 0,
 ) -> tuple[str, str]:
     """Return ``(announcement_message, notification_type)`` for TUI session rollback."""
     short_sid = f"{session_id[:8]}..."
+    if missing_count > 0:
+        noun = "target" if missing_count == 1 else "targets"
+        msg = (
+            f"Session {short_sid} partially undone ({restored_count} file(s) restored; "
+            f"{missing_count} missing {noun} kept in Partially Rolled Back)."
+        )
+        if trashed_remaining > 0:
+            warn = format_trashed_unrestorable_warning(trashed_remaining)
+            if warn:
+                msg = f"{msg} {warn}"
+        return (msg, "warning")
     if restored_count == 0 and trashed_remaining > 0:
         noun = "copy" if trashed_remaining == 1 else "copies"
         verb_rem = "remains" if trashed_remaining == 1 else "remain"

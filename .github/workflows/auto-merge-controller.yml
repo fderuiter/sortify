@@ -33,19 +33,66 @@ jobs:
               state: 'open',
               per_page: 100,
             });
-            const blockedLabels = new Set([
+            const hardBlockedLabels = new Set([
               'disable-automerge',
-              'automerge:blocked',
               'automerge:conflict',
             ]);
-            const eligible = pulls.filter((pr) => {
-              if (pr.draft) return false;
-              const names = (pr.labels || []).map((lbl) => lbl.name);
-              if (names.some((name) => blockedLabels.has(name))) return false;
-              return names.includes('automerge:eligible');
-            });
-            const hasEligible = eligible.length > 0;
-            core.info(`Found ${eligible.length} eligible open pull request(s).`);
+            const actionableStates = new Set([
+              'APPROVED',
+              'CHANGES_REQUESTED',
+              'DISMISSED',
+            ]);
+            const unreviewedEligible = [];
+            const ownerReviewCandidates = [];
+
+            for (const pr of pulls) {
+              if (pr.draft) continue;
+              const names = new Set((pr.labels || []).map((lbl) => lbl.name));
+              if ([...hardBlockedLabels].some((lbl) => names.has(lbl))) continue;
+
+              if (names.has('automerge:eligible') && !names.has('automerge:blocked')) {
+                unreviewedEligible.push(pr);
+                continue;
+              }
+              if (names.has('automerge:approved') && !names.has('automerge:blocked')) {
+                ownerReviewCandidates.push(pr);
+                continue;
+              }
+              if (names.has('automerge')) {
+                ownerReviewCandidates.push(pr);
+              }
+            }
+
+            const ownerApprovedEligible = [];
+            for (const pr of ownerReviewCandidates) {
+              const names = new Set((pr.labels || []).map((lbl) => lbl.name));
+              const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.number,
+                per_page: 100,
+              });
+              const ownerReviews = reviews.filter((r) => {
+                const login = ((r.user && r.user.login) || '').toLowerCase();
+                const type = (r.user && r.user.type) || '';
+                const state = (r.state || '').toUpperCase();
+                return login === 'fderuiter' && type !== 'Bot' && actionableStates.has(state);
+              });
+              if (ownerReviews.length === 0) continue;
+              const latest = ownerReviews[ownerReviews.length - 1];
+              if ((latest.state || '').toUpperCase() !== 'APPROVED') continue;
+              const headSha = (pr.head && pr.head.sha) || '';
+              if (names.has('automerge:blocked') && headSha && latest.commit_id !== headSha) {
+                continue;
+              }
+              ownerApprovedEligible.push(pr);
+            }
+
+            const totalEligible = unreviewedEligible.length + ownerApprovedEligible.length;
+            const hasEligible = totalEligible > 0;
+            core.info(
+              `Found ${unreviewedEligible.length} unreviewed eligible and ${ownerApprovedEligible.length} owner-approved open pull request(s).`
+            );
             core.setOutput('has_eligible', hasEligible ? 'true' : 'false');
 
   auto-merge:
@@ -68,6 +115,7 @@ jobs:
       # Runs the default branch's controller; never PR code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           persist-credentials: false
 
       - name: Set up Python

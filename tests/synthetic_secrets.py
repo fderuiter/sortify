@@ -97,3 +97,95 @@ def make_key_value_secret(
     """Build a synthetic `key=value` credential assignment at runtime."""
     secret_val = value if value is not None else make_stripe_key()
     return f"{key}={secret_val}"
+
+
+def make_openai_key(
+    suffix: str = "aB3cD5eF7gH9iJ1kL2mN4pQ6rS8tU0vWxyz12345",
+    *,
+    kind: str = "proj",
+) -> str:
+    """Build a synthetic OpenAI project, service-account, admin, or legacy API key at runtime."""
+    if kind == "legacy":
+        marker = "".join(("T3Bl", "bkFJ"))
+        left = suffix[:20].ljust(20, "A")
+        right = suffix[20:40].ljust(20, "9")
+        return "".join(("s", "k", "-", left, marker, right))
+    prefix = "".join(("s", "k", "-", kind, "-"))
+    return f"{prefix}{suffix}"
+
+
+def make_anthropic_key(
+    suffix: str = "aB3cD5eF7gH9iJ1kL2mN4pQ6rS8tU0vWxyz12345",
+    *,
+    tier: str = "api03",
+) -> str:
+    """Build a synthetic Anthropic API key at runtime."""
+    prefix = "".join(("s", "k", "-ant-", tier, "-"))
+    return f"{prefix}{suffix}"
+
+
+def make_huggingface_token(
+    suffix: str = "aBcDeFgHiJkLmNoPqRsTuVwXyZ01234567",
+) -> str:
+    """Build a synthetic Hugging Face user access token at runtime."""
+    prefix = "".join(("h", "f", "_"))
+    return f"{prefix}{suffix}"
+
+
+def make_gitlab_pat(
+    suffix: str = "aB3cD5eF7gH9iJ1kL2mN4pQ6",
+    *,
+    token_kind: str = "pat",
+) -> str:
+    """Build a synthetic GitLab personal, deploy, or runner token at runtime."""
+    prefix = "".join(("g", "l", token_kind, "-"))
+    return f"{prefix}{suffix}"
+
+
+def make_pypi_token(
+    suffix: str = "aB3cD5eF7gH9iJ1kL2mN4pQ6rS8tU0vWxyz12345",
+) -> str:
+    """Build a synthetic PyPI upload macaroon token at runtime."""
+    prefix = "".join(("p", "y", "p", "i", "-AgEIcHlwaS5vcmc"))
+    return f"{prefix}{suffix}"
+
+
+def make_symbol_password(
+    stem: str = "P@ssw0rd!2026",
+    tail: str = "#Prod$Key%99",
+) -> str:
+    """Build a synthetic symbol-containing password string at runtime."""
+    return "".join((stem, tail))
+
+
+def make_bcrypt_hash(
+    body: str = "KIX9aB3cD5eF7gH9iJ1kL2mN4pQ6rS8tU0vWxyz1234567890abcd",
+    *,
+    variant: str = "2b",
+    rounds: int = 12,
+) -> str:
+    """Build a synthetic bcrypt hash string at runtime."""
+    sep = "$"
+    return f"{sep}{variant}{sep}{rounds:02d}{sep}{body[:53]}"
+
+
+def make_uri_credential(
+    *,
+    scheme: str = "postgresql",
+    user: str = "admin",
+    password: str | None = None,
+    host: str = "db.prod.internal:5432",
+    path: str = "app",
+) -> str:
+    """Build a synthetic URI with embedded userinfo credentials at runtime."""
+    pwd = password if password is not None else make_symbol_password()
+    path_part = f"/{path.lstrip('/')}" if path else ""
+    return f"{scheme}://{user}:{pwd}@{host}{path_part}"
+
+
+def make_stopword_substring_secret(
+    stopword: str = "Secret",
+    suffix: str = "9876543210abcdefXYZ",
+) -> str:
+    """Build a high-entropy secret containing a stopword as an embedded substring."""
+    return "".join(("MyProd", stopword, "Key", suffix))

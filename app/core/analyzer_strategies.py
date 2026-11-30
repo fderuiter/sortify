@@ -1927,7 +1927,47 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self._generator = value
 
     def unload(self):
-        """Unload generative naming strategy model references."""
+        """Unload generative naming strategy model references and worker processes."""
+        self._gguf_active = False
+        self._gguf_failed = False
+        self._gguf_session_crypto = None
+        self._gguf_session_key = None
+        input_queue = getattr(self, "_gguf_input_queue", None)
+        if input_queue:
+            try:
+                input_queue.cancel_join_thread()
+                input_queue.close()
+            except (OSError, RuntimeError, ValueError, AttributeError):
+                logging.debug(
+                    "Closing GGUF input queue during unload failed", exc_info=True
+                )
+            self._gguf_input_queue = None
+
+        output_queue = getattr(self, "_gguf_output_queue", None)
+        if output_queue:
+            try:
+                output_queue.cancel_join_thread()
+                output_queue.close()
+            except (OSError, RuntimeError, ValueError, AttributeError):
+                logging.debug(
+                    "Closing GGUF output queue during unload failed", exc_info=True
+                )
+            self._gguf_output_queue = None
+
+        gguf_proc = getattr(self, "_gguf_process", None)
+        if gguf_proc:
+            try:
+                gguf_proc.terminate()
+                cooperative_join(gguf_proc, timeout=1.0)
+                if gguf_proc.is_alive():
+                    gguf_proc.kill()
+                gguf_proc.close()
+            except (OSError, RuntimeError, ValueError, AttributeError):
+                logging.debug(
+                    "Terminating GGUF process during unload failed", exc_info=True
+                )
+            self._gguf_process = None
+
         self._generator = None
         self._model_initialized = False
 
@@ -1991,6 +2031,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         )
         from app.core.exceptions import ModelVerificationError
 
+        self.is_degraded = False
+        self.degradation_state = "HEALTHY"
+        self.degradation_reason = None
+        self.suggested_recovery_action = None
+
         if not self.model_path or not os.path.exists(self.model_path):
             self._record_degraded_fallback(
                 f"Generative GGUF model not configured or missing at '{self.model_path}'. "
@@ -2011,9 +2056,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     "Install 'smart-autosorter[ml]'.",
                     "INSTALL_ML_EXTRA",
                 )
-            return
-
-        if is_gguf_model_dir(self.model_path):
+                return
+        elif is_gguf_model_dir(self.model_path):
             gguf_file = find_first_gguf_file(self.model_path)
             valid_gguf, detail = validate_gguf_file(gguf_file)
             if not valid_gguf:
@@ -2034,18 +2078,32 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     "Install 'smart-autosorter[ml]'.",
                     "INSTALL_ML_EXTRA",
                 )
-            return
+                return
+        else:
+            try:
+                from app.core.shared_registry import SharedModelRegistry
 
+                SharedModelRegistry.get_instance().verify_integrity(
+                    "generative_naming", self.model_path
+                )
+            except (ModelVerificationError, OSError, ValueError, RuntimeError) as exc:
+                self._record_degraded_fallback(
+                    str(exc), self._classify_generative_recovery_action(str(exc))
+                )
+                return
+
+        self._gguf_failed = False
         try:
             from app.core.shared_registry import SharedModelRegistry
 
-            SharedModelRegistry.get_instance().verify_integrity(
-                "generative_naming", self.model_path
-            )
-        except (ModelVerificationError, OSError, ValueError, RuntimeError) as exc:
-            self._record_degraded_fallback(
-                str(exc), self._classify_generative_recovery_action(str(exc))
-            )
+            registry = SharedModelRegistry.get_instance()
+            if registry.get_model_health("generative_naming").get("status") in (
+                "DEGRADED_FALLBACK",
+                "FAILED",
+            ):
+                registry.record_model_health("generative_naming", status="HEALTHY")
+        except (OSError, RuntimeError, ValueError):
+            return
 
     def _record_degraded_fallback(
         self, reason: str, recovery_action: str = "CONFIGURE_GENERATIVE_MODEL"

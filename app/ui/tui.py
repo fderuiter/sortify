@@ -46,6 +46,9 @@ from app.ui.modals.edit import (
     DuplicateReviewModal as DuplicateReviewModal,
 )
 from app.ui.modals.edit import (
+    FilteredExecutionConfirmModal as FilteredExecutionConfirmModal,
+)
+from app.ui.modals.edit import (
     InteractiveCollisionResolverModal as InteractiveCollisionResolverModal,
 )
 from app.ui.modals.edit import (
@@ -121,10 +124,10 @@ class AutoSorterTUI(
     ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
-        Binding("space", "toggle_selection", "Toggle Checkbox", show=True),
-        Binding("x", "exclude_selected", "Exclude Checked", show=False),
-        Binding("i", "include_selected", "Include Checked", show=False),
-        Binding("r", "reassign_selected", "Reassign Checked", show=False),
+        Binding("space", "toggle_selection", "Toggle Selection", show=True),
+        Binding("x", "exclude_selected", "Exclude", show=False),
+        Binding("i", "include_selected", "Include", show=False),
+        Binding("r", "reassign_selected", "Reassign", show=False),
         Binding("v", "visual_range_select", "Range Select", show=False),
         Binding("a", "toggle_select_all", "Select/Deselect All", show=False),
         Binding("ctrl+l", "toggle_lock", "Lock/Unlock", show=False),
@@ -197,8 +200,8 @@ class AutoSorterTUI(
     }
     #main-dual-pane.narrow #left-tree-pane {
         width: 100%;
-        height: 8;
-        min-height: 7;
+        height: 9;
+        min-height: 8;
     }
     #tree-search-input {
         width: 100%;
@@ -211,6 +214,76 @@ class AutoSorterTUI(
         height: 1;
         border: none;
         background: $boost;
+    }
+    #tree-summary-strip {
+        layout: vertical;
+        width: 100%;
+        height: auto;
+        background: $boost;
+        border-bottom: solid $primary-darken-2;
+        padding: 0 1;
+        margin: 0;
+    }
+    #tree-summary-strip.wide-summary {
+        layout: horizontal;
+        height: 1;
+    }
+    #main-dual-pane.narrow #tree-summary-strip {
+        layout: horizontal;
+        height: 1;
+        border-bottom: none;
+        padding: 0;
+    }
+    #tree-summary-label {
+        width: 100%;
+        height: 1;
+        color: $text-muted;
+        content-align: left middle;
+    }
+    #tree-summary-strip.wide-summary #tree-summary-label,
+    #main-dual-pane.narrow #tree-summary-label {
+        width: 1fr;
+    }
+    #tree-summary-actions {
+        layout: horizontal;
+        width: 100%;
+        height: 1;
+    }
+    #tree-summary-strip.wide-summary #tree-summary-actions,
+    #main-dual-pane.narrow #tree-summary-actions {
+        width: auto;
+    }
+    .tree-strip-btn {
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin: 0 1 0 0;
+        background: $surface-lighten-1;
+        color: $text;
+    }
+    #btn-tree-invert-selection {
+        min-width: 8;
+    }
+    #btn-tree-collapse-all {
+        min-width: 14;
+    }
+    #btn-tree-expand-all {
+        min-width: 12;
+        margin-right: 0;
+    }
+    #main-dual-pane.narrow .tree-strip-btn {
+        padding: 0;
+        margin: 0 0 0 1;
+    }
+    #main-dual-pane.narrow #btn-tree-invert-selection {
+        min-width: 6;
+    }
+    #main-dual-pane.narrow #btn-tree-collapse-all {
+        min-width: 12;
+    }
+    #main-dual-pane.narrow #btn-tree-expand-all {
+        min-width: 10;
     }
     #plan-tree {
         width: 100%;
@@ -413,6 +486,10 @@ class AutoSorterTUI(
         self.active_tree_node: TreeNode[Any] | None = None
         self.visual_select_active: bool = False
         self.visual_selected_nodes: list[TreeNode[Any]] = []
+        self.selected_paths: set[str] = set()
+        self.excluded_paths: set[str] = set()
+        self._tree_expansion_memory: dict[str, bool] = {}
+        self._last_rendered_expansion_snapshot: dict[str, bool] = {}
         self._wizard_dismissed_this_session: bool = False
         self.verification_result: dict[str, Any] = {}
         self.has_critical_errors: bool = False
@@ -444,6 +521,44 @@ class AutoSorterTUI(
                     "Real-time search input field to filter preview tree nodes"
                 )
                 yield search_input
+                with Horizontal(id="tree-summary-strip"):
+                    summary_lbl = Static(
+                        "Selection: 0 selected · Plan: 0 of 0 included",
+                        id="tree-summary-label",
+                        markup=False,
+                    )
+                    summary_lbl.tooltip = "Summary of transient edit selection count and included plan items"
+                    yield summary_lbl
+                    with Horizontal(id="tree-summary-actions"):
+                        btn_invert = Button(
+                            "Invert",
+                            id="btn-tree-invert-selection",
+                            classes="tree-strip-btn",
+                        )
+                        btn_invert.tooltip = (
+                            "Invert transient edit selection across visible files"
+                        )
+                        yield btn_invert
+
+                        btn_collapse = Button(
+                            "Collapse All",
+                            id="btn-tree-collapse-all",
+                            classes="tree-strip-btn",
+                        )
+                        btn_collapse.tooltip = (
+                            "Collapse all destination folders in the plan tree"
+                        )
+                        yield btn_collapse
+
+                        btn_expand = Button(
+                            "Expand All",
+                            id="btn-tree-expand-all",
+                            classes="tree-strip-btn",
+                        )
+                        btn_expand.tooltip = (
+                            "Expand all destination folders in the plan tree"
+                        )
+                        yield btn_expand
                 tree = VimTree("Proposed Organization Plan", id="plan-tree")
                 tree.tooltip = (
                     "Interactive tree view of proposed file organization plan"
@@ -646,6 +761,13 @@ class AutoSorterTUI(
                 dual_pane.add_class("compact")
             else:
                 dual_pane.remove_class("compact")
+            strip_matches = self.query("#tree-summary-strip")
+            if strip_matches:
+                strip_w = strip_matches.first()
+                if width >= 176:
+                    strip_w.add_class("wide-summary")
+                else:
+                    strip_w.remove_class("wide-summary")
         except Exception:
             pass
 
@@ -681,6 +803,7 @@ class AutoSorterTUI(
             tree.focus()
         except Exception:
             pass
+        self._update_tree_summary_strip()
         self.announce(f"Ready. {self._start_hint()}")
         self._update_onboarding_cta_visibility()
         self.check_abandoned_sessions()
@@ -822,20 +945,40 @@ class AutoSorterTUI(
             logger.error(f"Error checking abandoned sessions: {e}")
 
     def _do_recovery_resume(self, session_info: dict[str, Any]) -> None:
-        """Resume interrupted sorting operation."""
+        """Resume interrupted sorting operation under the original session_id."""
         import json
 
         from app.core.session import AppSession
 
+        if (
+            session_info.get("can_resume") is False
+            or session_info.get("recovery_kind") == "incomplete_undo"
+        ):
+            conflict_note = session_info.get("conflict_summary") or (
+                "Incomplete undo left conflicted or modified files in place."
+            )
+            self.announce(
+                f"Cannot resume session '{session_info.get('session_id')}': {conflict_note} "
+                "Choose Rollback or Clean instead."
+            )
+            return
+
         base_dir = session_info.get("base_dir") or self.base_dir
         if base_dir:
             self.base_dir = base_dir
+            if not getattr(self, "source_dirs", None):
+                self.source_dirs = [base_dir]
 
         self.app_session = AppSession(
             self.settings, self.base_dir, session_id=session_info.get("session_id")
         )
 
         plan_path = session_info.get("plan_path")
+        if not plan_path and session_info.get("session_dir"):
+            candidate = os.path.join(str(session_info["session_dir"]), "plan.json")
+            if os.path.exists(candidate):
+                plan_path = candidate
+
         if plan_path and os.path.exists(plan_path):
             try:
                 with open(plan_path, encoding="utf-8") as f:
@@ -849,6 +992,7 @@ class AutoSorterTUI(
         self.announce(
             f"Resuming session '{session_info.get('session_id')}'. Executing pending moves..."
         )
+        self._pending_resume = True
         self.action_execute_sort()
 
     def _do_recovery_rollback(self, session_info: dict[str, Any]) -> bool:
@@ -1100,6 +1244,8 @@ class AutoSorterTUI(
         """Clear cached manual plan edits across workspace switches, sorts, and rollbacks."""
         self._manual_plan_edits.clear()
         self._manual_empty_folders.clear()
+        self.selected_paths.clear()
+        self.excluded_paths.clear()
 
     def _is_text_control_focused(self, allow_tree_search: bool = False) -> bool:
         """Check if a text input or selection control currently holds focus."""
@@ -2008,8 +2154,16 @@ class AutoSorterTUI(
             if not result or not result.get("confirmed"):
                 return
             sid = result["session_id"]
+            allow_missing = bool(
+                result.get("allow_missing") or result.get("ignore_missing")
+            )
             selected_step_ids = result.get("selected_step_ids")
-            self.run_undo_worker(sid, selected_step_ids=selected_step_ids)
+            self.run_undo_worker(
+                sid,
+                ignore_missing=allow_missing,
+                allow_missing=allow_missing,
+                selected_step_ids=selected_step_ids,
+            )
 
         self.push_screen(
             RollbackConfirmModal(session_info=target_sess),
@@ -2022,11 +2176,14 @@ class AutoSorterTUI(
         session_id: str,
         ignore_missing: bool = False,
         selected_step_ids: list[Any] | None = None,
+        *,
+        allow_missing: bool = False,
     ) -> None:
         """Execute session rollback restoration asynchronously in background worker thread."""
         try:
             from app.core.pipeline import SortPipeline
 
+            effective_allow_missing = bool(allow_missing or ignore_missing)
             pipeline = self.pipeline
             if pipeline is None or pipeline.state.is_active:
                 pipeline = SortPipeline(
@@ -2040,6 +2197,8 @@ class AutoSorterTUI(
 
             undo_result = pipeline.undo(
                 session_id,
+                ignore_missing=effective_allow_missing,
+                allow_missing=effective_allow_missing,
                 selected_step_ids=selected_step_ids,
             )
             if "error" in undo_result.summary:
@@ -2052,6 +2211,11 @@ class AutoSorterTUI(
                 or len(undo_result.trashed)
                 or 0
             )
+            missing_count = (
+                0
+                if undo_result.rollback_completed
+                else int(undo_result.summary.get("missing_count") or 0)
+            )
 
             if hasattr(self, "call_from_thread"):
                 self.call_from_thread(
@@ -2059,9 +2223,12 @@ class AutoSorterTUI(
                     session_id,
                     restored_count,
                     trashed_remaining,
+                    missing_count,
                 )
             else:
-                self._on_undo_success(session_id, restored_count, trashed_remaining)
+                self._on_undo_success(
+                    session_id, restored_count, trashed_remaining, missing_count
+                )
         except Exception as err:
             logger.error(f"Error rolling back session {session_id}: {err}")
             if hasattr(self, "call_from_thread"):
@@ -2070,13 +2237,20 @@ class AutoSorterTUI(
                 self._on_undo_failure(session_id, err)
 
     def _on_undo_success(
-        self, session_id: str, restored_count: int, trashed_remaining: int = 0
+        self,
+        session_id: str,
+        restored_count: int,
+        trashed_remaining: int = 0,
+        missing_count: int = 0,
     ) -> None:
         """Handle successful session rollback completion on main thread."""
         from app.core.plan_format import format_session_rollback_outcome
 
         msg, notif_type = format_session_rollback_outcome(
-            session_id, restored_count, trashed_remaining
+            session_id,
+            restored_count,
+            trashed_remaining,
+            missing_count=missing_count,
         )
         self.announce(msg)
         try:
@@ -2165,6 +2339,30 @@ class AutoSorterTUI(
         """Handle Load Sample Dataset CTA button press."""
         self.action_generate_sample_corpus()
 
+    @on(Button.Pressed, "#btn-tree-invert-selection")
+    def on_btn_tree_invert_selection_pressed(self) -> None:
+        """Handle Invert Selection summary strip button press."""
+        self.action_invert_selection()
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree_matches.first(Tree).focus()
+
+    @on(Button.Pressed, "#btn-tree-collapse-all")
+    def on_btn_tree_collapse_all_pressed(self) -> None:
+        """Handle Collapse All summary strip button press."""
+        self.action_collapse_all()
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree_matches.first(Tree).focus()
+
+    @on(Button.Pressed, "#btn-tree-expand-all")
+    def on_btn_tree_expand_all_pressed(self) -> None:
+        """Handle Expand All summary strip button press."""
+        self.action_expand_all()
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree_matches.first(Tree).focus()
+
     # --- Tree Management & Event Handlers ---
 
     @on(Tree.NodeHighlighted, "#plan-tree")
@@ -2209,9 +2407,12 @@ class AutoSorterTUI(
                         or self._tree_expansion_memory is None
                     ):
                         self._tree_expansion_memory = {}
-                    self._tree_expansion_memory[key] = isinstance(
-                        event, Tree.NodeExpanded
-                    )
+                    is_exp = isinstance(event, Tree.NodeExpanded)
+                    self._tree_expansion_memory[key] = is_exp
+                    if hasattr(
+                        self, "_last_rendered_expansion_snapshot"
+                    ) and isinstance(self._last_rendered_expansion_snapshot, dict):
+                        self._last_rendered_expansion_snapshot[key] = is_exp
 
     @on(Input.Changed, "#tree-search-input")
     def on_tree_search_changed(self, event: Input.Changed) -> None:

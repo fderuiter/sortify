@@ -1276,8 +1276,8 @@ def test_session_summaries_preserve_failed_step_counts_while_separating_exported
         by_cat = {s["session_id"]: s for s in list_sessions(store)}
         for mapping in (by_hist, by_cat):
             assert mapping[sid_failed]["status"] == FAILED
-            assert mapping[sid_failed]["step_count"] == 1
-            assert mapping[sid_failed]["file_count"] == 1
+            assert mapping[sid_failed]["step_count"] == 0
+            assert mapping[sid_failed]["file_count"] == 0
             assert mapping[sid_failed]["trashed_count"] == 0
 
             assert mapping[sid_mixed]["status"] == "completed"

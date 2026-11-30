@@ -391,13 +391,20 @@ def apply_config_overrides(settings: AppSettings, args: argparse.Namespace):
         settings.override("PRESERVE_HIERARCHY", preserve_hierarchy)
 
     max_depth = getattr(args, "max_depth", None)
+    has_recursive = _extract_bool_arg(args, "recursive")
+    has_no_recursive = _extract_bool_arg(args, "no_recursive")
+    explicit_depth_flag = max_depth is not None or has_recursive or has_no_recursive
     if max_depth is not None:
         settings.override("SCAN_MAX_DEPTH", max_depth)
+    elif has_recursive:
+        settings.override("SCAN_MAX_DEPTH", 20)
+    elif has_no_recursive:
+        settings.override("SCAN_MAX_DEPTH", 0)
 
     if getattr(settings, "PRESERVE_HIERARCHY", False):
         current_depth = getattr(settings, "SCAN_MAX_DEPTH", 0)
         if current_depth == 0:
-            if preserve_hierarchy is True and max_depth is None:
+            if preserve_hierarchy is True and not explicit_depth_flag:
                 settings.override("SCAN_MAX_DEPTH", 5)
             elif not getattr(args, "quiet", False):
                 print(
@@ -1507,7 +1514,7 @@ class SortifyArgumentParser(argparse.ArgumentParser):
                 normalized.extend(raw_args[idx:])
                 break
             if (
-                token == "--detect-original-by"
+                token in ("--detect-original-by", "--max-depth", "--scan-max-depth")
                 and idx + 1 < len(raw_args)
                 and raw_args[idx + 1].startswith("-")
                 and not raw_args[idx + 1].startswith("--")

@@ -5,6 +5,7 @@ This module is responsible for safely moving files to new directories.
 
 import concurrent.futures
 import contextlib
+import json
 import logging
 import os
 import threading
@@ -1114,14 +1115,24 @@ def _is_foreign_hidden_dir(path: str) -> bool:
 
 
 def _prune_emptied_dirs(
-    dirs: set, base_dir: str, protected_paths: list[str] | None = None
+    dirs: set,
+    base_dir: str,
+    protected_paths: list[str] | None = None,
+    scan_filter: Any = None,
+    settings: Any = None,
 ) -> None:
     """Remove the given directories, and then their parents, while they are empty.
 
-    Stops at ``base_dir``, at hidden directories and at protected paths.
+    Stops at ``base_dir``, foreign hidden directories, protected paths, macOS
+    package bundles, sentinel project roots, ``IGNORED_DIRS``, and ``.sortifyignore``
+    directory matches.
     """
     from app.core.resilient_file_ops import resilient_remove
+    from app.core.scanner import ScanFilter
 
+    eff_filter = scan_filter or ScanFilter.from_settings(
+        settings=settings, base_dir=base_dir, max_depth=None
+    )
     base_norm = os.path.normcase(os.path.abspath(base_dir))
     for start in sorted(dirs, key=len, reverse=True):
         current = os.path.abspath(start)
@@ -1129,11 +1140,13 @@ def _prune_emptied_dirs(
             cur_norm = os.path.normcase(current)
             if cur_norm == base_norm or not is_subpath_or_equal(current, base_dir):
                 break
-            if _is_foreign_hidden_dir(current) or current.lower().endswith(".app"):
+            if _is_foreign_hidden_dir(current):
                 break
             if protected_paths and any(
                 is_subpath_or_equal(current, p) for p in protected_paths
             ):
+                break
+            if eff_filter.should_preserve_dir(current, base_dir=base_dir):
                 break
             if (
                 not os.path.isdir(current)
@@ -1914,7 +1927,10 @@ def _prepare_chunk_move_item(
         )
         if (
             item_filter.is_protected(source_path)
-            or item_filter.is_app_bundle(source_path)
+            or item_filter.is_package_bundle(source_path)
+            or item_filter.is_project_dir(source_path)
+            or item_filter.is_ignored_dir(source_path)
+            or item_filter.is_sortifyignored(source_path)
             or item_filter.has_ignored_extension(source_path)
         ):
             return None
@@ -3518,7 +3534,10 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                 for item in raw_move_items
                 if not (
                     scan_filter.is_protected(item["source_path"])
-                    or scan_filter.is_app_bundle(item["source_path"])
+                    or scan_filter.is_package_bundle(item["source_path"])
+                    or scan_filter.is_project_dir(item["source_path"])
+                    or scan_filter.is_ignored_dir(item["source_path"])
+                    or scan_filter.is_sortifyignored(item["source_path"])
                     or scan_filter.has_ignored_extension(item["source_path"])
                 )
             ]
@@ -3577,6 +3596,23 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
             ) or bool(disposal_items)
 
             registered_session = False
+            if session_id and resume and history_manager:
+                with contextlib.suppress(OSError, ValueError, TypeError, RuntimeError):
+                    existing_sessions = history_manager.get_sessions()
+                    matched = next(
+                        (
+                            s
+                            for s in existing_sessions
+                            if s.get("session_id") == session_id
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        registered_session = True
+                    else:
+                        # Caller supplied a fresh AppSession ID; fall back to matching unfinished sort session
+                        session_id = None
+
             if session_id:
                 pass
             elif (
@@ -3610,9 +3646,10 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                 try:
                     sessions = history_manager.get_sessions()
                     for s in sessions:
-                        if (
-                            _is_same_path(s["base_dir"], base_dir)
-                            and s["status"] == "active"
+                        if _is_same_path(s["base_dir"], base_dir) and s["status"] in (
+                            "active",
+                            "failed",
+                            "uncommitted",
                         ):
                             session_id = s["session_id"]
                             registered_session = True
@@ -3643,6 +3680,58 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
 
             if not session_id and (resume or has_candidate_moves):
                 session_id = str(uuid.uuid4())
+
+            if session_id and not is_child_session and isinstance(plan, dict):
+                try:
+                    from app.core.path_utils import setup_session_directory
+                    from app.core.session import _make_json_serializable
+
+                    _, canonical_sess_dir = setup_session_directory(str(session_id))
+                    canonical_plan_path = canonical_sess_dir / "plan.json"
+                    if not resume or not canonical_plan_path.exists():
+                        with open(canonical_plan_path, "w", encoding="utf-8") as pf:
+                            json.dump(_make_json_serializable(plan), pf)
+                except (OSError, TypeError, ValueError) as plan_err:
+                    logger.debug(
+                        "Could not persist canonical plan.json for session %s: %s",
+                        session_id,
+                        plan_err,
+                    )
+
+            if resume and session_id and history_manager:
+                ledger_inst = getattr(history_manager, "moves", None)
+                if ledger_inst is not None and hasattr(ledger_inst, "list_moves"):
+                    try:
+                        from app.core.moves import DONE, VERIFIED
+
+                        completed_srcs = {
+                            os.path.normcase(os.path.abspath(m.src))
+                            for m in ledger_inst.list_moves(session_id)
+                            if getattr(m, "state", None) in (DONE, VERIFIED) and m.src
+                        }
+                        if completed_srcs:
+                            move_items = [
+                                item
+                                for item in move_items
+                                if os.path.normcase(
+                                    os.path.abspath(item["source_path"])
+                                )
+                                not in completed_srcs
+                            ]
+                            disposal_items = [
+                                item
+                                for item in disposal_items
+                                if os.path.normcase(
+                                    os.path.abspath(item["source_path"])
+                                )
+                                not in completed_srcs
+                            ]
+                    except (OSError, ValueError, TypeError, RuntimeError) as filter_err:
+                        logger.debug(
+                            "Could not filter already-completed moves on resume for %s: %s",
+                            session_id,
+                            filter_err,
+                        )
             total_items = len(move_items) + len(disposal_items)
             chunks = [
                 move_items[i : i + effective_chunk_size]
@@ -4159,9 +4248,9 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         is_protected = node.get("protected")
                         source_path = node.get("source_path")
                         if not is_protected and source_path:
-                            if scan_filter.is_protected(
-                                source_path
-                            ) or scan_filter.is_app_bundle(source_path):
+                            if scan_filter.should_preserve_dir(
+                                source_path, base_dir=base_dir
+                            ):
                                 is_protected = True
 
                         if is_protected:
@@ -4203,6 +4292,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         {os.path.dirname(src) for src in moved_sources},
                         base_dir,
                         protected_paths,
+                        scan_filter=scan_filter,
                     )
                 else:
                     for node in dirs_to_process:

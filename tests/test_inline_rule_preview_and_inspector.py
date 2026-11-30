@@ -15,6 +15,7 @@ from app.core.db_worker import DBWorker
 from app.ui.modals.reports import ExtractionPreviewModal
 from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal
 from app.ui.tui import AutoSorterTUI
+from tests.synthetic_secrets import make_openai_key
 
 
 @pytest.fixture(autouse=True)
@@ -509,9 +510,10 @@ async def test_extraction_preview_supports_non_pdf_and_pdf_with_cached_sanitized
     ws.mkdir()
     home_str = str(Path.home())
 
+    openai_probe = make_openai_key("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890")
     txt_file = ws / "deployment_notes.txt"
     txt_file.write_text(
-        f"Config stored at {home_str}/.config/app and token sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+        f"Config stored at {home_str}/.config/app and token {openai_probe}",
         encoding="utf-8",
     )
 
@@ -586,7 +588,7 @@ async def test_extraction_preview_supports_non_pdf_and_pdf_with_cached_sanitized
                 txt_modal.query_one("#preview-extracted-text", Static).render()
             )
             assert "Config stored at" in rendered_txt
-            assert "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890" not in rendered_txt
+            assert openai_probe not in rendered_txt
             assert "REDACTED" in rendered_txt
             assert home_str not in rendered_txt
             txt_modal.action_cancel()

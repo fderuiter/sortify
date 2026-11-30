@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "74a8f6a44391f39cc4af2fd8f2a45aaeab4ff8b3fbdd6bf4f0573e244f33da4f"
+    "checksum": "7244cbcc297c84b6da2206d740c22e914cde714a28332fc54213ac837c49b7c9"
   },
   "classes": [
     {
@@ -194,6 +194,11 @@
               "annotation": "bool",
               "default": "False",
               "name": "ignore_missing"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "allow_missing"
             }
           ],
           "returns": "dict[str, Any]"
@@ -217,6 +222,16 @@
               "annotation": "Collection[int | str] | None",
               "default": "None",
               "name": "selected_step_ids"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "ignore_missing"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "allow_missing"
             }
           ],
           "returns": null
@@ -242,6 +257,11 @@
               "annotation": "bool",
               "default": "False",
               "name": "ignore_missing"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "allow_missing"
             }
           ],
           "returns": "dict[str, Any]"
@@ -293,6 +313,16 @@
               "annotation": "Collection[int | str] | None",
               "default": "None",
               "name": "selected_step_ids"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "ignore_missing"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "allow_missing"
             }
           ],
           "returns": "int"
