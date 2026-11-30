@@ -184,6 +184,7 @@ jobs:
 
             const manifestFields = {};
             const baseSha = (pr.base && pr.base.sha) ? pr.base.sha : '';
+            const baseRef = (pr.base && pr.base.ref) ? pr.base.ref : 'main';
             const headSha = (pr.head && pr.head.sha) ? pr.head.sha : '';
             if ((isDependabot || isSecurityPatch) && baseSha && headSha) {
               if (filenames.includes('uv.lock')) {
@@ -196,11 +197,30 @@ jobs:
               }
             }
 
+            let reviews = [];
+            if (labels.includes('automerge') && headSha) {
+              try {
+                reviews = await github.paginate(github.rest.pulls.listReviews, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: pr.number,
+                  per_page: 100,
+                });
+              } catch (err) {
+                console.log('Could not fetch PR reviews for owner approval check:', err.message);
+                reviews = [];
+              }
+            }
+
             const meta = {
               pr_number: pr.number,
               title: pr.title,
               pr_body: typeof pr.body === 'string' ? pr.body : '',
               commit_messages: commitMessages,
+              commits: commits,
+              reviews: reviews,
+              head_sha: headSha,
+              base_ref: baseRef,
               author: author,
               is_draft: pr.draft,
               labels: labels,
@@ -244,18 +264,15 @@ jobs:
 
             const labelsToAdd = result.labels_to_add || [];
             const riskLevels = ['risk:low', 'risk:medium', 'risk:high', 'risk:sensitive', 'risk:baseline-change'];
+            const eligibilityLabels = ['automerge:eligible', 'automerge:approved', 'automerge:blocked'];
 
             const riskLabelsToRemove = currentLabelNames.filter(name =>
               riskLevels.includes(name) && !labelsToAdd.includes(name)
             );
 
-            const eligibilityLabelsToRemove = [];
-            if (result.eligible && currentLabelNames.includes('automerge:blocked')) {
-              eligibilityLabelsToRemove.push('automerge:blocked');
-            }
-            if (!result.eligible && currentLabelNames.includes('automerge:eligible')) {
-              eligibilityLabelsToRemove.push('automerge:eligible');
-            }
+            const eligibilityLabelsToRemove = currentLabelNames.filter(name =>
+              eligibilityLabels.includes(name) && !labelsToAdd.includes(name)
+            );
 
             const labelsToRemove = [...riskLabelsToRemove, ...eligibilityLabelsToRemove];
 
@@ -287,7 +304,9 @@ jobs:
 
             const statusDescription = result.eligible
               ? 'Eligible for auto-merge'
-              : `Human review required (${result.risk_level})`;
+              : (result.queue_eligible
+                  ? `Approved for serialized merge (${result.risk_level})`
+                  : `Human review required (${result.risk_level})`);
 
             await github.rest.repos.createCommitStatus({
               owner: context.repo.owner,

@@ -585,10 +585,20 @@ class IncrementalAnalyzer:
 
     def __del__(self):
         """Clean up."""
-        self.terminate()
+        if getattr(self, "_terminated", False):
+            return
+        self._terminated = True
+        if hasattr(self, "embedding_manager") and self.embedding_manager:
+            try:
+                self.embedding_manager.stop()
+            except Exception:
+                logging.debug("Embedding manager stop failed", exc_info=True)
 
     def terminate(self):
         """Terminate processes."""
+        if getattr(self, "_terminated", False):
+            return
+        self._terminated = True
         if hasattr(self, "embedding_manager") and self.embedding_manager:
             try:
                 self.embedding_manager.stop()
@@ -599,8 +609,8 @@ class IncrementalAnalyzer:
                 from app.core.analyzer_strategies import clustering_registry
 
                 strategy = clustering_registry.get_strategy(self.strategy_name)
-                if strategy and hasattr(strategy, "_fallback_to_pytorch"):
-                    cast(Any, strategy)._fallback_to_pytorch()
+                if strategy and hasattr(strategy, "unload"):
+                    cast(Any, strategy).unload()
             except Exception:
                 logging.debug("Clustering strategy reset failed", exc_info=True)
 
