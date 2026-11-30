@@ -915,14 +915,11 @@ def test_dependabot_grouped_and_unpinned_lockfile_pr_is_eligible(
                 "changed_files": [
                     "pyproject.toml",
                     "uv.lock",
-                    "offline_bundle/requirements.txt",
                 ],
                 "additions": 25,
                 "deletions": 25,
                 "base_uv_lock": base_lock,
                 "head_uv_lock": head_lock,
-                "base_requirements_txt": base_reqs,
-                "head_requirements_txt": head_reqs,
             }
         ),
         encoding="utf-8",
@@ -933,6 +930,31 @@ def test_dependabot_grouped_and_unpinned_lockfile_pr_is_eligible(
     assert result["eligible"] is True
     assert result["risk_level"] == "low"
     assert "automerge:eligible" in result["labels_to_add"]
+
+    # Accidental re-addition of offline_bundle/requirements.txt fails closed as sensitive even for dependabot[bot]
+    readded_res = classify_pr(
+        PRMetadata(
+            pr_number=3101,
+            title="Bump the python-minor-patch group with 2 updates",
+            author="dependabot[bot]",
+            is_dependabot=True,
+            labels=["dependencies"],
+            changed_files=[
+                "pyproject.toml",
+                "uv.lock",
+                "offline_bundle/requirements.txt",
+            ],
+            base_uv_lock=base_lock,
+            head_uv_lock=head_lock,
+            base_requirements_txt=base_reqs,
+            head_requirements_txt=head_reqs,
+            manifest_diffs_evaluated=True,
+        )
+    )
+    assert readded_res.eligible is False
+    assert readded_res.risk_level == "sensitive"
+    assert "risk:sensitive" in readded_res.labels_to_add
+    assert "automerge:blocked" in readded_res.labels_to_add
 
 
 def test_dependabot_grouped_pr_with_breaking_or_missing_manifest_is_blocked():
@@ -1027,18 +1049,21 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
     assert "author_permission" in script
     assert "author_is_bot" in script
     assert "is_fork" in script
+    assert "github.rest.repos.compareCommits" in script
+    assert "merge_base_commit" in script
     assert "github.rest.repos.getContent" in script
-    assert "offline_bundle/requirements.txt" in script
+    assert "uv.lock" in script
+    assert "offline_bundle/requirements.txt" not in script
 
 
-def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_patch():
+def test_offline_requirements_manifest_always_sensitive_while_uv_lock_security_patch_honors_automerge():
     blocked_meta = PRMetadata(
         pr_number=206,
         title="[Security] Patch certifi from 2026.7.22 to 2026.10.19",
         author="sortify-remediation[bot]",
         is_security_patch=True,
         labels=["security", "dependencies", "severity:high", "priority:urgent"],
-        changed_files=["uv.lock", "offline_bundle/requirements.txt"],
+        changed_files=["uv.lock"],
         additions=14,
         deletions=14,
         dependency_update_type="minor",
@@ -1048,9 +1073,7 @@ def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_pa
     assert blocked_res.eligible is False
     assert blocked_res.risk_level == "sensitive"
     assert "automerge:blocked" in blocked_res.labels_to_add
-    assert any(
-        "offline_bundle/requirements.txt" in r for r in blocked_res.blocking_reasons
-    )
+    assert any("uv.lock" in r for r in blocked_res.blocking_reasons)
 
     eligible_meta = PRMetadata(
         pr_number=207,
@@ -1058,7 +1081,7 @@ def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_pa
         author="sortify-remediation[bot]",
         is_security_patch=True,
         labels=["security", "dependencies", "severity:high", "automerge"],
-        changed_files=["uv.lock", "offline_bundle/requirements.txt"],
+        changed_files=["uv.lock"],
         additions=14,
         deletions=14,
         dependency_update_type="minor",
@@ -1068,6 +1091,29 @@ def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_pa
     assert eligible_res.eligible is True
     assert eligible_res.risk_level == "low"
     assert "automerge:eligible" in eligible_res.labels_to_add
+
+    # Even with maintainer 'automerge', re-adding offline_bundle/requirements.txt fails closed as sensitive
+    readded_sec_res = classify_pr(
+        PRMetadata(
+            pr_number=208,
+            title="[Security] Patch certifi from 2026.7.22 to 2026.10.19",
+            author="sortify-remediation[bot]",
+            is_security_patch=True,
+            labels=["security", "dependencies", "severity:high", "automerge"],
+            changed_files=["uv.lock", "offline_bundle/requirements.txt"],
+            additions=14,
+            deletions=14,
+            dependency_update_type="minor",
+            all_commits_verified=True,
+        )
+    )
+    assert readded_sec_res.eligible is False
+    assert readded_sec_res.risk_level == "sensitive"
+    assert "risk:sensitive" in readded_sec_res.labels_to_add
+    assert "automerge:blocked" in readded_sec_res.labels_to_add
+    assert any(
+        "offline_bundle/requirements.txt" in r for r in readded_sec_res.blocking_reasons
+    )
 
 
 def test_main_cli_fails_closed_when_docs_author_permission_missing(
@@ -1255,6 +1301,13 @@ def test_parse_dependabot_updated_dependencies_handles_grouped_and_malformed_blo
         (
             "build(deps): bump the python-minor-patch group with 3 updates",
             _GROUPED_COMMIT_1152,
+            "",
+        ),
+        (
+            "build(deps): bump the python-zero-major-patch group with 2 updates",
+            _GROUPED_COMMIT_1134.replace(
+                "python-minor-patch", "python-zero-major-patch"
+            ),
             "",
         ),
     ],
@@ -1516,6 +1569,22 @@ const github = {
         const perms = state.permissions || {};
         return { data: { permission: perms[username] || 'none' } };
       },
+      compareCommits: async ({ base, head }) => {
+        maybeThrow('compareCommits');
+        calls.compareCalls = calls.compareCalls || [];
+        calls.compareCalls.push({ base, head });
+        if (state.compareNotFound) {
+          const err = new Error('Not Found');
+          err.status = 404;
+          throw err;
+        }
+        const sha = Object.prototype.hasOwnProperty.call(state, 'mergeBaseSha')
+          ? state.mergeBaseSha
+          : ((state.pr && state.pr.base && state.pr.base.sha) || '');
+        return {
+          data: sha === null ? {} : { merge_base_commit: { sha } },
+        };
+      },
       getContent: async ({ path, ref }) => {
         maybeThrow('getContent');
         const key = `${ref}:${path}`;
@@ -1672,8 +1741,8 @@ def test_classify_workflow_extract_script_verifies_maintainer_on_all_prs_and_fai
     assert extracted_maint["base_uv_lock"] is None
     assert extracted_maint["head_uv_lock"] is None
 
-    # 3. Non-404 REST error on listLabelsOnIssue or getContent fails the step
-    for endpoint in ("listLabelsOnIssue", "getContent"):
+    # 3. Non-404 REST error on listLabelsOnIssue, compareCommits, or getContent fails the step
+    for endpoint in ("listLabelsOnIssue", "compareCommits", "getContent"):
         proc_err = _run_github_script_in_node(
             tmp_path,
             extract_script,
@@ -1686,6 +1755,103 @@ def test_classify_workflow_extract_script_verifies_maintainer_on_all_prs_and_fai
             },
         )
         assert proc_err.returncode != 0
+
+    # 4. Behind-main PR resolves merge_base_commit.sha instead of moving base.sha,
+    #    while 404/empty merge-base fails closed to major in classify_pr.py
+    merge_base_lock = (
+        'version = 1\n[[package]]\nname = "ty"\nversion = "0.0.104"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
+    )
+    advanced_main_lock = (
+        'version = 1\n[[package]]\nname = "ty"\nversion = "0.0.104"\n'
+        '[[package]]\nname = "pydantic"\nversion = "3.0.0"\n'
+    )
+    pr_head_lock = (
+        'version = 1\n[[package]]\nname = "ty"\nversion = "0.0.105"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
+    )
+    single_commit = [
+        {
+            "sha": "c_single",
+            "parents": [{"sha": "merge_base_0"}],
+            "commit": {
+                "message": "build(deps): bump ty from 0.0.104 to 0.0.105",
+                "verification": {"verified": True},
+            },
+        }
+    ]
+    behind_pr = {
+        **base_pr,
+        "title": "build(deps): bump ty from 0.0.104 to 0.0.105",
+        "body": "Updates `ty` from 0.0.104 to 0.0.105",
+        "base": {
+            "sha": "advanced_main_tip",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "head": {
+            "sha": "pr_head_tip",
+            "ref": "dependabot/uv/ty-0.0.105",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+    }
+    proc_behind = _run_github_script_in_node(
+        tmp_path,
+        extract_script,
+        {
+            "pr": behind_pr,
+            "files": [{"filename": "uv.lock", "additions": 1, "deletions": 1}],
+            "commits": single_commit,
+            "labels": ["dependencies"],
+            "mergeBaseSha": "merge_base_0",
+            "rawFiles": {
+                "merge_base_0:uv.lock": merge_base_lock,
+                "advanced_main_tip:uv.lock": advanced_main_lock,
+                "pr_head_tip:uv.lock": pr_head_lock,
+            },
+        },
+    )
+    assert proc_behind.returncode == 0, proc_behind.stderr
+    behind_meta_path = tmp_path / "pr_meta.json"
+    behind_meta = json.loads(behind_meta_path.read_text(encoding="utf-8"))
+    assert behind_meta["manifest_diffs_evaluated"] is True
+    assert behind_meta["base_uv_lock"] == merge_base_lock
+    assert behind_meta["head_uv_lock"] == pr_head_lock
+
+    # Compare 404 or missing merge_base_commit.sha sets base_uv_lock=None and fails closed to major
+    for compare_failure_state in ({"compareNotFound": True}, {"mergeBaseSha": None}):
+        proc_cmp_404 = _run_github_script_in_node(
+            tmp_path,
+            extract_script,
+            {
+                "pr": behind_pr,
+                "files": [{"filename": "uv.lock", "additions": 1, "deletions": 1}],
+                "commits": single_commit,
+                "labels": ["dependencies"],
+                "rawFiles": {
+                    "advanced_main_tip:uv.lock": merge_base_lock,
+                    "pr_head_tip:uv.lock": pr_head_lock,
+                },
+                **compare_failure_state,
+            },
+        )
+        assert proc_cmp_404.returncode == 0, proc_cmp_404.stderr
+        failed_meta = json.loads(behind_meta_path.read_text(encoding="utf-8"))
+        assert failed_meta["manifest_diffs_evaluated"] is True
+        assert failed_meta["base_uv_lock"] is None
+        assert (
+            resolve_dependency_update_type(
+                title=failed_meta["title"],
+                changed_files=failed_meta["changed_files"],
+                is_dependabot=failed_meta["is_dependabot"],
+                all_commits_verified=failed_meta["all_commits_verified"],
+                commit_messages=failed_meta["commit_messages"],
+                pr_body=failed_meta["pr_body"],
+                base_uv_lock=failed_meta["base_uv_lock"],
+                head_uv_lock=failed_meta["head_uv_lock"],
+                manifest_diffs_evaluated=failed_meta["manifest_diffs_evaluated"],
+            )
+            == "major"
+        )
 
 
 def test_classify_workflow_sync_script_posts_completed_status_and_propagates_non_404_errors(

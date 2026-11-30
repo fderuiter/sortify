@@ -492,7 +492,7 @@ jobs:
       with:
         path: |
           ~/.cache/pip
-        key: offline-wheels-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'uv.lock', 'offline_bundle/requirements.txt', 'scripts/prepare_offline.py') }}
+        key: offline-wheels-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'uv.lock', 'scripts/prepare_offline.py') }}
         restore-keys: |
           offline-wheels-${{ runner.os }}-
 
@@ -505,7 +505,6 @@ jobs:
         cache-dependency-glob: |
           pyproject.toml
           uv.lock
-          offline_bundle/requirements.txt
           scripts/prepare_offline.py
 
     - name: Set up Python
@@ -519,7 +518,7 @@ jobs:
 
     - name: Prepare Offline Bundle
       run: |
-        uv run --no-project python scripts/prepare_offline.py --cpu --frozen
+        uv run --no-project python scripts/prepare_offline.py --cpu
 
     - name: Verify Tracked Manifest Unmodified
       run: |

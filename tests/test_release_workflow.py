@@ -877,11 +877,6 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
         "def prepare_frozen_windows_runtime():\n    return None\n",
         encoding="utf-8",
     )
-    (repo_dir / "offline_bundle").mkdir()
-    (repo_dir / "offline_bundle" / "requirements.txt").write_text(
-        "watchdog==6.0.0\n",
-        encoding="utf-8",
-    )
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "base"], cwd=repo_dir, check=True)
     base_sha = subprocess.check_output(
@@ -994,7 +989,7 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     ).strip()
     assert evaluate_git_range(base_sha, delete_svg_sha, repo_dir=repo_dir) is True
 
-    # Branch D: editing a packaging helper or offline manifest triggers build-binaries
+    # Branch D: editing a packaging helper triggers build-binaries
     subprocess.run(
         ["git", "checkout", "--quiet", "-b", "edit-helper", tool_sha],
         cwd=repo_dir,

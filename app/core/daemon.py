@@ -1028,10 +1028,20 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             else:
                 event = raw_item
 
+            completed_dispatch = False
             try:
+                while (
+                    self.is_paused and self.is_running and not self._is_cancelled(token)
+                ):
+                    await asyncio.sleep(0.02)
+                if not self.is_running or self._is_cancelled(token):
+                    break
                 await self._process_single_event(event, cancel_token=token)
+                completed_dispatch = True
                 with self._lock:
                     self._events_processed_count += 1
+            except asyncio.CancelledError:
+                break
             except Exception as e:
                 self._record_worker_error(e)
                 logger.error(
@@ -1039,14 +1049,15 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     exc_info=True,
                 )
             finally:
-                raw_fp = getattr(event, "file_path", None)
-                if raw_fp:
-                    resolved_fp = self._resolve_event_path(raw_fp)
-                    if resolved_fp:
-                        with self._lock:
-                            self._queued_triage_paths.discard(
-                                os.path.normcase(resolved_fp)
-                            )
+                if not completed_dispatch:
+                    raw_fp = getattr(event, "file_path", None)
+                    if raw_fp:
+                        resolved_fp = self._resolve_event_path(raw_fp)
+                        if resolved_fp:
+                            with self._lock:
+                                self._queued_triage_paths.discard(
+                                    os.path.normcase(resolved_fp)
+                                )
                 if self._event_queue is not None:
                     self._event_queue.task_done()
 

@@ -1590,10 +1590,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         pre_fetched_corpus: CorpusPreFetchBatchModel | None = None,
     ) -> tuple[dict, float]:
         """Generate a hierarchical plan of folder names using generative modeling."""
-        self.is_degraded = False
-        self.degradation_state = "HEALTHY"
-        self.degradation_reason = None
-        self.suggested_recovery_action = None
+        self._refresh_implicit_model_path()
+        self._reset_degradation_state()
 
         if (
             not getattr(self, "_model_initialized", False)
@@ -1832,54 +1830,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self._generator = None
         self.task = None
         self.token_biases = {}
-
-        from app.core.path_utils import get_base_path
-
-        base_path = get_base_path(__file__)
-
-        local_gen_path = os.path.join(base_path, "offline_bundle", "generative_naming")
-        local_bundle_path = os.path.join(base_path, "offline_bundle", "model")
-
-        from app.config import get_app_dir
-
-        user_gen_path = str(get_app_dir() / "generative_naming")
-        user_models_gen_path = str(get_app_dir() / "models" / "generative_naming")
-        user_bundle_path = str(get_app_dir() / "model")
-
-        self.model_path = model_path
-        if not self.model_path:
-            env_gen_path = os.environ.get("GENERATIVE_NAMING_PATH")
-            if env_gen_path and os.path.exists(env_gen_path):
-                self.model_path = env_gen_path
-
-        if not self.model_path:
-            from app.core.path_utils import get_meipass_dir
-
-            mei_dir = get_meipass_dir()
-            mei_bundle_path = None
-            if mei_dir:
-                mei_gen_path = os.path.join(
-                    mei_dir, "offline_bundle", "generative_naming"
-                )
-                mei_bundle_path = os.path.join(mei_dir, "offline_bundle", "model")
-                if os.path.exists(mei_gen_path):
-                    self.model_path = mei_gen_path
-
-            if not self.model_path:
-                if os.path.exists(local_gen_path):
-                    self.model_path = local_gen_path
-                elif os.path.exists(user_gen_path):
-                    self.model_path = user_gen_path
-                elif os.path.exists(user_models_gen_path):
-                    self.model_path = user_models_gen_path
-                elif mei_bundle_path and os.path.exists(mei_bundle_path):
-                    self.model_path = mei_bundle_path
-                elif os.path.exists(local_bundle_path):
-                    self.model_path = local_bundle_path
-                elif os.path.exists(user_bundle_path):
-                    self.model_path = user_bundle_path
-                else:
-                    self.model_path = None
+        self._explicit_model_path = model_path
+        self.model_path = (
+            model_path if model_path is not None else self._resolve_default_model_path()
+        )
 
         self._model_initialized = False
         self._gguf_active = False
@@ -1892,9 +1846,88 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self.degradation_reason = None
         self.suggested_recovery_action = None
 
+    @staticmethod
+    def _resolve_default_model_path() -> str | None:
+        """Resolve the default local generative model path from env, bundle, or app dir."""
+        env_gen_path = os.environ.get("GENERATIVE_NAMING_PATH")
+        if env_gen_path and os.path.exists(env_gen_path):
+            return env_gen_path
+
+        from app.config import get_app_dir
+        from app.core.path_utils import get_base_path, get_meipass_dir
+
+        base_path = get_base_path(__file__)
+        local_gen_path = os.path.join(base_path, "offline_bundle", "generative_naming")
+        local_bundle_path = os.path.join(base_path, "offline_bundle", "model")
+
+        app_dir = get_app_dir()
+        user_gen_path = str(app_dir / "generative_naming")
+        user_models_gen_path = str(app_dir / "models" / "generative_naming")
+        user_bundle_path = str(app_dir / "model")
+
+        mei_dir = get_meipass_dir()
+        mei_bundle_path = None
+        if mei_dir:
+            mei_gen_path = os.path.join(mei_dir, "offline_bundle", "generative_naming")
+            mei_bundle_path = os.path.join(mei_dir, "offline_bundle", "model")
+            if os.path.exists(mei_gen_path):
+                return mei_gen_path
+
+        for candidate in (
+            local_gen_path,
+            user_gen_path,
+            user_models_gen_path,
+            mei_bundle_path,
+            local_bundle_path,
+            user_bundle_path,
+        ):
+            if candidate and os.path.exists(candidate):
+                return candidate
+        return None
+
+    def _refresh_implicit_model_path(self) -> None:
+        """Re-resolve ``self.model_path`` when no explicit ``model_path`` was supplied."""
+        if getattr(self, "_explicit_model_path", None) is not None:
+            return
+        env_gen_path = (os.environ.get("GENERATIVE_NAMING_PATH") or "").strip()
+        if env_gen_path and os.path.exists(env_gen_path):
+            resolved: str | None = env_gen_path
+        elif self.model_path and os.path.exists(self.model_path):
+            return
+        else:
+            resolved = self._resolve_default_model_path()
+        if resolved != self.model_path:
+            self.model_path = resolved
+            self._generator = None
+            self._model_initialized = False
+
+    def _reset_degradation_state(self) -> None:
+        """Reset cached degradation state to HEALTHY prior to runtime validation."""
+        self.is_degraded = False
+        self.degradation_state = "HEALTHY"
+        self.degradation_reason = None
+        self.suggested_recovery_action = None
+        try:
+            from app.core.shared_registry import SharedModelRegistry
+
+            registry = SharedModelRegistry.get_instance()
+            if registry.get_model_health("generative_naming").get("status") in (
+                "DEGRADED_FALLBACK",
+                "FAILED",
+            ):
+                registry.record_model_health(
+                    "generative_naming",
+                    status="HEALTHY",
+                    failure_reason=None,
+                    suggested_recovery_action=None,
+                )
+        except (OSError, RuntimeError, ValueError):
+            return
+
     @property
     def generator(self):
         """Get or lazily initialize the generative text model generator."""
+        self._refresh_implicit_model_path()
         if self._generator is not None:
             return self._generator
         from app.core.shared_registry import SharedModelRegistry
@@ -2031,10 +2064,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         )
         from app.core.exceptions import ModelVerificationError
 
-        self.is_degraded = False
-        self.degradation_state = "HEALTHY"
-        self.degradation_reason = None
-        self.suggested_recovery_action = None
+        self._refresh_implicit_model_path()
+        self._reset_degradation_state()
 
         if not self.model_path or not os.path.exists(self.model_path):
             self._record_degraded_fallback(

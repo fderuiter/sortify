@@ -2059,19 +2059,18 @@ def test_run_local_tests_ignores_preexisting_baseline_failure_and_catches_new_re
 
 
 @patch("scripts.remediate_vulnerabilities.subprocess.run")
-@patch("scripts.remediate_vulnerabilities.sync_offline_requirements_manifest")
 @patch("scripts.remediate_vulnerabilities.run_local_tests")
 @patch("scripts.remediate_vulnerabilities.run_lock_upgrade")
 @patch("scripts.remediate_vulnerabilities.run_uv_audit")
-def test_stage_and_publish_commits_uv_lock_and_offline_requirements_atomically(
+def test_stage_and_publish_commits_uv_lock_only_and_rejects_offline_requirements(
     mock_audit,
     mock_upgrade,
     mock_run_tests,
-    mock_sync_offline,
     mock_sub_run,
     tmp_path: Path,
 ):
-    assert "offline_bundle/requirements.txt" in ALLOWED_STAGED_REPO_PATHS
+    assert ALLOWED_STAGED_REPO_PATHS == frozenset({"uv.lock", "pyproject.toml"})
+    assert "offline_bundle/requirements.txt" not in ALLOWED_STAGED_REPO_PATHS
     audit_json = json.dumps(
         {
             "vulnerabilities": [
@@ -2090,8 +2089,7 @@ def test_stage_and_publish_commits_uv_lock_and_offline_requirements_atomically(
 
     orig_lock = '[[package]]\nname = "certifi"\nversion = "2026.7.22"\n'
     new_lock = '[[package]]\nname = "certifi"\nversion = "2026.10.19"\n'
-    orig_offline = "certifi==2026.7.22 --hash=sha256:" + ("1" * 64) + "\n"
-    new_offline = "certifi==2026.10.19 --hash=sha256:" + ("2" * 64) + "\n"
+    local_untracked_offline = "certifi==2026.7.22 --hash=sha256:" + ("1" * 64) + "\n"
 
     (tmp_path / "SECURITY.md").write_text(
         "## Vulnerability Exemptions\n", encoding="utf-8"
@@ -2099,21 +2097,14 @@ def test_stage_and_publish_commits_uv_lock_and_offline_requirements_atomically(
     (tmp_path / "uv.lock").write_text(orig_lock, encoding="utf-8")
     (tmp_path / "offline_bundle").mkdir()
     (tmp_path / "offline_bundle" / "requirements.txt").write_text(
-        orig_offline, encoding="utf-8"
+        local_untracked_offline, encoding="utf-8"
     )
 
     def do_upgrade(_pkg: str, root: Path) -> bool:
         (root / "uv.lock").write_text(new_lock, encoding="utf-8")
         return True
 
-    def do_sync(root: Path) -> tuple[bool, str]:
-        (root / "offline_bundle" / "requirements.txt").write_text(
-            new_offline, encoding="utf-8"
-        )
-        return True, "synced"
-
     mock_upgrade.side_effect = do_upgrade
-    mock_sync_offline.side_effect = do_sync
     mock_run_tests.return_value = (0, "ok")
     mock_sub_run.return_value = MagicMock(returncode=0)
 
@@ -2125,19 +2116,35 @@ def test_stage_and_publish_commits_uv_lock_and_offline_requirements_atomically(
     )
     assert ok is True
 
-    # Working tree files must be restored cleanly without drift
+    # Working tree files must remain clean and local untracked offline manifest untouched
     assert (tmp_path / "uv.lock").read_text(encoding="utf-8") == orig_lock
     assert (tmp_path / "offline_bundle" / "requirements.txt").read_text(
         encoding="utf-8"
-    ) == orig_offline
+    ) == local_untracked_offline
 
-    manifest = json.loads((stage_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest_file = stage_dir / MANIFEST_FILENAME
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     staged_files = manifest["packages"][0]["staged_files"]
-    assert set(staged_files.keys()) == {"uv.lock", "offline_bundle/requirements.txt"}
+    assert set(staged_files.keys()) == {"uv.lock"}
     assert (stage_dir / staged_files["uv.lock"]).read_text(encoding="utf-8") == new_lock
-    assert (stage_dir / staged_files["offline_bundle/requirements.txt"]).read_text(
-        encoding="utf-8"
-    ) == new_offline
+
+    # Tampering staged_files to include offline_bundle/requirements.txt must fail closed on publish
+    tampered_rel = "packages/certifi/offline_bundle/requirements.txt"
+    tampered_path = stage_dir / tampered_rel
+    tampered_path.parent.mkdir(parents=True, exist_ok=True)
+    tampered_path.write_text(local_untracked_offline, encoding="utf-8")
+    manifest["packages"][0]["staged_files"]["offline_bundle/requirements.txt"] = (
+        tampered_rel
+    )
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+
+    published = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token="app_tok",
+        audit_job_status="failure",
+    )
+    assert published is False
 
 
 @patch("scripts.remediate_vulnerabilities.requests.patch")

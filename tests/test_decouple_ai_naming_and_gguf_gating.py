@@ -493,6 +493,34 @@ def test_ac5_cli_scan_and_sort_expose_degraded_fallback_json_and_stderr_warning(
         registry._model_health.clear()
 
 
+def test_clustering_registry_generative_singleton_recovers_from_degraded_to_healthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cached GenerativeNamingStrategy singleton refreshes implicit model_path and resets degradation state."""
+    monkeypatch.delenv("GENERATIVE_NAMING_PATH", raising=False)
+    monkeypatch.delitem(sys.modules, "llama_cpp", raising=False)
+    clustering_registry._strategies.pop("generative", None)
+
+    strat = clustering_registry.get_strategy("generative")
+    assert isinstance(strat, GenerativeNamingStrategy)
+    strat._validate_generative_runtime_before_plan()
+    assert strat.is_degraded is True
+    assert strat.degradation_state == "DEGRADED_FALLBACK"
+
+    gguf_file = _write_valid_gguf(tmp_path / "recovered_qwen.gguf")
+    monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_file))
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.ModuleType("llama_cpp"))
+
+    strat_same = clustering_registry.get_strategy("generative")
+    assert strat_same is strat
+    strat_same._validate_generative_runtime_before_plan()
+    assert strat_same.model_path == str(gguf_file)
+    assert strat_same.is_degraded is False
+    assert strat_same.degradation_state == "HEALTHY"
+    assert strat_same.degradation_reason is None
+    assert strat_same.suggested_recovery_action is None
+
+
 def test_singleton_generative_strategy_recovers_after_degraded_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
