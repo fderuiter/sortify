@@ -102,9 +102,21 @@ def test_scan_max_depth_config_validation_and_defaults(tmp_path):
 
 @pytest.mark.anyio
 async def test_settings_modal_validates_and_persists_scan_max_depth_and_generative(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
-    """SettingsModal validates SCAN_MAX_DEPTH bounds and AutoSorterTUI persists it."""
+    """SettingsModal validates SCAN_MAX_DEPTH bounds and persists generative strategy when local GGUF + llama_cpp are ready."""
+    import struct
+    import sys
+    import types
+
+    gguf_dir = tmp_path / "custom_gguf"
+    gguf_dir.mkdir()
+    (gguf_dir / "local.gguf").write_bytes(
+        b"GGUF" + struct.pack("<IQQ", 3, 0, 0) + b"\x00" * 32
+    )
+    monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_dir))
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.ModuleType("llama_cpp"))
+
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
     app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
@@ -125,7 +137,7 @@ async def test_settings_modal_validates_and_persists_scan_max_depth_and_generati
         await pilot.pause()
         assert app.screen is modal
 
-        # Valid depth + generative strategy persisted through callback
+        # Valid depth + generative strategy persisted without forcing AI_ASSISTED_NAMING
         depth_input.value = "2"
         strat_select = modal.query_one("#select-strategy", Select)
         strat_select.value = "generative"
@@ -134,7 +146,7 @@ async def test_settings_modal_validates_and_persists_scan_max_depth_and_generati
 
         assert settings.SCAN_MAX_DEPTH == 2
         assert settings.SORTING_STRATEGY == "generative"
-        assert settings.AI_ASSISTED_NAMING is True
+        assert settings.AI_ASSISTED_NAMING is False
 
 
 def test_ac1_top_level_scan_keeps_subfolders_app_bundles_protected_and_crdownload_untouched(

@@ -108,7 +108,11 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             )
 
             with Vertical(classes="modal-body"):
-                yield Heading("Model Status:", level=2, classes="field-label")
+                yield Heading(
+                    "ONNX Semantic Embeddings (Managed Download):",
+                    level=2,
+                    classes="field-label",
+                )
                 yield Label(
                     "Status: Checking...",
                     id="lbl-model-status",
@@ -129,6 +133,36 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                 yield Label(
                     "",
                     id="lbl-ml-guidance",
+                    classes="guidance-label",
+                    markup=False,
+                )
+
+                yield Heading(
+                    "Generative Folder Naming (Local GGUF):",
+                    level=2,
+                    classes="field-label",
+                )
+                yield Label(
+                    "GGUF Status: Checking...",
+                    id="lbl-gguf-status",
+                    classes="info-label",
+                    markup=False,
+                )
+                yield Label(
+                    "GGUF Location: Checking...",
+                    id="lbl-gguf-path",
+                    classes="path-label",
+                    markup=False,
+                )
+                yield Label(
+                    "llama.cpp Runtime: Checking...",
+                    id="lbl-gguf-runtime",
+                    classes="info-label",
+                    markup=False,
+                )
+                yield Label(
+                    "",
+                    id="lbl-gguf-guidance",
                     classes="guidance-label",
                     markup=False,
                 )
@@ -208,6 +242,7 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             DownloadManager,
             _inspect_model_bundle,
             get_ai_runtime_state,
+            inspect_generative_runtime_state,
             verify_downloaded_model,
         )
 
@@ -215,6 +250,7 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
 
         model_dir = self._resolve_model_dir()
         runtime = get_ai_runtime_state(self.settings, model_dir=model_dir)
+        gen_runtime = inspect_generative_runtime_state()
         onnx_available = bool(runtime.get("onnxruntime_available", False))
         onnx_file = os.path.join(model_dir, "model.onnx")
         tmp_file = os.path.join(model_dir, "model.onnx.tmp")
@@ -235,6 +271,44 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                 "ML extra absent: install 'smart-autosorter[ml]' (uv sync --extra ml); TF-IDF fallback active."
             )
             lbl_ml.display = True
+
+        lbl_gguf_status = self.query_one("#lbl-gguf-status", Label)
+        lbl_gguf_path = self.query_one("#lbl-gguf-path", Label)
+        lbl_gguf_runtime = self.query_one("#lbl-gguf-runtime", Label)
+        lbl_gguf_guidance = self.query_one("#lbl-gguf-guidance", Label)
+
+        gen_status_code = str(gen_runtime.get("status") or "NOT_CONFIGURED")
+        if gen_runtime.get("ready"):
+            gguf_size_mb = float(gen_runtime.get("size_bytes", 0) or 0) / (1024 * 1024)
+            lbl_gguf_status.update(
+                f"GGUF Status: Ready ({gguf_size_mb:.2f} MB verified)"
+            )
+            lbl_gguf_guidance.update("")
+            lbl_gguf_guidance.display = False
+        elif gen_status_code == "MISSING_ML_EXTRA":
+            lbl_gguf_status.update("GGUF Status: Weights Present (ML Extra Missing)")
+            lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
+            lbl_gguf_guidance.display = True
+        elif gen_status_code == "INVALID_WEIGHTS":
+            lbl_gguf_status.update("GGUF Status: Invalid GGUF Weights")
+            lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
+            lbl_gguf_guidance.display = True
+        else:
+            lbl_gguf_status.update("GGUF Status: Not Configured (Local Setup Only)")
+            lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
+            lbl_gguf_guidance.display = True
+
+        gguf_loc = (
+            gen_runtime.get("gguf_file")
+            or gen_runtime.get("model_path")
+            or "Unconfigured"
+        )
+        lbl_gguf_path.update(f"GGUF Location: {gguf_loc}")
+        lbl_gguf_runtime.update(
+            "llama.cpp Runtime: Available"
+            if gen_runtime.get("llama_cpp_available")
+            else "llama.cpp Runtime: Not installed ('smart-autosorter[ml]')"
+        )
 
         model_exists = os.path.exists(onnx_file) and os.path.getsize(onnx_file) > 0
         tmp_exists = os.path.exists(tmp_file)
