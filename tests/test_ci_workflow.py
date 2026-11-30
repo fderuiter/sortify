@@ -668,11 +668,9 @@ def test_precommit_hooks_full_repo_readonly_parity():
     local_repo = precommit_cfg["repos"][0]
     hooks = {h["id"]: h for h in local_repo["hooks"]}
 
-    assert "gitleaks" in hooks
-    assert "scripts/run_secret_scan.py --mode staged" in hooks["gitleaks"]["entry"]
-    assert hooks["gitleaks"].get("args") == ["--config", ".gitleaks.toml"]
-    assert hooks["gitleaks"].get("pass_filenames") is False
-
+    assert "gitleaks" not in hooks, (
+        "Duplicate staged 'gitleaks' hook must be omitted in favor of unified 'gitleaks-dir'"
+    )
     assert "gitleaks-dir" in hooks
     gitleaks_dir_hook = hooks["gitleaks-dir"]
     assert gitleaks_dir_hook.get("pass_filenames") is False, (

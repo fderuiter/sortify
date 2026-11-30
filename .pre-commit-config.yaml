@@ -42,12 +42,6 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-      - id: gitleaks
-        name: Detect hardcoded secrets (staged)
-        entry: uv run python scripts/run_secret_scan.py --mode staged
-        args: ['--config', '.gitleaks.toml']
-        language: system
-        pass_filenames: false
       - id: gitleaks-dir
         name: Detect hardcoded secrets (working tree)
         entry: uv run python scripts/run_secret_scan.py --mode working-tree

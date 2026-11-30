@@ -19,10 +19,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Credential file extensions that must never be assigned to Sortify *_key or API key identifiers.
 _CREDENTIAL_FILENAME_ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<ident>node_key|file_key|dest_key|item_key|scoped_key|row_key|api[_-]?key|secret[_-]?key)['"]?\s*[:=]\s*['"](?P<secret>[^'"\r\n]*\.(?:key|pem|env|pfx|p12))['"]"""
+    r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<ident>node_key|file_key|dest_key|item_key|scoped_key|row_key|api[_-]?key|secret[_-]?key)['"]?[ \t]*[:=][ \t]*(?:(?P<q>['"])(?P<qsecret>[^'"\r\n]*\.(?:key|pem|env|pfx|p12))(?P=q)|(?P<usecret>[^\s'"#;,()\[\]{}`]*\.(?:key|pem|env|pfx|p12))(?=$|[\s,;#`]))"""
 )
 
-# Built-in offline Python secret rules aligned with Gitleaks rule IDs.
+_PUBLIC_KEY_IDENT_RE = re.compile(r"(?:^|[_-])public[_-]?key(?:$|[_-])", re.IGNORECASE)
+
+# Built-in offline Python secret rules aligned with Gitleaks rule IDs and app.core.text_utils.
 _OFFLINE_SECRET_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     (
         "stripe-access-token",
@@ -67,9 +69,44 @@ _OFFLINE_SECRET_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
         0.0,
     ),
     (
+        "anthropic-api-key",
+        re.compile(
+            r"""(?:^|(?<=[^a-zA-Z0-9]))(?P<secret>sk-ant-(?:api03-|admin01-)?[A-Za-z0-9_-]{20,})(?:$|(?=[^a-zA-Z0-9]))"""
+        ),
+        0.0,
+    ),
+    (
+        "openai-api-key",
+        re.compile(
+            r"""(?:^|(?<=[^a-zA-Z0-9]))(?P<secret>sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}))(?:$|(?=[^a-zA-Z0-9]))"""
+        ),
+        0.0,
+    ),
+    (
+        "huggingface-access-token",
+        re.compile(
+            r"""(?:^|(?<=[^a-zA-Z0-9]))(?P<secret>hf_[A-Za-z0-9]{30,})(?:$|(?=[^a-zA-Z0-9]))"""
+        ),
+        0.0,
+    ),
+    (
+        "gitlab-pat",
+        re.compile(
+            r"""(?:^|(?<=[^a-zA-Z0-9]))(?P<secret>gl(?:pat|dt|rt|soat|ptt|ft)-[A-Za-z0-9_-]{20,})(?:$|(?=[^a-zA-Z0-9]))"""
+        ),
+        0.0,
+    ),
+    (
+        "pypi-upload-token",
+        re.compile(
+            r"""(?:^|(?<=[^a-zA-Z0-9]))(?P<secret>pypi-[A-Za-z0-9_-]{32,})(?:$|(?=[^a-zA-Z0-9]))"""
+        ),
+        0.0,
+    ),
+    (
         "private-key",
         re.compile(
-            r"""(?P<secret>-----BEGIN\s+(?:[A-Z0-9_-]+\s+)*PRIVATE\s+KEY-----)"""
+            r"""(?P<secret>-----BEGIN[ \t]+(?:[A-Z0-9_-]+[ \t]+)*PRIVATE[ \t]+KEY(?:[ \t]+BLOCK)?-----)"""
         ),
         0.0,
     ),
@@ -81,9 +118,23 @@ _OFFLINE_SECRET_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
         0.0,
     ),
     (
+        "bearer-auth-token",
+        re.compile(
+            r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?:Authorization['"]?[ \t]*[:=][ \t]*['"]?)?Bearer[ \t]+(?P<secret>[A-Za-z0-9_.~+/=-]{20,500})(?:$|(?=[^A-Za-z0-9_.~+/=-]))"""
+        ),
+        3.8,
+    ),
+    (
+        "uri-credential",
+        re.compile(
+            r"""(?i)(?:^|(?<=[^a-zA-Z0-9+.-]))[a-z][a-z0-9+.-]*://[^/\s:@"'<>{}\[\]]*:(?P<secret>[^/\s"'<>{}\[\]]{8,120})@(?=[A-Za-z0-9.\[\]-])"""
+        ),
+        3.5,
+    ),
+    (
         "generic-api-key",
         re.compile(
-            r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<key>(?:[a-z0-9]+[_-])*(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|passwd|password|key|secret|token)(?:[_-][a-z0-9]+)*)['"]?\s*[:=]\s*['"](?P<secret>[A-Za-z0-9_./:\\+=-]{10,120})['"]"""
+            r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<key>(?:[a-z0-9]+[_-])*(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|passwd|password|key|secret|token)(?:[_-][a-z0-9]+)*)['"]?[ \t]*[:=][ \t]*(?:(?P<q>['"])(?P<qsecret>[A-Za-z0-9_./:\\+=!@#$%^&*~?-]{10,120})(?P=q)|(?P<usecret>[A-Za-z0-9_./:\\+=!@#$%^&*~?-]{10,120})(?=$|[\s,;#`]))"""
         ),
         3.5,
     ),
@@ -107,6 +158,14 @@ _GENERIC_API_KEY_STOPWORDS: tuple[str, ...] = (
     "localhost",
     "report",
 )
+
+_STOPWORD_WHOLE_WORD_RE = re.compile(
+    r"(?<![a-z0-9])(?:"
+    + "|".join(re.escape(sw) for sw in _GENERIC_API_KEY_STOPWORDS)
+    + r")(?![a-z0-9])"
+)
+_ENV_VAR_PLACEHOLDER_RE = re.compile(r"^\$(?:env:)?[a-z_][a-z0-9_]*$")
+_NON_DIGIT_IDENTIFIER_RE = re.compile(r"[a-zA-Z_./-]+")
 
 _PKCS12_PATH_RE = re.compile(r"\.(?:p12|pfx)$", re.IGNORECASE)
 
@@ -319,7 +378,8 @@ def _has_git_head(repo_root: Path) -> bool:
 
 
 def _is_likely_placeholder(secret: str) -> bool:
-    lowered = secret.strip().lower()
+    stripped = secret.strip()
+    lowered = stripped.lower()
     if not lowered:
         return True
     if lowered in {
@@ -335,14 +395,52 @@ def _is_likely_placeholder(secret: str) -> bool:
         "your_api_key_here",
     }:
         return True
-    if lowered.startswith(("${", "{{", "<", "$")) or "redacted" in lowered:
+    if (
+        lowered.startswith(("${", "{{", "<"))
+        or (stripped.startswith("{") and stripped.endswith("}"))
+        or bool(_ENV_VAR_PLACEHOLDER_RE.fullmatch(lowered))
+        or "redacted" in lowered
+    ):
         return True
-    if any(sw in lowered for sw in _GENERIC_API_KEY_STOPWORDS):
+    if _STOPWORD_WHOLE_WORD_RE.search(lowered):
         return True
     # Non-digit identifier/path strings match Gitleaks built-in ^[a-zA-Z_.-]+$ allowlist.
-    if re.fullmatch(r"[a-zA-Z_./-]+", secret):
+    if _NON_DIGIT_IDENTIFIER_RE.fullmatch(stripped):
         return True
     return False
+
+
+def _line_bounds_and_text(text: str, start: int, end: int) -> tuple[int, str]:
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    return line_start, text[line_start:line_end].rstrip("\r")
+
+
+def _scan_credential_filename_assignments_text(
+    rel_path: str,
+    text: str,
+) -> list[SecretFinding]:
+    findings: list[SecretFinding] = []
+    for match in _CREDENTIAL_FILENAME_ASSIGNMENT_RE.finditer(text):
+        _, line = _line_bounds_and_text(text, match.start(), match.end())
+        if len(line) > 32768:
+            continue
+        ident = match.group("ident")
+        secret = match.group("qsecret") or match.group("usecret")
+        if not secret:
+            continue
+        line_no = text.count("\n", 0, match.start()) + 1
+        findings.append(
+            SecretFinding(
+                path=rel_path,
+                line=line_no,
+                rule_id="credential-file-key-assignment",
+                redacted_snippet=f"{ident}=<REDACTED:{_redact_secret(secret)}>",
+            )
+        )
+    return findings
 
 
 def _scan_credential_filename_assignments(
@@ -353,20 +451,7 @@ def _scan_credential_filename_assignments(
     if _is_globally_ignored(rel_path, policy) or b"\x00" in content[:8192]:
         return []
     text = content.decode("utf-8", errors="replace")
-    findings: list[SecretFinding] = []
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        for match in _CREDENTIAL_FILENAME_ASSIGNMENT_RE.finditer(line):
-            ident = match.group("ident")
-            secret = match.group("secret")
-            findings.append(
-                SecretFinding(
-                    path=rel_path,
-                    line=line_no,
-                    rule_id="credential-file-key-assignment",
-                    redacted_snippet=f"{ident}=<REDACTED:{_redact_secret(secret)}>",
-                )
-            )
-    return findings
+    return _scan_credential_filename_assignments_text(rel_path, text)
 
 
 def _scan_blob_offline(
@@ -399,40 +484,51 @@ def _scan_blob_offline(
     if b"\x00" in content[:8192]:
         return findings
 
-    findings.extend(_scan_credential_filename_assignments(rel_path, content, policy))
     text = content.decode("utf-8", errors="replace")
+    findings.extend(_scan_credential_filename_assignments_text(rel_path, text))
 
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        if not line or len(line) > 32768:
-            continue
-        for rule_id, pattern, min_entropy in _OFFLINE_SECRET_RULES:
-            for match in pattern.finditer(line):
-                secret = match.group("secret")
-                match_text = match.group(0)
-                if rule_id == "aws-access-token" and secret.endswith("EXAMPLE"):
+    for rule_id, pattern, min_entropy in _OFFLINE_SECRET_RULES:
+        for match in pattern.finditer(text):
+            groups = match.groupdict()
+            secret = (
+                groups.get("secret") or groups.get("qsecret") or groups.get("usecret")
+            )
+            if not secret:
+                continue
+            if rule_id == "generic-api-key":
+                key_name = groups.get("key") or ""
+                if _PUBLIC_KEY_IDENT_RE.search(key_name) or "://" in secret:
                     continue
-                if min_entropy > 0.0:
-                    if _is_likely_placeholder(secret):
-                        continue
-                    if _shannon_entropy(secret) < min_entropy:
-                        continue
-                if _is_rule_allowlisted(
-                    rule_id,
-                    rel_path,
-                    secret=secret,
-                    match_text=match_text,
-                    line_text=line,
-                    policy=policy,
-                ):
+            if rule_id == "aws-access-token" and secret.endswith("EXAMPLE"):
+                continue
+            if min_entropy > 0.0:
+                if _is_likely_placeholder(secret):
                     continue
-                findings.append(
-                    SecretFinding(
-                        path=rel_path,
-                        line=line_no,
-                        rule_id=rule_id,
-                        redacted_snippet=_redact_secret(secret),
-                    )
+                if _shannon_entropy(secret) < min_entropy:
+                    continue
+            _, line = _line_bounds_and_text(text, match.start(), match.end())
+            if not line or len(line) > 32768:
+                continue
+            match_text = match.group(0)
+            if _is_rule_allowlisted(
+                rule_id,
+                rel_path,
+                secret=secret,
+                match_text=match_text,
+                line_text=line,
+                policy=policy,
+            ):
+                continue
+            line_no = text.count("\n", 0, match.start()) + 1
+            findings.append(
+                SecretFinding(
+                    path=rel_path,
+                    line=line_no,
+                    rule_id=rule_id,
+                    redacted_snippet=_redact_secret(secret),
                 )
+            )
+    findings.sort(key=lambda item: (item.line, item.rule_id))
     return findings
 
 
@@ -535,19 +631,25 @@ def run_secret_scan(
                 rel_targets.append(abs_p.relative_to(root).as_posix())
             except ValueError:
                 rel_targets.append(raw.replace("\\", "/"))
-        rel_targets = sorted(set(rel_targets))
-
-        extra_findings: list[SecretFinding] = []
-        for rel in rel_targets:
-            disk_file = root / rel
-            if disk_file.is_file():
-                extra_findings.extend(
-                    _scan_credential_filename_assignments(
-                        rel, disk_file.read_bytes(), policy
-                    )
-                )
+        rel_targets = [
+            rel
+            for rel in sorted(set(rel_targets))
+            if not _is_globally_ignored(rel, policy)
+        ]
 
         if gitleaks_bin:
+            extra_findings: list[SecretFinding] = []
+            for rel in rel_targets:
+                disk_file = root / rel
+                if disk_file.is_file() and not disk_file.is_symlink():
+                    try:
+                        extra_findings.extend(
+                            _scan_credential_filename_assignments(
+                                rel, disk_file.read_bytes(), policy
+                            )
+                        )
+                    except OSError:
+                        continue
             with tempfile.TemporaryDirectory(prefix="sortify_secret_scan_") as tmp:
                 tmp_dir = Path(tmp)
                 staged_count = _materialize_tree(tmp_dir, root, rel_targets, policy)
@@ -564,31 +666,39 @@ def run_secret_scan(
         offline_findings: list[SecretFinding] = []
         for rel in rel_targets:
             disk_file = root / rel
-            if disk_file.is_file():
-                offline_findings.extend(
-                    _scan_blob_offline(rel, disk_file.read_bytes(), policy)
-                )
+            if disk_file.is_file() and not disk_file.is_symlink():
+                try:
+                    offline_findings.extend(
+                        _scan_blob_offline(rel, disk_file.read_bytes(), policy)
+                    )
+                except OSError:
+                    continue
         if offline_findings:
             _print_findings(offline_findings)
             return 1
         return 0
 
     if mode == "staged":
-        staged_paths = enumerate_staged_paths(root)
+        staged_paths = [
+            rel
+            for rel in enumerate_staged_paths(root)
+            if not _is_globally_ignored(rel, policy)
+        ]
         if not staged_paths:
             return 0
 
         staged_blobs: dict[str, bytes] = {}
-        cred_findings: list[SecretFinding] = []
         for rel in staged_paths:
             blob = _read_staged_blob(root, rel)
             if blob is not None:
                 staged_blobs[rel] = blob
+
+        if gitleaks_bin:
+            cred_findings: list[SecretFinding] = []
+            for rel, blob in staged_blobs.items():
                 cred_findings.extend(
                     _scan_credential_filename_assignments(rel, blob, policy)
                 )
-
-        if gitleaks_bin:
             if _has_git_head(root):
                 cmd = [
                     gitleaks_bin,
@@ -624,40 +734,46 @@ def run_secret_scan(
         return 0
 
     # working-tree mode (`gitleaks-dir`)
-    wt_paths = enumerate_working_tree_paths(root)
-    staged_paths = enumerate_staged_paths(root)
-    distinct_staged_blobs: dict[str, bytes] = {}
-    cred_wt_findings: list[SecretFinding] = []
-
-    for rel in wt_paths:
-        disk_path = root / rel
-        if disk_path.is_file() and not disk_path.is_symlink():
-            try:
-                disk_bytes = disk_path.read_bytes()
-            except OSError:
-                continue
-            cred_wt_findings.extend(
-                _scan_credential_filename_assignments(rel, disk_bytes, policy)
-            )
-
-    for rel in staged_paths:
-        blob = _read_staged_blob(root, rel)
-        if blob is None:
-            continue
-        disk_path = root / rel
-        disk_bytes_opt: bytes | None = None
-        if disk_path.is_file() and not disk_path.is_symlink():
-            try:
-                disk_bytes_opt = disk_path.read_bytes()
-            except OSError:
-                disk_bytes_opt = None
-        if disk_bytes_opt != blob:
-            distinct_staged_blobs[rel] = blob
-            cred_wt_findings.extend(
-                _scan_credential_filename_assignments(rel, blob, policy)
-            )
+    wt_paths = [
+        rel
+        for rel in enumerate_working_tree_paths(root)
+        if not _is_globally_ignored(rel, policy)
+    ]
+    staged_paths = [
+        rel
+        for rel in enumerate_staged_paths(root)
+        if not _is_globally_ignored(rel, policy)
+    ]
+    staged_set = set(staged_paths)
+    staged_disk_bytes: dict[str, bytes] = {}
 
     if gitleaks_bin:
+        cred_wt_findings: list[SecretFinding] = []
+        distinct_staged_blobs: dict[str, bytes] = {}
+
+        for rel in wt_paths:
+            disk_path = root / rel
+            if disk_path.is_file() and not disk_path.is_symlink():
+                try:
+                    disk_bytes = disk_path.read_bytes()
+                except OSError:
+                    continue
+                if rel in staged_set:
+                    staged_disk_bytes[rel] = disk_bytes
+                cred_wt_findings.extend(
+                    _scan_credential_filename_assignments(rel, disk_bytes, policy)
+                )
+
+        for rel in staged_paths:
+            blob = _read_staged_blob(root, rel)
+            if blob is None:
+                continue
+            if staged_disk_bytes.get(rel) != blob:
+                distinct_staged_blobs[rel] = blob
+                cred_wt_findings.extend(
+                    _scan_credential_filename_assignments(rel, blob, policy)
+                )
+
         rc_wt = 0
         rc_staged = 0
         with tempfile.TemporaryDirectory(prefix="sortify_wt_scan_") as tmp:
@@ -688,10 +804,16 @@ def run_secret_scan(
                 disk_bytes = disk_path.read_bytes()
             except OSError:
                 continue
+            if rel in staged_set:
+                staged_disk_bytes[rel] = disk_bytes
             offline_wt_findings.extend(_scan_blob_offline(rel, disk_bytes, policy))
 
-    for rel, blob in distinct_staged_blobs.items():
-        offline_wt_findings.extend(_scan_blob_offline(rel, blob, policy))
+    for rel in staged_paths:
+        blob = _read_staged_blob(root, rel)
+        if blob is None:
+            continue
+        if staged_disk_bytes.get(rel) != blob:
+            offline_wt_findings.extend(_scan_blob_offline(rel, blob, policy))
 
     if offline_wt_findings:
         _print_findings(offline_wt_findings)
