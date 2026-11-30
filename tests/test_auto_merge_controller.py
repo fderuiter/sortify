@@ -2206,3 +2206,386 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
 
     run_step = next(s for s in steps if s.get("name") == "Run Auto-Merge Controller")
     assert run_step.get("run", "").strip() == "python -m scripts.auto_merge_controller"
+
+
+def test_protected_pr_without_owner_approval_on_head_stays_blocked():
+    """Protected PRs without active @fderuiter approval on current head SHA never update or merge."""
+    for scenario_reviews, head_sha in (
+        ([], "sha_prot_1"),
+        (
+            [
+                {
+                    "id": 1,
+                    "user": {"login": "other-maintainer", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "sha_prot_1",
+                }
+            ],
+            "sha_prot_1",
+        ),
+        (
+            [
+                {
+                    "id": 1,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "sha_old_approved",
+                }
+            ],
+            "sha_new_unapproved",
+        ),
+        (
+            [
+                {
+                    "id": 1,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "sha_prot_1",
+                },
+                {
+                    "id": 2,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "CHANGES_REQUESTED",
+                    "commit_id": "sha_prot_1",
+                },
+            ],
+            "sha_prot_1",
+        ),
+    ):
+        client = MagicMock(spec=GitHubClient)
+        client.list_open_pull_requests.return_value = [
+            {
+                "number": 901,
+                "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+                "draft": False,
+            }
+        ]
+        client.get_pull_request.return_value = {
+            "number": 901,
+            "title": "fix: protected script change",
+            "draft": False,
+            "state": "open",
+            "head": {
+                "sha": head_sha,
+                "ref": "fix/protected",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "base": {
+                "sha": "main_sha_1",
+                "ref": "main",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "mergeable": True,
+            "mergeable_state": "behind",
+            "user": {"login": "stitch", "type": "User"},
+            "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+        }
+        client.get_commit_verification.return_value = {"verified": True}
+        client.list_pull_request_files.return_value = [
+            {"filename": "scripts/classify_pr.py", "additions": 8, "deletions": 2}
+        ]
+        client.list_pull_request_commits.return_value = [
+            {
+                "sha": head_sha,
+                "parents": [{"sha": "sha_old_approved"}],
+                "commit": {
+                    "message": "fix: change",
+                    "verification": {"verified": True},
+                },
+            }
+        ]
+        client.list_issue_events.return_value = [_label_event("fderuiter")]
+        client.get_collaborator_permission.return_value = "admin"
+        client.list_pull_request_reviews.return_value = scenario_reviews
+        client.get_required_ci_conclusion.return_value = "success"
+
+        res = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+        assert res.action == AutoMergeAction.NONE
+        client.update_branch.assert_not_called()
+        client.merge_pull_request.assert_not_called()
+
+
+def test_owner_approved_protected_prs_update_sequentially_and_pass_required_ci_before_merge():
+    """Owner-approved protected PRs behind main update sequentially, re-run CI, and squash-merge."""
+    client = MagicMock(spec=GitHubClient)
+    main_sha = "main_v0"
+    prs_state: dict[int, dict[str, Any]] = {
+        num: {
+            "number": num,
+            "title": f"fix: protected update {num}",
+            "draft": False,
+            "state": "open",
+            "head": {
+                "sha": f"sha_{num}_v1",
+                "ref": f"fix/protected-{num}",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "base": {
+                "sha": main_sha,
+                "ref": "main",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "mergeable": True,
+            "mergeable_state": "clean",
+            "user": {"login": "stitch", "type": "User"},
+            "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+        }
+        for num in (910, 911)
+    }
+    commits_by_pr: dict[int, list[dict[str, Any]]] = {
+        num: [
+            {
+                "sha": f"sha_{num}_v1",
+                "parents": [{"sha": main_sha}],
+                "commit": {
+                    "message": f"fix: protected {num}",
+                    "verification": {"verified": True},
+                },
+            }
+        ]
+        for num in (910, 911)
+    }
+    reviews_by_pr: dict[int, list[dict[str, Any]]] = {
+        num: [
+            {
+                "id": num * 10,
+                "user": {"login": "fderuiter", "type": "User"},
+                "state": "APPROVED",
+                "commit_id": f"sha_{num}_v1",
+            }
+        ]
+        for num in (910, 911)
+    }
+    ci_state = {"sha_910_v1": "success", "sha_911_v1": "success"}
+    updates: list[int] = []
+    merges: list[tuple[int, str, str]] = []
+
+    def list_open():
+        return [
+            {
+                "number": p["number"],
+                "labels": list(p["labels"]),
+                "draft": p["draft"],
+                "head": dict(p["head"]),
+            }
+            for p in prs_state.values()
+            if p["state"] == "open"
+        ]
+
+    def remove_lbl(pr_num: int, name: str) -> None:
+        prs_state[pr_num]["labels"] = [
+            lbl for lbl in prs_state[pr_num]["labels"] if lbl["name"] != name
+        ]
+
+    def add_lbls(pr_num: int, names: list[str]) -> None:
+        existing = {lbl["name"] for lbl in prs_state[pr_num]["labels"]}
+        for name in names:
+            if name not in existing:
+                prs_state[pr_num]["labels"].append({"name": name})
+
+    def update_branch(pr_num: int, expected_sha: str) -> bool:
+        assert prs_state[pr_num]["head"]["sha"] == expected_sha
+        updates.append(pr_num)
+        new_sha = f"sha_{pr_num}_merged_{len(updates)}"
+        commits_by_pr[pr_num].append(
+            {
+                "sha": new_sha,
+                "parents": [
+                    {"sha": expected_sha},
+                    {"sha": prs_state[pr_num]["base"]["sha"]},
+                ],
+                "committer": {"login": "web-flow"},
+                "commit": {
+                    "message": f"Merge branch 'main' into fix/protected-{pr_num}",
+                    "verification": {"verified": True},
+                },
+            }
+        )
+        prs_state[pr_num]["head"] = {**prs_state[pr_num]["head"], "sha": new_sha}
+        prs_state[pr_num]["mergeable_state"] = "blocked"
+        ci_state[new_sha] = "in_progress"
+        return True
+
+    def merge_pr(pr_num: int, head_sha: str, title: str, msg: str) -> bool:
+        nonlocal main_sha
+        assert prs_state[pr_num]["head"]["sha"] == head_sha
+        merges.append((pr_num, head_sha, msg))
+        prs_state[pr_num]["state"] = "closed"
+        main_sha = f"main_after_{pr_num}"
+        for other in prs_state.values():
+            if other["state"] == "open":
+                other["base"] = {**other["base"], "sha": main_sha}
+                other["mergeable_state"] = "behind"
+        return True
+
+    client.list_open_pull_requests.side_effect = list_open
+    client.get_pull_request.side_effect = lambda num: dict(prs_state[num])
+    client.get_commit_verification.return_value = {"verified": True}
+    client.list_pull_request_files.return_value = [
+        {"filename": "app/core/db.py", "additions": 6, "deletions": 2}
+    ]
+    client.list_pull_request_commits.side_effect = lambda num: list(commits_by_pr[num])
+    client.list_pull_request_reviews.side_effect = lambda num: list(reviews_by_pr[num])
+    client.list_issue_events.return_value = [_label_event("fderuiter")]
+    client.get_collaborator_permission.return_value = "admin"
+    client.get_required_ci_conclusion.side_effect = lambda sha: ci_state.get(sha)
+    client.remove_label.side_effect = remove_lbl
+    client.add_labels.side_effect = add_lbls
+    client.update_branch.side_effect = update_branch
+    client.merge_pull_request.side_effect = merge_pr
+
+    # Cycle 1: PR #910 merges cleanly; PR #911 falls behind main
+    r1 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r1.action, r1.pr_id) == (AutoMergeAction.MERGED, 910)
+    assert "Approved-by: fderuiter" in merges[0][2]
+
+    # Cycle 2: PR #911 is behind main -> updated once and ci.yml dispatched on fix/protected-911
+    client.dispatch_workflow.reset_mock()
+    r2 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r2.action, r2.pr_id) == (AutoMergeAction.UPDATED, 911)
+    client.dispatch_workflow.assert_called_once_with("ci.yml", "fix/protected-911")
+
+    # Cycle 3: Required CI still in_progress on updated SHA -> controller waits without merging
+    r3 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r3.action, r3.pr_id) == (AutoMergeAction.NONE, None)
+
+    # Cycle 4: Required CI succeeds on updated SHA -> PR #911 merges cleanly
+    updated_911_sha = prs_state[911]["head"]["sha"]
+    ci_state[updated_911_sha] = "success"
+    prs_state[911]["mergeable_state"] = "clean"
+    r4 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r4.action, r4.pr_id) == (AutoMergeAction.MERGED, 911)
+
+    assert updates == [911]
+    assert [m[0] for m in merges] == [910, 911]
+
+
+def test_auto_merge_controller_workflow_check_queue_script_in_node(tmp_path: Path):
+    """Execute auto-merge-controller.yml check-queue script across unreviewed and owner-approved PRs."""
+    import json
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not available in test environment")
+
+    workflow_path = (
+        Path(__file__).resolve().parents[1]
+        / ".github"
+        / "workflows"
+        / "auto-merge-controller.yml"
+    )
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    script_body = workflow["jobs"]["check-queue"]["steps"][0]["with"]["script"]
+
+    def run_check_queue(
+        pulls: list[dict[str, Any]], reviews_map: dict[str, Any]
+    ) -> str:
+        state_path = tmp_path / "queue_state.json"
+        out_path = tmp_path / "queue_out.json"
+        runner = tmp_path / "run_check_queue.cjs"
+        state_path.write_text(
+            json.dumps({"pulls": pulls, "reviews": reviews_map}), encoding="utf-8"
+        )
+        runner.write_text(
+            """
+const fs = require('fs');
+const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const outPath = process.argv[3];
+const outputs = {};
+const github = {
+  paginate: async (fn, params) => (await fn(params)).data,
+  rest: {
+    pulls: {
+      list: async () => ({ data: state.pulls || [] }),
+      listReviews: async ({ pull_number }) => ({ data: (state.reviews || {})[String(pull_number)] || [] }),
+    },
+  },
+};
+const context = { repo: { owner: 'fderuiter', repo: 'sortify' } };
+const core = {
+  info: () => {},
+  setOutput: (k, v) => { outputs[k] = v; },
+};
+(async () => {
+"""
+            + script_body
+            + """
+  fs.writeFileSync(outPath, JSON.stringify(outputs));
+})().catch((err) => { console.error(err); process.exit(1); });
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(runner), str(state_path), str(out_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(out_path.read_text(encoding="utf-8"))["has_eligible"]
+
+    # 1. Protected PR with automerge + automerge:blocked and NO owner approval -> false
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 10,
+                    "draft": False,
+                    "head": {"sha": "s1"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {},
+        )
+        == "false"
+    )
+
+    # 2. Protected PR with automerge + automerge:blocked and stale owner approval -> false
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 11,
+                    "draft": False,
+                    "head": {"sha": "s2_new"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {
+                "11": [
+                    {
+                        "user": {"login": "fderuiter", "type": "User"},
+                        "state": "APPROVED",
+                        "commit_id": "s1_old",
+                    }
+                ]
+            },
+        )
+        == "false"
+    )
+
+    # 3. Protected PR with automerge + active @fderuiter approval on current head -> true
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 12,
+                    "draft": False,
+                    "head": {"sha": "s_head"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {
+                "12": [
+                    {
+                        "user": {"login": "fderuiter", "type": "User"},
+                        "state": "APPROVED",
+                        "commit_id": "s_head",
+                    }
+                ]
+            },
+        )
+        == "true"
+    )

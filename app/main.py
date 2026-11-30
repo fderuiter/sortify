@@ -386,6 +386,14 @@ def apply_config_overrides(settings: AppSettings, args: argparse.Namespace):
     if detect_original_by is not None:
         settings.override("DETECT_ORIGINAL_BY", detect_original_by)
 
+    max_depth = getattr(args, "max_depth", None)
+    if max_depth is not None:
+        settings.override("SCAN_MAX_DEPTH", max_depth)
+    elif _extract_bool_arg(args, "recursive"):
+        settings.override("SCAN_MAX_DEPTH", 20)
+    elif _extract_bool_arg(args, "no_recursive"):
+        settings.override("SCAN_MAX_DEPTH", 0)
+
     apply_global_cli_flags(settings, args)
 
 
@@ -1442,7 +1450,7 @@ class SortifyArgumentParser(argparse.ArgumentParser):
                 normalized.extend(raw_args[idx:])
                 break
             if (
-                token == "--detect-original-by"
+                token in ("--detect-original-by", "--max-depth")
                 and idx + 1 < len(raw_args)
                 and raw_args[idx + 1].startswith("-")
                 and not raw_args[idx + 1].startswith("--")

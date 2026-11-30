@@ -182,10 +182,25 @@ class AppSession:
                                 except OSError:
                                     gen_model_path = None
                     if gen_strat is not None and hasattr(gen_strat, "model_path"):
+                        prev_model_path = getattr(gen_strat, "model_path", None)
+                        prev_custom_path = bool(
+                            getattr(gen_strat, "_custom_generative_path", False)
+                        )
+                        unload_fn = getattr(gen_strat, "unload", None)
+                        if (
+                            prev_model_path != gen_model_path
+                            or prev_custom_path != is_custom_gen_path
+                        ) and callable(unload_fn):
+                            unload_fn()
                         setattr(gen_strat, "model_path", gen_model_path)
                         setattr(
                             gen_strat, "_custom_generative_path", is_custom_gen_path
                         )
+                        setattr(gen_strat, "_gguf_failed", False)
+                        setattr(gen_strat, "is_degraded", False)
+                        setattr(gen_strat, "degradation_state", "HEALTHY")
+                        setattr(gen_strat, "degradation_reason", None)
+                        setattr(gen_strat, "suggested_recovery_action", None)
 
             self.analyzer = IncrementalAnalyzer(
                 self.settings.MAX_FOLDERS,

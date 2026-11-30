@@ -519,3 +519,63 @@ def test_clustering_registry_generative_singleton_recovers_from_degraded_to_heal
     assert strat_same.degradation_state == "HEALTHY"
     assert strat_same.degradation_reason is None
     assert strat_same.suggested_recovery_action is None
+
+
+def test_singleton_generative_strategy_recovers_after_degraded_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Singleton GenerativeNamingStrategy clears DEGRADED_FALLBACK when reconfigured with valid GGUF weights."""
+    monkeypatch.delenv("GENERATIVE_NAMING_PATH", raising=False)
+    ws = tmp_path / "recover_ws"
+    ws.mkdir()
+    (ws / "invoice_a.txt").write_text("Quarterly invoice alpha 2026.", encoding="utf-8")
+    (ws / "invoice_b.txt").write_text("Quarterly invoice beta 2026.", encoding="utf-8")
+
+    # 1. Degrade the process-wide singleton strategy via a session with missing GGUF weights.
+    strat = clustering_registry.get_strategy("generative")
+    assert isinstance(strat, GenerativeNamingStrategy)
+
+    degraded_settings = AppSettings(filepath=str(tmp_path / "degraded_settings.json"))
+    degraded_settings.AI_CONSENT_GRANTED = True
+    degraded_settings.SORTING_STRATEGY = "generative"
+    degraded_session = AppSession(degraded_settings, base_dir=str(ws))
+    try:
+        strat._validate_generative_runtime_before_plan()
+        assert strat.is_degraded is True
+        assert strat.degradation_state == "DEGRADED_FALLBACK"
+        assert (
+            SharedModelRegistry.get_instance()
+            .get_model_health("generative_naming")
+            .get("status")
+            == "DEGRADED_FALLBACK"
+        )
+    finally:
+        degraded_session.close()
+
+    # 2. Reconfigure GENERATIVE_NAMING_PATH to a valid custom GGUF + llama_cpp in the same process.
+    gguf_file = _write_valid_gguf(tmp_path / "recovered-qwen.gguf")
+    monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_file))
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.ModuleType("llama_cpp"))
+
+    recovered_settings = AppSettings(filepath=str(tmp_path / "recovered_settings.json"))
+    recovered_settings.AI_CONSENT_GRANTED = True
+    recovered_settings.SORTING_STRATEGY = "generative"
+    recovered_session = AppSession(recovered_settings, base_dir=str(ws))
+    try:
+        assert clustering_registry.get_strategy("generative") is strat
+        strat._validate_generative_runtime_before_plan()
+        assert strat.is_degraded is False
+        assert strat.degradation_state == "HEALTHY"
+        assert strat.degradation_reason is None
+        assert strat.suggested_recovery_action is None
+        assert strat._gguf_failed is False
+        assert (
+            SharedModelRegistry.get_instance()
+            .get_model_health("generative_naming")
+            .get("status")
+            == "HEALTHY"
+        )
+    finally:
+        recovered_session.close()
+    assert strat.is_degraded is False
+    assert strat.degradation_state == "HEALTHY"

@@ -873,10 +873,131 @@ BOT_AUTHORS = {
     "github-actions[bot]",
 }
 
+OWNER_LOGIN = "fderuiter"
+ACTIONABLE_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+
 
 def is_approved_automation_bot(author: str) -> bool:
     """Return True if author is an approved automation bot account."""
     return bool(author) and (author in BOT_AUTHORS or author.endswith("[bot]"))
+
+
+def has_active_owner_approval(
+    reviews: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    head_sha: str,
+    *,
+    base_ref: str = "main",
+    commits: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    owner_login: str = OWNER_LOGIN,
+) -> bool:
+    """Return True iff owner_login has an active APPROVED review on head_sha.
+
+    Also preserves owner approval across verified GitHub web-flow base-branch
+    merge commits (`Merge branch '<base_ref>' into ...`) created when the
+    serialized controller updates a behind branch onto `main`, while rejecting
+    any post-approval code commit, unverified commit, or non-web-flow merge.
+    """
+    target_head = head_sha.strip()
+    expected_owner = owner_login.strip().lower()
+    if not target_head or not expected_owner:
+        return False
+
+    indexed_owner_reviews: list[tuple[int, dict[str, Any]]] = []
+    for idx, review in enumerate(reviews):
+        if not isinstance(review, dict):
+            continue
+        user = review.get("user")
+        if not isinstance(user, dict):
+            continue
+        login = str(user.get("login") or "").strip()
+        if not login or login.lower() != expected_owner:
+            continue
+        if user.get("type") == "Bot" or is_approved_automation_bot(login):
+            continue
+        state = str(review.get("state") or "").strip().upper()
+        if state not in ACTIONABLE_REVIEW_STATES:
+            continue
+        indexed_owner_reviews.append((idx, review))
+
+    if not indexed_owner_reviews:
+        return False
+
+    if all(
+        isinstance(r.get("submitted_at"), str) and r["submitted_at"].strip()
+        for _, r in indexed_owner_reviews
+    ):
+        indexed_owner_reviews.sort(
+            key=lambda item: (
+                str(item[1]["submitted_at"]).strip(),
+                int(item[1]["id"]) if isinstance(item[1].get("id"), int) else 0,
+                item[0],
+            )
+        )
+    elif all(isinstance(r.get("id"), int) for _, r in indexed_owner_reviews):
+        indexed_owner_reviews.sort(key=lambda item: (int(item[1]["id"]), item[0]))
+
+    latest_review = indexed_owner_reviews[-1][1]
+    if str(latest_review.get("state") or "").strip().upper() != "APPROVED":
+        return False
+
+    approved_sha = str(latest_review.get("commit_id") or "").strip()
+    if not approved_sha:
+        return False
+    if approved_sha == target_head:
+        return True
+
+    if not commits:
+        return False
+
+    commits_by_sha: dict[str, dict[str, Any]] = {}
+    for commit_entry in commits:
+        if isinstance(commit_entry, dict):
+            sha_val = str(commit_entry.get("sha") or "").strip()
+            if sha_val:
+                commits_by_sha[sha_val] = commit_entry
+
+    clean_base_ref = base_ref.strip() or "main"
+    expected_merge_prefix = f"Merge branch '{clean_base_ref}' into "
+    curr = target_head
+    visited: set[str] = set()
+
+    while curr != approved_sha:
+        if curr in visited:
+            return False
+        visited.add(curr)
+        c_obj = commits_by_sha.get(curr)
+        if not isinstance(c_obj, dict):
+            return False
+
+        commit_meta = c_obj.get("commit")
+        if not isinstance(commit_meta, dict):
+            return False
+        verification = commit_meta.get("verification")
+        if not isinstance(verification, dict) or not verification.get("verified"):
+            return False
+
+        committer_user = c_obj.get("committer")
+        if isinstance(committer_user, dict):
+            committer_login = str(committer_user.get("login") or "").strip()
+            if committer_login and committer_login != "web-flow":
+                return False
+
+        msg = str(commit_meta.get("message") or "").strip()
+        if not msg.startswith(expected_merge_prefix):
+            return False
+
+        parents = c_obj.get("parents")
+        if not isinstance(parents, list) or len(parents) != 2:
+            return False
+        first_parent = parents[0] if isinstance(parents[0], dict) else {}
+        next_sha = str(first_parent.get("sha") or "").strip()
+        second_parent = parents[1] if isinstance(parents[1], dict) else {}
+        second_sha = str(second_parent.get("sha") or "").strip()
+        if not next_sha or not second_sha:
+            return False
+        curr = next_sha
+
+    return True
 
 
 @dataclass
@@ -906,6 +1027,7 @@ class PRMetadata:
     author_permission: str = "none"
     author_is_bot: bool = False
     is_fork: bool = False
+    owner_approved: bool = False
 
 
 @dataclass
@@ -917,11 +1039,13 @@ class ClassificationResult:
     labels_to_add: list[str]
     blocking_reasons: list[str]
     summary_markdown: str
+    queue_eligible: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Convert classification result to a dictionary."""
         return {
             "eligible": self.eligible,
+            "queue_eligible": self.queue_eligible,
             "risk_level": self.risk_level,
             "labels_to_add": self.labels_to_add,
             "blocking_reasons": self.blocking_reasons,
@@ -930,8 +1054,10 @@ class ClassificationResult:
 
 
 def classify_pr(meta: PRMetadata) -> ClassificationResult:
-    """Classify a PR based on metadata and determine auto-merge eligibility."""
+    """Classify a PR based on metadata and separate unreviewed vs owner-approved eligibility."""
     blocking_reasons: list[str] = []
+    hard_blocking_reasons: list[str] = []
+    owner_review_reasons: list[str] = []
     risk_level = "low"
     labels_to_add: list[str] = []
 
@@ -975,17 +1101,23 @@ def classify_pr(meta: PRMetadata) -> ClassificationResult:
         )
         if len(meta.unverified_commit_shas) > 3:
             shas_str += f" (+{len(meta.unverified_commit_shas) - 3} more)"
-        blocking_reasons.append(f"PR contains unverified commit signatures{shas_str}.")
+        sig_reason = f"PR contains unverified commit signatures{shas_str}."
+        blocking_reasons.append(sig_reason)
+        hard_blocking_reasons.append(sig_reason)
 
     # 1. Disable override check
     if "disable-automerge" in meta.labels:
-        blocking_reasons.append(
+        disable_reason = (
             "Auto-merge is explicitly disabled via 'disable-automerge' label."
         )
+        blocking_reasons.append(disable_reason)
+        hard_blocking_reasons.append(disable_reason)
 
     # 2. Draft check
     if meta.is_draft:
-        blocking_reasons.append("Draft PRs cannot be auto-merged.")
+        draft_reason = "Draft PRs cannot be auto-merged."
+        blocking_reasons.append(draft_reason)
+        hard_blocking_reasons.append(draft_reason)
 
     # 3. Path analysis
     sensitive_file_matches = []
@@ -1012,7 +1144,7 @@ def classify_pr(meta: PRMetadata) -> ClassificationResult:
 
     if sensitive_file_matches:
         risk_level = "sensitive"
-        blocking_reasons.append(
+        sens_reason = (
             f"PR modifies protected/sensitive path(s): {', '.join(sensitive_file_matches[:3])}"
             + (
                 f" (+{len(sensitive_file_matches) - 3} more)"
@@ -1020,20 +1152,24 @@ def classify_pr(meta: PRMetadata) -> ClassificationResult:
                 else ""
             )
         )
+        blocking_reasons.append(sens_reason)
+        owner_review_reasons.append(sens_reason)
 
     if baseline_file_matches:
         if risk_level not in ("sensitive", "high"):
             risk_level = "baseline-change"
-        blocking_reasons.append(
-            f"PR modifies snapshot, type, or API contract baseline file(s): {', '.join(baseline_file_matches[:3])}"
-        )
+        base_reason = f"PR modifies snapshot, type, or API contract baseline file(s): {', '.join(baseline_file_matches[:3])}"
+        blocking_reasons.append(base_reason)
+        owner_review_reasons.append(base_reason)
 
     # 5. Dependency check
     if is_dependabot or is_automated_security_patch:
         if effective_dependency_update_type == "major":
             if risk_level not in ("sensitive", "high"):
                 risk_level = "high"
-            blocking_reasons.append("Major dependency upgrades require human review.")
+            major_reason = "Major dependency upgrades require human review."
+            blocking_reasons.append(major_reason)
+            owner_review_reasons.append(major_reason)
 
     # 6. Diff size check
     total_diff = meta.additions + meta.deletions
@@ -1045,9 +1181,9 @@ def classify_pr(meta: PRMetadata) -> ClassificationResult:
             and not is_dependabot
             and not is_automated_security_patch
         ):
-            blocking_reasons.append(
-                f"PR size exceeds low-risk thresholds ({len(meta.changed_files)} files, {total_diff} lines) without 'automerge' label."
-            )
+            size_reason = f"PR size exceeds low-risk thresholds ({len(meta.changed_files)} files, {total_diff} lines) without 'automerge' label."
+            blocking_reasons.append(size_reason)
+            hard_blocking_reasons.append(size_reason)
 
     # 7. Opt-in requirement for production code and untrusted/bot/fork docs changes
     is_docs_only = len(meta.changed_files) > 0 and len(non_docs_files) == 0
@@ -1061,50 +1197,78 @@ def classify_pr(meta: PRMetadata) -> ClassificationResult:
     if is_docs_only:
         if not is_trusted_human_docs_author and "automerge" not in meta.labels:
             if is_any_bot:
-                blocking_reasons.append(
-                    "Documentation changes by automated bots require a maintainer-applied 'automerge' label."
-                )
+                doc_reason = "Documentation changes by automated bots require a maintainer-applied 'automerge' label."
             elif meta.is_fork:
-                blocking_reasons.append(
-                    "Documentation changes from external forks require a maintainer-applied 'automerge' label."
-                )
+                doc_reason = "Documentation changes from external forks require a maintainer-applied 'automerge' label."
             else:
-                blocking_reasons.append(
-                    "Documentation changes by authors without collaborator write access require a maintainer-applied 'automerge' label."
-                )
+                doc_reason = "Documentation changes by authors without collaborator write access require a maintainer-applied 'automerge' label."
+            blocking_reasons.append(doc_reason)
+            hard_blocking_reasons.append(doc_reason)
     elif not is_safe_dependabot:
         if "automerge" not in meta.labels:
-            blocking_reasons.append(
-                "Production code changes require an explicit 'automerge' label to opt into automated evaluation."
-            )
+            opt_in_reason = "Production code changes require an explicit 'automerge' label to opt into automated evaluation."
+            blocking_reasons.append(opt_in_reason)
+            hard_blocking_reasons.append(opt_in_reason)
 
     eligible = len(blocking_reasons) == 0
+    owner_queue_eligible = (
+        not eligible
+        and len(hard_blocking_reasons) == 0
+        and len(owner_review_reasons) > 0
+        and "automerge" in meta.labels
+        and bool(meta.owner_approved)
+    )
+    if (
+        not eligible
+        and not owner_queue_eligible
+        and len(owner_review_reasons) > 0
+        and "automerge" in meta.labels
+    ):
+        blocking_reasons.append(
+            f"Active GitHub review approval from '@{OWNER_LOGIN}' on the latest commit is required to queue protected, baseline, or major-upgrade changes."
+        )
+
+    queue_eligible = eligible or owner_queue_eligible
 
     labels_to_add.append(f"risk:{risk_level}")
     if eligible:
         labels_to_add.append("automerge:eligible")
+    elif owner_queue_eligible:
+        labels_to_add.append("automerge:approved")
     else:
         labels_to_add.append("automerge:blocked")
+
+    if eligible:
+        status_banner = "✅ **Eligible**"
+    elif owner_queue_eligible:
+        status_banner = f"✅ **Queued (Approved by @{OWNER_LOGIN})**"
+    else:
+        status_banner = "❌ **Blocked / Human Review Required**"
 
     md_lines = [
         "## Auto-Merge Risk Classification",
         "",
-        f"- **Eligibility Status:** {'✅ **Eligible**' if eligible else '❌ **Blocked / Human Review Required**'}",
+        f"- **Eligibility Status:** {status_banner}",
         f"- **Risk Level:** `{risk_level}`",
         f"- **Changed Files:** {len(meta.changed_files)}",
         f"- **Total Diff:** +{meta.additions} / -{meta.deletions} ({total_diff} lines)",
         f"- **Opt-in Label Present (`automerge`):** {'Yes' if 'automerge' in meta.labels else 'No'}",
+        f"- **Owner Approval on Head (`@{OWNER_LOGIN}`):** {'Yes' if meta.owner_approved else 'No'}",
         "",
     ]
 
-    if blocking_reasons:
-        md_lines.append("### Blocking Reasons")
-        for reason in blocking_reasons:
-            md_lines.append(f"- {reason}")
-    else:
+    if eligible:
         md_lines.append(
             "This PR meets all low-risk criteria and will be processed by the auto-merge controller once required CI passes."
         )
+    elif owner_queue_eligible:
+        md_lines.append(
+            f"This PR modifies Tier 3 protected/baseline paths and is queued for serialized merge with active `@{OWNER_LOGIN}` review approval."
+        )
+    else:
+        md_lines.append("### Blocking Reasons")
+        for reason in blocking_reasons:
+            md_lines.append(f"- {reason}")
 
     summary_md = "\n".join(md_lines)
 
@@ -1114,6 +1278,7 @@ def classify_pr(meta: PRMetadata) -> ClassificationResult:
         labels_to_add=labels_to_add,
         blocking_reasons=blocking_reasons,
         summary_markdown=summary_md,
+        queue_eligible=queue_eligible,
     )
 
 
@@ -1201,6 +1366,20 @@ def main() -> None:
     )
     is_fork = bool(data.get("is_fork", False))
 
+    raw_reviews = data.get("reviews")
+    raw_head_sha = data.get("head_sha")
+    if isinstance(raw_reviews, list) and isinstance(raw_head_sha, str):
+        raw_commits = data.get("commits")
+        raw_base_ref = data.get("base_ref")
+        owner_approved = has_active_owner_approval(
+            raw_reviews,
+            raw_head_sha,
+            base_ref=raw_base_ref if isinstance(raw_base_ref, str) else "main",
+            commits=raw_commits if isinstance(raw_commits, list) else (),
+        )
+    else:
+        owner_approved = bool(data.get("owner_approved", False))
+
     meta = PRMetadata(
         pr_number=data.get("pr_number", 0),
         title=title,
@@ -1225,6 +1404,7 @@ def main() -> None:
         author_permission=author_permission,
         author_is_bot=author_is_bot,
         is_fork=is_fork,
+        owner_approved=owner_approved,
     )
 
     result = classify_pr(meta)

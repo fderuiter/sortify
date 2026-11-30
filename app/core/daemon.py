@@ -718,6 +718,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             ".autosorter",
             ".sortify_duplicates",
             ".sortify_overwritten",
+            ".sortifyignore",
             "sortify.db",
             "autosorter.db",
             "history.db",
@@ -1160,6 +1161,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     def _reload_settings(self, *, log_error: bool = False) -> None:
         """Flush any pending debounced settings save timer and reload settings from disk."""
         try:
+            transient_keys = set(getattr(self.settings, "_transient_values", {}) or {})
+            transient_snapshot = {
+                k: getattr(self.settings, k)
+                for k in transient_keys
+                if hasattr(self.settings, k)
+            }
             save_timer = getattr(self.settings, "_save_timer", None)
             if save_timer is not None:
                 try:
@@ -1168,6 +1175,9 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     logger.debug("Failed to cancel settings save timer", exc_info=True)
                 self.settings._save()
             self.settings.load()
+            for k, val in transient_snapshot.items():
+                if hasattr(self.settings, "override"):
+                    self.settings.override(k, val)
         except Exception as e:
             if log_error:
                 logger.error(f"Error loading settings dynamically: {e}", exc_info=True)
