@@ -1991,6 +1991,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         )
         from app.core.exceptions import ModelVerificationError
 
+        self.is_degraded = False
+        self.degradation_state = "HEALTHY"
+        self.degradation_reason = None
+        self.suggested_recovery_action = None
+
         if not self.model_path or not os.path.exists(self.model_path):
             self._record_degraded_fallback(
                 f"Generative GGUF model not configured or missing at '{self.model_path}'. "
@@ -2011,6 +2016,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     "Install 'smart-autosorter[ml]'.",
                     "INSTALL_ML_EXTRA",
                 )
+                return
+            self._record_healthy_runtime()
             return
 
         if is_gguf_model_dir(self.model_path):
@@ -2034,6 +2041,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                     "Install 'smart-autosorter[ml]'.",
                     "INSTALL_ML_EXTRA",
                 )
+                return
+            self._record_healthy_runtime()
             return
 
         try:
@@ -2046,6 +2055,25 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             self._record_degraded_fallback(
                 str(exc), self._classify_generative_recovery_action(str(exc))
             )
+            return
+        self._record_healthy_runtime()
+
+    def _record_healthy_runtime(self) -> None:
+        """Reset strategy degradation flags and mark shared model health as HEALTHY."""
+        self.is_degraded = False
+        self.degradation_state = "HEALTHY"
+        self.degradation_reason = None
+        self.suggested_recovery_action = None
+        try:
+            from app.core.shared_registry import SharedModelRegistry
+
+            if SharedModelRegistry._instance is not None:
+                SharedModelRegistry.get_instance().record_model_health(
+                    "generative_naming",
+                    status="HEALTHY",
+                )
+        except (OSError, RuntimeError, ValueError):
+            return
 
     def _record_degraded_fallback(
         self, reason: str, recovery_action: str = "CONFIGURE_GENERATIVE_MODEL"
