@@ -15,10 +15,15 @@ import pytest
 import yaml
 
 import scripts.diagram_schema as diagram_schema
+import scripts.run_actionlint as run_actionlint_mod
 from app.core.text_utils import contains_secrets, sanitize_secret_patterns
 from scripts.classify_pr import PRMetadata, classify_pr
 from scripts.install_git_hooks import install_git_hooks
-from scripts.run_actionlint import run_workflow_lint, validate_workflows_offline
+from scripts.run_actionlint import (
+    _resolve_actionlint_binary,
+    run_workflow_lint,
+    validate_workflows_offline,
+)
 from scripts.run_secret_scan import (
     enumerate_staged_paths,
     enumerate_working_tree_paths,
@@ -97,6 +102,10 @@ def test_precommit_config_uses_only_offline_local_hooks():
     assert any(str(dep).startswith("pre-commit-hooks>=5.0.0") for dep in dev_deps), (
         "pyproject.toml [dependency-groups].dev must lock pre-commit-hooks>=5.0.0"
     )
+    assert any(str(dep).startswith("actionlint-py>=1.7.12.25") for dep in dev_deps), (
+        "pyproject.toml [dependency-groups].dev must lock actionlint-py>=1.7.12.25"
+    )
+    assert metadata.distribution("actionlint-py").version >= "1.7.12.25"
 
     local_repo = next(r for r in repos if r["repo"] == "local")
     hooks = {h["id"]: h for h in local_repo["hooks"]}
@@ -525,6 +534,163 @@ def test_run_actionlint_offline_validates_repo_workflows_and_rejects_invalid_yam
     )
     cycle_errs = validate_workflows_offline(tmp_path, [cycle_wf])
     assert any("cycle detected" in e for e in cycle_errs)
+
+
+def test_run_actionlint_resolves_venv_binary_before_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify run_workflow_lint checks Path(sys.executable).parent for actionlint(.exe) before PATH."""
+    resolved_default = _resolve_actionlint_binary()
+    assert resolved_default is not None
+    assert (
+        Path(resolved_default).parent == Path(run_actionlint_mod.sys.executable).parent
+    )
+
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "ok.yml").write_text(
+        "name: OK\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+
+    # 1. POSIX venv binary takes precedence over shutil.which("actionlint")
+    posix_bin_dir = tmp_path / "venv_bin"
+    posix_bin_dir.mkdir()
+    fake_python = posix_bin_dir / "python"
+    fake_python.write_text("", encoding="utf-8")
+    venv_actionlint = posix_bin_dir / "actionlint"
+    venv_actionlint.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    venv_actionlint.chmod(0o755)
+
+    invoked_cmds: list[list[str]] = []
+
+    def _fake_run(
+        cmd: list[str], cwd: Path | None = None, check: bool = False
+    ) -> SimpleNamespace:
+        invoked_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(run_actionlint_mod.sys, "executable", str(fake_python))
+    monkeypatch.setattr(
+        run_actionlint_mod.shutil,
+        "which",
+        lambda _name: "/usr/local/bin/actionlint",
+    )
+    monkeypatch.setattr(run_actionlint_mod.subprocess, "run", _fake_run)
+
+    assert run_workflow_lint(repo_root=tmp_path) == 0
+    assert invoked_cmds == [[str(venv_actionlint), ".github/workflows/ok.yml"]]
+
+    # 2. Windows Scripts/actionlint.exe resolution takes precedence over PATH
+    invoked_cmds.clear()
+    win_scripts_dir = tmp_path / "Scripts"
+    win_scripts_dir.mkdir()
+    fake_win_python = win_scripts_dir / "python.exe"
+    fake_win_python.write_bytes(b"")
+    venv_actionlint_exe = win_scripts_dir / "actionlint.exe"
+    venv_actionlint_exe.write_bytes(b"MZ")
+    monkeypatch.setattr(run_actionlint_mod.sys, "executable", str(fake_win_python))
+
+    assert run_workflow_lint(repo_root=tmp_path) == 0
+    assert invoked_cmds == [[str(venv_actionlint_exe), ".github/workflows/ok.yml"]]
+
+    # 3. force_offline=True bypasses venv binary and runs validate_workflows_offline
+    invoked_cmds.clear()
+    assert run_workflow_lint(repo_root=tmp_path, force_offline=True) == 0
+    assert invoked_cmds == []
+
+
+@pytest.mark.parametrize(
+    ("defect_name", "workflow_body"),
+    [
+        (
+            "expression",
+            (
+                "name: BadExpression\n"
+                "on: push\n"
+                "jobs:\n"
+                "  build:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                '      - run: echo "${{ github.nonexistent_property }}"\n'
+            ),
+        ),
+        (
+            "permission",
+            (
+                "name: BadPermission\n"
+                "on: push\n"
+                "permissions:\n"
+                "  contents: invalid-scope-level\n"
+                "jobs:\n"
+                "  build:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: echo ok\n"
+            ),
+        ),
+        (
+            "runner",
+            (
+                "name: BadRunner\n"
+                "on: push\n"
+                "jobs:\n"
+                "  build:\n"
+                "    runs-on: invalid-runner-label-9999\n"
+                "    steps:\n"
+                "      - run: echo ok\n"
+            ),
+        ),
+        (
+            "input",
+            (
+                "name: BadInput\n"
+                "on: push\n"
+                "jobs:\n"
+                "  build:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "        with:\n"
+                "          nonexistent-input-flag: true\n"
+            ),
+        ),
+        (
+            "injection",
+            (
+                "name: BadInjection\n"
+                "on: pull_request\n"
+                "jobs:\n"
+                "  build:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                '      - run: echo "${{ github.event.pull_request.title }}"\n'
+            ),
+        ),
+    ],
+)
+def test_run_workflow_lint_rejects_all_five_semantic_defect_types(
+    tmp_path: Path, defect_name: str, workflow_body: str
+):
+    """Verify provisioned actionlint rejects expression, permission, runner, input, and injection defects."""
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf_file = wf_dir / f"{defect_name}.yml"
+    wf_file.write_text(workflow_body, encoding="utf-8")
+
+    # Minimal offline YAML validator only checks structure, while provisioned actionlint catches semantic defects
+    assert validate_workflows_offline(tmp_path, [wf_file]) == []
+    assert (
+        run_workflow_lint(
+            repo_root=tmp_path, filenames=[str(wf_file)], force_offline=False
+        )
+        == 1
+    )
+
+
+def test_run_workflow_lint_passes_all_repository_workflows():
+    """Verify provisioned actionlint passes every workflow in .github/workflows/ with .github/actionlint.yaml."""
+    assert run_workflow_lint(repo_root=REPO_ROOT, force_offline=False) == 0
 
 
 def test_install_git_hooks_handles_standard_repo_and_core_hookspath(

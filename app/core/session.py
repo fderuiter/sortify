@@ -130,54 +130,62 @@ class AppSession:
                     )
                     setattr(strat, "base_dir", self.base_dir)
             else:
-                is_generative = configured_strat == "generative" or bool(
-                    getattr(self.settings, "AI_ASSISTED_NAMING", False)
-                )
+                is_generative = configured_strat == "generative"
                 strategy_name = "generative" if is_generative else "default"
                 if is_generative:
                     from app.core.analyzer_strategies import clustering_registry
 
                     gen_strat = clustering_registry.get_strategy("generative")
                     gen_model_path = None
+                    is_custom_gen_path = False
                     if self.settings.AI_CONSENT_GRANTED:
-                        env_gen_path = os.environ.get("GENERATIVE_NAMING_PATH")
-                        gen_candidates = []
+                        env_gen_path = (
+                            os.environ.get("GENERATIVE_NAMING_PATH") or ""
+                        ).strip()
                         if env_gen_path:
-                            gen_candidates.append(env_gen_path)
-                        if mei_dir:
+                            gen_model_path = os.path.abspath(env_gen_path)
+                            is_custom_gen_path = True
+                        else:
+                            gen_candidates = []
+                            if mei_dir:
+                                gen_candidates.append(
+                                    os.path.join(
+                                        mei_dir, "offline_bundle", "generative_naming"
+                                    )
+                                )
                             gen_candidates.append(
                                 os.path.join(
-                                    mei_dir, "offline_bundle", "generative_naming"
+                                    base_path, "offline_bundle", "generative_naming"
                                 )
                             )
-                        gen_candidates.append(
-                            os.path.join(
-                                base_path, "offline_bundle", "generative_naming"
+                            gen_candidates.append(
+                                str(get_app_dir() / "generative_naming")
                             )
-                        )
-                        gen_candidates.append(str(get_app_dir() / "generative_naming"))
-                        gen_candidates.append(
-                            str(get_app_dir() / "models" / "generative_naming")
-                        )
-                        for cand in gen_candidates:
-                            if cand and os.path.exists(cand):
-                                gen_model_path = cand
-                                break
-                        if (
-                            not gen_model_path
-                            and active_model_path
-                            and os.path.isdir(active_model_path)
-                        ):
-                            try:
-                                if any(
-                                    fn.endswith(".gguf")
-                                    for fn in os.listdir(active_model_path)
-                                ):
-                                    gen_model_path = active_model_path
-                            except OSError:
-                                pass
+                            gen_candidates.append(
+                                str(get_app_dir() / "models" / "generative_naming")
+                            )
+                            for cand in gen_candidates:
+                                if cand and os.path.exists(cand):
+                                    gen_model_path = cand
+                                    break
+                            if (
+                                not gen_model_path
+                                and active_model_path
+                                and os.path.isdir(active_model_path)
+                            ):
+                                try:
+                                    if any(
+                                        fn.lower().endswith(".gguf")
+                                        for fn in os.listdir(active_model_path)
+                                    ):
+                                        gen_model_path = active_model_path
+                                except OSError:
+                                    gen_model_path = None
                     if gen_strat is not None and hasattr(gen_strat, "model_path"):
                         setattr(gen_strat, "model_path", gen_model_path)
+                        setattr(
+                            gen_strat, "_custom_generative_path", is_custom_gen_path
+                        )
 
             self.analyzer = IncrementalAnalyzer(
                 self.settings.MAX_FOLDERS,
