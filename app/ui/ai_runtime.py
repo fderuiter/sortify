@@ -130,10 +130,28 @@ def is_mock_or_degraded_session(host: Any) -> bool:
             return True
         analyzer = getattr(session, "analyzer", None)
         emb = getattr(analyzer, "embedding_manager", None)
-        if emb is not None and (
-            getattr(emb, "is_mock", False) or getattr(emb, "is_degraded", False)
-        ):
+        if emb is not None:
+            if getattr(emb, "is_mock", False) or getattr(emb, "is_degraded", False):
+                return True
+            return False
+
+    from app.core.shared_registry import SharedModelRegistry
+
+    registry = SharedModelRegistry._instance
+    if registry is not None:
+        onnx_health = registry.get_model_health("onnx_embeddings")
+        if onnx_health.get("status") in ("DEGRADED_FALLBACK", "FAILED"):
             return True
+        gen_health = registry.get_model_health("generative_naming")
+        if gen_health.get("status") in ("DEGRADED_FALLBACK", "FAILED"):
+            return False
+
+    recovery_action = getattr(plan, "recovery_action", None)
+    if recovery_action is None and isinstance(plan, dict):
+        recovery_action = plan.get("recovery_action")
+    if recovery_action == "CONFIGURE_GENERATIVE_MODEL":
+        return False
+
     model_status = getattr(plan, "model_status", None)
     if model_status is None and isinstance(plan, dict):
         model_status = plan.get("model_status")
