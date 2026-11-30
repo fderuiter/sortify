@@ -63,9 +63,11 @@ The TUI status bar and `smart-autosorter model status` distinguish four runtime 
 
 ## Sorting a Folder
 
+By default, workspace scans (`scan`, `sort`, and the TUI) inspect **top-level files only** (`SCAN_MAX_DEPTH = 0`) so already-organized category subfolders are not re-clustered on repeat runs. When `ScanFilter` skips subfolders, hidden files, ignored extensions, protected paths, or quarantine directories, the TUI plan tree and CLI output display exact exclusion counts and offer a direct `[D]` action (or `--max-depth`) to include nested subfolders. By contrast, `smart-autosorter drop` (and the TUI Drop Zone) recursively expands any dropped folder (`max_depth = None`) because dropped folders are explicit triage inputs.
+
 ### In the terminal interface
 1. Start the app with `smart-autosorter` (or `smart-autosorter --tui`).
-2. Press `[Ctrl+B]` to choose a folder, then `[Ctrl+S]` to scan it. The proposed folder tree appears; nothing has moved yet.
+2. Press `[Ctrl+B]` to choose one or more source folders, then `[Ctrl+S]` to scan. The proposed folder tree appears; nothing has moved yet. If top-level scanning finds `0` matching files because subfolders were skipped at `Max Scan Depth = 0`, press `[D]` (or select the subfolder-scan tree action) to rescan nested subfolders at depth `5`.
 3. Review the plan. `[Ctrl+F]` searches the tree (press `[Enter]`, `[Down]`, or `[Esc]` inside the search box to return focus to the tree while keeping the filter active, and press `[Esc]` again on the tree to clear the filter), `[Space]` checks items, `[Ctrl+L]` locks a file in place, `[F2]` renames a file or folder category node, `[Ctrl+N]` creates a folder, and `[Ctrl+R]` opens the active rule manager modal. Press `[R]` to reassign checked files or the active item to a target folder (if a text input field such as the search box is focused, defocus it first before pressing `[F2]`, `[Ctrl+R]`, or `[R]`; see [Keyboard Shortcuts](keyboard_shortcuts.md)). You can also press `[Ctrl+K]` to open the [Command Palette](#command-palette) for command discovery and to trigger all system actions without memorizing keybindings.
 4. Press `[Ctrl+E]` to execute. You can review duplicates first, and an audit report is shown when the moves finish.
 
@@ -73,17 +75,21 @@ Press `[Ctrl+K]` for the command palette, `[Ctrl+G]` for the Model Manager, `[?]
 
 ### From the command line
 ```bash
-smart-autosorter --demo                      # seed sandbox/demo_workspace and run an undoable demo sort
-smart-autosorter scan ~/Downloads            # print the proposed folder tree, move nothing
-smart-autosorter scan ~/Downloads --json     # the same plan as JSON, for scripts
-smart-autosorter sort ~/Downloads --dry-run  # verify the plan without moving
-smart-autosorter sort ~/Downloads            # sort in place
+smart-autosorter --demo                              # seed sandbox/demo_workspace and run an undoable demo sort
+smart-autosorter scan ~/Downloads                    # print the proposed folder tree (top-level files by default)
+smart-autosorter scan ~/Downloads --max-depth 2      # include nested subfolders up to 2 levels deep
+smart-autosorter scan ~/Downloads --json             # the same plan + scan_diagnostics as JSON, for scripts
+smart-autosorter sort ~/Downloads --dry-run          # verify the plan without moving
+smart-autosorter sort ~/Downloads                    # sort in place
+smart-autosorter sort ~/Downloads --preserve-hierarchy  # keep relative subfolder paths (auto-promotes depth 0 -> 5)
 smart-autosorter sort ~/Downloads --dest-dir ~/Sorted
 ```
 
 Global flags (`--json`, `-q` / `--quiet`, `--no-color`, `--accept-ai-consent`, `--decline-ai-consent`, `--defer-model-download`, `--skip-wizard`, `--non-interactive`, `--tui` / `--interactive`, and `--settings-file` / `--profile`) work identically whether placed before or after any top-level or nested subcommand (`sort`, `scan`, `config`, `daemon`, `undo`, `drop`, `ledger`, `quarantine`, `model`, and `rules`).
 
 Transient sort-override options for `sort`, `scan`, `drop`, and `daemon` (omitted and rejected by `config` and `undo` so `config` only displays persisted settings):
+- `--max-depth N` (alias `--scan-max-depth N`): maximum subfolder recursion depth from `0` (top-level files only, default) up to `20` (`drop` expands explicitly dropped directories recursively regardless of `SCAN_MAX_DEPTH`).
+- `--preserve-hierarchy` / `--no-preserve-hierarchy`: preserve relative subfolder paths beneath generated category folders (enabling `--preserve-hierarchy` automatically promotes `SCAN_MAX_DEPTH` from `0` to `5` and warns if depth is explicitly `0`).
 - `--max-folders N`: maximum folders per level (default 12, up to 50).
 - `--strategy`: `default` (keyword clustering), `generative` (local LLM folder names, needs the `ml` extra), or the clinical `clinical_tmf` / `clinical_isf` strategies.
 - `--conflict-policy skip|rename|overwrite`: what to do when a destination file already exists (`overwrite` moves the existing file to `.sortify_overwritten/<session_id>/` so `undo` restores it).

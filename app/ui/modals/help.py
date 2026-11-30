@@ -218,6 +218,10 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     classes="shortcut-row",
                 )
                 yield Label(
+                    "  D           - Scan nested subfolders (Max Scan Depth 5)",
+                    classes="shortcut-row",
+                )
+                yield Label(
                     "  Ctrl+Y      - Session history & audit log export",
                     classes="shortcut-row",
                 )

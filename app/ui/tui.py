@@ -40,6 +40,7 @@ from app.ui.modals.drop_zone import DropPlanConfirmModal as DropPlanConfirmModal
 from app.ui.modals.drop_zone import DropZoneModal
 from app.ui.modals.edit import (
     DirectorySelectModal,
+    UnsavedWorkspaceSwitchModal,
 )
 from app.ui.modals.edit import (
     DuplicateReviewModal as DuplicateReviewModal,
@@ -159,6 +160,8 @@ class AutoSorterTUI(
         Binding(
             "shift+g", "generate_sample_corpus(True)", "Sample Dataset", show=False
         ),
+        Binding("d", "scan_subfolders(True)", "Scan Subfolders", show=False),
+        Binding("D", "scan_subfolders(True)", "Scan Subfolders", show=False),
         Binding("question_mark", "open_cheat_sheet(True)", "Help", show=True),
         Binding("f1", "open_cheat_sheet(False)", "Help (F1)", show=False),
         Binding(
@@ -1153,7 +1156,9 @@ class AutoSorterTUI(
             "rate_negative",
             "generate_sample_corpus",
         }
-        if action == "toggle_daemon" and parameters and parameters[0] is True:
+        if action in {"toggle_daemon", "scan_subfolders"} and (
+            parameters and parameters[0] is True
+        ):
             is_char_action = True
 
         if is_char_action:
@@ -1180,6 +1185,47 @@ class AutoSorterTUI(
             )
         return self.settings
 
+    def _describe_manual_modifications(self) -> str:
+        """Build a short human-readable summary of unsaved manual edits, folders, or locks."""
+        parts: list[str] = []
+        n_locks = len(getattr(self, "locked_files", {}) or {})
+        if n_locks:
+            parts.append(f"{n_locks} locked {'file' if n_locks == 1 else 'files'}")
+        n_edits = len(getattr(self, "_manual_plan_edits", {}) or {})
+        if n_edits:
+            parts.append(f"{n_edits} manual plan {'edit' if n_edits == 1 else 'edits'}")
+        n_folders = len(getattr(self, "_manual_empty_folders", set()) or set())
+        if n_folders:
+            parts.append(
+                f"{n_folders} manual {'folder' if n_folders == 1 else 'folders'}"
+            )
+        if not parts:
+            return "unsaved manual plan modifications"
+        return ", ".join(parts)
+
+    def _apply_selected_workspace(
+        self, valid_paths: list[str], prev_sources: list[str]
+    ) -> None:
+        """Apply confirmed workspace roots, resetting per-workspace state when roots change."""
+        if valid_paths != prev_sources:
+            self.locked_files.clear()
+            self._ratings_cache.clear()
+            self._clear_manual_plan_edits()
+            self.has_critical_errors = False
+            self.verification_result = {}
+            self.critical_error_paths.clear()
+            self.warning_paths.clear()
+            self.collision_paths.clear()
+        self.source_dirs = valid_paths
+        self.base_dir = valid_paths[0]
+        self._active_folder_settings = self.get_active_settings()
+        self._update_onboarding_cta_visibility()
+        self.update_status()
+        self.run_worker(self._poll_daemon_status(), name="poll_daemon_on_dir_select")
+        msg = f"Selected directory: {', '.join(self.source_dirs)}"
+        self.announce(msg)
+        self.action_scan_directory()
+
     def action_select_dir(self) -> None:
         """Open directory selection modal."""
         if self._is_text_control_focused(allow_tree_search=True):
@@ -1191,29 +1237,32 @@ class AutoSorterTUI(
             paths = [path] if isinstance(path, str) else list(path)
             valid_paths = [os.path.abspath(p) for p in paths if p and os.path.exists(p)]
             if valid_paths:
+                from app.ui.ai_runtime import plan_has_manual_modifications
+
                 prev_sources = [
                     os.path.abspath(p) for p in getattr(self, "source_dirs", []) if p
                 ]
-                if valid_paths != prev_sources:
-                    self.locked_files.clear()
-                    self._ratings_cache.clear()
-                    self._clear_manual_plan_edits()
-                    self.has_critical_errors = False
-                    self.verification_result = {}
-                    self.critical_error_paths.clear()
-                    self.warning_paths.clear()
-                    self.collision_paths.clear()
-                self.source_dirs = valid_paths
-                self.base_dir = valid_paths[0]
-                self._active_folder_settings = self.get_active_settings()
-                self._update_onboarding_cta_visibility()
-                self.update_status()
-                self.run_worker(
-                    self._poll_daemon_status(), name="poll_daemon_on_dir_select"
-                )
-                msg = f"Selected directory: {', '.join(self.source_dirs)}"
-                self.announce(msg)
-                self.action_scan_directory()
+                if (
+                    valid_paths != prev_sources
+                    and not getattr(self, "non_interactive", False)
+                    and plan_has_manual_modifications(self)
+                ):
+                    summary = self._describe_manual_modifications()
+
+                    def _on_confirm_switch(confirmed: bool | None) -> None:
+                        if confirmed is True:
+                            self._apply_selected_workspace(valid_paths, prev_sources)
+
+                    self.push_screen(
+                        UnsavedWorkspaceSwitchModal(
+                            new_sources=valid_paths,
+                            modification_summary=summary,
+                        ),
+                        _on_confirm_switch,
+                    )
+                    return
+
+                self._apply_selected_workspace(valid_paths, prev_sources)
             else:
                 from app.ui.notifications import notify
 
@@ -2136,6 +2185,10 @@ class AutoSorterTUI(
                 action = event.node.data.get("action")
                 if action == "generate_sample_corpus":
                     self.action_generate_sample_corpus()
+                elif action == "scan_subfolders":
+                    self.action_scan_subfolders()
+                elif action == "open_settings":
+                    self.action_open_settings()
                 elif action == "select_dir":
                     self.action_select_dir()
 

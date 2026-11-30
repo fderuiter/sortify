@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "27c696e48da435f010a3f2e9c6de28481b15321fd8abd2c08480f6fafcbd77b6"
+    "checksum": "475380a24a5de84ba969aa33f35db1eed23bb933b76232d4f08444e9dd5874bd"
   },
   "classes": [
     {
@@ -544,6 +544,21 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@property"
+          ],
+          "name": "scan_diagnostics",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
         },
         {
           "async": false,

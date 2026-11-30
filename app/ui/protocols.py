@@ -162,6 +162,10 @@ class TUIHostProtocol(Protocol):
         """Reapply cached manual edits onto the active sorting plan after a rescan."""
         ...
 
+    def _get_active_scan_diagnostics(self) -> dict[str, Any]:
+        """Return structured scan exclusion diagnostics for the most recent workspace scan."""
+        ...
+
     def action_select_dir(self) -> None:
         """Open the workspace directory selection modal."""
         ...
@@ -176,6 +180,10 @@ class TUIHostProtocol(Protocol):
 
     def action_scan_directory(self) -> None:
         """Validate workspace selection and trigger a directory scan."""
+        ...
+
+    def action_scan_subfolders(self, from_character: bool = False) -> None:
+        """Promote Max Scan Depth for this session and rescan nested subfolders."""
         ...
 
     def _start_scan(self) -> None:

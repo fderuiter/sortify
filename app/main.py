@@ -386,6 +386,26 @@ def apply_config_overrides(settings: AppSettings, args: argparse.Namespace):
     if detect_original_by is not None:
         settings.override("DETECT_ORIGINAL_BY", detect_original_by)
 
+    preserve_hierarchy = getattr(args, "preserve_hierarchy", None)
+    if preserve_hierarchy is not None:
+        settings.override("PRESERVE_HIERARCHY", preserve_hierarchy)
+
+    max_depth = getattr(args, "max_depth", None)
+    if max_depth is not None:
+        settings.override("SCAN_MAX_DEPTH", max_depth)
+
+    if getattr(settings, "PRESERVE_HIERARCHY", False):
+        current_depth = getattr(settings, "SCAN_MAX_DEPTH", 0)
+        if current_depth == 0:
+            if preserve_hierarchy is True and max_depth is None:
+                settings.override("SCAN_MAX_DEPTH", 5)
+            elif not getattr(args, "quiet", False):
+                print(
+                    "Warning: Preserve Folder Hierarchy is enabled while Max Scan Depth is 0; "
+                    "no nested subfolders will be scanned. Pass --max-depth 5 to include subfolders.",
+                    file=sys.stderr,
+                )
+
     apply_global_cli_flags(settings, args)
 
 
@@ -588,19 +608,42 @@ def resolve_preset_and_directory(
     return target
 
 
+def _emit_scan_filter_diagnostics_stderr(
+    scan_diagnostics: dict[str, Any] | None,
+) -> None:
+    """Print human-readable scan filter exclusion counts and subfolder tip to stderr."""
+    from app.core.scanner import format_scan_diagnostics_summary
+
+    diag_summary = format_scan_diagnostics_summary(scan_diagnostics)
+    if not diag_summary:
+        return
+    print(f"Skipped by scan filters: {diag_summary}.", file=sys.stderr)
+    if int((scan_diagnostics or {}).get("max_depth") or 0) > 0:
+        print(
+            "Tip: Pass --max-depth 5 to include nested subfolders.",
+            file=sys.stderr,
+        )
+
+
 def _print_plan_for_humans(
-    plan: dict, target_path: Path, verb: str, quiet: bool = False
+    plan: dict,
+    target_path: Path,
+    verb: str,
+    quiet: bool = False,
+    scan_diagnostics: dict[str, Any] | None = None,
 ) -> None:
     """Print the plan tree to stdout and a one-line summary to stderr."""
     lines, n_files, n_folders = format_plan_tree(plan)
     plan_counts = count_plan_actions(plan)
     if not lines:
         print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
-        if not quiet and plan_counts["skipped"] > 0:
-            print(
-                f"0 moved, {plan_counts['skipped']} skipped.",
-                file=sys.stderr,
-            )
+        if not quiet:
+            _emit_scan_filter_diagnostics_stderr(scan_diagnostics)
+            if plan_counts["skipped"] > 0:
+                print(
+                    f"0 moved, {plan_counts['skipped']} skipped.",
+                    file=sys.stderr,
+                )
         return
     if not quiet:
         dup_parts: list[str] = []
@@ -781,6 +824,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
         session = AppSession(settings, base_dir=str(target_path))
         pipeline = SortPipeline(session)
         plan = pipeline.plan(dest_dir=dest_abs)
+        scan_diagnostics = pipeline.scan_diagnostics
 
         if dest_dir and dest_abs:
             plan = reroot_plan(plan, dest_dir, source_dir=str(target_path))
@@ -797,6 +841,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "destination_directory": (
                     str(Path(dest_dir).resolve()) if dest_dir else str(target_path)
                 ),
+                "scan_diagnostics": scan_diagnostics,
                 "plan": serializable_plan,
             }
         else:
@@ -819,6 +864,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "trashed_count": trashed_count,
                 "staged": list(outcome.staged),
                 "trashed": list(outcome.trashed),
+                "scan_diagnostics": scan_diagnostics,
                 "plan": serializable_plan,
                 "summary": outcome.summary,
             }
@@ -836,6 +882,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     target_path,
                     "Would move",
                     quiet=quiet,
+                    scan_diagnostics=scan_diagnostics,
                 )
                 if not quiet:
                     print(
@@ -851,8 +898,10 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         f"Nothing to sort in '{target_path}'.",
                         file=sys.stderr,
                     )
-                    if not quiet and outcome.skipped:
-                        print(outcome.describe(), file=sys.stderr)
+                    if not quiet:
+                        _emit_scan_filter_diagnostics_stderr(scan_diagnostics)
+                        if outcome.skipped:
+                            print(outcome.describe(), file=sys.stderr)
                 else:
                     lines, _n_files, n_folders = format_plan_tree(serializable_plan)
                     if lines:
@@ -911,12 +960,23 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
     session = None
     try:
         from app.core.pipeline import SortPipeline
-        from app.core.scanner import get_files_recursively
+        from app.core.scanner import (
+            ScanDiagnostics,
+            get_files_recursively,
+            get_last_scan_diagnostics,
+        )
         from app.core.session import AppSession
 
         session = AppSession(settings, base_dir=str(target_path))
         files = get_files_recursively(str(target_path), settings=settings)
-        plan = SortPipeline(session).plan(files)
+        scan_diag_tracker = ScanDiagnostics(
+            effective_max_depth=getattr(settings, "SCAN_MAX_DEPTH", 0)
+        )
+        scan_diag_tracker.merge(get_last_scan_diagnostics())
+        pipeline = SortPipeline(session)
+        plan = pipeline.plan(files)
+        scan_diag_tracker.merge(pipeline.scan_diagnostics)
+        scan_diagnostics = scan_diag_tracker.to_dict()
         serializable_plan = _make_json_serializable(plan)
 
         _maybe_export_simulation_report(args, plan, base_dir=str(target_path))
@@ -925,6 +985,7 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             "status": "success",
             "target_directory": str(target_path),
             "files_scanned": len(files),
+            "scan_diagnostics": scan_diagnostics,
             "plan": serializable_plan,
         }
 
@@ -939,7 +1000,11 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
                     file=sys.stderr,
                 )
             _print_plan_for_humans(
-                serializable_plan, target_path, "Would move", quiet=quiet
+                serializable_plan,
+                target_path,
+                "Would move",
+                quiet=quiet,
+                scan_diagnostics=scan_diagnostics,
             )
 
         sys.exit(0)

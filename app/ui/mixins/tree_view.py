@@ -671,26 +671,76 @@ class TreeViewMixin:
             if not self._has_file_nodes(self.plan) and not self._has_folder_nodes(
                 self.plan
             ):
-                tree.root.add_leaf(
-                    "💡 Empty Workspace: No documents found in target directory",
-                    data={"is_empty_state": True, "action": "info"},
-                )
-                tree.root.add_leaf(
-                    "▶ Press [G] to Load Sample Dataset",
-                    data={
-                        "is_empty_state": True,
-                        "action": "generate_sample_corpus",
-                        "shortcut": "G",
-                    },
-                )
-                tree.root.add_leaf(
-                    "▶ Press [Ctrl+B] to Select Different Directory",
-                    data={
-                        "is_empty_state": True,
-                        "action": "select_dir",
-                        "shortcut": "Ctrl+B",
-                    },
-                )
+                scan_diag = self._get_active_scan_diagnostics()
+                from app.core.scanner import format_scan_diagnostics_summary
+
+                diag_summary = format_scan_diagnostics_summary(scan_diag)
+                if diag_summary:
+                    eff_depth = scan_diag.get("effective_max_depth")
+                    ws_label = getattr(self, "base_dir", "") or "target directory"
+                    scope_word = "top-level files" if eff_depth == 0 else "files"
+                    tree.root.add_leaf(
+                        f"💡 0 {scope_word} matched in {ws_label}",
+                        data={
+                            "is_empty_state": True,
+                            "action": "info",
+                            "diag_summary": diag_summary,
+                        },
+                    )
+                    tree.root.add_leaf(
+                        f"   Skipped by scan filters: {diag_summary}",
+                        data={
+                            "is_empty_state": True,
+                            "action": "info",
+                            "diag_summary": diag_summary,
+                        },
+                    )
+                    if int(scan_diag.get("max_depth") or 0) > 0:
+                        tree.root.add_leaf(
+                            "▶ Press [D] to Scan Subfolders (Depth 5)",
+                            data={
+                                "is_empty_state": True,
+                                "action": "scan_subfolders",
+                                "shortcut": "D",
+                            },
+                        )
+                    tree.root.add_leaf(
+                        "▶ Press [Ctrl+O] to Open Scan Filter Settings",
+                        data={
+                            "is_empty_state": True,
+                            "action": "open_settings",
+                            "shortcut": "Ctrl+O",
+                        },
+                    )
+                    tree.root.add_leaf(
+                        "▶ Press [Ctrl+B] to Select Different Directory",
+                        data={
+                            "is_empty_state": True,
+                            "action": "select_dir",
+                            "shortcut": "Ctrl+B",
+                        },
+                    )
+                else:
+                    tree.root.add_leaf(
+                        "💡 Empty Workspace: No documents found in target directory",
+                        data={"is_empty_state": True, "action": "info"},
+                    )
+                    tree.root.add_leaf(
+                        "▶ Press [G] to Load Sample Dataset",
+                        data={
+                            "is_empty_state": True,
+                            "action": "generate_sample_corpus",
+                            "shortcut": "G",
+                        },
+                    )
+                    tree.root.add_leaf(
+                        "▶ Press [Ctrl+B] to Select Different Directory",
+                        data={
+                            "is_empty_state": True,
+                            "action": "select_dir",
+                            "shortcut": "Ctrl+B",
+                        },
+                    )
             else:
                 matching_ids = (
                     self._build_matching_node_ids(self.plan, query) if query else None
@@ -1179,10 +1229,17 @@ class TreeViewMixin:
 
         if data.get("is_empty_state"):
             action = data.get("action")
-            if action == "generate_sample_corpus":
+            diag_summary = data.get("diag_summary")
+            if action == "scan_subfolders":
+                msg = "Filtered scan diagnostic action. Press [D] or [Enter] to rescan nested subfolders up to depth 5."
+            elif action == "open_settings":
+                msg = "Filtered scan diagnostic action. Press [Ctrl+O] or [Enter] to open scan filter and depth settings."
+            elif action == "generate_sample_corpus":
                 msg = "Empty workspace node. Press [G] to create a sample dataset to try sorting on."
             elif action == "select_dir":
                 msg = "Empty workspace node. Press [Ctrl+B] to select a different directory."
+            elif diag_summary:
+                msg = f"0 matched files. Skipped by scan filters: {diag_summary}."
             else:
                 msg = "Empty workspace node. No documents found in target directory."
             if announce:
@@ -1318,3 +1375,22 @@ class TreeViewMixin:
             pass
 
         return text
+
+    def _get_active_scan_diagnostics(self: TUIHostProtocol) -> dict[str, Any]:
+        """Retrieve structured scan filter diagnostics from pipeline, session, or plan."""
+        pipeline = getattr(self, "pipeline", None)
+        if pipeline is not None:
+            p_diag = getattr(pipeline, "scan_diagnostics", None)
+            if isinstance(p_diag, dict) and p_diag:
+                return p_diag
+        session = getattr(self, "app_session", None)
+        if session is not None:
+            s_diag = getattr(session, "last_scan_diagnostics", None)
+            if isinstance(s_diag, dict) and s_diag:
+                return s_diag
+        plan_obj = getattr(self, "plan", None)
+        if plan_obj is not None and not isinstance(plan_obj, dict):
+            pl_diag = getattr(plan_obj, "scan_diagnostics", None)
+            if isinstance(pl_diag, dict) and pl_diag:
+                return pl_diag
+        return {}

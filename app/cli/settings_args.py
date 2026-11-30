@@ -11,6 +11,21 @@ SORT_OVERRIDE_SUBCOMMANDS: frozenset[str] = frozenset(
 )
 
 
+def _parse_scan_max_depth(raw_value: str) -> int:
+    """Validate --max-depth / --scan-max-depth integer bounds (0..20)."""
+    try:
+        parsed = int(raw_value)
+    except (TypeError, ValueError) as err:
+        raise argparse.ArgumentTypeError(
+            f"invalid integer value: {raw_value!r}"
+        ) from err
+    if parsed < 0 or parsed > 20:
+        raise argparse.ArgumentTypeError(
+            f"SCAN_MAX_DEPTH must be between 0 and 20 (got {parsed})."
+        )
+    return parsed
+
+
 def should_apply_sort_overrides(args: argparse.Namespace) -> bool:
     """Return ``True`` when the active CLI invocation accepts transient sort overrides."""
     subcmd = getattr(args, "subcommand", None)
@@ -38,6 +53,14 @@ def validate_cross_level_cli_flags(
         if getattr(ns, "detect_original_by", None) is not None:
             parser.error(
                 f"unrecognized arguments: --detect-original-by (not supported with '{subcmd}')"
+            )
+        if getattr(ns, "max_depth", None) is not None:
+            parser.error(
+                f"unrecognized arguments: --max-depth (not supported with '{subcmd}')"
+            )
+        if getattr(ns, "preserve_hierarchy", None) is not None:
+            parser.error(
+                f"unrecognized arguments: --preserve-hierarchy (not supported with '{subcmd}')"
             )
 
 
@@ -179,6 +202,29 @@ def build_sort_override_parent() -> argparse.ArgumentParser:
         Parent parser with ``add_help=False`` ready for ``parents=[...]``.
     """
     parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--max-depth",
+        "--scan-max-depth",
+        type=_parse_scan_max_depth,
+        dest="max_depth",
+        default=None,
+        help="Maximum subfolder recursion depth (0 = top-level files only, up to 20)",
+    )
+    preserve_group = parent.add_mutually_exclusive_group()
+    preserve_group.add_argument(
+        "--preserve-hierarchy",
+        action="store_true",
+        dest="preserve_hierarchy",
+        default=None,
+        help="Preserve relative subfolder paths beneath target categories (promotes depth 0 to 5)",
+    )
+    preserve_group.add_argument(
+        "--no-preserve-hierarchy",
+        action="store_false",
+        dest="preserve_hierarchy",
+        default=argparse.SUPPRESS,
+        help="Flatten discovered subfolder files into top-level target categories",
+    )
     parent.add_argument(
         "--max-folders",
         type=int,

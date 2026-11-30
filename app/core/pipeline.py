@@ -11,7 +11,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Collection, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -723,6 +723,7 @@ class SortPipeline(LifecycleTelemetryMixin):
         self._lock = threading.RLock()
         self._rollback_completed: bool | None = None
         self._planned_items: list[Any] = []
+        self._scan_diagnostics: dict[str, Any] = {}
         self._defer_unarchive_children: bool = False
         self._unarchive_depth: int = 0
 
@@ -730,6 +731,11 @@ class SortPipeline(LifecycleTelemetryMixin):
     def planned_items(self) -> list[Any]:
         """Return a copy of the items discovered or filtered during the latest plan."""
         return list(self._planned_items)
+
+    @property
+    def scan_diagnostics(self) -> dict[str, Any]:
+        """Return structured exclusion counts recorded during the latest scan pass."""
+        return dict(self._scan_diagnostics)
 
     @property
     def state(self) -> PipelineLifecycleState:
@@ -822,10 +828,12 @@ class SortPipeline(LifecycleTelemetryMixin):
         active_token = _ACTIVE_PIPELINE.set(self)
         try:
             from app.core.scanner import (
+                ScanDiagnostics,
                 ScanFilter,
                 discover_existing_folders,
                 get_files_from_sources,
                 get_files_recursively,
+                get_last_scan_diagnostics,
                 parse_item_identifier,
             )
 
@@ -840,6 +848,11 @@ class SortPipeline(LifecycleTelemetryMixin):
             if not candidate_roots and self.base_dir:
                 candidate_roots = [self.base_dir]
 
+            scan_filter = ScanFilter.from_settings(
+                settings=self.settings, base_dir=self.base_dir
+            )
+            pipeline_diag = ScanDiagnostics(effective_max_depth=scan_filter.max_depth)
+
             resolved_source_dirs: list[str] = []
             for root_dir in candidate_roots:
                 parent_dir = os.path.dirname(os.path.abspath(root_dir))
@@ -848,10 +861,13 @@ class SortPipeline(LifecycleTelemetryMixin):
                 )
                 if not root_parent_filter.is_quarantine(root_dir):
                     resolved_source_dirs.append(root_dir)
+                else:
+                    pipeline_diag.record(
+                        "quarantine",
+                        os.path.basename(os.path.abspath(root_dir).rstrip("/\\"))
+                        or str(root_dir),
+                    )
 
-            scan_filter = ScanFilter.from_settings(
-                settings=self.settings, base_dir=self.base_dir
-            )
             explicit_items = items is not None
             if items is None:
                 if len(resolved_source_dirs) > 1:
@@ -859,6 +875,7 @@ class SortPipeline(LifecycleTelemetryMixin):
                         resolved_source_dirs,
                         settings=self.settings,
                     )
+                    pipeline_diag.merge(get_last_scan_diagnostics())
                 elif len(resolved_source_dirs) == 1:
                     single_root = resolved_source_dirs[0]
                     single_filter = ScanFilter.from_settings(
@@ -869,6 +886,7 @@ class SortPipeline(LifecycleTelemetryMixin):
                         settings=self.settings,
                         scan_filter=single_filter,
                     )
+                    pipeline_diag.merge(single_filter.diagnostics)
                 else:
                     items = []
             else:
@@ -880,19 +898,28 @@ class SortPipeline(LifecycleTelemetryMixin):
                         str(it), default_base_dir=self.base_dir or ""
                     )
                     cand_abs = os.path.join(src_root, rel_p) if src_root else str(it)
-                    if (
-                        scan_filter.check_path(
-                            cand_abs,
-                            base_dir=src_root or self.base_dir,
-                            check_depth=False,
-                            check_hidden=False,
-                        )
-                        is None
-                    ):
+                    skip_reason = scan_filter.check_path(
+                        cand_abs,
+                        base_dir=src_root or self.base_dir,
+                        check_depth=False,
+                        check_hidden=False,
+                    )
+                    if skip_reason is None:
                         filtered_items.append(it)
+                    else:
+                        sample_val = (
+                            scan_filter.matched_ignored_extension(cand_abs)
+                            if skip_reason == "ignored_extension"
+                            else (os.path.basename(cand_abs.rstrip("/\\")) or str(it))
+                        )
+                        pipeline_diag.record(skip_reason, sample_val)
                 items = filtered_items
 
             self._planned_items = list(items)
+            self._scan_diagnostics = pipeline_diag.to_dict()
+            if self.session is not None:
+                with suppress(AttributeError, TypeError, ValueError):
+                    self.session.last_scan_diagnostics = dict(self._scan_diagnostics)
 
             from app.core.rule_scopes import resolve_scoped_settings
 
@@ -1036,8 +1063,15 @@ class SortPipeline(LifecycleTelemetryMixin):
                     plan_kwargs["dest_dir"] = dest_dir
 
             plan = self.session.generate_sorting_plan(**plan_kwargs)
+            if plan is not None and not isinstance(plan, dict):
+                with suppress(AttributeError, TypeError, ValueError):
+                    plan.scan_diagnostics = dict(self._scan_diagnostics)
             self.transition_to(PipelineLifecycleState.PLANNED)
-            self.emit_telemetry("plan_finish", plan=plan)
+            self.emit_telemetry(
+                "plan_finish",
+                plan=plan,
+                scan_diagnostics=dict(self._scan_diagnostics),
+            )
             return plan
         except Exception as e:
             if self.state != PipelineLifecycleState.FAILED:

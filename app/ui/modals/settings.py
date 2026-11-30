@@ -1,5 +1,6 @@
 """Settings dialog and its scrub-artifacts and consent-revocation confirmations."""
 
+import contextlib
 import logging
 import os
 from typing import Any
@@ -9,7 +10,16 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Button, Input, Label, Select, Switch, TabbedContent, TabPane
+from textual.widgets import (
+    Button,
+    Input,
+    Label,
+    Select,
+    Static,
+    Switch,
+    TabbedContent,
+    TabPane,
+)
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
@@ -208,6 +218,15 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         color: $text-muted;
         margin-bottom: 1;
     }
+    .settings-error {
+        width: 100%;
+        height: auto;
+        color: $error;
+        text-style: bold;
+    }
+    .settings-error.hidden {
+        display: none;
+    }
     .switch-row {
         margin-top: 1;
         margin-bottom: 1;
@@ -264,6 +283,9 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._staged_consent_revocation: bool = False
         self._ai_assisted_naming_touched: bool = False
         self._syncing_ai_switches: bool = False
+        self._preserve_hierarchy_promoted_depth: bool = False
+        self._syncing_scan_depth_promotion: bool = False
+        self._scan_depth_edited_by_user: bool = False
 
     def query_one(self, selector: Any, expect_type: Any = None) -> Any:
         """Query one widget, aliasing alternative switch IDs."""
@@ -694,6 +716,12 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     slider_density.tooltip = "Adjust PDF text density threshold slider"
                     yield slider_density
 
+            yield Static(
+                "",
+                id="lbl-settings-error",
+                classes="settings-error hidden",
+                markup=False,
+            )
             with Horizontal(classes="button-row"):
                 btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
                 btn_cancel.tooltip = "Cancel settings modification and close dialog"
@@ -855,6 +883,34 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         finally:
             self._syncing_ai_switches = False
 
+    @on(Switch.Changed, "#switch-preserve-hierarchy")
+    def _on_preserve_hierarchy_changed(self, event: Switch.Changed) -> None:
+        """Promote Max Scan Depth from 0 to 5 when Preserve Folder Hierarchy is toggled on."""
+        self._clear_settings_error()
+        if not event.value:
+            return
+        try:
+            inp_depth = self.query_one("#input-scan-max-depth", Input)
+        except (NoMatches, LookupError, AttributeError):
+            return
+        if inp_depth.value.strip() == "0":
+            self._syncing_scan_depth_promotion = True
+            try:
+                inp_depth.value = "5"
+            finally:
+                self._syncing_scan_depth_promotion = False
+            self._preserve_hierarchy_promoted_depth = True
+            self.announce(
+                "Max Scan Depth promoted from 0 to 5 for Preserve Folder Hierarchy."
+            )
+
+    @on(Input.Changed, "#input-scan-max-depth")
+    def _on_scan_max_depth_changed(self, event: Input.Changed) -> None:
+        """Track explicit user edits to Max Scan Depth."""
+        self._clear_settings_error()
+        if not self._syncing_scan_depth_promotion:
+            self._scan_depth_edited_by_user = True
+
     @on(Switch.Changed, "#switch-ai-assisted-naming")
     def on_ai_assisted_naming_changed(self, event: Switch.Changed) -> None:
         """Record explicit user toggles on AI Assisted Naming."""
@@ -999,13 +1055,24 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if hasattr(self, "announce"):
             self.announce("AI artifacts scrubbed and model cache purging started.")
 
+    def _clear_settings_error(self) -> None:
+        """Clear and hide inline settings validation error banner."""
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            err_lbl = self.query_one("#lbl-settings-error", Static)
+            err_lbl.update("")
+            err_lbl.add_class("hidden")
+
     def _report_settings_error(self, message: str) -> None:
-        """Show contextual Help button and emit a settings validation error."""
+        """Show inline validation error, contextual Help button, and screen-reader announcement."""
         help_url = f"{TROUBLESHOOTING_URL}#settings-configuration"
         self._show_help_button(help_url)
         from app.ui.notifications import notify
 
         err_msg = f"Settings error: {message}"
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            err_lbl = self.query_one("#lbl-settings-error", Static)
+            err_lbl.update(err_msg)
+            err_lbl.remove_class("hidden")
         notify(err_msg, type="error", help_url=help_url)
         self.announce(err_msg, help_url=help_url)
 
@@ -1190,7 +1257,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             scan_depth_str = self.query_one(
                 "#input-scan-max-depth", Input
             ).value.strip()
-        except Exception:
+        except (NoMatches, LookupError, AttributeError):
             scan_depth_str = str(getattr(self.settings, "SCAN_MAX_DEPTH", 0))
         try:
             scan_max_depth = int(scan_depth_str)
@@ -1202,6 +1269,31 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "Expected an integer from 0 to 20."
             )
             return
+
+        if preserve_hier and scan_max_depth == 0:
+            was_previously_enabled = bool(
+                getattr(self.settings, "PRESERVE_HIERARCHY", False)
+            )
+            if (
+                not was_previously_enabled
+                and not self._preserve_hierarchy_promoted_depth
+                and not self._scan_depth_edited_by_user
+            ):
+                scan_max_depth = 5
+                self._preserve_hierarchy_promoted_depth = True
+                with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                    self._syncing_scan_depth_promotion = True
+                    try:
+                        self.query_one("#input-scan-max-depth", Input).value = "5"
+                    finally:
+                        self._syncing_scan_depth_promotion = False
+            else:
+                self._report_settings_error(
+                    "Max Scan Depth must be at least 1 when Preserve Folder Hierarchy is enabled."
+                )
+                with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                    self.query_one("#input-scan-max-depth", Input).focus()
+                return
 
         try:
             rename_pat_raw = self.query_one(

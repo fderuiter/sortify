@@ -624,7 +624,9 @@ usage: smart-autosorter sort [-h]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download] [--skip-wizard]
-                             [--non-interactive] [--max-folders MAX_FOLDERS]
+                             [--non-interactive] [--max-depth MAX_DEPTH]
+                             [--preserve-hierarchy | --no-preserve-hierarchy]
+                             [--max-folders MAX_FOLDERS]
                              [--strategy {default,generative,clinical_tmf,clinical_isf}]
                              [--conflict-policy {skip,rename,overwrite}]
                              [--duplicates {off,review,skip,stage,trash}]
@@ -662,6 +664,14 @@ options:
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
+  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
+                        Maximum subfolder recursion depth (0 = top-level files
+                        only, up to 20)
+  --preserve-hierarchy  Preserve relative subfolder paths beneath target
+                        categories (promotes depth 0 to 5)
+  --no-preserve-hierarchy
+                        Flatten discovered subfolder files into top-level
+                        target categories
   --max-folders MAX_FOLDERS
                         Maximum number of generated subfolders
   --strategy {default,generative,clinical_tmf,clinical_isf}
@@ -701,7 +711,9 @@ usage: smart-autosorter scan [-h]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download] [--skip-wizard]
-                             [--non-interactive] [--max-folders MAX_FOLDERS]
+                             [--non-interactive] [--max-depth MAX_DEPTH]
+                             [--preserve-hierarchy | --no-preserve-hierarchy]
+                             [--max-folders MAX_FOLDERS]
                              [--strategy {default,generative,clinical_tmf,clinical_isf}]
                              [--conflict-policy {skip,rename,overwrite}]
                              [--duplicates {off,review,skip,stage,trash}]
@@ -738,6 +750,14 @@ options:
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
+  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
+                        Maximum subfolder recursion depth (0 = top-level files
+                        only, up to 20)
+  --preserve-hierarchy  Preserve relative subfolder paths beneath target
+                        categories (promotes depth 0 to 5)
+  --no-preserve-hierarchy
+                        Flatten discovered subfolder files into top-level
+                        target categories
   --max-folders MAX_FOLDERS
                         Maximum number of generated subfolders
   --strategy {default,generative,clinical_tmf,clinical_isf}
@@ -808,7 +828,9 @@ usage: smart-autosorter daemon [-h]
                                [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download] [--skip-wizard]
-                               [--non-interactive] [--max-folders MAX_FOLDERS]
+                               [--non-interactive] [--max-depth MAX_DEPTH]
+                               [--preserve-hierarchy | --no-preserve-hierarchy]
+                               [--max-folders MAX_FOLDERS]
                                [--strategy {default,generative,clinical_tmf,clinical_isf}]
                                [--conflict-policy {skip,rename,overwrite}]
                                [--duplicates {off,review,skip,stage,trash}]
@@ -846,6 +868,14 @@ options:
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
+  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
+                        Maximum subfolder recursion depth (0 = top-level files
+                        only, up to 20)
+  --preserve-hierarchy  Preserve relative subfolder paths beneath target
+                        categories (promotes depth 0 to 5)
+  --no-preserve-hierarchy
+                        Flatten discovered subfolder files into top-level
+                        target categories
   --max-folders MAX_FOLDERS
                         Maximum number of generated subfolders
   --strategy {default,generative,clinical_tmf,clinical_isf}
@@ -935,7 +965,9 @@ usage: smart-autosorter drop [-h]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download] [--skip-wizard]
-                             [--non-interactive] [--max-folders MAX_FOLDERS]
+                             [--non-interactive] [--max-depth MAX_DEPTH]
+                             [--preserve-hierarchy | --no-preserve-hierarchy]
+                             [--max-folders MAX_FOLDERS]
                              [--strategy {default,generative,clinical_tmf,clinical_isf}]
                              [--conflict-policy {skip,rename,overwrite}]
                              [--duplicates {off,review,skip,stage,trash}]
@@ -972,6 +1004,14 @@ options:
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
+  --max-depth MAX_DEPTH, --scan-max-depth MAX_DEPTH
+                        Maximum subfolder recursion depth (0 = top-level files
+                        only, up to 20)
+  --preserve-hierarchy  Preserve relative subfolder paths beneath target
+                        categories (promotes depth 0 to 5)
+  --no-preserve-hierarchy
+                        Flatten discovered subfolder files into top-level
+                        target categories
   --max-folders MAX_FOLDERS
                         Maximum number of generated subfolders
   --strategy {default,generative,clinical_tmf,clinical_isf}

@@ -13,9 +13,170 @@ from app.core.path_utils import is_junction_entry
 _DEFAULT_QUARANTINE_DIRS = ("_Quarantine_Staging", "_Compliance_Quarantine")
 _INTERNAL_OWNED_DIRS = (".sortify_duplicates", ".sortify_overwritten", ".branches")
 DEFAULT_IGNORED_EXTENSIONS = (".crdownload", ".tmp", ".download")
+SCAN_EXCLUSION_REASONS = (
+    "max_depth",
+    "ignored_extension",
+    "hidden",
+    "protected",
+    "quarantine",
+)
+_MAX_DIAGNOSTIC_SAMPLES = 3
 _ACTIVE_SCAN_FILTER: ContextVar["ScanFilter | None"] = ContextVar(
     "_ACTIVE_SCAN_FILTER", default=None
 )
+_LAST_SCAN_DIAGNOSTICS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_LAST_SCAN_DIAGNOSTICS", default=None
+)
+
+
+class ScanDiagnostics:
+    """Structured tracker for files and directories skipped by ScanFilter rules."""
+
+    def __init__(self, effective_max_depth: int | None = None) -> None:
+        self.effective_max_depth: int | None = effective_max_depth
+        self._counts: dict[str, int] = dict.fromkeys(SCAN_EXCLUSION_REASONS, 0)
+        self._samples: dict[str, list[str]] = {k: [] for k in SCAN_EXCLUSION_REASONS}
+
+    def reset(self, effective_max_depth: int | None = None) -> None:
+        """Clear recorded exclusion counts and samples for a new scan pass."""
+        self.effective_max_depth = effective_max_depth
+        for key in SCAN_EXCLUSION_REASONS:
+            self._counts[key] = 0
+            self._samples[key].clear()
+
+    def record(self, reason: str, sample: str | None = None) -> None:
+        """Increment exclusion count for reason and retain up to three sample names."""
+        norm_reason = "protected" if reason == "app_bundle" else reason
+        if norm_reason not in self._counts:
+            return
+        self._counts[norm_reason] += 1
+        if sample:
+            clean_sample = str(sample).strip()
+            bucket = self._samples[norm_reason]
+            if (
+                clean_sample
+                and clean_sample not in bucket
+                and len(bucket) < _MAX_DIAGNOSTIC_SAMPLES
+            ):
+                bucket.append(clean_sample)
+
+    def merge(self, other: "ScanDiagnostics | dict[str, Any] | None") -> None:
+        """Merge counts and samples from another ScanDiagnostics instance or dict."""
+        if other is None:
+            return
+        if isinstance(other, ScanDiagnostics):
+            if self.effective_max_depth is None:
+                self.effective_max_depth = other.effective_max_depth
+            for key in SCAN_EXCLUSION_REASONS:
+                self._counts[key] += other._counts[key]
+                for item in other._samples[key]:
+                    if (
+                        item not in self._samples[key]
+                        and len(self._samples[key]) < _MAX_DIAGNOSTIC_SAMPLES
+                    ):
+                        self._samples[key].append(item)
+            return
+        if isinstance(other, dict):
+            if (
+                self.effective_max_depth is None
+                and other.get("effective_max_depth") is not None
+            ):
+                self.effective_max_depth = other.get("effective_max_depth")
+            other_samples = other.get("samples")
+            for key in SCAN_EXCLUSION_REASONS:
+                raw_val = other.get(key, 0)
+                if isinstance(raw_val, int) and not isinstance(raw_val, bool):
+                    self._counts[key] += raw_val
+                if isinstance(other_samples, dict):
+                    for item in other_samples.get(key) or ():
+                        s_item = str(item).strip()
+                        if (
+                            s_item
+                            and s_item not in self._samples[key]
+                            and len(self._samples[key]) < _MAX_DIAGNOSTIC_SAMPLES
+                        ):
+                            self._samples[key].append(s_item)
+
+    @property
+    def total_excluded(self) -> int:
+        """Return total count of excluded entries across all filter categories."""
+        return sum(self._counts.values())
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize structured exclusion diagnostics to a JSON-ready dictionary."""
+        return {
+            "max_depth": self._counts["max_depth"],
+            "ignored_extension": self._counts["ignored_extension"],
+            "hidden": self._counts["hidden"],
+            "protected": self._counts["protected"],
+            "quarantine": self._counts["quarantine"],
+            "total_excluded": self.total_excluded,
+            "effective_max_depth": self.effective_max_depth,
+            "samples": {k: list(v) for k, v in self._samples.items()},
+        }
+
+
+def get_last_scan_diagnostics() -> dict[str, Any]:
+    """Return a copy of structured exclusion diagnostics from the most recent scan."""
+    current = _LAST_SCAN_DIAGNOSTICS.get()
+    if not isinstance(current, dict):
+        return ScanDiagnostics().to_dict()
+    diag = ScanDiagnostics(effective_max_depth=current.get("effective_max_depth"))
+    diag.merge(current)
+    return diag.to_dict()
+
+
+def format_scan_diagnostics_summary(diag: dict[str, Any] | None) -> str:
+    """Format non-zero scan filter exclusion counts into a concise human summary."""
+    if not isinstance(diag, dict) or int(diag.get("total_excluded") or 0) <= 0:
+        return ""
+    samples_map = diag.get("samples") if isinstance(diag.get("samples"), dict) else {}
+    eff_depth = diag.get("effective_max_depth")
+    parts: list[str] = []
+
+    depth_count = int(diag.get("max_depth") or 0)
+    if depth_count > 0:
+        noun = "subfolder" if depth_count == 1 else "subfolders"
+        s_list = (samples_map or {}).get("max_depth") or []
+        depth_note = (
+            f"at Max Scan Depth {eff_depth}"
+            if eff_depth is not None
+            else "due to Max Scan Depth"
+        )
+        if s_list:
+            parts.append(f"{depth_count} {noun} ({', '.join(s_list)} {depth_note})")
+        else:
+            parts.append(f"{depth_count} {noun} ({depth_note})")
+
+    ext_count = int(diag.get("ignored_extension") or 0)
+    if ext_count > 0:
+        noun = "ignored extension" if ext_count == 1 else "ignored extensions"
+        s_list = (samples_map or {}).get("ignored_extension") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{ext_count} {noun}{detail}")
+
+    hidden_count = int(diag.get("hidden") or 0)
+    if hidden_count > 0:
+        noun = "hidden entry" if hidden_count == 1 else "hidden entries"
+        s_list = (samples_map or {}).get("hidden") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{hidden_count} {noun}{detail}")
+
+    prot_count = int(diag.get("protected") or 0)
+    if prot_count > 0:
+        noun = "protected path" if prot_count == 1 else "protected paths"
+        s_list = (samples_map or {}).get("protected") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{prot_count} {noun}{detail}")
+
+    quar_count = int(diag.get("quarantine") or 0)
+    if quar_count > 0:
+        noun = "quarantine folder" if quar_count == 1 else "quarantine folders"
+        s_list = (samples_map or {}).get("quarantine") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{quar_count} {noun}{detail}")
+
+    return ", ".join(parts)
 
 
 @contextlib.contextmanager
@@ -171,6 +332,7 @@ class ScanFilter:
             for p in (protected_paths or ())
             if p and not os.path.isabs(os.path.expanduser(str(p).strip()))
         )
+        self.diagnostics = ScanDiagnostics(effective_max_depth=self.max_depth)
 
     @classmethod
     def from_settings(
@@ -285,10 +447,17 @@ class ScanFilter:
 
     def has_ignored_extension(self, path_str: str) -> bool:
         """Return True when path_str ends with one of IGNORED_EXTENSIONS."""
+        return self.matched_ignored_extension(path_str) is not None
+
+    def matched_ignored_extension(self, path_str: str) -> str | None:
+        """Return the matched ignored extension for path_str, or None."""
         if not path_str or not self.ignored_extensions:
-            return False
+            return None
         lower_name = os.path.basename(str(path_str).rstrip("/\\")).lower()
-        return any(lower_name.endswith(ext) for ext in self.ignored_extensions)
+        for ext in self.ignored_extensions:
+            if lower_name.endswith(ext):
+                return ext
+        return None
 
     def is_quarantine(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when path_str belongs to a staging or compliance quarantine folder."""
@@ -441,21 +610,28 @@ def _scan_dir_recursive(
     files: list[str] = []
     try:
         scan_target = os.path.join(base, rel_path) if rel_path else base
-        if (
-            scan_filter.is_protected(scan_target, base_dir=base)
-            or scan_filter.is_app_bundle(scan_target, base_dir=base)
-            or scan_filter.is_quarantine(scan_target, base_dir=base)
-        ):
+        target_label = os.path.basename(scan_target.rstrip("/\\")) or scan_target
+        if scan_filter.is_quarantine(scan_target, base_dir=base):
+            scan_filter.diagnostics.record("quarantine", target_label)
+            return files
+        if scan_filter.is_protected(
+            scan_target, base_dir=base
+        ) or scan_filter.is_app_bundle(scan_target, base_dir=base):
+            scan_filter.diagnostics.record("protected", target_label)
             return files
 
         with os.scandir(scan_target) as entries:
             sorted_entries = sorted(entries, key=lambda e: e.name)
             for entry in sorted_entries:
+                if entry.name in _INTERNAL_OWNED_DIRS:
+                    continue
                 if not scan_filter.include_hidden and entry.name.startswith("."):
+                    scan_filter.diagnostics.record("hidden", entry.name)
                     continue
                 if _is_quarantine_entry_name(
                     entry.name, scan_filter.quarantine_prefixes
                 ):
+                    scan_filter.diagnostics.record("quarantine", entry.name)
                     continue
                 entry_rel_path = (
                     os.path.join(rel_path, entry.name) if rel_path else entry.name
@@ -463,6 +639,7 @@ def _scan_dir_recursive(
                 entry_abs_path = entry.path
 
                 if scan_filter.is_protected(entry_abs_path, base_dir=base):
+                    scan_filter.diagnostics.record("protected", entry.name)
                     continue
 
                 # Check for junction, symlink, or .lnk file
@@ -471,9 +648,12 @@ def _scan_dir_recursive(
                     or entry.is_symlink()
                     or entry.name.lower().endswith(".lnk")
                 ):
-                    if entry.name.lower().endswith(
-                        ".app"
-                    ) or scan_filter.has_ignored_extension(entry.name):
+                    if entry.name.lower().endswith(".app"):
+                        scan_filter.diagnostics.record("protected", entry.name)
+                        continue
+                    matched_ext = scan_filter.matched_ignored_extension(entry.name)
+                    if matched_ext is not None:
+                        scan_filter.diagnostics.record("ignored_extension", matched_ext)
                         continue
                     LinkManager.register_link(base, entry_rel_path)
                     files.append(entry_rel_path)
@@ -492,8 +672,21 @@ def _scan_dir_recursive(
                                 current_depth=current_depth + 1,
                             )
                         )
+                    elif entry.name.lower().endswith(
+                        ".app"
+                    ) or scan_filter.is_app_bundle(entry_abs_path, base_dir=base):
+                        scan_filter.diagnostics.record("protected", entry.name)
+                    elif (
+                        scan_filter.max_depth is not None
+                        and current_depth >= scan_filter.max_depth
+                    ):
+                        scan_filter.diagnostics.record(
+                            "max_depth", entry_rel_path.replace("\\", "/")
+                        )
                 else:
-                    if scan_filter.has_ignored_extension(entry.name):
+                    matched_ext = scan_filter.matched_ignored_extension(entry.name)
+                    if matched_ext is not None:
+                        scan_filter.diagnostics.record("ignored_extension", matched_ext)
                         continue
                     files.append(entry_rel_path)
     except Exception as e:
@@ -534,13 +727,18 @@ def get_files_recursively(
             max_depth=max_depth,
         )
     )
+    if rel_path == "":
+        active_filter.diagnostics.reset(effective_max_depth=active_filter.max_depth)
+
     if rel_path:
         first_seg = rel_path.replace("\\", "/").strip("/").split("/")[0]
         if _is_quarantine_entry_name(first_seg, active_filter.quarantine_prefixes):
+            active_filter.diagnostics.record("quarantine", first_seg)
             return []
         if active_filter.is_protected(
             os.path.join(base, rel_path), base_dir=base
         ) or active_filter.is_app_bundle(os.path.join(base, rel_path), base_dir=base):
+            active_filter.diagnostics.record("protected", first_seg)
             return []
 
     start_depth = (
@@ -555,6 +753,7 @@ def get_files_recursively(
         current_depth=start_depth,
     )
     if rel_path == "":
+        _LAST_SCAN_DIAGNOSTICS.set(active_filter.diagnostics.to_dict())
         return sorted(files)
     return files
 
@@ -584,6 +783,8 @@ def get_files_from_sources(
                 norm_sources.append(abs_d)
 
     if not norm_sources:
+        empty_diag = ScanDiagnostics(effective_max_depth=max_depth)
+        _LAST_SCAN_DIAGNOSTICS.set(empty_diag.to_dict())
         return []
 
     if len(norm_sources) == 1:
@@ -596,15 +797,30 @@ def get_files_from_sources(
         )
 
     all_files = []
+    combined_diag = ScanDiagnostics(
+        effective_max_depth=(
+            scan_filter.max_depth if scan_filter is not None else max_depth
+        )
+    )
     for src_root in norm_sources:
+        root_filter = scan_filter or ScanFilter.from_settings(
+            settings=settings,
+            base_dir=src_root,
+            include_hidden=include_hidden,
+            max_depth=max_depth,
+        )
         scanned = get_files_recursively(
             src_root,
             include_hidden=include_hidden,
             max_depth=max_depth,
             settings=settings,
-            scan_filter=scan_filter,
+            scan_filter=root_filter,
         )
+        combined_diag.merge(root_filter.diagnostics)
         for rel_path in scanned:
             all_files.append(f"{src_root}::{rel_path}")
 
+    if scan_filter is not None:
+        scan_filter.diagnostics = combined_diag
+    _LAST_SCAN_DIAGNOSTICS.set(combined_diag.to_dict())
     return sorted(all_files)

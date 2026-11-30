@@ -36,6 +36,7 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `Ctrl+B` | Browse Dir |
 | `Ctrl+F` | Search Tree |
 | `g` / `Shift+G` | Sample Dataset |
+| `d` / `Shift+D` | Scan Subfolders |
 | `?` | Help |
 | `F1` | Help (F1) |
 | `Ctrl+Alt+K` | Toggle Shortcuts |

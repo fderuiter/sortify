@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "6e16b9c1656fbf30ae38cc6abacfadfeff63e82f19bfc510f5521eaf3d19a763"
+    "checksum": "c1fab956c645dbdf33ddb718d1b351490a977f7740dc4afafd3826b2ed987f57"
   },
   "classes": [
     {
@@ -138,6 +138,24 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_scan_subfolders",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"
@@ -856,6 +874,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_get_active_scan_diagnostics",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_get_checked_file_entries",
           "parameters": [
             {
@@ -1405,6 +1436,24 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_scan_subfolders",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"

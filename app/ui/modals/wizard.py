@@ -590,7 +590,9 @@ class WizardModal(ResponsiveModalScreen[None]):
         self.announce(f"Selected {preset_name} preset: {path}")
         from app.ui.modals.edit import DirectorySelectModal
 
-        err = DirectorySelectModal._validate_directory_path(path)
+        err = DirectorySelectModal._validate_directory_path(
+            path, settings=self.settings
+        )
         if err:
             self._show_error(err)
         else:
@@ -769,7 +771,9 @@ class WizardModal(ResponsiveModalScreen[None]):
         if raw_dir:
             from app.ui.modals.edit import DirectorySelectModal
 
-            err = DirectorySelectModal._validate_directory_path(raw_dir)
+            err = DirectorySelectModal._validate_directory_path(
+                raw_dir, settings=self.settings
+            )
             if err:
                 self._show_error(err)
                 return
