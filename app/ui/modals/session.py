@@ -1,5 +1,6 @@
 """Session history, rollback confirmation and interrupted-session recovery dialogs."""
 
+import contextlib
 import logging
 import os
 import tempfile
@@ -8,10 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from textual import on, work
-from textual.app import ComposeResult
+from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.coordinate import Coordinate
+from textual.css.query import QueryError
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
 from app.config import get_app_dir
@@ -41,11 +43,23 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
     .modal-title {
         color: $error;
     }
+    .conflict-reason {
+        width: 100%;
+        height: auto;
+        color: $warning;
+        text-style: bold;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
     .button-row {
         layout: grid;
         grid-size: 4;
         grid-columns: 1fr 1fr 1fr 1fr;
         grid-gutter: 0 1;
+    }
+    .button-row.no-resume {
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
     }
     .button-row Button {
         width: 100%;
@@ -61,6 +75,10 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
             grid-size: 2;
             grid-columns: 1fr 1fr;
         }
+        &.narrow .button-row.no-resume {
+            grid-size: 3;
+            grid-columns: 1fr 1fr 1fr;
+        }
         &.compact .button-row Button {
             height: 1;
             min-height: 1;
@@ -73,11 +91,32 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
         super().__init__()
         self.session_info = session_info
 
+    def _can_resume(self) -> bool:
+        """Return True when this session supports resuming forward moves."""
+        if self.session_info.get("can_resume") is False:
+            return False
+        if self.session_info.get("recovery_kind") == "incomplete_undo":
+            return False
+        return True
+
     def compose(self) -> ComposeResult:
         """Compose session recovery modal children."""
+        can_resume = self._can_resume()
+        is_incomplete_undo = (
+            self.session_info.get("recovery_kind") == "incomplete_undo"
+            or not can_resume
+        )
+        title_text = (
+            "Incomplete Undo Detected"
+            if is_incomplete_undo
+            else "Interrupted Session Detected"
+        )
+        conflict_summary = self.session_info.get("conflict_summary")
+        btn_row_classes = "button-row" if can_resume else "button-row no-resume"
+
         with ModalBox(classes="modal-box"):
             yield Heading(
-                "Interrupted Session Detected",
+                title_text,
                 level=1,
                 classes="modal-title",
                 id="modal-title",
@@ -90,16 +129,28 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
                     f"Target Directory: {self.session_info.get('base_dir', 'Unknown')}"
                 )
                 yield Label(f"Status: {self.session_info.get('status', 'Unknown')}")
+                if conflict_summary:
+                    yield Label(
+                        f"Conflict Cause: {conflict_summary}",
+                        id="lbl-recovery-conflict",
+                        classes="conflict-reason",
+                    )
                 yield Heading("Select session recovery action:", level=2)
 
-            with Horizontal(classes="button-row"):
+            with Horizontal(classes=btn_row_classes):
                 btn_clean = Button("Clean", id="btn-clean", variant="error")
                 btn_clean.tooltip = "Discard session files and clean workspace"
                 yield btn_clean
 
-                btn_rollback = Button("Rollback", id="btn-rollback", variant="warning")
+                btn_rollback = Button(
+                    "Rollback",
+                    id="btn-rollback",
+                    variant="primary" if not can_resume else "warning",
+                )
                 btn_rollback.tooltip = (
-                    "Rollback partial file moves from interrupted run"
+                    "Retry rolling back remaining unmodified files"
+                    if not can_resume
+                    else "Rollback partial file moves from interrupted run"
                 )
                 yield btn_rollback
 
@@ -109,17 +160,38 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
 
                 btn_resume = Button("Resume", id="btn-resume", variant="primary")
                 btn_resume.tooltip = "Resume pending file moves for interrupted run"
+                if not can_resume:
+                    btn_resume.disabled = True
+                    btn_resume.display = False
                 yield btn_resume
 
     def on_mount(self) -> None:
-        """Focus resume button on mount and emit screen reader announcement."""
+        """Focus primary recovery action on mount and emit screen reader announcement."""
         super().on_mount()
-        self.query_one("#btn-resume", Button).focus()
-        self.announce("Opened interrupted session recovery dialog.")
+        can_resume = self._can_resume()
+        conflict_summary = self.session_info.get("conflict_summary")
+        if can_resume:
+            self.query_one("#btn-resume", Button).focus()
+            msg = "Opened interrupted session recovery dialog."
+            if conflict_summary:
+                msg = f"{msg} {conflict_summary}"
+            self.announce(msg)
+        else:
+            self.query_one("#btn-rollback", Button).focus()
+            cause = (
+                conflict_summary
+                or "Undo stopped due to file conflicts. Resume is unavailable; choose Rollback or Clean."
+            )
+            self.announce(f"Opened incomplete undo recovery dialog. {cause}")
 
     @on(Button.Pressed, "#btn-resume")
     def action_resume(self) -> None:
         """Confirm resume action."""
+        if not self._can_resume():
+            self.announce(
+                "Cannot resume an incomplete undo session. Choose Rollback or Clean."
+            )
+            return
         self.announce("Confirmed session resume.")
         self.dismiss("resume")
 
@@ -346,19 +418,27 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         table.add_columns("Session ID", "Target Directory", "Step Count", "Status")
         self._refresh_table()
         count = len(self.sessions)
-        self.announce(
-            f"Opened multi-session recovery dialog. Detected {count} abandoned sessions."
+        selected = self.get_selected_session()
+        conflict_note = (
+            f" {selected['conflict_summary']}"
+            if selected and selected.get("conflict_summary")
+            else ""
         )
-        try:
-            self.query_one("#btn-resume", Button).focus()
-        except Exception:
-            pass
+        self.announce(
+            f"Opened multi-session recovery dialog. Detected {count} abandoned sessions.{conflict_note}"
+        )
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            btn_resume = self.query_one("#btn-resume", Button)
+            if btn_resume.display and not btn_resume.disabled:
+                btn_resume.focus()
+            else:
+                self.query_one("#btn-rollback", Button).focus()
 
     def _refresh_table(self) -> None:
         """Refresh DataTable rows from self.sessions."""
         try:
             table = self.query_one("#sessions-table", DataTable)
-        except Exception:
+        except (QueryError, AppError, ScreenError):
             return
         table.clear()
         for idx, sess in enumerate(self.sessions):
@@ -366,36 +446,46 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
             b_dir = scrub_user_home_paths(str(sess.get("base_dir") or "Unknown"))
             steps = str(sess.get("step_count", 0))
             status = str(sess.get("status", "Unknown"))
+            if sess.get("recovery_kind") == "incomplete_undo":
+                status = f"{status} (incomplete undo)"
             table.add_row(sid, b_dir, steps, status, key=str(idx))
         if self.sessions:
             if self.selected_index >= len(self.sessions):
                 self.selected_index = max(0, len(self.sessions) - 1)
-            try:
+            with contextlib.suppress(
+                QueryError, AppError, ScreenError, LookupError, ValueError
+            ):
                 table.move_cursor(row=self.selected_index)
-            except Exception:
-                pass
         self._update_selected_session_display()
 
     def get_selected_session(self) -> dict[str, Any] | None:
         """Return the currently selected session dictionary."""
         if not self.sessions:
             return None
-        try:
+        with contextlib.suppress(QueryError, AppError, ScreenError):
             table = self.query_one("#sessions-table", DataTable)
             row_idx = table.cursor_row
             if row_idx is not None and 0 <= row_idx < len(self.sessions):
                 self.selected_index = row_idx
-        except Exception:
-            pass
         if 0 <= self.selected_index < len(self.sessions):
             return self.sessions[self.selected_index]
         return self.sessions[0]
 
+    @staticmethod
+    def _session_can_resume(sess: dict[str, Any] | None) -> bool:
+        if not sess:
+            return False
+        if sess.get("can_resume") is False:
+            return False
+        if sess.get("recovery_kind") == "incomplete_undo":
+            return False
+        return True
+
     def _update_selected_session_display(self) -> None:
-        """Update selected session details label."""
+        """Update selected session details label and action button states."""
         try:
             lbl = self.query_one("#lbl-selected-session", Label)
-        except Exception:
+        except (QueryError, AppError, ScreenError):
             return
         sess = self.get_selected_session()
         if not sess:
@@ -405,9 +495,19 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         b_dir = scrub_user_home_paths(str(sess.get("base_dir") or "Unknown"))
         steps = sess.get("step_count", 0)
         status = sess.get("status", "Unknown")
-        lbl.update(
-            f"Selected: {sid} | Target: {b_dir} | Steps: {steps} | Status: {status}"
-        )
+        conflict = sess.get("conflict_summary")
+        text = f"Selected: {sid} | Target: {b_dir} | Steps: {steps} | Status: {status}"
+        if conflict:
+            text = f"{text} | Cause: {conflict}"
+        lbl.update(text)
+
+        can_resume = self._session_can_resume(sess)
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            btn_resume = self.query_one("#btn-resume", Button)
+            btn_rollback = self.query_one("#btn-rollback", Button)
+            btn_resume.disabled = not can_resume
+            btn_resume.display = can_resume
+            btn_rollback.variant = "primary" if not can_resume else "warning"
 
     @on(DataTable.RowHighlighted, "#sessions-table")
     def _on_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -415,8 +515,13 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         if 0 <= event.cursor_row < len(self.sessions):
             self.selected_index = event.cursor_row
             self._update_selected_session_display()
-            sid = self.sessions[self.selected_index].get("session_id", "Unknown")
-            self.announce(f"Selected session '{sid}'.")
+            sess = self.sessions[self.selected_index]
+            sid = sess.get("session_id", "Unknown")
+            conflict = sess.get("conflict_summary")
+            if conflict:
+                self.announce(f"Selected session '{sid}'. {conflict}")
+            else:
+                self.announce(f"Selected session '{sid}'.")
 
     @on(DataTable.RowSelected, "#sessions-table")
     def _on_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -442,6 +547,11 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         """Confirm resume action for the selected session."""
         selected = self.get_selected_session()
         if not selected:
+            return
+        if not self._session_can_resume(selected):
+            self.announce(
+                "Cannot resume an incomplete undo session. Choose Rollback or Clean."
+            )
             return
         sid = selected.get("session_id", "Unknown")
         self.announce(f"Confirmed resume for session '{sid}'.")
@@ -525,7 +635,7 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
 
 
 class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
-    """Two-stage interactive confirmation modal dialog before executing session rollback."""
+    """Consolidated pre-flight review and confirmation dialog before executing session undo."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel rollback dialog", show=True),
@@ -537,21 +647,14 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     MODAL_CSS = """
     .confirm-box {
         border: thick $warning;
-        width: 92%;
-        max-width: 98;
-        height: 90%;
-        max-height: 92%;
-    }
-    #stage-1-container, #stage-2-container {
-        width: 100%;
-        height: 100%;
-        overflow-y: hidden;
-    }
-    #stage-2-container {
-        display: none;
+        width: 94%;
+        max-width: 108;
+        height: 92%;
+        max-height: 94%;
     }
     .modal-body {
         height: 1fr;
+        overflow-y: auto;
     }
     .modal-title {
         color: $warning;
@@ -562,15 +665,15 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         background: $boost;
         border: solid $error;
         padding: 0 1;
-        margin-top: 1;
-        margin-bottom: 1;
+        margin-top: 0;
+        margin-bottom: 0;
         text-style: bold;
         display: none;
     }
     .controls-row {
         width: 100%;
         height: auto;
-        margin-top: 1;
+        margin-top: 0;
         margin-bottom: 1;
         layout: horizontal;
     }
@@ -584,36 +687,28 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         layout: horizontal;
     }
     .bulk-btn {
-        min-width: 12;
+        min-width: 10;
         margin-right: 1;
-    }
-    #lbl-selection-count {
-        text-style: bold;
-        color: $accent;
-        margin-bottom: 1;
-    }
-    #rollback-items-table, #dryrun-diff-table {
-        width: 100%;
-        height: auto;
-        min-height: 7;
-        max-height: 14;
-        border: solid $primary;
-        margin-bottom: 1;
     }
     .summary-bar {
         width: 100%;
         height: auto;
-        margin-top: 1;
-        margin-bottom: 1;
+        margin-top: 0;
+        margin-bottom: 0;
         background: $surface;
         border: solid $accent;
         padding: 0 1;
-        layout: horizontal;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-gutter: 0 2;
     }
     .summary-stat {
-        width: 1fr;
-        margin-right: 1;
+        width: auto;
         text-style: bold;
+    }
+    #lbl-selection-count {
+        color: $accent;
     }
     .summary-stat.clean {
         color: $success;
@@ -621,30 +716,45 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     .summary-stat.collision {
         color: $error;
     }
+    .summary-stat.mismatch {
+        color: $error;
+    }
     .summary-stat.missing {
         color: $warning;
     }
+    #rollback-items-table {
+        width: 100%;
+        height: 1fr;
+        min-height: 6;
+        border: solid $primary;
+        margin-bottom: 0;
+    }
     .warning-box {
-        margin-top: 1;
-        margin-bottom: 1;
+        margin-top: 0;
+        margin-bottom: 0;
         padding: 0 1;
         background: $boost;
         border: dashed $warning;
         color: $text;
         height: auto;
     }
+    #chk-ignore-missing {
+        margin-top: 0;
+        margin-bottom: 0;
+    }
     .button-row {
         layout: grid;
-        grid-size: 3;
-        grid-columns: 1fr 1fr 1fr;
+        grid-size: 2;
+        grid-columns: 1fr 1fr;
         grid-gutter: 0 1;
+        margin-top: 0;
     }
     .button-row Button {
         width: 100%;
         min-width: 0;
         margin: 0;
     }
-    Button:focus, Input:focus, DataTable:focus {
+    Button:focus, Input:focus, DataTable:focus, Checkbox:focus {
         border: heavy $accent;
         text-style: bold;
     }
@@ -653,23 +763,31 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         &.compact .confirm-box, &.narrow .confirm-box {
             padding: 0 1;
             width: 98%;
-            height: 94%;
-            max-height: 96%;
+            height: 96%;
+            max-height: 98%;
         }
         &.compact .controls-row, &.narrow .controls-row {
             layout: vertical;
             margin-top: 0;
             margin-bottom: 0;
         }
-        &.compact #rollback-search-input, &.narrow #rollback-search-input {
+        &.compact #rollback-search-input {
+            width: 100%;
+            margin-right: 0;
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0 1;
+        }
+        &.narrow #rollback-search-input {
             width: 100%;
             margin-right: 0;
         }
         &.compact .bulk-actions-row {
             width: 100%;
             layout: grid;
-            grid-size: 3;
-            grid-columns: 1fr 1fr 1fr;
+            grid-size: 4;
+            grid-columns: 1fr 1fr 1fr 1fr;
             grid-gutter: 0 1;
         }
         &.narrow .bulk-actions-row {
@@ -687,30 +805,44 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             min-height: 1;
             border: none;
         }
-        &.compact #lbl-selection-count {
-            margin-bottom: 0;
-        }
-        &.compact #rollback-items-table, &.compact #dryrun-diff-table {
-            margin-bottom: 0;
-        }
-        &.compact .summary-bar, &.narrow .summary-bar {
+        &.compact .summary-bar {
             margin-top: 0;
             margin-bottom: 0;
+            border: none;
+            padding: 0;
+            layout: grid;
+            grid-size: 3;
+            grid-columns: 1fr 1fr 1fr;
+            grid-gutter: 0 1;
+        }
+        &.narrow .summary-bar {
+            margin-top: 0;
+            margin-bottom: 0;
+            border: none;
+            padding: 0;
             layout: grid;
             grid-size: 2;
             grid-columns: 1fr 1fr;
             grid-gutter: 0 1;
         }
+        &.compact #rollback-items-table {
+            margin-bottom: 0;
+            min-height: 5;
+        }
         &.compact .warning-box {
             margin-top: 0;
             margin-bottom: 0;
+            border: none;
+            padding: 0;
+        }
+        &.compact #chk-ignore-missing {
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0;
         }
         &.compact .button-row {
             margin-top: 0;
-        }
-        &.narrow .button-row {
-            grid-size: 2;
-            grid-columns: 1fr 1fr;
         }
         &.compact .button-row Button {
             height: 1;
@@ -724,165 +856,165 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         super().__init__()
         self.session_info = session_info
         self.all_items: list[dict[str, Any]] = list(session_info.get("items") or [])
-        self.selected_step_ids: set = set()
+        self.selected_step_ids: set[Any] = set()
         self.filtered_items: list[dict[str, Any]] = []
         self.history_error: str | None = None
-        self.current_stage: int = 1
         self.preview_data: dict[str, Any] | None = None
+        self._step_preview_by_id: dict[str, dict[str, Any]] = {}
+
+    def _is_trash_only_session(self) -> bool:
+        step_cnt = int(self.session_info.get("step_count") or 0)
+        trashed_cnt = int(self.session_info.get("trashed_count") or 0)
+        return step_cnt == 0 and trashed_cnt > 0 and not self.all_items
 
     def compose(self) -> ComposeResult:
-        """Compose confirmation modal widgets across Stage 1 and Stage 2."""
+        """Compose unified pre-flight undo and recovery review widgets."""
         sid = self.session_info.get("session_id", "unknown")
         b_dir = self.session_info.get("base_dir") or "N/A"
         ts = self.session_info.get("timestamp")
         ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "N/A"
 
         with ModalBox(classes="confirm-box modal-box"):
-            # Stage 1 Container: Step Selection
-            with Vertical(id="stage-1-container"):
-                yield Heading(
-                    "Confirm Session Undo",
-                    level=1,
-                    classes="modal-title",
-                    id="confirm-title",
+            yield Heading(
+                "Pre-Flight Undo & Recovery Review",
+                level=1,
+                classes="modal-title",
+                id="confirm-title",
+            )
+            yield Label(
+                f"Session ID: {sid} | Base Dir: {b_dir} | Date: {ts_str}",
+                id="lbl-confirm-sid",
+            )
+            yield Static("", id="rollback-error-banner", classes="error-banner")
+
+            with Vertical(classes="modal-body"):
+                with Horizontal(classes="controls-row"):
+                    inp = Input(
+                        placeholder="Filter steps by path or pre-flight status...",
+                        id="rollback-search-input",
+                    )
+                    inp.tooltip = "Filter undo steps by source/target path or status"
+                    yield inp
+                    with Horizontal(classes="bulk-actions-row"):
+                        btn_all = Button(
+                            "Select All",
+                            id="btn-select-all",
+                            classes="bulk-btn",
+                            variant="primary",
+                        )
+                        btn_all.tooltip = "Select all visible undo steps"
+                        yield btn_all
+
+                        btn_none = Button(
+                            "Deselect All",
+                            id="btn-deselect-all",
+                            classes="bulk-btn",
+                            variant="default",
+                        )
+                        btn_none.tooltip = "Deselect all visible undo steps"
+                        yield btn_none
+
+                        btn_inv = Button(
+                            "Invert Selection",
+                            id="btn-invert-selection",
+                            classes="bulk-btn",
+                            variant="default",
+                        )
+                        btn_inv.tooltip = "Invert selection across visible undo steps"
+                        yield btn_inv
+
+                        btn_clean = Button(
+                            "Select Clean Only",
+                            id="btn-select-clean",
+                            classes="bulk-btn",
+                            variant="success",
+                        )
+                        btn_clean.tooltip = "Select only clean unmodified steps (skip hash mismatches and missing targets)"
+                        yield btn_clean
+
+                with Horizontal(classes="summary-bar", id="preflight-summary-bar"):
+                    yield Label(
+                        "Selected for Undo: 0 items",
+                        id="lbl-selection-count",
+                        classes="summary-stat",
+                    )
+                    yield Label(
+                        "Total: 0",
+                        id="lbl-summary-total",
+                        classes="summary-stat",
+                    )
+                    yield Label(
+                        "Clean: 0",
+                        id="lbl-summary-clean",
+                        classes="summary-stat clean",
+                    )
+                    yield Label(
+                        "Hash Mismatches: 0",
+                        id="lbl-summary-hash-mismatches",
+                        classes="summary-stat mismatch",
+                    )
+                    yield Label(
+                        "Collisions: 0",
+                        id="lbl-summary-collisions",
+                        classes="summary-stat collision",
+                    )
+                    yield Label(
+                        "Missing: 0",
+                        id="lbl-summary-missing",
+                        classes="summary-stat missing",
+                    )
+
+                table = DataTable(id="rollback-items-table")
+                table.tooltip = (
+                    "Pre-flight undo steps table (Space or Enter toggles selection)"
                 )
-                yield Label(
-                    f"Session ID: {sid} | Base Dir: {b_dir} | Date: {ts_str}",
-                    id="lbl-confirm-sid",
+                yield table
+
+                with Vertical(classes="warning-box", id="rollback-guidance-box"):
+                    yield Label(
+                        "Checking target integrity, path collisions, and missing files...",
+                        id="rollback-guidance-banner",
+                    )
+                    trashed_cnt = int(self.session_info.get("trashed_count") or 0)
+                    if trashed_cnt > 0:
+                        noun = "copy" if trashed_cnt == 1 else "copies"
+                        verb_rem = "remains" if trashed_cnt == 1 else "remain"
+                        yield Label(
+                            f"⚠️ {trashed_cnt} duplicate {noun} in this session {verb_rem} in OS Trash and cannot be restored automatically.",
+                            id="lbl-trashed-warning",
+                        )
+
+                if self._is_trash_only_session():
+                    yield Label(
+                        "Files that are no longer at their sorted location are skipped.",
+                        id="lbl-confirm-missing",
+                    )
+                else:
+                    chk = Checkbox(
+                        "Allow missing targets (skip missing files & finalize session as Rolled Back)",
+                        value=False,
+                        id="chk-ignore-missing",
+                    )
+                    chk.tooltip = "When enabled, missing sorted files are skipped and the session transitions to Rolled Back"
+                    yield chk
+
+            with Horizontal(classes="button-row"):
+                btn_cancel = Button(
+                    "Cancel", id="btn-cancel-rollback", variant="default"
                 )
-                yield Static("", id="rollback-error-banner", classes="error-banner")
+                btn_cancel.tooltip = "Cancel and close pre-flight undo review"
+                yield btn_cancel
 
-                with Vertical(classes="modal-body"):
-                    with Horizontal(classes="controls-row"):
-                        yield Input(
-                            placeholder="Search paths or status to filter...",
-                            id="rollback-search-input",
-                        )
-                        with Horizontal(classes="bulk-actions-row"):
-                            yield Button(
-                                "Select All",
-                                id="btn-select-all",
-                                classes="bulk-btn",
-                                variant="primary",
-                            )
-                            yield Button(
-                                "Deselect All",
-                                id="btn-deselect-all",
-                                classes="bulk-btn",
-                                variant="default",
-                            )
-                            yield Button(
-                                "Invert Selection",
-                                id="btn-invert-selection",
-                                classes="bulk-btn",
-                                variant="default",
-                            )
-
-                    yield Label("Selected for Undo: 0 items", id="lbl-selection-count")
-
-                    yield DataTable(id="rollback-items-table")
-
-                    with Vertical(classes="warning-box"):
-                        yield Label(
-                            "⚠️ Warning: Undoing this sort will restore checked files to their original locations. Unchecked files will remain in target folders."
-                        )
-                        trashed_cnt = int(self.session_info.get("trashed_count") or 0)
-                        if trashed_cnt > 0:
-                            noun = "copy" if trashed_cnt == 1 else "copies"
-                            verb_rem = "remains" if trashed_cnt == 1 else "remain"
-                            yield Label(
-                                f"⚠️ {trashed_cnt} duplicate {noun} in this session {verb_rem} in OS Trash and cannot be restored automatically.",
-                                id="lbl-trashed-warning",
-                            )
-
-                    if self.session_info.get("step_count") or self.session_info.get(
-                        "trashed_count"
-                    ):
-                        yield Label(
-                            "Files that are no longer at their sorted location are skipped.",
-                            id="lbl-confirm-missing",
-                        )
-                    else:
-                        yield Checkbox(
-                            "Undo even if some sorted files are missing (they are skipped)",
-                            value=False,
-                            id="chk-ignore-missing",
-                        )
-
-                with Horizontal(classes="button-row"):
-                    yield Button("Cancel", id="btn-cancel-rollback", variant="default")
-                    yield Button(
-                        "Preview Dry-Run",
-                        id="btn-preview-dryrun",
-                        variant="primary",
-                    )
-                    yield Button(
-                        "Confirm Undo",
-                        id="btn-confirm-rollback",
-                        variant="error",
-                    )
-
-            # Stage 2 Container: Dry-Run Diff Review
-            with Vertical(id="stage-2-container"):
-                yield Heading(
-                    "Dry-Run Diff Review",
-                    level=1,
-                    classes="modal-title",
-                    id="dryrun-title",
+                btn_confirm = Button(
+                    "Execute Undo",
+                    id="btn-confirm-rollback",
+                    variant="error",
                 )
-                yield Label(
-                    f"Session ID: {sid} | Base Dir: {b_dir}",
-                    id="lbl-dryrun-sid",
-                )
-
-                with Vertical(classes="modal-body"):
-                    with Horizontal(classes="summary-bar", id="dryrun-summary-bar"):
-                        yield Label(
-                            "Total Operations: 0",
-                            id="lbl-summary-total",
-                            classes="summary-stat",
-                        )
-                        yield Label(
-                            "Clean: 0",
-                            id="lbl-summary-clean",
-                            classes="summary-stat clean",
-                        )
-                        yield Label(
-                            "Collisions: 0",
-                            id="lbl-summary-collisions",
-                            classes="summary-stat collision",
-                        )
-                        yield Label(
-                            "Missing Targets: 0",
-                            id="lbl-summary-missing",
-                            classes="summary-stat missing",
-                        )
-
-                    yield DataTable(id="dryrun-diff-table")
-
-                    with Vertical(classes="warning-box", id="dryrun-warning-box"):
-                        yield Label(
-                            "Review target restoration paths above before executing undo.",
-                            id="lbl-dryrun-warning",
-                        )
-
-                with Horizontal(classes="button-row"):
-                    yield Button(
-                        "Back to Selection",
-                        id="btn-back-to-selection",
-                        variant="default",
-                    )
-                    yield Button(
-                        "Cancel", id="btn-cancel-rollback-2", variant="default"
-                    )
-                    yield Button(
-                        "Execute Undo",
-                        id="btn-execute-rollback",
-                        variant="error",
-                    )
+                btn_confirm.tooltip = "Execute undo for the selected steps"
+                yield btn_confirm
 
     def on_mount(self) -> None:
-        """Initialize items, populate tables and focus controls on mount."""
+        """Initialize items, run pre-flight simulation, populate table and focus controls."""
         super().on_mount()
         sid = self.session_info.get("session_id")
         if not self.all_items and sid:
@@ -924,188 +1056,235 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         dt1 = self.query_one("#rollback-items-table", DataTable)
         dt1.cursor_type = "row"
         dt1.add_columns(
-            "Sel", "ID", "Original Source Path", "Target Sorted Path", "Size", "Status"
-        )
-
-        dt2 = self.query_one("#dryrun-diff-table", DataTable)
-        dt2.cursor_type = "row"
-        dt2.add_columns(
+            "Sel",
             "ID",
+            "Pre-Flight Status",
             "Original Source Path",
             "Target Sorted Path",
-            "Restoration Target Path",
-            "Status",
+            "Restoration Path",
         )
 
+        self._run_full_preflight()
         self._refresh_table()
 
         if self.history_error:
-            try:
+            with contextlib.suppress(QueryError, AppError, ScreenError):
                 self.query_one("#btn-cancel-rollback", Button).focus()
-            except Exception:
-                pass
         else:
-            try:
+            with contextlib.suppress(QueryError, AppError, ScreenError):
                 self.query_one("#btn-confirm-rollback", Button).focus()
-            except Exception:
-                pass
-        self.announce("Opened undo confirmation modal dialog.")
+
+        raw_mount_summ = (self.preview_data or {}).get("summary")
+        summ = raw_mount_summ if isinstance(raw_mount_summ, dict) else {}
+        mismatch_cnt = int(summ.get("hash_mismatch") or 0)
+        missing_cnt = int(summ.get("missing_target") or 0)
+        collision_cnt = int(summ.get("collision") or 0)
+        if mismatch_cnt or missing_cnt or collision_cnt:
+            self.announce(
+                f"Opened pre-flight undo review: {mismatch_cnt} hash mismatch(es), "
+                f"{missing_cnt} missing target(s), {collision_cnt} collision(s)."
+            )
+        else:
+            self.announce("Opened undo confirmation modal dialog.")
+
+    def _get_allow_missing_value(self) -> bool:
+        checkboxes = self.query("#chk-ignore-missing").results(Checkbox)
+        chk = next(iter(checkboxes), None)
+        return bool(chk.value) if chk else False
+
+    def _run_full_preflight(self) -> None:
+        """Simulate pre-flight status across all session moves."""
+        from app.core.session_catalog import preview_session_rollback
+
+        sid = self.session_info.get("session_id")
+        allow_missing = self._get_allow_missing_value()
+        try:
+            full_preview = preview_session_rollback(
+                sid,
+                selected_step_ids=None,
+                ignore_missing=allow_missing,
+                allow_missing=allow_missing,
+                fallback_items=self.all_items,
+            )
+        except (OSError, ValueError, TypeError, RuntimeError):
+            full_preview = {
+                "steps": [],
+                "summary": {
+                    "total": 0,
+                    "clean": 0,
+                    "collision": 0,
+                    "missing_target": 0,
+                    "hash_mismatch": 0,
+                    "identical_exists": 0,
+                },
+            }
+        raw_steps = full_preview.get("steps")
+        step_map: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_steps, list):
+            for step in raw_steps:
+                if isinstance(step, dict):
+                    step_map[str(step.get("step_id"))] = step
+        self._step_preview_by_id = step_map
+
+    def _compute_dryrun_preview(self) -> dict[str, Any]:
+        """Compute dry-run simulation preview for the currently selected steps."""
+        from app.core.session_catalog import preview_session_rollback
+
+        sid = self.session_info.get("session_id")
+        allow_missing = self._get_allow_missing_value()
+        selected_ids = list(self.selected_step_ids) if self.selected_step_ids else []
+        return preview_session_rollback(
+            sid,
+            selected_step_ids=selected_ids,
+            ignore_missing=allow_missing,
+            allow_missing=allow_missing,
+            fallback_items=self.all_items,
+        )
+
+    @staticmethod
+    def _format_status_badge(status: str) -> str:
+        if status == "HASH_MISMATCH":
+            return "[bold red]HASH_MISMATCH[/bold red]"
+        if status == "COLLISION":
+            return "[bold red]COLLISION[/bold red]"
+        if status == "MISSING_TARGET":
+            return "[bold yellow]MISSING_TARGET[/bold yellow]"
+        if status == "IDENTICAL_EXISTS":
+            return "[bold cyan]IDENTICAL_EXISTS[/bold cyan]"
+        return "[bold green]CLEAN[/bold green]"
 
     def _refresh_table(self) -> None:
         dt = self.query_one("#rollback-items-table", DataTable)
         dt.clear()
 
         query = ""
-        try:
+        with contextlib.suppress(QueryError, AppError, ScreenError):
             inp = self.query_one("#rollback-search-input", Input)
             query = inp.value.strip().lower()
-        except Exception:
-            pass
 
         self.filtered_items = []
         for item in self.all_items:
+            sid_str = str(item.get("step_id"))
+            step_prev = self._step_preview_by_id.get(sid_str, {})
             src = str(item.get("source_path", ""))
             dst = str(item.get("target_path", ""))
-            stat = str(item.get("status", ""))
+            rest = str(step_prev.get("restoration_path") or src)
+            pf_stat = str(step_prev.get("status") or "CLEAN")
+            raw_stat = str(item.get("status", ""))
             if not query or (
-                query in src.lower() or query in dst.lower() or query in stat.lower()
+                query in src.lower()
+                or query in dst.lower()
+                or query in rest.lower()
+                or query in pf_stat.lower()
+                or query in raw_stat.lower()
             ):
                 self.filtered_items.append(item)
 
+        base_dir = str(self.session_info.get("base_dir") or "").strip()
+
+        def _compact_path(raw_p: str) -> str:
+            if not raw_p or not base_dir:
+                return raw_p
+            with contextlib.suppress(ValueError):
+                rel = os.path.relpath(raw_p, base_dir)
+                if not rel.startswith(".."):
+                    return rel
+            return raw_p
+
         for item in self.filtered_items:
             sid = item["step_id"]
+            sid_str = str(sid)
+            step_prev = self._step_preview_by_id.get(sid_str, {})
             chk = "[X]" if sid in self.selected_step_ids else "[ ]"
-            sz = item.get("size")
-            if sz is not None and isinstance(sz, (int, float)):
-                if sz < 1024:
-                    sz_str = f"{int(sz)} B"
-                elif sz < 1024 * 1024:
-                    sz_str = f"{sz / 1024:.1f} KB"
-                else:
-                    sz_str = f"{sz / (1024 * 1024):.1f} MB"
-            else:
-                sz_str = "N/A"
+            src = _compact_path(str(item.get("source_path", "")))
+            dst = _compact_path(str(item.get("target_path", "")))
+            rest = _compact_path(str(step_prev.get("restoration_path") or src))
+            pf_stat = str(step_prev.get("status") or "CLEAN")
 
             dt.add_row(
                 chk,
-                str(sid),
-                item.get("source_path", ""),
-                item.get("target_path", ""),
-                sz_str,
-                item.get("status", "completed"),
-                key=str(sid),
-            )
-
-        self._update_count_badge()
-
-    def _update_count_badge(self) -> None:
-        total = len(self.all_items)
-        selected = len(self.selected_step_ids)
-        try:
-            lbl = self.query_one("#lbl-selection-count", Label)
-            lbl.update(f"Selected for Undo: {selected} / {total} items")
-        except Exception:
-            pass
-
-    def _compute_dryrun_preview(self) -> dict[str, Any]:
-        """Compute dry-run simulation preview via session_catalog."""
-        from app.core.session_catalog import preview_session_rollback
-
-        sid = self.session_info.get("session_id")
-        chk = self.query("#chk-ignore-missing").results(Checkbox)
-        chk_box = next(iter(chk), None)
-        ignore_missing = chk_box.value if chk_box else False
-        selected_ids = list(self.selected_step_ids) if self.selected_step_ids else []
-
-        return preview_session_rollback(
-            sid,
-            selected_step_ids=selected_ids,
-            ignore_missing=ignore_missing,
-            fallback_items=self.all_items,
-        )
-
-    def _show_stage_2(self) -> None:
-        """Compute dry-run preview and switch UI view to Stage 2."""
-        preview = self._compute_dryrun_preview()
-        self.preview_data = preview
-
-        summ = preview["summary"]
-        self.query_one("#lbl-summary-total", Label).update(
-            f"Total Operations: {summ['total']}"
-        )
-        self.query_one("#lbl-summary-clean", Label).update(f"Clean: {summ['clean']}")
-        self.query_one("#lbl-summary-collisions", Label).update(
-            f"Collisions: {summ['collision']}"
-        )
-        self.query_one("#lbl-summary-missing", Label).update(
-            f"Missing Targets: {summ['missing_target']}"
-        )
-
-        dt2 = self.query_one("#dryrun-diff-table", DataTable)
-        dt2.clear()
-
-        for step in preview["steps"]:
-            sid_str = str(step["step_id"])
-            src = str(step["source_path"])
-            dst = str(step["target_path"])
-            rest = str(step["restoration_path"])
-            st = str(step["status"])
-
-            if st == "COLLISION":
-                st_badge = f"[bold red]{st}[/bold red]"
-            elif st == "MISSING_TARGET":
-                st_badge = f"[bold yellow]{st}[/bold yellow]"
-            elif st == "IDENTICAL_EXISTS":
-                st_badge = f"[bold blue]{st}[/bold blue]"
-            else:
-                st_badge = f"[bold green]{st}[/bold green]"
-
-            dt2.add_row(
                 sid_str,
+                self._format_status_badge(pf_stat),
                 src,
                 dst,
                 rest,
-                st_badge,
                 key=sid_str,
             )
 
-        warn_lbl = self.query_one("#lbl-dryrun-warning", Label)
-        if summ["collision"] > 0:
-            warn_lbl.update(
-                f"⚠️ Collision Warning: {summ['collision']} file(s) occupy original locations and will be restored with suffixed names."
-            )
-        elif summ["missing_target"] > 0:
-            warn_lbl.update(
-                f"⚠️ Missing Targets: {summ['missing_target']} file(s) are missing from disk and will be skipped."
-            )
-        else:
-            warn_lbl.update(
-                "✅ Pre-flight dry-run simulation clean. All selected steps ready for restoration."
-            )
+        self._update_summary_and_guidance()
 
-        self.query_one("#stage-1-container").styles.display = "none"
-        self.query_one("#stage-2-container").styles.display = "block"
-        self.current_stage = 2
-        self.query_one("#btn-execute-rollback", Button).focus()
-        self.announce("Opened Stage 2 Dry-Run Diff Review.")
+    def _update_summary_and_guidance(self) -> None:
+        total_all = len(self.all_items)
+        selected_cnt = len(self.selected_step_ids)
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            lbl = self.query_one("#lbl-selection-count", Label)
+            lbl.update(f"Selected for Undo: {selected_cnt} / {total_all} items")
 
-    def _show_stage_1(self) -> None:
-        """Switch UI view back to Stage 1 Step Selection."""
-        self.query_one("#stage-2-container").styles.display = "none"
-        self.query_one("#stage-1-container").styles.display = "block"
-        self.current_stage = 1
-        self.query_one("#btn-preview-dryrun", Button).focus()
-        self.announce("Returned to Stage 1 Step Selection.")
+        try:
+            preview = self._compute_dryrun_preview()
+        except (OSError, ValueError, TypeError, RuntimeError):
+            preview = {
+                "steps": [],
+                "summary": {
+                    "total": selected_cnt,
+                    "clean": 0,
+                    "collision": 0,
+                    "missing_target": 0,
+                    "hash_mismatch": 0,
+                    "identical_exists": 0,
+                },
+            }
+        self.preview_data = preview
+        raw_summ = preview.get("summary")
+        summ: dict[str, Any] = raw_summ if isinstance(raw_summ, dict) else {}
+        total_ops = int(summ.get("total", 0))
+        clean_cnt = int(summ.get("clean", 0)) + int(summ.get("identical_exists", 0))
+        mismatch_cnt = int(summ.get("hash_mismatch", 0))
+        collision_cnt = int(summ.get("collision", 0))
+        missing_cnt = int(summ.get("missing_target", 0))
 
-    @on(Button.Pressed, "#btn-preview-dryrun")
-    def action_preview_dryrun(self) -> None:
-        """Trigger dry-run simulation and transition to Stage 2."""
-        self._show_stage_2()
+        for widget_id, text in (
+            ("#lbl-summary-total", f"Total: {total_ops}"),
+            ("#lbl-summary-clean", f"Clean: {clean_cnt}"),
+            ("#lbl-summary-hash-mismatches", f"Hash Mismatches: {mismatch_cnt}"),
+            ("#lbl-summary-collisions", f"Collisions: {collision_cnt}"),
+            ("#lbl-summary-missing", f"Missing: {missing_cnt}"),
+        ):
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                self.query_one(widget_id, Label).update(text)
 
-    @on(Button.Pressed, "#btn-back-to-selection")
-    def action_back_to_selection(self) -> None:
-        """Return from Stage 2 to Stage 1."""
-        self._show_stage_1()
+        allow_missing = self._get_allow_missing_value()
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            guidance_lbl = self.query_one("#rollback-guidance-banner", Label)
+            if mismatch_cnt > 0:
+                guidance_lbl.update(
+                    f"⚠️ Safety Guard: {mismatch_cnt} modified file(s) have SHA-256 hash mismatches and will remain untouched. Use 'Select Clean Only' to restore unmodified files safely."
+                )
+            elif missing_cnt > 0 and not allow_missing:
+                guidance_lbl.update(
+                    f"⚠️ Missing Targets: {missing_cnt} file(s) are missing. Clean files restore while missing steps remain in Partially Rolled Back unless 'Allow missing targets' is enabled."
+                )
+            elif missing_cnt > 0 and allow_missing:
+                guidance_lbl.update(
+                    f"⚠️ Allow Missing Active: {missing_cnt} missing file(s) will be skipped and the session finalized as Rolled Back."
+                )
+            elif collision_cnt > 0:
+                guidance_lbl.update(
+                    f"⚠️ Collision Warning: {collision_cnt} original path(s) are occupied and will restore with non-destructive suffixes."
+                )
+            elif selected_cnt == 0 and total_all > 0:
+                guidance_lbl.update(
+                    "Select at least one step to undo, or press Cancel."
+                )
+            else:
+                guidance_lbl.update(
+                    "✅ Pre-flight simulation clean. Checked files will restore to their original locations."
+                )
+
+    @on(Checkbox.Changed, "#chk-ignore-missing")
+    def _on_allow_missing_changed(self, event: Checkbox.Changed) -> None:
+        self._run_full_preflight()
+        self._refresh_table()
 
     @on(Input.Changed, "#rollback-search-input")
     def _on_search_changed(self, event: Input.Changed) -> None:
@@ -1139,6 +1318,22 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._refresh_table()
         self.announce("Inverted item selection.")
 
+    @on(Button.Pressed, "#btn-select-clean")
+    def action_select_clean_only(self) -> None:
+        """Select only steps without hash mismatches or missing targets."""
+        clean_ids: set[Any] = set()
+        for item in self.all_items:
+            sid = item["step_id"]
+            step_prev = self._step_preview_by_id.get(str(sid), {})
+            st = str(step_prev.get("status") or "CLEAN")
+            if st in ("CLEAN", "IDENTICAL_EXISTS", "COLLISION"):
+                clean_ids.add(sid)
+        self.selected_step_ids = clean_ids
+        self._refresh_table()
+        self.announce(
+            f"Selected {len(clean_ids)} clean restorable item(s); excluded conflicted and missing items."
+        )
+
     @on(DataTable.RowSelected, "#rollback-items-table")
     def _on_row_selected(self, event: DataTable.RowSelected) -> None:
         row_key = event.row_key.value
@@ -1171,7 +1366,6 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self.selected_step_ids.add(target_id)
             self._refresh_table()
 
-    @on(Button.Pressed, "#btn-execute-rollback")
     @on(Button.Pressed, "#btn-confirm-rollback")
     def action_confirm(self) -> None:
         """Confirm rollback action and dismiss modal with parameters."""
@@ -1183,8 +1377,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if self.history_error is not None:
                 return
 
-        checkboxes = self.query("#chk-ignore-missing").results(Checkbox)
-        chk = next(iter(checkboxes), None)
+        allow_missing = self._get_allow_missing_value()
 
         selected_ids = None
         if self.all_items and len(self.selected_step_ids) < len(self.all_items):
@@ -1194,13 +1387,13 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             {
                 "confirmed": True,
                 "session_id": self.session_info.get("session_id"),
-                "ignore_missing": chk.value if chk else False,
+                "ignore_missing": allow_missing,
+                "allow_missing": allow_missing,
                 "selected_step_ids": selected_ids,
             }
         )
 
     @on(Button.Pressed, "#btn-cancel-rollback")
-    @on(Button.Pressed, "#btn-cancel-rollback-2")
     def action_cancel(self) -> None:
         """Cancel rollback confirmation dialog."""
         self.dismiss(None)
@@ -1752,10 +1945,18 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._rollback_in_progress = True
 
             lbl_status = self.query_one("#lbl-rollback-status", Label)
+            allow_missing = bool(
+                result.get("allow_missing") or result.get("ignore_missing")
+            )
             lbl_status.update(f"⏳ Undoing session {sid[:8]}... Please wait.")
             self.announce(f"Executing undo for session {sid[:8]}...")
 
-            self.run_rollback_worker(sid, selected_step_ids=selected_step_ids)
+            self.run_rollback_worker(
+                sid,
+                ignore_missing=allow_missing,
+                allow_missing=allow_missing,
+                selected_step_ids=selected_step_ids,
+            )
 
         self.app.push_screen(
             RollbackConfirmModal(session_info=target_sess),
@@ -1768,12 +1969,15 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         session_id: str,
         ignore_missing: bool = False,
         selected_step_ids: list[Any] | None = None,
+        *,
+        allow_missing: bool = False,
     ) -> None:
         """Execute session rollback asynchronously in background worker thread."""
         app_obj = getattr(self, "app", None)
         try:
             from app.core.pipeline import SortPipeline
 
+            effective_allow_missing = bool(allow_missing or ignore_missing)
             app_session = getattr(app_obj, "app_session", None)
             settings = getattr(app_obj, "settings", None)
             pipeline = getattr(app_obj, "pipeline", None)
@@ -1793,6 +1997,8 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
             undo_result = pipeline.undo(
                 session_id,
+                ignore_missing=effective_allow_missing,
+                allow_missing=effective_allow_missing,
                 selected_step_ids=selected_step_ids,
             )
             if "error" in undo_result.summary:
@@ -1805,6 +2011,11 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 or len(undo_result.trashed)
                 or 0
             )
+            missing_count = (
+                0
+                if undo_result.rollback_completed
+                else int(undo_result.summary.get("missing_count") or 0)
+            )
 
             if app_obj and hasattr(app_obj, "call_from_thread"):
                 app_obj.call_from_thread(
@@ -1812,9 +2023,12 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     session_id,
                     restored_count,
                     trashed_remaining,
+                    missing_count,
                 )
             else:
-                self._on_rollback_success(session_id, restored_count, trashed_remaining)
+                self._on_rollback_success(
+                    session_id, restored_count, trashed_remaining, missing_count
+                )
         except Exception as err:
             if app_obj and hasattr(app_obj, "call_from_thread"):
                 app_obj.call_from_thread(self._on_rollback_failure, session_id, err)
@@ -1824,7 +2038,11 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._rollback_pipeline = None
 
     def _on_rollback_success(
-        self, session_id: str, restored_count: int, trashed_remaining: int = 0
+        self,
+        session_id: str,
+        restored_count: int,
+        trashed_remaining: int = 0,
+        missing_count: int = 0,
     ) -> None:
         """Handle successful session rollback completion on main thread."""
         self._rollback_in_progress = False
@@ -1835,10 +2053,17 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._refresh_session_options(selected_sid=session_id)
 
         msg, notif_type = format_session_rollback_outcome(
-            session_id, restored_count, trashed_remaining
+            session_id,
+            restored_count,
+            trashed_remaining,
+            missing_count=missing_count,
         )
         lbl_status = self.query_one("#lbl-rollback-status", Label)
-        if restored_count == 0 and trashed_remaining > 0:
+        if missing_count > 0:
+            lbl_status.update(
+                f"⚠️ Session partially undone ({restored_count} restored; {missing_count} missing target(s) kept in Partially Rolled Back)."
+            )
+        elif restored_count == 0 and trashed_remaining > 0:
             noun = "copy" if trashed_remaining == 1 else "copies"
             verb_rem = "remains" if trashed_remaining == 1 else "remain"
             lbl_status.update(

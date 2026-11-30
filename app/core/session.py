@@ -340,9 +340,22 @@ class AppSession:
             self.transition_to(PipelineLifecycleState.PLANNED)
         return plan
 
-    def rollback(self, session_id, ignore_missing=False):
+    def rollback(
+        self,
+        session_id,
+        ignore_missing=False,
+        *,
+        allow_missing=False,
+        selected_step_ids=None,
+    ):
         """Rollback a past session."""
-        self.history_manager.rollback(session_id)
+        effective_allow_missing = bool(allow_missing or ignore_missing)
+        return self.history_manager.rollback(
+            session_id,
+            selected_step_ids=selected_step_ids,
+            ignore_missing=effective_allow_missing,
+            allow_missing=effective_allow_missing,
+        )
 
     def execute_moves(
         self,
@@ -441,6 +454,12 @@ class AppSession:
         acquire_locks = bool(move_kwargs.pop("acquire_locks", True))
         if chunk_size is not None:
             move_kwargs["chunk_size"] = chunk_size
+        if (
+            resume
+            and "session_id" not in move_kwargs
+            and getattr(self, "session_id", None)
+        ):
+            move_kwargs["session_id"] = self.session_id
 
         lock_ctx = self._lock_folders() if acquire_locks else contextlib.nullcontext()
         with lock_ctx:

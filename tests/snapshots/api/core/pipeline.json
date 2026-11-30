@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "27c696e48da435f010a3f2e9c6de28481b15321fd8abd2c08480f6fafcbd77b6"
+    "checksum": "bc0c7f98cf5cf98304e7b3f9c035b818bfc82813de8ed451ee18a470fa87eaac"
   },
   "classes": [
     {
@@ -617,6 +617,11 @@
               "annotation": "bool",
               "default": "False",
               "name": "ignore_missing"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "allow_missing"
             },
             {
               "annotation": "Any | None",

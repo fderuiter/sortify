@@ -1260,6 +1260,7 @@ class SortPipeline(LifecycleTelemetryMixin):
         session_id: str,
         *,
         ignore_missing: bool = False,
+        allow_missing: bool = False,
         selected_step_ids: Any | None = None,
     ) -> SortResult:
         """Move a past sort's files back and return what happened (ADR 0006).
@@ -1268,6 +1269,7 @@ class SortPipeline(LifecycleTelemetryMixin):
         each one left in place, such as a file changed since the sort. Raises
         ``ValueError`` for an unknown session.
         """
+        effective_allow_missing = bool(allow_missing or ignore_missing)
         if self.state in (
             PipelineLifecycleState.PLANNING,
             PipelineLifecycleState.EXECUTING,
@@ -1341,6 +1343,10 @@ class SortPipeline(LifecycleTelemetryMixin):
                 moves = [m for m in moves if str(m.seq) in sel_set]
                 trashed_moves = [m for m in trashed_moves if str(m.seq) in sel_set]
 
+            pre_missing_seqs = {
+                m.seq for m in moves if not (m.dst and os.path.lexists(m.dst))
+            }
+
             result = SortResult(
                 session_id=session_id, state=PipelineLifecycleState.ROLLING_BACK
             )
@@ -1355,6 +1361,9 @@ class SortPipeline(LifecycleTelemetryMixin):
             rollback_succeeded = False
             try:
                 kwargs: dict[str, Any] = {}
+                if effective_allow_missing:
+                    kwargs["ignore_missing"] = True
+                    kwargs["allow_missing"] = True
                 if selected_step_ids is not None:
                     kwargs["selected_step_ids"] = selected_step_ids
                 result.summary["restored"] = history.rollback(session_id, **kwargs)
@@ -1364,17 +1373,47 @@ class SortPipeline(LifecycleTelemetryMixin):
                 reason = str(err)
                 result.summary["error"] = reason
                 rollback_succeeded = False
+
+            remaining_seqs = {
+                m.seq
+                for m in history.moves.list_moves(session_id)
+                if m.state not in (INTENT, FAILED, EXPORTED_TO_TRASH)
+            }
+            post_session = next(
+                (s for s in history.get_sessions() if s["session_id"] == session_id),
+                None,
+            )
+            session_status = (
+                str(post_session.get("status") or "") if post_session else ""
+            )
+            if session_status:
+                result.summary["session_status"] = session_status
+
+            missing_rel_paths: list[str] = []
             for move in moves:
                 src = safe_relpath(move.src, base_dir).replace("\\", "/")
-                if os.path.lexists(move.src):
+                if move.seq in pre_missing_seqs:
+                    missing_rel_paths.append(src)
+                    result.skipped.append(src)
+                elif move.seq not in remaining_seqs or os.path.lexists(move.src):
                     result.moved.append(src)
                 else:
                     result.failed.append((src, reason))
+
+            if missing_rel_paths:
+                result.summary["missing_targets"] = missing_rel_paths
+                result.summary["missing_count"] = len(missing_rel_paths)
+            result.summary["allow_missing"] = effective_allow_missing
+
             if "error" in result.summary and not result.failed:
                 result.failed.append((session_id, reason))
 
-            result.rollback_completed = rollback_succeeded and not result.failed
-            if result.rollback_completed:
+            result.rollback_completed = (
+                rollback_succeeded
+                and not result.failed
+                and session_status == "rolled_back"
+            )
+            if rollback_succeeded and not result.failed:
                 self.transition_to(PipelineLifecycleState.ROLLED_BACK)
                 result.state = PipelineLifecycleState.ROLLED_BACK
             else:

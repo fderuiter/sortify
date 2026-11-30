@@ -597,7 +597,7 @@ def test_undo_aborts_on_destination_hash_mismatch_leaving_edited_file_in_place(e
     assert (base_dir / "Docs" / "notes.txt").read_bytes() == b"user edited notes"
     assert not (base_dir / "notes.txt").exists()
     (session,) = history.get_sessions()
-    assert session["status"] == "failed"
+    assert session["status"] == "partially_rolled_back"
 
 
 def test_sort_and_undo_through_symlinked_base_dir(tmp_path):
@@ -677,7 +677,7 @@ def test_session_catalog_and_history_report_canonical_counts_across_statuses(tmp
             assert mapping[sid_rolled]["file_count"] == 1
 
             assert mapping[sid_failed]["status"] == "failed"
-            assert mapping[sid_failed]["step_count"] == 1
-            assert mapping[sid_failed]["file_count"] == 1
+            assert mapping[sid_failed]["step_count"] == 0
+            assert mapping[sid_failed]["file_count"] == 0
     finally:
         worker.stop()

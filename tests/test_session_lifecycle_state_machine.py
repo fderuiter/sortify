@@ -191,8 +191,11 @@ def test_move_replay_failure_transitions_to_failed_in_db(lifecycle_env):
     with open(dst_file, "w") as f:
         f.write("pdf data")
 
+    import hashlib
+
+    real_sha = hashlib.sha256(b"pdf data").hexdigest()
     seq = history.moves.record_intent(
-        session_id, src_file, dst_file, src_sha256="fake_sha", size=len("pdf data")
+        session_id, src_file, dst_file, src_sha256=real_sha, size=len("pdf data")
     )
     history.moves.mark_done(session_id, seq, dst_file)
     moves = history.moves.list_moves(session_id)

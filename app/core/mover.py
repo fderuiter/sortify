@@ -5,6 +5,7 @@ This module is responsible for safely moving files to new directories.
 
 import concurrent.futures
 import contextlib
+import json
 import logging
 import os
 import threading
@@ -3577,6 +3578,23 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
             ) or bool(disposal_items)
 
             registered_session = False
+            if session_id and resume and history_manager:
+                with contextlib.suppress(OSError, ValueError, TypeError, RuntimeError):
+                    existing_sessions = history_manager.get_sessions()
+                    matched = next(
+                        (
+                            s
+                            for s in existing_sessions
+                            if s.get("session_id") == session_id
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        registered_session = True
+                    else:
+                        # Caller supplied a fresh AppSession ID; fall back to matching unfinished sort session
+                        session_id = None
+
             if session_id:
                 pass
             elif (
@@ -3610,9 +3628,10 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                 try:
                     sessions = history_manager.get_sessions()
                     for s in sessions:
-                        if (
-                            _is_same_path(s["base_dir"], base_dir)
-                            and s["status"] == "active"
+                        if _is_same_path(s["base_dir"], base_dir) and s["status"] in (
+                            "active",
+                            "failed",
+                            "uncommitted",
                         ):
                             session_id = s["session_id"]
                             registered_session = True
@@ -3643,6 +3662,58 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
 
             if not session_id and (resume or has_candidate_moves):
                 session_id = str(uuid.uuid4())
+
+            if session_id and not is_child_session and isinstance(plan, dict):
+                try:
+                    from app.core.path_utils import setup_session_directory
+                    from app.core.session import _make_json_serializable
+
+                    _, canonical_sess_dir = setup_session_directory(str(session_id))
+                    canonical_plan_path = canonical_sess_dir / "plan.json"
+                    if not resume or not canonical_plan_path.exists():
+                        with open(canonical_plan_path, "w", encoding="utf-8") as pf:
+                            json.dump(_make_json_serializable(plan), pf)
+                except (OSError, TypeError, ValueError) as plan_err:
+                    logger.debug(
+                        "Could not persist canonical plan.json for session %s: %s",
+                        session_id,
+                        plan_err,
+                    )
+
+            if resume and session_id and history_manager:
+                ledger_inst = getattr(history_manager, "moves", None)
+                if ledger_inst is not None and hasattr(ledger_inst, "list_moves"):
+                    try:
+                        from app.core.moves import DONE, VERIFIED
+
+                        completed_srcs = {
+                            os.path.normcase(os.path.abspath(m.src))
+                            for m in ledger_inst.list_moves(session_id)
+                            if getattr(m, "state", None) in (DONE, VERIFIED) and m.src
+                        }
+                        if completed_srcs:
+                            move_items = [
+                                item
+                                for item in move_items
+                                if os.path.normcase(
+                                    os.path.abspath(item["source_path"])
+                                )
+                                not in completed_srcs
+                            ]
+                            disposal_items = [
+                                item
+                                for item in disposal_items
+                                if os.path.normcase(
+                                    os.path.abspath(item["source_path"])
+                                )
+                                not in completed_srcs
+                            ]
+                    except (OSError, ValueError, TypeError, RuntimeError) as filter_err:
+                        logger.debug(
+                            "Could not filter already-completed moves on resume for %s: %s",
+                            session_id,
+                            filter_err,
+                        )
             total_items = len(move_items) + len(disposal_items)
             chunks = [
                 move_items[i : i + effective_chunk_size]

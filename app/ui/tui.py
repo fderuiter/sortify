@@ -819,20 +819,40 @@ class AutoSorterTUI(
             logger.error(f"Error checking abandoned sessions: {e}")
 
     def _do_recovery_resume(self, session_info: dict[str, Any]) -> None:
-        """Resume interrupted sorting operation."""
+        """Resume interrupted sorting operation under the original session_id."""
         import json
 
         from app.core.session import AppSession
 
+        if (
+            session_info.get("can_resume") is False
+            or session_info.get("recovery_kind") == "incomplete_undo"
+        ):
+            conflict_note = session_info.get("conflict_summary") or (
+                "Incomplete undo left conflicted or modified files in place."
+            )
+            self.announce(
+                f"Cannot resume session '{session_info.get('session_id')}': {conflict_note} "
+                "Choose Rollback or Clean instead."
+            )
+            return
+
         base_dir = session_info.get("base_dir") or self.base_dir
         if base_dir:
             self.base_dir = base_dir
+            if not getattr(self, "source_dirs", None):
+                self.source_dirs = [base_dir]
 
         self.app_session = AppSession(
             self.settings, self.base_dir, session_id=session_info.get("session_id")
         )
 
         plan_path = session_info.get("plan_path")
+        if not plan_path and session_info.get("session_dir"):
+            candidate = os.path.join(str(session_info["session_dir"]), "plan.json")
+            if os.path.exists(candidate):
+                plan_path = candidate
+
         if plan_path and os.path.exists(plan_path):
             try:
                 with open(plan_path, encoding="utf-8") as f:
@@ -846,6 +866,7 @@ class AutoSorterTUI(
         self.announce(
             f"Resuming session '{session_info.get('session_id')}'. Executing pending moves..."
         )
+        self._pending_resume = True
         self.action_execute_sort()
 
     def _do_recovery_rollback(self, session_info: dict[str, Any]) -> bool:
@@ -1959,8 +1980,16 @@ class AutoSorterTUI(
             if not result or not result.get("confirmed"):
                 return
             sid = result["session_id"]
+            allow_missing = bool(
+                result.get("allow_missing") or result.get("ignore_missing")
+            )
             selected_step_ids = result.get("selected_step_ids")
-            self.run_undo_worker(sid, selected_step_ids=selected_step_ids)
+            self.run_undo_worker(
+                sid,
+                ignore_missing=allow_missing,
+                allow_missing=allow_missing,
+                selected_step_ids=selected_step_ids,
+            )
 
         self.push_screen(
             RollbackConfirmModal(session_info=target_sess),
@@ -1973,11 +2002,14 @@ class AutoSorterTUI(
         session_id: str,
         ignore_missing: bool = False,
         selected_step_ids: list[Any] | None = None,
+        *,
+        allow_missing: bool = False,
     ) -> None:
         """Execute session rollback restoration asynchronously in background worker thread."""
         try:
             from app.core.pipeline import SortPipeline
 
+            effective_allow_missing = bool(allow_missing or ignore_missing)
             pipeline = self.pipeline
             if pipeline is None or pipeline.state.is_active:
                 pipeline = SortPipeline(
@@ -1991,6 +2023,8 @@ class AutoSorterTUI(
 
             undo_result = pipeline.undo(
                 session_id,
+                ignore_missing=effective_allow_missing,
+                allow_missing=effective_allow_missing,
                 selected_step_ids=selected_step_ids,
             )
             if "error" in undo_result.summary:
@@ -2003,6 +2037,11 @@ class AutoSorterTUI(
                 or len(undo_result.trashed)
                 or 0
             )
+            missing_count = (
+                0
+                if undo_result.rollback_completed
+                else int(undo_result.summary.get("missing_count") or 0)
+            )
 
             if hasattr(self, "call_from_thread"):
                 self.call_from_thread(
@@ -2010,9 +2049,12 @@ class AutoSorterTUI(
                     session_id,
                     restored_count,
                     trashed_remaining,
+                    missing_count,
                 )
             else:
-                self._on_undo_success(session_id, restored_count, trashed_remaining)
+                self._on_undo_success(
+                    session_id, restored_count, trashed_remaining, missing_count
+                )
         except Exception as err:
             logger.error(f"Error rolling back session {session_id}: {err}")
             if hasattr(self, "call_from_thread"):
@@ -2021,13 +2063,20 @@ class AutoSorterTUI(
                 self._on_undo_failure(session_id, err)
 
     def _on_undo_success(
-        self, session_id: str, restored_count: int, trashed_remaining: int = 0
+        self,
+        session_id: str,
+        restored_count: int,
+        trashed_remaining: int = 0,
+        missing_count: int = 0,
     ) -> None:
         """Handle successful session rollback completion on main thread."""
         from app.core.plan_format import format_session_rollback_outcome
 
         msg, notif_type = format_session_rollback_outcome(
-            session_id, restored_count, trashed_remaining
+            session_id,
+            restored_count,
+            trashed_remaining,
+            missing_count=missing_count,
         )
         self.announce(msg)
         try:
