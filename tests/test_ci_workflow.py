@@ -69,9 +69,12 @@ def test_static_checks_validates_docs_without_artifact_upload_or_doc_deploy():
 
     sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
     assert sync_step is not None, "Missing uv sync step in static-checks"
-    assert (
-        sync_step.get("run", "").strip() == "uv sync --frozen --group dev --group docs"
-    )
+    sync_run = sync_step.get("run", "")
+    assert sync_run.count("uv sync") == 1
+    assert "--frozen" in sync_run
+    assert "--group dev" in sync_run
+    assert "--group docs" in sync_run
+    assert "SYNC_ARGS+=(--group docs)" in sync_run
 
     assert not any("actions/setup-node@" in s.get("uses", "") for s in steps), (
         "Dead actions/setup-node step must be removed from static-checks"
@@ -138,11 +141,9 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
         )
 
     assert workflow.get("permissions") == {"contents": "read"}
-    wf_concurrency = workflow.get("concurrency") or {}
-    assert "ci-" not in str(wf_concurrency.get("group", "")), (
-        "docs.yml concurrency must stay independent of ci.yml"
+    assert "concurrency" not in workflow, (
+        "docs.yml must remove workflow-level concurrency so build-docs cancels superseded builds without aborting deploy-docs"
     )
-    assert wf_concurrency.get("cancel-in-progress") is False
 
     jobs = workflow.get("jobs") or {}
     assert set(jobs) == {"build-docs", "deploy-docs"}
@@ -151,6 +152,10 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
     build_job = jobs["build-docs"]
     assert build_job.get("timeout-minutes") == 15
     assert build_job.get("permissions") == {"contents": "read"}
+    assert build_job.get("concurrency") == {
+        "group": "docs-${{ github.ref }}",
+        "cancel-in-progress": True,
+    }
     assert not _needs_set(build_job)
 
     build_steps = build_job.get("steps") or []
@@ -190,6 +195,9 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
     )
     assert upload_step is not None, (
         f"build-docs must upload Pages artifact via actions/upload-pages-artifact@{UPLOAD_PAGES_ARTIFACT_SHA}"
+    )
+    assert upload_step.get("if") == "github.ref == 'refs/heads/main'", (
+        "Upload Pages Artifact must only run on refs/heads/main"
     )
     upload_path = str((upload_step.get("with") or {}).get("path", "")).rstrip("/")
     assert upload_path == "site", (
@@ -1055,87 +1063,232 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
 
 
 def test_static_checks_doc_build_flag_gating(tmp_path: Path):
-    """Execute static-checks Validate Documentation and Integrity script across PR and main scenarios."""
+    """Execute static-checks Install dependencies and Validate Documentation and Integrity scripts across PR, dispatch, and main scenarios."""
     workflow = _load_ci_workflow()
+    static_steps = workflow["jobs"]["static-checks"]["steps"]
+    sync_step = next(s for s in static_steps if s.get("name") == "Install dependencies")
     compile_step = next(
         s
-        for s in workflow["jobs"]["static-checks"]["steps"]
+        for s in static_steps
         if s.get("name") == "Validate Documentation and Integrity"
     )
-    script = compile_step["run"]
+    sync_script = sync_step["run"]
+    compile_script = compile_step["run"]
     bash_exe = _find_git_bash()
+
+    origin_dir = tmp_path / "origin.git"
+    _run_git(tmp_path, "init", "--quiet", "--bare", str(origin_dir))
 
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
     _run_git(repo_dir, "init", "--quiet", "-b", "main")
     _run_git(repo_dir, "config", "user.name", "Test User")
     _run_git(repo_dir, "config", "user.email", "test@example.com")
+    _run_git(repo_dir, "remote", "add", "origin", str(origin_dir))
     (repo_dir / "README.md").write_text("# Sortify\n", encoding="utf-8")
     (repo_dir / "app").mkdir()
     (repo_dir / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
     _run_git(repo_dir, "add", ".")
     _run_git(repo_dir, "commit", "--quiet", "-m", "initial")
     base_sha = _run_git(repo_dir, "rev-parse", "HEAD")
+    _run_git(repo_dir, "push", "--quiet", "origin", "main")
 
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     args_log = tmp_path / "uv_args.txt"
     uv_stub = stub_bin / "uv"
     uv_stub.write_text(
-        f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{args_log.as_posix()}"\n',
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{args_log.as_posix()}"\n',
         encoding="utf-8",
     )
     uv_stub.chmod(0o755)
 
-    def run_doc_step(event_name: str, git_ref: str, b_sha: str, h_sha: str) -> str:
-        args_log.write_text("", encoding="utf-8")
-        env = os.environ.copy()
-        env.update(
+    def _make_base_env(
+        event_name: str,
+        git_ref: str,
+        b_sha: str,
+        h_sha: str,
+    ) -> dict[str, str]:
+        base_env = os.environ.copy()
+        base_env.pop("DOCS_BUILD_FLAG", None)
+        base_env.update(
             {
-                "PATH": f"{stub_bin}{os.pathsep}{env.get('PATH', '')}",
+                "PATH": f"{stub_bin}{os.pathsep}{base_env.get('PATH', '')}",
                 "EVENT_NAME": event_name,
                 "GITHUB_REF_FULL": git_ref,
                 "BASE_SHA": b_sha,
                 "HEAD_SHA": h_sha,
             }
         )
+        return base_env
+
+    def run_standalone_compile(
+        event_name: str,
+        git_ref: str,
+        b_sha: str,
+        h_sha: str,
+    ) -> str:
+        args_log.write_text("", encoding="utf-8")
         subprocess.run(
-            [bash_exe, "-e", "-c", script],
+            [bash_exe, "-e", "-c", compile_script],
             cwd=repo_dir,
-            env=env,
+            env=_make_base_env(event_name, git_ref, b_sha, h_sha),
             check=True,
         )
         return args_log.read_text(encoding="utf-8").strip()
 
-    # 1. Code-only PR passes --no-build
-    _run_git(repo_dir, "checkout", "--quiet", "-b", "feat/code", base_sha)
-    (repo_dir / "app" / "main.py").write_text("x = 2\n", encoding="utf-8")
-    _run_git(repo_dir, "add", "app/main.py")
-    _run_git(repo_dir, "commit", "--quiet", "-m", "code change")
-    code_sha = _run_git(repo_dir, "rev-parse", "HEAD")
-    assert run_doc_step(
-        "pull_request", "refs/pull/1/merge", base_sha, code_sha
-    ).endswith("--check --local-only --no-build")
+    def run_static_doc_pipeline(
+        event_name: str,
+        git_ref: str,
+        b_sha: str,
+        h_sha: str,
+    ) -> tuple[str, str]:
+        args_log.write_text("", encoding="utf-8")
+        gh_env = tmp_path / "github_env.txt"
+        gh_env.write_text("", encoding="utf-8")
 
-    # 2. main push and workflow_dispatch always pass --build
-    assert run_doc_step("push", "refs/heads/main", "", "").endswith(
-        "--check --local-only --build"
-    )
-    assert run_doc_step("workflow_dispatch", "refs/heads/feat/code", "", "").endswith(
-        "--check --local-only --build"
-    )
+        base_env = _make_base_env(event_name, git_ref, b_sha, h_sha)
+        sync_env = {**base_env, "GITHUB_ENV": str(gh_env)}
+        subprocess.run(
+            [bash_exe, "-e", "-c", sync_script],
+            cwd=repo_dir,
+            env=sync_env,
+            check=True,
+        )
+        compile_env = dict(base_env)
+        for line in gh_env.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                compile_env[k] = v
+        subprocess.run(
+            [bash_exe, "-e", "-c", compile_script],
+            cwd=repo_dir,
+            env=compile_env,
+            check=True,
+        )
+        calls = [
+            line.strip()
+            for line in args_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(calls) == 2, f"Expected sync + generate_docs uv calls, got {calls!r}"
+        return calls[0], calls[1]
 
-    # 3. PRs touching docs/, mkdocs.yml, root Markdown, or scripts/generate_docs.py pass --build
-    for idx, rel_path in enumerate(
-        ("docs/guide.md", "mkdocs.yml", "CONTRIBUTING.md", "scripts/generate_docs.py")
-    ):
-        _run_git(repo_dir, "checkout", "--quiet", "-b", f"feat/doc-{idx}", base_sha)
+    # 1. PRs and non-main workflow_dispatch runs touching doc/code/CLI/dependency/workflow inputs run --group docs and --build
+    doc_input_paths = (
+        "app/main.py",
+        "sandbox_cli.py",
+        "scripts/prepare_offline.py",
+        "pyproject.toml",
+        "uv.lock",
+        "network_rules.json",
+        "docs/guide.md",
+        "mkdocs.yml",
+        "CONTRIBUTING.md",
+        "scripts/generate_docs.py",
+        ".github/workflows/ci.yml",
+        ".github/workflows/docs.yml",
+    )
+    for idx, rel_path in enumerate(doc_input_paths):
+        branch = f"feat/doc-input-{idx}"
+        _run_git(repo_dir, "checkout", "--quiet", "-b", branch, base_sha)
         target = repo_dir / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("updated\n", encoding="utf-8")
+        target.write_text(f"updated {rel_path}\n", encoding="utf-8")
         _run_git(repo_dir, "add", rel_path)
         _run_git(repo_dir, "commit", "--quiet", "-m", f"touch {rel_path}")
-        doc_sha = _run_git(repo_dir, "rev-parse", "HEAD")
-        assert run_doc_step(
-            "pull_request", f"refs/pull/{idx + 2}/merge", base_sha, doc_sha
-        ).endswith("--check --local-only --build"), f"Expected --build for {rel_path}"
+        head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
+
+        sync_cmd, doc_cmd = run_static_doc_pipeline(
+            "pull_request", f"refs/pull/{idx + 1}/merge", base_sha, head_sha
+        )
+        assert sync_cmd == "sync --frozen --group dev --group docs", (
+            f"Expected --group docs on PR for {rel_path}, got {sync_cmd!r}"
+        )
+        assert doc_cmd.endswith("--check --local-only --build"), (
+            f"Expected --build on PR for {rel_path}, got {doc_cmd!r}"
+        )
+        assert run_standalone_compile(
+            "pull_request",
+            f"refs/pull/{idx + 1}/merge",
+            base_sha,
+            head_sha,
+        ).endswith("--check --local-only --build")
+
+        # Simulate single-branch checkout on workflow_dispatch by removing refs/remotes/origin/main
+        subprocess.run(
+            ["git", "update-ref", "-d", "refs/remotes/origin/main"],
+            cwd=repo_dir,
+            check=False,
+        )
+        disp_sync, disp_doc = run_static_doc_pipeline(
+            "workflow_dispatch", f"refs/heads/{branch}", "", ""
+        )
+        assert disp_sync == "sync --frozen --group dev --group docs", (
+            f"Expected --group docs on workflow_dispatch for {rel_path}"
+        )
+        assert disp_doc.endswith("--check --local-only --build"), (
+            f"Expected --build on workflow_dispatch for {rel_path}"
+        )
+
+    # 2. Non-main runs touching only tests/** or offline_bundle/** skip --group docs and pass --no-build
+    for idx, rel_path in enumerate(
+        ("tests/test_sample.py", "offline_bundle/requirements.txt")
+    ):
+        branch = f"feat/non-doc-{idx}"
+        _run_git(repo_dir, "checkout", "--quiet", "-b", branch, base_sha)
+        target = repo_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("non-doc update\n", encoding="utf-8")
+        _run_git(repo_dir, "add", rel_path)
+        _run_git(repo_dir, "commit", "--quiet", "-m", f"touch {rel_path}")
+        head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
+
+        sync_cmd, doc_cmd = run_static_doc_pipeline(
+            "pull_request", f"refs/pull/{idx + 50}/merge", base_sha, head_sha
+        )
+        assert sync_cmd == "sync --frozen --group dev"
+        assert doc_cmd.endswith("--check --local-only --no-build")
+
+        subprocess.run(
+            ["git", "update-ref", "-d", "refs/remotes/origin/main"],
+            cwd=repo_dir,
+            check=False,
+        )
+        disp_sync, disp_doc = run_static_doc_pipeline(
+            "workflow_dispatch", f"refs/heads/{branch}", "", ""
+        )
+        assert disp_sync == "sync --frozen --group dev"
+        assert disp_doc.endswith("--check --local-only --no-build")
+
+    # 3. ci.yml runs on refs/heads/main skip --group docs and pass --no-build (docs.yml owns main HTML builds)
+    _run_git(repo_dir, "checkout", "--quiet", "main")
+    for event_name in ("push", "workflow_dispatch"):
+        main_sync, main_doc = run_static_doc_pipeline(
+            event_name, "refs/heads/main", "", ""
+        )
+        assert main_sync == "sync --frozen --group dev"
+        assert main_doc.endswith("--check --local-only --no-build")
+        assert run_standalone_compile(event_name, "refs/heads/main", "", "").endswith(
+            "--check --local-only --no-build"
+        )
+
+    # 4. Fail closed to --build on non-main runs when base SHA or origin fetch cannot be resolved
+    _run_git(repo_dir, "checkout", "--quiet", "feat/non-doc-0")
+    missing_sha_sync, missing_sha_doc = run_static_doc_pipeline(
+        "pull_request", "refs/pull/99/merge", "deadbeef" * 5, base_sha
+    )
+    assert missing_sha_sync == "sync --frozen --group dev --group docs"
+    assert missing_sha_doc.endswith("--check --local-only --build")
+
+    subprocess.run(
+        ["git", "update-ref", "-d", "refs/remotes/origin/main"],
+        cwd=repo_dir,
+        check=False,
+    )
+    _run_git(repo_dir, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    failed_fetch_sync, failed_fetch_doc = run_static_doc_pipeline(
+        "workflow_dispatch", "refs/heads/feat/non-doc-0", "", ""
+    )
+    assert failed_fetch_sync == "sync --frozen --group dev --group docs"
+    assert failed_fetch_doc.endswith("--check --local-only --build")

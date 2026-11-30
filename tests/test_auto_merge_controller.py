@@ -16,7 +16,9 @@ from scripts.auto_merge_controller import (
     GitHubClient,
     automerge_label_applied_by_maintainer,
     build_pr_metadata,
+    has_docs_input_changes,
     is_base_repo_branch,
+    is_docs_input_path,
     is_pr_eligible_for_automerge,
     main,
     parse_args,
@@ -137,6 +139,92 @@ def test_process_queue_merges_eligible_pr():
         call("ci.yml", "main"),
         call("docs.yml", "main"),
     ]
+
+
+def test_process_queue_skips_docs_dispatch_after_merging_test_only_pr(caplog):
+    client = MagicMock(spec=GitHubClient)
+    client.list_open_pull_requests.return_value = [
+        {
+            "number": 206,
+            "labels": [{"name": "automerge:eligible"}, {"name": "automerge"}],
+            "draft": False,
+        }
+    ]
+    client.get_pull_request.return_value = {
+        "number": 206,
+        "title": "test: expand analyzer unit tests",
+        "draft": False,
+        "state": "open",
+        "head": {
+            "sha": "sha_tests_206",
+            "ref": "test/analyzer-coverage",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "base": {
+            "ref": "main",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "mergeable": True,
+        "mergeable_state": "clean",
+        "user": {"login": "fderuiter"},
+        "labels": [{"name": "automerge:eligible"}, {"name": "automerge"}],
+    }
+    client.get_commit_verification.return_value = {
+        "verified": True,
+        "reason": "valid",
+    }
+    _stub_pr_contents(client, ["tests/test_analyzer.py", "tests/conftest.py"])
+    client.list_issue_events.return_value = [_label_event("fderuiter")]
+    client.get_collaborator_permission.return_value = "admin"
+    client.get_required_ci_conclusion.return_value = "success"
+    client.merge_pull_request.return_value = True
+
+    with caplog.at_level("INFO"):
+        res = process_auto_merge_queue(client)
+    assert res.action == AutoMergeAction.MERGED
+    assert res.pr_id == 206
+    assert client.dispatch_workflow.call_args_list == [
+        call("ci.yml", "main"),
+    ]
+    assert "Skipping 'docs.yml' dispatch on 'main'" in caplog.text
+
+
+def test_is_docs_input_path_and_has_docs_input_changes():
+    for doc_path in (
+        "docs/guide.md",
+        "docs/assets/diagrams/core.svg",
+        "mkdocs.yml",
+        "README.md",
+        "CONTRIBUTING.MD",
+        "app/main.py",
+        "app/core/analyzer.py",
+        "scripts/prepare_offline.py",
+        "sandbox_cli.py",
+        "network_rules.json",
+        "pyproject.toml",
+        "uv.lock",
+        ".github/workflows/docs.yml",
+        "./app/main.py",
+    ):
+        assert is_docs_input_path(doc_path) is True, f"Expected True for {doc_path!r}"
+
+    for non_doc_path in (
+        "tests/test_analyzer.py",
+        "tests/README.md",
+        "offline_bundle/requirements.txt",
+        ".github/workflows/ci.yml",
+        ".github/pull_request_template.md",
+        ".pre-commit-config.yaml",
+    ):
+        assert is_docs_input_path(non_doc_path) is False, (
+            f"Expected False for {non_doc_path!r}"
+        )
+
+    assert (
+        has_docs_input_changes(["tests/test_a.py", "offline_bundle/requirements.txt"])
+        is False
+    )
+    assert has_docs_input_changes(["tests/test_a.py", "app/main.py"]) is True
 
 
 def test_process_queue_updates_behind_branch():

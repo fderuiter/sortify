@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -41,6 +41,17 @@ REQUIRED_CI_CHECK = "Required CI"
 CI_WORKFLOW_FILE = "ci.yml"
 DOCS_WORKFLOW_FILE = "docs.yml"
 POST_MERGE_WORKFLOW_FILES = (CI_WORKFLOW_FILE, DOCS_WORKFLOW_FILE)
+DOCS_EXACT_INPUT_FILES = frozenset(
+    {
+        ".github/workflows/docs.yml",
+        "mkdocs.yml",
+        "sandbox_cli.py",
+        "network_rules.json",
+        "pyproject.toml",
+        "uv.lock",
+    }
+)
+DOCS_INPUT_PREFIXES = ("docs/", "app/", "scripts/")
 DEFAULT_BASE_BRANCH = "main"
 BRANCH_UPDATE_POLL_ATTEMPTS = 6
 BRANCH_UPDATE_POLL_INTERVAL_SECONDS = 2.0
@@ -444,6 +455,23 @@ def reclassify_pr(
     return classify_pr(build_pr_metadata(client, full_pr))
 
 
+def is_docs_input_path(path: str) -> bool:
+    """Return True when a repository-relative path affects the MkDocs Pages build."""
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if normalized in DOCS_EXACT_INPUT_FILES:
+        return True
+    if normalized.startswith(DOCS_INPUT_PREFIXES):
+        return True
+    return "/" not in normalized and normalized.lower().endswith(".md")
+
+
+def has_docs_input_changes(changed_files: Iterable[str]) -> bool:
+    """Return True when any changed file in a PR affects documentation inputs."""
+    return any(is_docs_input_path(path) for path in changed_files)
+
+
 def is_base_repo_branch(full_pr: dict[str, Any]) -> bool:
     """Return True only when the PR head branch belongs to the base repository."""
     head = full_pr.get("head")
@@ -558,7 +586,8 @@ def process_auto_merge_queue(
 
         # Labels and the classification status can be set by the PR's own
         # workflows, so recompute eligibility from trusted code before acting.
-        classification = reclassify_pr(client, full_pr)
+        pr_metadata = build_pr_metadata(client, full_pr)
+        classification = classify_pr(pr_metadata)
         if not classification.eligible:
             logger.warning(
                 f"PR #{pr_number} is labelled eligible but trusted re-classification "
@@ -639,7 +668,16 @@ def process_auto_merge_queue(
                 ).strip()
                 or DEFAULT_BASE_BRANCH
             )
-            for workflow_file in POST_MERGE_WORKFLOW_FILES:
+            post_merge_workflows: tuple[str, ...] = (
+                POST_MERGE_WORKFLOW_FILES
+                if has_docs_input_changes(pr_metadata.changed_files)
+                else (CI_WORKFLOW_FILE,)
+            )
+            if DOCS_WORKFLOW_FILE not in post_merge_workflows:
+                logger.info(
+                    f"Skipping '{DOCS_WORKFLOW_FILE}' dispatch on '{base_ref}' after merging PR #{pr_number}: no documentation inputs changed."
+                )
+            for workflow_file in post_merge_workflows:
                 try:
                     client.dispatch_workflow(workflow_file, base_ref)
                     logger.info(
