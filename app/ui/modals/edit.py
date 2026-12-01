@@ -1782,6 +1782,33 @@ class DirectorySelectModal(
         border: solid $primary;
         padding: 0 1;
     }
+    .sources-rows-container {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        margin-bottom: 1;
+        border: solid $primary;
+        padding: 0 1;
+    }
+    .source-item-row {
+        width: 100%;
+        height: auto;
+        min-height: 1;
+        align-vertical: middle;
+    }
+    .source-item-path {
+        width: 1fr;
+        height: auto;
+        content-align: left middle;
+    }
+    .btn-remove-source {
+        width: auto;
+        min-width: 10;
+        height: 1;
+        min-height: 1;
+        border: none;
+        margin-left: 1;
+    }
     .source-actions-row {
         width: 100%;
         layout: grid;
@@ -1809,6 +1836,14 @@ class DirectorySelectModal(
         border: heavy $accent;
         text-style: bold;
     }
+    .btn-remove-source:focus {
+        height: 1;
+        min-height: 1;
+        border: none;
+        background: $accent;
+        color: $text;
+        text-style: bold reverse;
+    }
     DirectorySelectModal {
         &.compact .preset-row {
             margin-top: 0;
@@ -1821,7 +1856,8 @@ class DirectorySelectModal(
             min-height: 1;
             border: none;
         }
-        &.compact .sources-list {
+        &.compact .sources-list,
+        &.compact .sources-rows-container {
             margin-top: 0;
             margin-bottom: 0;
         }
@@ -1850,16 +1886,19 @@ class DirectorySelectModal(
         super().__init__()
         self.current_dir = current_dir
         self.settings = settings
+        self._source_row_seq: int = 0
         self._configured_scopes: list[str] = (
             sorted((getattr(settings, "FOLDER_RULE_SCOPES", {}) or {}).keys())
             if settings is not None
             else []
         )
-        self.added_via_btn = False
         if source_dirs:
-            self.selected_sources = [
-                os.path.abspath(os.path.expanduser(str(d))) for d in source_dirs if d
-            ]
+            self.selected_sources: list[str] = []
+            for raw_dir in source_dirs:
+                if raw_dir:
+                    norm_dir = os.path.abspath(os.path.expanduser(str(raw_dir)))
+                    if norm_dir not in self.selected_sources:
+                        self.selected_sources.append(norm_dir)
         elif current_dir:
             self.selected_sources = [
                 os.path.abspath(os.path.expanduser(str(current_dir)))
@@ -1868,8 +1907,8 @@ class DirectorySelectModal(
             self.selected_sources = []
 
     @staticmethod
-    def _validate_directory_path(path_str: str) -> str | None:
-        """Validate if path_str exists, is a directory, and allows read access.
+    def _validate_directory_path(path_str: str, settings: Any = None) -> str | None:
+        """Validate existence, directory type, read access, and ScanFilter safety guards.
 
         Returns error message string if invalid, or None if valid.
         """
@@ -1890,6 +1929,35 @@ class DirectorySelectModal(
                 return f"Permission denied for directory: {clean_path}"
         except Exception as exc:
             return f"Invalid directory path: {exc}"
+
+        from app.config import AppSettings
+        from app.core.scanner import ScanFilter
+
+        eff_settings = (
+            settings
+            if settings is not None
+            else getattr(AppSettings, "_instance", None)
+        )
+        parent_dir = os.path.dirname(expanded) or expanded
+        scan_filter = ScanFilter.from_settings(
+            settings=eff_settings,
+            base_dir=parent_dir,
+        )
+        if scan_filter.is_quarantine(expanded, base_dir=parent_dir):
+            return (
+                f"Protected path cannot be scanned: {clean_path} "
+                "(quarantine directory excluded by safety policy)"
+            )
+        if scan_filter.is_app_bundle(expanded, base_dir=parent_dir):
+            return (
+                f"Protected path cannot be scanned: {clean_path} "
+                "(.app bundle excluded by safety policy)"
+            )
+        if scan_filter.is_protected(expanded, base_dir=parent_dir):
+            return (
+                f"Protected path cannot be scanned: {clean_path} "
+                "(excluded by PROTECTED_PATHS safety policy)"
+            )
 
         return None
 
@@ -1915,6 +1983,37 @@ class DirectorySelectModal(
         except Exception:
             pass
 
+    def _format_sources_heading(self) -> str:
+        count = len(self.selected_sources)
+        if count == 0:
+            return "Selected Sources:"
+        noun = "root" if count == 1 else "roots"
+        return f"Selected Sources: ({count} {noun} staged)"
+
+    def _format_confirm_label(self) -> str:
+        count = len(self.selected_sources)
+        if count > 1:
+            return f"Select ({count} Folders)"
+        return "Select"
+
+    def _build_source_row_widget(self, idx: int, src: str) -> Horizontal:
+        row_id = self._source_row_seq
+        self._source_row_seq += 1
+        path_lbl = Static(
+            f"{idx + 1:02d}  {src}",
+            classes="source-item-path",
+            markup=False,
+        )
+        btn_rm = Button(
+            "Remove",
+            id=f"btn-remove-source-{row_id}",
+            classes="btn-remove-source",
+            variant="default",
+        )
+        btn_rm.tooltip = f"Remove source directory {src}"
+        setattr(btn_rm, "_source_path", src)
+        return Horizontal(path_lbl, btn_rm, classes="source-item-row")
+
     def compose(self) -> ComposeResult:
         """Compose modal dialog children."""
         with ModalBox(classes="modal-box"):
@@ -1926,19 +2025,32 @@ class DirectorySelectModal(
                     id="modal-title",
                 )
                 inp = Input(
-                    value=self.current_dir,
+                    value="",
                     placeholder="Enter absolute directory path...",
                     id="input-dir",
                 )
                 inp.tooltip = "Enter absolute target directory path to scan"
                 yield inp
                 yield Static("", id="lbl-error", classes="error-banner")
-                yield Label("Selected Sources:", id="lbl-sources")
-                yield Static(
+                yield Label(self._format_sources_heading(), id="lbl-sources")
+                empty_list = Static(
                     self._format_sources_display(),
                     id="static-sources-list",
                     classes="sources-list",
+                    markup=False,
                 )
+                empty_list.display = len(self.selected_sources) == 0
+                yield empty_list
+                rows_container = Vertical(
+                    *[
+                        self._build_source_row_widget(idx, src)
+                        for idx, src in enumerate(self.selected_sources)
+                    ],
+                    id="sources-rows-container",
+                    classes="sources-rows-container",
+                )
+                rows_container.display = len(self.selected_sources) > 0
+                yield rows_container
                 with Horizontal(classes="source-actions-row"):
                     btn_add = Button("Add Path", id="btn-add-dir", variant="default")
                     btn_add.tooltip = "Add current path to multi-root source list"
@@ -1948,20 +2060,20 @@ class DirectorySelectModal(
                     )
                     btn_clear.tooltip = "Clear staged multi-root source directories"
                     yield btn_clear
-                yield Label("Quick Presets:")
+                yield Label("Quick Presets (stages selection):")
                 with Horizontal(classes="preset-row"):
                     p_demo = Button(
                         "Demo Workspace", id="preset-demo", variant="default"
                     )
-                    p_demo.tooltip = "Select sandbox demo workspace quick preset"
+                    p_demo.tooltip = "Stage sandbox demo workspace quick preset"
                     yield p_demo
                     p_dl = Button("Downloads", id="preset-downloads", variant="default")
-                    p_dl.tooltip = "Select user Downloads folder quick preset"
+                    p_dl.tooltip = "Stage user Downloads folder quick preset"
                     yield p_dl
                     p_docs = Button(
                         "Documents", id="preset-documents", variant="default"
                     )
-                    p_docs.tooltip = "Select user Documents folder quick preset"
+                    p_docs.tooltip = "Stage user Documents folder quick preset"
                     yield p_docs
             with Horizontal(classes="button-row"):
                 btn_browse = Button("Native Browse", id="btn-browse", variant="default")
@@ -1970,7 +2082,9 @@ class DirectorySelectModal(
                 btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
                 btn_cancel.tooltip = "Cancel directory selection and close dialog"
                 yield btn_cancel
-                btn_confirm = Button("Select", id="btn-confirm", variant="primary")
+                btn_confirm = Button(
+                    self._format_confirm_label(), id="btn-confirm", variant="primary"
+                )
                 btn_confirm.tooltip = "Confirm directory selection"
                 yield btn_confirm
 
@@ -1980,11 +2094,37 @@ class DirectorySelectModal(
         return "\n".join(f"• {d}" for d in self.selected_sources)
 
     def _update_sources_widget(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
+            lbl_src = self.query_one("#lbl-sources", Label)
+            lbl_src.update(self._format_sources_heading())
+        with contextlib.suppress(Exception):
             st = self.query_one("#static-sources-list", Static)
             st.update(self._format_sources_display())
-        except Exception:
-            pass
+            st.display = len(self.selected_sources) == 0
+        with contextlib.suppress(Exception):
+            rows_box = self.query_one("#sources-rows-container", Vertical)
+            rows_box.remove_children()
+            if self.selected_sources:
+                rows_box.display = True
+                for idx, src in enumerate(self.selected_sources):
+                    rows_box.mount(self._build_source_row_widget(idx, src))
+            else:
+                rows_box.display = False
+        with contextlib.suppress(Exception):
+            btn_confirm = self.query_one("#btn-confirm", Button)
+            btn_confirm.label = self._format_confirm_label()
+
+    def _clear_input_dir(self) -> None:
+        with contextlib.suppress(Exception):
+            self.query_one("#input-dir", Input).value = ""
+
+    def _stage_source_path(self, abs_path: str, announcement_label: str) -> None:
+        if abs_path not in self.selected_sources:
+            self.selected_sources.append(abs_path)
+        self._update_sources_widget()
+        with contextlib.suppress(Exception):
+            self.query_one("#lbl-error", Static).update("")
+        self.announce(f"Staged {announcement_label}: {abs_path}")
 
     def on_mount(self) -> None:
         """Focus input field on mount and emit screen reader announcement."""
@@ -1995,13 +2135,29 @@ class DirectorySelectModal(
             return
         self.announce("Opened target directory selection dialog.")
 
+    @on(Button.Pressed, ".btn-remove-source")
+    def on_remove_source_pressed(self, event: Button.Pressed) -> None:
+        """Remove an individual staged root from selected_sources."""
+        event.stop()
+        target_src = getattr(event.button, "_source_path", None)
+        if not target_src or target_src not in self.selected_sources:
+            return
+        self.selected_sources = [s for s in self.selected_sources if s != target_src]
+        with contextlib.suppress(Exception):
+            inp = self.query_one("#input-dir", Input)
+            raw_val = inp.value.strip()
+            if raw_val and os.path.abspath(os.path.expanduser(raw_val)) == target_src:
+                inp.value = ""
+        self._update_sources_widget()
+        self.announce(f"Removed source directory: {target_src}")
+
     @on(Button.Pressed, "#btn-add-dir")
     def action_add_dir(self) -> None:
-        """Add input directory path to selected source list."""
+        """Add input directory path to selected source list and clear #input-dir."""
         val = self.query_one("#input-dir", Input).value.strip()
         if not val:
             return
-        err = self._validate_directory_path(val)
+        err = self._validate_directory_path(val, settings=self.settings)
         if err:
             self._show_error(err)
             return
@@ -2010,28 +2166,24 @@ class DirectorySelectModal(
         if abs_p not in self.selected_sources:
             self.selected_sources.append(abs_p)
             self.announce(f"Added directory path: {abs_p}")
-            self._update_sources_widget()
-        self.added_via_btn = True
-        try:
+        self._clear_input_dir()
+        self._update_sources_widget()
+        with contextlib.suppress(Exception):
             self.query_one("#lbl-error", Static).update("")
-        except Exception:
-            pass
 
     @on(Button.Pressed, "#btn-clear-sources")
     def action_clear_sources(self) -> None:
-        """Clear staged source directories and reset multi-source add state."""
+        """Clear staged source directories and clear #input-dir."""
         self.selected_sources.clear()
-        self.added_via_btn = False
+        self._clear_input_dir()
         self._update_sources_widget()
-        try:
+        with contextlib.suppress(Exception):
             self.query_one("#lbl-error", Static).update("")
-        except Exception:
-            pass
         self.announce("Cleared selected source directories.")
 
     @on(Button.Pressed, "#preset-demo")
     def action_demo(self) -> None:
-        """Select sandbox demo workspace preset."""
+        """Stage sandbox demo workspace preset without auto-dismissing."""
         from app.core.sample_corpus import generate_sample_corpus
         from app.ui.notifications import notify
 
@@ -2048,6 +2200,11 @@ class DirectorySelectModal(
                 notify(err_msg, type="error")
                 return
 
+        err = self._validate_directory_path(path, settings=self.settings)
+        if err:
+            self._show_error(err)
+            return
+
         try:
             generate_sample_corpus(path, overwrite=True)
             sample_msg = f"Generated sample corpus documents in '{path}'."
@@ -2059,71 +2216,53 @@ class DirectorySelectModal(
             self.announce(err_msg, priority="assertive")
             notify(err_msg, type="error")
 
-        self.added_via_btn = False
-        self.selected_sources = [path]
-        self._update_sources_widget()
-        self.announce(f"Selected demo workspace preset: {path}")
-        self.dismiss(path)
+        self._stage_source_path(path, "demo workspace preset")
 
     @on(Button.Pressed, "#preset-downloads")
     def action_downloads(self) -> None:
-        """Select user Downloads directory preset."""
+        """Stage user Downloads directory preset without auto-dismissing."""
         path = os.path.abspath(os.path.expanduser("~/Downloads"))
-        err = self._validate_directory_path(path)
+        err = self._validate_directory_path(path, settings=self.settings)
         if err:
             self._show_error(err)
             return
-        self.added_via_btn = False
-        self.selected_sources = [path]
-        self._update_sources_widget()
-        self.announce(f"Selected Downloads preset: {path}")
-        self.dismiss(path)
+        self._stage_source_path(path, "Downloads preset")
 
     @on(Button.Pressed, "#preset-documents")
     def action_documents(self) -> None:
-        """Select user Documents directory preset."""
+        """Stage user Documents directory preset without auto-dismissing."""
         path = os.path.abspath(os.path.expanduser("~/Documents"))
-        err = self._validate_directory_path(path)
+        err = self._validate_directory_path(path, settings=self.settings)
         if err:
             self._show_error(err)
             return
-        self.added_via_btn = False
-        self.selected_sources = [path]
-        self._update_sources_widget()
-        self.announce(f"Selected Documents preset: {path}")
-        self.dismiss(path)
+        self._stage_source_path(path, "Documents preset")
 
     @on(Button.Pressed, "#btn-confirm")
     def action_confirm(self) -> None:
-        """Confirm directory selection."""
+        """Confirm staged directory selection."""
         val = self.query_one("#input-dir", Input).value.strip()
         if val:
-            err = self._validate_directory_path(val)
+            err = self._validate_directory_path(val, settings=self.settings)
             if err:
                 self._show_error(err)
                 return
 
             abs_p = os.path.abspath(os.path.expanduser(val))
-            if not self.added_via_btn:
-                self.selected_sources = [abs_p]
-                self._update_sources_widget()
-                self.announce(f"Confirmed directory selection: '{abs_p}'")
-                self.dismiss(abs_p)
-                return
-
             if abs_p not in self.selected_sources:
                 self.selected_sources.append(abs_p)
+            self._update_sources_widget()
 
         if self.selected_sources:
             for source in self.selected_sources:
-                err = self._validate_directory_path(source)
+                err = self._validate_directory_path(source, settings=self.settings)
                 if err:
                     self._show_error(err)
                     return
 
             self.announce(f"Confirmed directory selection: '{self.selected_sources}'")
             res = (
-                self.selected_sources
+                list(self.selected_sources)
                 if len(self.selected_sources) > 1
                 else self.selected_sources[0]
             )
@@ -2165,18 +2304,19 @@ class DirectorySelectModal(
     def _on_native_dir_selected(self, path: str) -> None:
         """Handle decoded UTF-8 path string from native folder browser."""
         abs_p = os.path.abspath(os.path.expanduser(path))
-        try:
+        with contextlib.suppress(Exception):
             inp = self.query_one("#input-dir", Input)
             inp.value = abs_p
-        except Exception:
-            pass
-        if not self.added_via_btn:
-            self.selected_sources = [abs_p]
+        err = self._validate_directory_path(abs_p, settings=self.settings)
+        if err is None:
+            if abs_p not in self.selected_sources:
+                self.selected_sources.append(abs_p)
             self._update_sources_widget()
-        elif abs_p not in self.selected_sources:
-            self.selected_sources.append(abs_p)
-            self._update_sources_widget()
-        self.announce(f"Selected native folder path: {abs_p}")
+            self.announce(f"Selected native folder path: {abs_p}")
+        elif os.path.exists(abs_p):
+            self._show_error(err)
+        else:
+            self.announce(f"Selected native folder path: {abs_p}")
 
     def _on_native_dir_failed(self, reason: str) -> None:
         """Handle native folder dialog failure by falling back to manual path entry."""
@@ -2190,6 +2330,142 @@ class DirectorySelectModal(
             inp.focus()
         except Exception:
             pass
+
+
+class UnsavedWorkspaceSwitchModal(ResponsiveModalScreen[bool]):
+    """Confirmation dialog protecting unsaved manual plan edits, empty folders, or file locks before switching workspaces."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Keep current workspace", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+    ]
+
+    MODAL_CSS = """
+    .modal-box {
+        border: thick $warning;
+        max-width: 72;
+    }
+    .modal-title {
+        color: $warning;
+    }
+    .switch-warning-detail {
+        margin-top: 1;
+        margin-bottom: 1;
+        color: $text;
+    }
+    .button-row {
+        layout: grid;
+        grid-size: 2;
+        grid-columns: 1fr 1fr;
+        grid-gutter: 0 1;
+        min-height: 3;
+    }
+    .button-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    Button:focus {
+        border: heavy $accent;
+        text-style: bold;
+    }
+    UnsavedWorkspaceSwitchModal {
+        .modal-body {
+            height: auto;
+            overflow-y: auto;
+        }
+        .button-row {
+            dock: none;
+        }
+        &.compact .switch-warning-detail {
+            margin-top: 0;
+            margin-bottom: 0;
+        }
+        &.compact .button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+        }
+    }
+    """
+
+    def __init__(
+        self,
+        new_sources: list[str] | None = None,
+        modification_summary: str = "",
+    ):
+        super().__init__()
+        self.new_sources: list[str] = list(new_sources or [])
+        self.modification_summary = modification_summary
+
+    def compose(self) -> ComposeResult:
+        """Compose unsaved workspace switch confirmation dialog."""
+        target_str = (
+            ", ".join(self.new_sources) if self.new_sources else "selected workspace"
+        )
+        detail = (
+            f"Switching to {target_str} will clear {self.modification_summary}."
+            if self.modification_summary
+            else f"Switching to {target_str} will clear unsaved manual plan edits, manual empty folders, and file locks."
+        )
+        with ModalBox(classes="modal-box"):
+            with Vertical(classes="modal-body"):
+                yield Heading(
+                    "Discard Unsaved Plan Edits?",
+                    level=1,
+                    classes="modal-title",
+                    id="modal-title",
+                )
+                yield Static(
+                    detail,
+                    id="lbl-switch-warning",
+                    classes="switch-warning-detail",
+                    markup=False,
+                )
+            with Horizontal(classes="button-row"):
+                btn_cancel = Button(
+                    "Keep Current",
+                    id="btn-cancel-switch",
+                    variant="default",
+                )
+                btn_cancel.tooltip = (
+                    "Cancel workspace switch and preserve manual plan edits and locks"
+                )
+                yield btn_cancel
+                btn_confirm = Button(
+                    "Discard & Switch",
+                    id="btn-confirm-switch",
+                    variant="warning",
+                )
+                btn_confirm.tooltip = (
+                    "Discard unsaved plan edits and switch to the new workspace"
+                )
+                yield btn_confirm
+
+    def on_mount(self) -> None:
+        """Focus Keep Current button by default and emit screen reader announcement."""
+        super().on_mount()
+        with contextlib.suppress(Exception):
+            self.query_one("#btn-cancel-switch", Button).focus()
+        self.announce(
+            "Unsaved manual plan modifications detected. Confirm before switching workspaces.",
+            priority="assertive",
+        )
+
+    @on(Button.Pressed, "#btn-confirm-switch")
+    def action_confirm(self) -> None:
+        """Confirm discarding unsaved manual edits and switching workspaces."""
+        self.announce(
+            "Confirmed discarding unsaved plan edits and switching workspace."
+        )
+        self.dismiss(True)
+
+    @on(Button.Pressed, "#btn-cancel-switch")
+    def action_cancel(self) -> None:
+        """Cancel workspace switch and preserve current manual edits."""
+        self.announce("Cancelled workspace switch; kept unsaved plan edits.")
+        self.dismiss(False)
 
 
 class ManualPathFallbackModal(ResponsiveModalScreen[str | None]):

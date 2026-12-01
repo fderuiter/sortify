@@ -159,6 +159,12 @@ class VimTree(Tree):
                 action(True)
             event.stop()
             event.prevent_default()
+        elif event.key in ("d", "D", "shift+d"):
+            action = getattr(self.app, "action_scan_subfolders", None)
+            if char_shortcuts_enabled and callable(action):
+                action(True)
+            event.stop()
+            event.prevent_default()
         elif event.key in ("plus", "+"):
             action = getattr(self.app, "action_rate_positive", None)
             if char_shortcuts_enabled and callable(action):

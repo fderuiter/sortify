@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "dc14b251fb4f980bf52a71907adb89cae531236f0e766023d3aa68469a1cdc3a"
+    "checksum": "913ba0da916da5778431d6435a23128944c60af7bd343b5617666c69c7960960"
   },
   "classes": [],
   "cli": [
@@ -141,11 +141,13 @@
     },
     {
       "args": [
-        "--max-depth"
+        "--max-depth",
+        "--scan-max-depth"
       ],
       "caller": "depth_group",
       "keywords": {
         "default": null,
+        "dest": "max_depth",
         "help": "Maximum subfolder recursion depth for this run (0 to 20)",
         "type": "_parse_scan_max_depth"
       },
@@ -172,6 +174,32 @@
         "action": "store_true",
         "default": false,
         "help": "Scan top-level files only for this run (depth 0)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--preserve-hierarchy"
+      ],
+      "caller": "preserve_group",
+      "keywords": {
+        "action": "store_true",
+        "default": null,
+        "dest": "preserve_hierarchy",
+        "help": "Preserve relative subfolder paths beneath target categories (promotes depth 0 to 5)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--no-preserve-hierarchy"
+      ],
+      "caller": "preserve_group",
+      "keywords": {
+        "action": "store_false",
+        "default": "argparse.SUPPRESS",
+        "dest": "preserve_hierarchy",
+        "help": "Flatten discovered subfolder files into top-level target categories"
       },
       "method": "add_argument"
     },

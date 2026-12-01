@@ -2027,14 +2027,21 @@ def test_directory_select_modal_demo_preset_auto_creation(
             await pilot.pause(0.05)
             assert isinstance(app.screen, DirectorySelectModal)
 
+            app.screen.query_one("#btn-clear-sources", Button).press()
+            await pilot.pause(0.05)
             app.screen.query_one("#preset-demo", Button).press()
             await pilot.pause(0.05)
 
+            assert isinstance(app.screen, DirectorySelectModal)
+            assert app.screen.selected_sources == [str(demo_dir)]
             assert demo_dir.exists()
             assert (demo_dir / "demo_finance.txt").exists()
             assert (demo_dir / "demo_tech.txt").exists()
             assert (demo_dir / "demo_health.txt").exists()
             assert (demo_dir / "empty.txt").exists()
+
+            app.screen.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.05)
             assert app.base_dir == str(demo_dir)
             assert len(scan_called) == 1
 
@@ -2076,14 +2083,21 @@ def test_directory_select_modal_demo_preset_existing_directory(
             await pilot.pause(0.05)
             assert isinstance(app.screen, DirectorySelectModal)
 
+            app.screen.query_one("#btn-clear-sources", Button).press()
+            await pilot.pause(0.05)
             app.screen.query_one("#preset-demo", Button).press()
             await pilot.pause(0.05)
 
+            assert isinstance(app.screen, DirectorySelectModal)
+            assert app.screen.selected_sources == [str(demo_dir)]
             assert demo_dir.exists()
             assert (demo_dir / "demo_finance.txt").exists()
             assert (demo_dir / "demo_tech.txt").exists()
             assert (demo_dir / "demo_health.txt").exists()
             assert (demo_dir / "empty.txt").exists()
+
+            app.screen.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.05)
             assert app.base_dir == str(demo_dir)
             assert len(scan_called) == 1
 

@@ -82,6 +82,50 @@ class SortPipelineMixin:
             return
         self._start_scan()
 
+    def action_scan_subfolders(
+        self: TUIHostProtocol, from_character: bool = False
+    ) -> None:
+        """Promote Max Scan Depth to at least 5 for this session and rescan subfolders."""
+        if from_character:
+            tree_focus_fn = getattr(self, "_tree_has_focus", None)
+            char_enabled_fn = getattr(self, "_character_shortcuts_enabled", None)
+            if (callable(tree_focus_fn) and not tree_focus_fn()) or (
+                callable(char_enabled_fn) and not char_enabled_fn()
+            ):
+                return
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+        if not getattr(self, "source_dirs", None) and self.base_dir:
+            self.source_dirs = [self.base_dir]
+        if not getattr(self, "source_dirs", None) or not any(
+            os.path.exists(d) for d in self.source_dirs
+        ):
+            self.action_select_dir()
+            return
+        if self._announce_if_busy("scan subfolders"):
+            return
+
+        raw_depth = getattr(self.settings, "SCAN_MAX_DEPTH", 0)
+        curr_depth = (
+            raw_depth
+            if isinstance(raw_depth, int) and not isinstance(raw_depth, bool)
+            else 0
+        )
+        target_depth = max(5, curr_depth)
+        override_fn = getattr(self.settings, "override", None)
+        if callable(override_fn):
+            override_fn("SCAN_MAX_DEPTH", target_depth)
+        else:
+            setattr(self.settings, "SCAN_MAX_DEPTH", target_depth)
+        get_active_fn = getattr(self, "get_active_settings", None)
+        if callable(get_active_fn):
+            setattr(self, "_active_folder_settings", get_active_fn())
+        self.update_status()
+        self.announce(
+            f"Scanning subfolders (Max Scan Depth {target_depth}): {', '.join(self.source_dirs)} ..."
+        )
+        self.run_scan_worker()
+
     def _start_scan(self: TUIHostProtocol) -> None:
         """Announce and launch the scan worker without the busy guard."""
         if hasattr(self, "selected_paths") and self.selected_paths is not None:

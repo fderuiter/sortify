@@ -1,8 +1,119 @@
 {
   "_metadata": {
-    "checksum": "0826d3c4583520324e0ed42174389c546b3e567f3773a667f03a5fd60a062ab1"
+    "checksum": "2653915ee0eed9f6bd69cf7eb90c9ddcb105df14ebb9a061c3ea3ee6c32137ef"
   },
   "classes": [
+    {
+      "class_name": "ScanDiagnostics",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "__init__",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int | None",
+              "default": "None",
+              "name": "effective_max_depth"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "merge",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "'ScanDiagnostics | dict[str, Any] | None'",
+              "default": null,
+              "name": "other"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "record",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "reason"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "sample"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "reset",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int | None",
+              "default": "None",
+              "name": "effective_max_depth"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "to_dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@property"
+          ],
+          "name": "total_excluded",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "int"
+        }
+      ]
+    },
     {
       "class_name": "ScanFilter",
       "decorators": [],
@@ -399,6 +510,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "matched_ignored_extension",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            }
+          ],
+          "returns": "str | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "should_preserve_dir",
           "parameters": [
             {
@@ -465,6 +594,19 @@
         }
       ],
       "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "format_scan_diagnostics_summary",
+      "parameters": [
+        {
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "name": "diag"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,
@@ -536,6 +678,13 @@
         }
       ],
       "returns": "list"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_last_scan_diagnostics",
+      "parameters": [],
+      "returns": "dict[str, Any]"
     },
     {
       "async": false,

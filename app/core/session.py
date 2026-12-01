@@ -61,6 +61,7 @@ class AppSession:
         self.db = self._service_lease.db
         self.cache_manager = self._service_lease.cache
         self.history_manager = self._service_lease.history
+        self.last_scan_diagnostics: dict[str, Any] = {}
         self._closed = False
 
         try:
