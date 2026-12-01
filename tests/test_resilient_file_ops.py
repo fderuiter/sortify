@@ -463,29 +463,77 @@ def test_has_open_write_handle_psutil_and_darwin_modes(tmp_path):
     with patch("psutil.process_iter", return_value=procs_write_mode):
         assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is True
 
-    # macOS popenfile omits .mode; verify same-PID fcntl check
-    with open(target, "rb") as ro_fh:
-        procs_darwin_ro = [
-            _FakeProc(
-                os.getpid(), [SimpleNamespace(path=str(target), fd=ro_fh.fileno())]
-            )
-        ]
-        with patch("psutil.process_iter", return_value=procs_darwin_ro):
-            assert (
-                _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino)
-                is False
-            )
+    # macOS popenfile omits .mode; verify live same-PID fcntl check on POSIX
+    if sys.platform != "win32":
+        with open(target, "rb") as ro_fh:
+            procs_darwin_ro = [
+                _FakeProc(
+                    os.getpid(), [SimpleNamespace(path=str(target), fd=ro_fh.fileno())]
+                )
+            ]
+            with patch("psutil.process_iter", return_value=procs_darwin_ro):
+                assert (
+                    _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino)
+                    is False
+                )
 
-    with open(target, "wb") as rw_fh:
-        procs_darwin_rw = [
-            _FakeProc(
-                os.getpid(), [SimpleNamespace(path=str(target), fd=rw_fh.fileno())]
-            )
-        ]
-        with patch("psutil.process_iter", return_value=procs_darwin_rw):
-            assert (
-                _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is True
-            )
+        with open(target, "wb") as rw_fh:
+            procs_darwin_rw = [
+                _FakeProc(
+                    os.getpid(), [SimpleNamespace(path=str(target), fd=rw_fh.fileno())]
+                )
+            ]
+            with patch("psutil.process_iter", return_value=procs_darwin_rw):
+                assert (
+                    _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino)
+                    is True
+                )
+
+    # Platform-independent fcntl stub and win32 fallback checks
+    from types import ModuleType
+
+    def _make_fake_fcntl(fn):
+        mod = ModuleType("fcntl")
+        setattr(mod, "F_GETFL", 3)
+        setattr(mod, "fcntl", fn)
+        return mod
+
+    def _raise_ebadf(_fd: int, _cmd: int) -> int:
+        raise OSError("bad fd")
+
+    procs_same_pid = [_FakeProc(os.getpid(), [SimpleNamespace(path=str(target), fd=9)])]
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch.dict(
+            sys.modules, {"fcntl": _make_fake_fcntl(lambda _fd, _cmd: os.O_RDONLY)}
+        ),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch.dict(
+            sys.modules, {"fcntl": _make_fake_fcntl(lambda _fd, _cmd: os.O_WRONLY)}
+        ),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is True
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch.dict(sys.modules, {"fcntl": _make_fake_fcntl(_raise_ebadf)}),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "win32"),
+        patch("ctypes.CDLL", side_effect=OSError("no libc on win32")),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
 
     # Cross-PID proc_pidfdinfo path on Darwin
     class _FakeLibc:
