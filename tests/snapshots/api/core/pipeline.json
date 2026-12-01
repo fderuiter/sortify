@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "f35964484ebf187526353403d913c42199d14504fb603635ad8324c8102c9939"
+    "checksum": "ab86e9de41264d8455fcfedb0457593640acb62403dcf4958d6c2a75ea038e56"
   },
   "classes": [
     {
@@ -740,6 +740,11 @@
           "annotation": "bool",
           "default": "False",
           "name": "force_reroot"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "create_dest_dir"
         }
       ],
       "returns": "tuple[Any, bool]"
@@ -840,6 +845,11 @@
           "annotation": "str | None",
           "default": "None",
           "name": "source_dir"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "create_dest_dir"
         }
       ],
       "returns": "dict[str, Any]"

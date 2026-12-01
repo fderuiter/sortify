@@ -333,12 +333,21 @@ def test_tui_filtered_scan_diagnostics_and_subfolder_rescan_action(
     settings._settings_model.AI_CONSENT_GRANTED = False
 
     async def _wait_for_scan(app: AutoSorterTUI, pilot) -> None:
-        await pilot.pause()
-        for _ in range(100):
-            if not app._running_pipeline_worker():
+        await pilot.pause(0.05)
+        for _ in range(200):
+            active = [
+                w
+                for w in list(app.workers)
+                if w.name
+                in {"run_scan_worker", "run_execute_worker", "run_validation_worker"}
+                and not w.is_finished
+            ]
+            if not active and app._running_pipeline_worker() is None:
                 break
+            for w in active:
+                await w.wait()
             await pilot.pause(0.05)
-        await pilot.pause()
+        await pilot.pause(0.05)
 
     async def _run() -> None:
         app = AutoSorterTUI(
@@ -513,6 +522,11 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
 
+    async def _settle_modal(pilot) -> None:
+        await pilot.pause(0.05)
+        await pilot._wait_for_screen()
+        await pilot.pause(0.05)
+
     async def _run() -> None:
         app = AutoSorterTUI(
             settings=settings,
@@ -526,7 +540,7 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
         async with app.run_test(size=(80, 24)) as pilot:
             # Verify DirectorySelectModal at 80x24 with 2 staged roots passes compact geometry & WCAG a11y
             await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
+            await _settle_modal(pilot)
             dir_modal = app.screen
             assert isinstance(dir_modal, DirectorySelectModal)
             d_box = dir_modal.query_one(ModalBox)
@@ -542,9 +556,9 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
             rm_btns = list(dir_modal.query(".btn-remove-source"))
             assert len(rm_btns) == 2
             rm_btns[0].press()
-            await pilot.pause()
+            await _settle_modal(pilot)
             dir_modal.query_one("#btn-confirm", Button).press()
-            await pilot.pause()
+            await _settle_modal(pilot)
 
             # UnsavedWorkspaceSwitchModal opens instead of wiping edits immediately
             confirm_modal = app.screen
@@ -562,7 +576,7 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
 
             # 1. Choosing Keep Current preserves workspace, locks, manual edits, and manual folders
             confirm_modal.query_one("#btn-cancel-switch", Button).press()
-            await pilot.pause()
+            await _settle_modal(pilot)
             assert app.source_dirs == [str(dir_one), str(dir_two)]
             assert app.locked_files == {"important.pdf": "Legal"}
             assert "important.pdf" in app._manual_plan_edits
@@ -571,17 +585,17 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
 
             # 2. Choosing Discard & Switch clears manual state and switches workspace
             await pilot.press("ctrl+b")
-            await pilot.pause()
+            await _settle_modal(pilot)
             dir_modal_2 = app.screen
             assert isinstance(dir_modal_2, DirectorySelectModal)
             list(dir_modal_2.query(".btn-remove-source"))[0].press()
-            await pilot.pause()
+            await _settle_modal(pilot)
             dir_modal_2.query_one("#btn-confirm", Button).press()
-            await pilot.pause()
+            await _settle_modal(pilot)
             confirm_modal_2 = app.screen
             assert isinstance(confirm_modal_2, UnsavedWorkspaceSwitchModal)
             confirm_modal_2.query_one("#btn-confirm-switch", Button).press()
-            await pilot.pause()
+            await _settle_modal(pilot)
 
             assert app.source_dirs == [str(dir_two)]
             assert app.base_dir == str(dir_two)
@@ -600,7 +614,7 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
                 modification_summary="2 locked files",
             )
             app_narrow.push_screen(narrow_modal)
-            await pilot.pause()
+            await _settle_modal(pilot)
             n_box = narrow_modal.query_one(ModalBox)
             assert n_box.styles.padding == Spacing(0, 1, 0, 1)
             assert n_box.max_scroll_y == 0

@@ -130,7 +130,7 @@ class SharedModelRegistry:
                     sess_options.inter_op_num_threads = thread_limit
                     original_init(sess, model_path, sess_options, *args, **kwargs)
 
-                ort.InferenceSession.__init__ = wrapped_init
+                setattr(ort.InferenceSession, "__init__", wrapped_init)
         except ImportError:
             pass
 

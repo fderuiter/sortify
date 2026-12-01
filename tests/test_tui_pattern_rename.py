@@ -781,15 +781,26 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                 assert found_notes[0]["is_excluded"] is True
                 assert found_notes[0]["is_checked"] is False
 
-                # 6. Switching workspace clears cached manual edits
-                monkeypatch.setattr(
-                    app,
-                    "push_screen",
-                    lambda _scr, cb=None: cb(str(ws_other)) if cb else None,
-                )
+                # 6. Switching workspace prompts UnsavedWorkspaceSwitchModal and clears cached manual edits when confirmed
+                from app.ui.modals.edit import UnsavedWorkspaceSwitchModal
+
+                pushed_modals: list[object] = []
+
+                def _confirm_switch_screen(scr, cb=None):
+                    pushed_modals.append(scr)
+                    if not cb:
+                        return None
+                    if isinstance(scr, UnsavedWorkspaceSwitchModal):
+                        return cb(True)
+                    return cb(str(ws_other))
+
+                monkeypatch.setattr(app, "push_screen", _confirm_switch_screen)
                 monkeypatch.setattr(app, "action_scan_directory", lambda: None)
                 app.action_select_dir()
                 await pilot.pause(0.05)
+                assert any(
+                    isinstance(m, UnsavedWorkspaceSwitchModal) for m in pushed_modals
+                )
                 assert app._manual_plan_edits == {}
         finally:
             session.close()
