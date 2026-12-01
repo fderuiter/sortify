@@ -1037,3 +1037,290 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
         src_invoice.read_text()
         == "NEW_INVOICE_FROM_ROOT quarterly invoice payment billing"
     )
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels(
+    tmp_path,
+):
+    """scan and sort --dry-run preview skip/rename/overwrite collisions, rule tags, and [POLICY: trash] vs [DUPLICATE: trash]."""
+    env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_sim_cli")}
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    # Incoming file that collides with stationary Finance/invoice.txt
+    (ws / "invoice.txt").write_text("Incoming quarterly invoice billing statement")
+    (ws / "Finance").mkdir()
+    (ws / "Finance" / "invoice.txt").write_text("Existing stationary invoice on disk")
+
+    # Unique trash policy file (must emit [POLICY: trash], NOT [DUPLICATE: trash])
+    (ws / "scratch_junk.log").write_text("Temporary scratch_junk diagnostic output")
+
+    # Byte-identical duplicate pair (duplicate must emit [DUPLICATE: trash])
+    (ws / "contract_alpha.txt").write_text("Master legal agreement contract body v1")
+    (ws / "contract_alpha_copy.txt").write_text(
+        "Master legal agreement contract body v1"
+    )
+
+    rules_json = json.dumps(
+        {
+            "invoice": "Finance",
+            "contract": "Legal",
+        }
+    )
+    policies_json = json.dumps(
+        [
+            {
+                "type": "keyword",
+                "expression": "scratch_junk",
+                "action": "trash",
+                "target_path": "_Trash",
+                "priority": 95,
+            }
+        ]
+    )
+    assert run_cli(["config", "--set", "KEYWORD_RULES", rules_json], env=env)[0] == 0
+    assert run_cli(["config", "--set", "POLICIES", policies_json], env=env)[0] == 0
+
+    # 1. Default / skip policy on scan and sort --dry-run
+    for subcmd_args in (
+        ["scan", str(ws), "--conflict-policy", "skip", "--duplicates", "trash"],
+        [
+            "sort",
+            str(ws),
+            "--dry-run",
+            "--conflict-policy",
+            "skip",
+            "--duplicates",
+            "trash",
+        ],
+    ):
+        code, stdout, stderr = run_cli(subcmd_args, env=env)
+        assert code == 0, stderr
+        assert "[COLLISION: skip]" in stdout
+        assert '[RULE: keyword "invoice"]' in stdout
+        assert "scratch_junk.log" in stdout
+        assert "[POLICY: trash]" in stdout
+        assert "[DUPLICATE: trash]" in stdout
+        # Ensure unique policy trash line is not mislabeled as duplicate
+        for line in stdout.splitlines():
+            if "scratch_junk.log" in line:
+                assert "[POLICY: trash]" in line
+                assert "[DUPLICATE: trash]" not in line
+                assert '[RULE: keyword "scratch_junk"]' in line
+        assert "Warning:" in stderr
+
+    code_json_skip, out_json_skip, err_json_skip = run_cli(
+        [
+            "sort",
+            str(ws),
+            "--dry-run",
+            "--conflict-policy",
+            "skip",
+            "--duplicates",
+            "trash",
+            "--json",
+        ],
+        env=env,
+    )
+    assert code_json_skip == 0, err_json_skip
+    payload_skip = json.loads(out_json_skip)
+    assert payload_skip["conflict_policy"] == "skip"
+    assert payload_skip["safety_status"] == "SAFETY_HOLD"
+    assert len(payload_skip["collisions"]) >= 1
+    assert payload_skip["collisions"][0]["resolution"] == "skip"
+    assert len(payload_skip["warnings"]) >= 1
+
+    # 2. Rename policy previews stem_1.ext and reports WARNINGS_DETECTED
+    code_ren, out_ren, err_ren = run_cli(
+        ["scan", str(ws), "--conflict-policy", "rename", "--duplicates", "trash"],
+        env=env,
+    )
+    assert code_ren == 0, err_ren
+    assert "[COLLISION: rename -> invoice_1.txt]" in out_ren
+    assert "Warning:" in err_ren
+
+    code_ren_json, out_ren_json, _ = run_cli(
+        [
+            "scan",
+            str(ws),
+            "--conflict-policy",
+            "rename",
+            "--duplicates",
+            "trash",
+            "--json",
+        ],
+        env=env,
+    )
+    assert code_ren_json == 0
+    payload_ren = json.loads(out_ren_json)
+    assert payload_ren["conflict_policy"] == "rename"
+    assert payload_ren["safety_status"] == "WARNINGS_DETECTED"
+    assert any(
+        c.get("resolved_filename") == "invoice_1.txt" for c in payload_ren["collisions"]
+    )
+
+    # 3. Overwrite policy previews [COLLISION: overwrite] and reports WARNINGS_DETECTED
+    code_ow, out_ow, err_ow = run_cli(
+        [
+            "sort",
+            str(ws),
+            "--dry-run",
+            "--conflict-policy",
+            "overwrite",
+            "--duplicates",
+            "trash",
+        ],
+        env=env,
+    )
+    assert code_ow == 0, err_ow
+    assert "[COLLISION: overwrite]" in out_ow
+    assert "Warning:" in err_ow
+
+    code_ow_json, out_ow_json, _ = run_cli(
+        [
+            "sort",
+            str(ws),
+            "--dry-run",
+            "--conflict-policy",
+            "overwrite",
+            "--duplicates",
+            "trash",
+            "--json",
+        ],
+        env=env,
+    )
+    assert code_ow_json == 0
+    payload_ow = json.loads(out_ow_json)
+    assert payload_ow["conflict_policy"] == "overwrite"
+    assert payload_ow["safety_status"] == "WARNINGS_DETECTED"
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_sort_and_drop_dry_run_do_not_create_missing_dest_dir(tmp_path):
+    """Dry runs with --dest-dir pointing to a non-existent directory must not create it on disk."""
+    env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_missing_dest")}
+    src = tmp_path / "inbox"
+    src.mkdir()
+    sample = src / "invoice_2025.txt"
+    sample.write_text("Annual finance invoice statement")
+
+    missing_sort_dest = tmp_path / "nonexistent_sort_dest" / "nested"
+    code_s, out_s, err_s = run_cli(
+        ["sort", str(src), "--dest-dir", str(missing_sort_dest), "--dry-run"],
+        env=env,
+    )
+    assert code_s == 0, err_s
+    assert not missing_sort_dest.exists()
+    assert not missing_sort_dest.parent.exists()
+
+    missing_drop_dest = tmp_path / "nonexistent_drop_dest" / "nested"
+    code_d, out_d, err_d = run_cli(
+        ["drop", str(sample), "--dest-dir", str(missing_drop_dest), "--dry-run"],
+        env=env,
+    )
+    assert code_d == 0, err_d
+    assert not missing_drop_dest.exists()
+    assert not missing_drop_dest.parent.exists()
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_drop_dry_run_text_output_warnings_counts_and_export_report(tmp_path):
+    """drop --dry-run prints plan_lines and warnings (not '1 moved' or raw JSON), sets moved_count=0, and supports --export-report."""
+    env = {"AUTOSORTER_APP_DIR": str(tmp_path / "app_drop_dry")}
+    assert (
+        run_cli(
+            ["config", "--set", "KEYWORD_RULES", '{"invoice": "Finance"}'],
+            env=env,
+        )[0]
+        == 0
+    )
+
+    incoming = tmp_path / "incoming"
+    dest = tmp_path / "sorted_dest"
+    incoming.mkdir()
+    (dest / "Finance").mkdir(parents=True)
+    (dest / "Finance" / "invoice.txt").write_text("Pre-existing invoice at destination")
+
+    dropped = incoming / "invoice.txt"
+    dropped.write_text("Incoming invoice total due")
+
+    report_path = tmp_path / "drop_sim_report.json"
+
+    # Text dry-run with --conflict-policy skip and --export-report
+    code_txt, out_txt, err_txt = run_cli(
+        [
+            "drop",
+            str(dropped),
+            "--dest-dir",
+            str(dest),
+            "--conflict-policy",
+            "skip",
+            "--dry-run",
+            "--export-report",
+            str(report_path),
+        ],
+        env=env,
+    )
+    assert code_txt == 0, err_txt
+    assert not out_txt.lstrip().startswith("{")
+    assert "invoice.txt" in out_txt
+    assert "[COLLISION: skip]" in out_txt
+    assert '[RULE: keyword "invoice"]' in out_txt
+    assert "1 moved" not in err_txt
+    assert "Would move 0 file(s)" in err_txt
+    assert "1 skipped" in err_txt
+    assert "Warning:" in err_txt
+    assert "Dry run: no files were moved" in err_txt
+    assert dropped.exists()
+    assert report_path.exists()
+    exported = json.loads(report_path.read_text(encoding="utf-8"))
+    assert exported["summary"]["conflict_policy"] == "skip"
+    assert exported["summary"]["safety_status"] == "SAFETY_HOLD"
+
+    # JSON dry-run with --conflict-policy skip vs rename
+    code_j_skip, out_j_skip, err_j_skip = run_cli(
+        [
+            "drop",
+            str(dropped),
+            "--dest-dir",
+            str(dest),
+            "--conflict-policy",
+            "skip",
+            "--dry-run",
+            "--json",
+        ],
+        env=env,
+    )
+    assert code_j_skip == 0, err_j_skip
+    j_skip = json.loads(out_j_skip)
+    assert j_skip["moved_count"] == 0
+    assert j_skip["would_move_count"] == 0
+    assert j_skip["would_skip_count"] == 1
+    assert len(j_skip["warnings"]) >= 1
+    assert len(j_skip["collisions"]) >= 1
+
+    report_ren = tmp_path / "drop_sim_rename.json"
+    code_j_ren, out_j_ren, err_j_ren = run_cli(
+        [
+            "drop",
+            str(dropped),
+            "--dest-dir",
+            str(dest),
+            "--conflict-policy",
+            "rename",
+            "--dry-run",
+            "--export-report",
+            str(report_ren),
+            "--json",
+        ],
+        env=env,
+    )
+    assert code_j_ren == 0, err_j_ren
+    j_ren = json.loads(out_j_ren)
+    assert j_ren["moved_count"] == 0
+    assert j_ren["would_move_count"] == 1
+    assert j_ren["would_skip_count"] == 0
+    ren_exported = json.loads(report_ren.read_text(encoding="utf-8"))
+    assert ren_exported["summary"]["conflict_policy"] == "rename"
+    assert ren_exported["summary"]["safety_status"] == "WARNINGS_DETECTED"

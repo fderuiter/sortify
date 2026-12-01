@@ -189,6 +189,13 @@ def validate_drop_paths(
                 )
             )
             continue
+        if scan_filter.is_transient_lock(abs_path):
+            issues.append(
+                DropPathIssue(
+                    raw_path, clean_path, abs_path, "ignored", "transient_lock"
+                )
+            )
+            continue
         validated_paths.append(abs_path)
 
     return validated_paths, issues
@@ -283,14 +290,19 @@ def _bind_plan_sources(
 
 
 def reroot_plan(
-    plan: Any, dest_dir: str, source_dir: str | None = None
+    plan: Any,
+    dest_dir: str,
+    source_dir: str | None = None,
+    *,
+    create_dest_dir: bool = True,
 ) -> dict[str, Any]:
     """Re-key a plan's relative entries under ``dest_dir`` and bind ``source_path``."""
     from app.core.domain_contracts import _get_val
     from app.core.scanner import discover_existing_folders
 
     dest_base = Path(dest_dir).resolve()
-    dest_base.mkdir(parents=True, exist_ok=True)
+    if create_dest_dir:
+        dest_base.mkdir(parents=True, exist_ok=True)
     active_pipe = _ACTIVE_PIPELINE.get()
     active_settings = getattr(active_pipe, "settings", None) if active_pipe else None
     existing_map = {
@@ -451,6 +463,7 @@ def apply_drop_reroot(
     resolved_dest: str | None,
     *,
     force_reroot: bool = False,
+    create_dest_dir: bool = True,
 ) -> tuple[Any, bool]:
     """Re-root ``plan`` and update ``session.base_dir`` for a custom drop destination.
 
@@ -466,6 +479,8 @@ def apply_drop_reroot(
         Validated destination directory, if specified.
     force_reroot : bool, optional
         Re-key ``plan`` even when ``resolved_dest`` equals ``base_dir``.
+    create_dest_dir : bool, optional
+        Create ``resolved_dest`` on disk immediately when True.
 
     Returns
     -------
@@ -475,7 +490,12 @@ def apply_drop_reroot(
     """
     re_rooted = is_rerooted_destination(base_dir, resolved_dest)
     if resolved_dest is not None and (re_rooted or force_reroot):
-        plan = reroot_plan(plan, resolved_dest, source_dir=base_dir)
+        plan = reroot_plan(
+            plan,
+            resolved_dest,
+            source_dir=base_dir,
+            create_dest_dir=create_dest_dir,
+        )
         session.base_dir = resolved_dest
     return plan, re_rooted
 
@@ -918,7 +938,9 @@ class SortPipeline(LifecycleTelemetryMixin):
                         filtered_items.append(it)
                     else:
                         sample_val = (
-                            scan_filter.matched_ignored_extension(cand_abs)
+                            scan_filter.matched_ignored_extension(
+                                cand_abs, base_dir=src_root or self.base_dir
+                            )
                             if skip_reason == "ignored_extension"
                             else (os.path.basename(cand_abs.rstrip("/\\")) or str(it))
                         )
@@ -1597,6 +1619,11 @@ class DropBatchResult:
     target_results: list[dict[str, Any]] = field(default_factory=list)
     audit_records: list[dict[str, Any]] = field(default_factory=list)
     trash_handoff: dict[str, Any] | None = None
+    warnings: list[str] = field(default_factory=list)
+    collisions: list[dict[str, Any]] = field(default_factory=list)
+    plan_lines: list[str] = field(default_factory=list)
+    would_move_count: int = 0
+    would_skip_count: int = 0
 
 
 def _unwrap_plan_dict(plan_obj: Any) -> dict[str, Any]:
@@ -1656,6 +1683,9 @@ def _annotate_drop_plan_nodes(
             raw_sp = copied.get("source_path")
             if raw_sp and os.path.isabs(str(raw_sp)):
                 abs_sp = os.path.normpath(str(raw_sp))
+            elif raw_sp:
+                _, clean_sp = parse_item_identifier(str(raw_sp), source_root)
+                abs_sp = os.path.normpath(os.path.join(source_root, clean_sp))
             else:
                 rel_sp = str(copied.get("relative_source") or rel_key)
                 _, clean_rel = parse_item_identifier(rel_sp, source_root)
@@ -1697,6 +1727,7 @@ def _merge_rerooted_plans_into_dest(
     groups: Sequence[DropBatchGroupPlan],
 ) -> dict[str, Any]:
     """Merge re-rooted group plans into a single plan using namespaced ``root::rel`` leaf keys."""
+    from app.core.path_utils import safe_relpath
     from app.core.scanner import parse_item_identifier
 
     merged: dict[str, Any] = {}
@@ -1711,8 +1742,18 @@ def _merge_rerooted_plans_into_dest(
                 continue
             if _is_file_leaf_node(content) and isinstance(content, dict):
                 _, rel_key = parse_item_identifier(str(key), source_root)
-                rel_src = str(content.get("relative_source") or rel_key)
-                _, clean_rel = parse_item_identifier(rel_src, source_root)
+                raw_sp = content.get("source_path")
+                if raw_sp:
+                    _, parsed_sp = parse_item_identifier(str(raw_sp), source_root)
+                    if os.path.isabs(parsed_sp) and norm_root:
+                        clean_rel = safe_relpath(parsed_sp, norm_root).replace(
+                            "\\", "/"
+                        )
+                    else:
+                        clean_rel = parsed_sp.replace("\\", "/")
+                else:
+                    rel_src = str(content.get("relative_source") or rel_key)
+                    _, clean_rel = parse_item_identifier(rel_src, source_root)
                 if not content.get("target_filename"):
                     content["target_filename"] = os.path.basename(rel_key)
                 ns_key = f"{norm_root}::{clean_rel}" if norm_root else clean_rel
@@ -1927,6 +1968,7 @@ class DropBatchCoordinator:
                     group_root,
                     resolved_dest,
                     force_reroot=resolved_dest is not None,
+                    create_dest_dir=False,
                 )
                 groups.append(
                     DropBatchGroupPlan(
@@ -1965,16 +2007,31 @@ class DropBatchCoordinator:
         """Run ``VerificationEngine.verify_plan_integrity`` and rebuild preview items in queue order."""
         from app.core.domain_contracts import _get_val
         from app.core.path_utils import safe_relpath
-        from app.core.verifier import VerificationEngine
+        from app.core.plan_format import format_rule_tag, preview_safe_rename_filename
+        from app.core.verifier import _RECOVERABLE_COLLISION_TYPES, VerificationEngine
 
         all_warnings: list[str] = []
         all_collisions: list[dict[str, Any]] = []
+        seen_collision_keys: set[tuple[Any, ...]] = set()
         all_collision_groups: list[dict[str, Any]] = []
         colliding_sources: set[str] = set()
         colliding_dests: set[str] = set()
 
+        def _append_verification_collisions(vres: dict[str, Any]) -> None:
+            for col in list(vres.get("collisions") or []) + list(
+                vres.get("recoverable_collisions") or []
+            ):
+                dedup_k = (
+                    col.get("type"),
+                    col.get("path"),
+                    col.get("source"),
+                    tuple(col.get("sources") or ()),
+                )
+                if dedup_k not in seen_collision_keys:
+                    seen_collision_keys.add(dedup_k)
+                    all_collisions.append(dict(col))
+
         if batch_plan.resolved_dest and batch_plan.groups:
-            os.makedirs(batch_plan.resolved_dest, exist_ok=True)
             unified = (
                 batch_plan.unified_plan
                 if batch_plan.unified_plan is not None
@@ -1987,7 +2044,7 @@ class DropBatchCoordinator:
             )
             batch_plan.unified_plan = unified
             all_warnings.extend(vres.get("warnings") or [])
-            all_collisions.extend(vres.get("collisions") or [])
+            _append_verification_collisions(vres)
             cgroups = VerificationEngine.get_collision_groups(
                 batch_plan.resolved_dest, unified, include_resolved=True
             )
@@ -2003,7 +2060,7 @@ class DropBatchCoordinator:
                     conflict_policy=batch_plan.conflict_policy,
                 )
                 all_warnings.extend(vres.get("warnings") or [])
-                all_collisions.extend(vres.get("collisions") or [])
+                _append_verification_collisions(vres)
                 cgroups = VerificationEngine.get_collision_groups(
                     grp.source_root, grp.plan, include_resolved=True
                 )
@@ -2012,9 +2069,14 @@ class DropBatchCoordinator:
 
         for col in all_collisions:
             src_c = col.get("source")
-            tgt_c = col.get("target")
+            tgt_c = col.get("target") or col.get("path")
             if src_c:
                 colliding_sources.add(os.path.normcase(os.path.abspath(str(src_c))))
+            for extra_src in col.get("sources") or []:
+                if extra_src:
+                    colliding_sources.add(
+                        os.path.normcase(os.path.abspath(str(extra_src)))
+                    )
             if tgt_c:
                 colliding_dests.add(os.path.normcase(os.path.abspath(str(tgt_c))))
         for cg in all_collision_groups:
@@ -2098,46 +2160,102 @@ class DropBatchCoordinator:
             )
 
         preview_items.sort(key=lambda it: (it.queue_priority, it.source_path))
+        moving_sources = {it.item_id for it in preview_items if not it.is_excluded}
+        reserved_paths: set[str] = {
+            os.path.normcase(os.path.abspath(it.dest_path))
+            for it in preview_items
+            if not it.is_excluded and not it.has_collision
+        }
+        critical_dest_norms = {
+            os.path.normcase(os.path.abspath(str(col.get("path"))))
+            for col in all_collisions
+            if col.get("path") and col.get("type") not in _RECOVERABLE_COLLISION_TYPES
+        }
+        seen_dest_winners: set[str] = set()
+
         plan_lines: list[str] = []
         for it in preview_items:
-            dup_act = (
-                str(it.node_ref.get("duplicate_action") or "").strip().lower()
-                if isinstance(it.node_ref, dict)
-                else ""
-            )
-            pol_act = (
-                str(it.node_ref.get("policy_action") or "").strip().lower()
-                if isinstance(it.node_ref, dict)
-                else ""
-            )
+            node_dict = it.node_ref if isinstance(it.node_ref, dict) else {}
+            dup_act = str(node_dict.get("duplicate_action") or "").strip().lower()
+            pol_act_raw = str(node_dict.get("policy_action") or "").strip()
+            pol_act = pol_act_raw.lower()
+            is_dup = bool(node_dict.get("is_duplicate"))
+            rule_tag = format_rule_tag(node_dict)
+            rule_suffix = f"  {rule_tag}" if rule_tag else ""
+
             if it.is_excluded:
-                if dup_act == "skip" or (
-                    isinstance(it.node_ref, dict) and it.node_ref.get("is_duplicate")
-                ):
+                if dup_act == "skip" or is_dup:
                     plan_lines.append(
-                        f"[DUPLICATE: skip] {os.path.basename(it.source_path)}"
+                        f"[DUPLICATE: skip] {os.path.basename(it.source_path)}{rule_suffix}"
                     )
                 else:
-                    plan_lines.append(f"[EXCLUDED] {os.path.basename(it.source_path)}")
+                    plan_lines.append(
+                        f"[EXCLUDED] {os.path.basename(it.source_path)}{rule_suffix}"
+                    )
                 continue
-            if pol_act == "trash" or dup_act == "trash":
+            if pol_act == "trash" and not is_dup:
                 plan_lines.append(
-                    f"[DUPLICATE: trash] {os.path.basename(it.source_path)}  ->  OS Trash (via verified staging)"
+                    f"[POLICY: trash] {os.path.basename(it.source_path)}  ->  OS Trash (via verified staging){rule_suffix}"
+                )
+                continue
+            if dup_act == "trash" or pol_act == "trash":
+                plan_lines.append(
+                    f"[DUPLICATE: trash] {os.path.basename(it.source_path)}  ->  OS Trash (via verified staging){rule_suffix}"
                 )
                 continue
             if dup_act == "stage":
                 plan_lines.append(
-                    f"[DUPLICATE: stage] {os.path.basename(it.source_path)}  ->  .sortify_duplicates/"
+                    f"[DUPLICATE: stage] {os.path.basename(it.source_path)}  ->  .sortify_duplicates/{rule_suffix}"
                 )
                 continue
+
+            norm_dest = os.path.normcase(os.path.abspath(it.dest_path))
+            existing_on_disk = (
+                os.path.lexists(it.dest_path)
+                and not os.path.isdir(it.dest_path)
+                and norm_dest not in moving_sources
+                and norm_dest != it.item_id
+            )
+            display_dest = it.dest_path
+            col_tag = ""
+            if norm_dest in critical_dest_norms:
+                col_tag = " [COLLISION: blocked]"
+            elif it.has_collision:
+                if it.conflict_policy == "skip":
+                    if existing_on_disk or norm_dest in seen_dest_winners:
+                        col_tag = " [COLLISION: skip]"
+                    else:
+                        seen_dest_winners.add(norm_dest)
+                        reserved_paths.add(norm_dest)
+                elif it.conflict_policy == "rename":
+                    resolved_fn = preview_safe_rename_filename(
+                        os.path.dirname(it.dest_path),
+                        it.target_filename,
+                        moving_sources=moving_sources,
+                        reserved_paths=reserved_paths,
+                        source_path=it.source_path,
+                    )
+                    display_dest = os.path.normpath(
+                        os.path.join(os.path.dirname(it.dest_path), resolved_fn)
+                    )
+                    if resolved_fn != it.target_filename:
+                        col_tag = f" [COLLISION: rename -> {resolved_fn}]"
+                    else:
+                        seen_dest_winners.add(norm_dest)
+                else:  # overwrite
+                    if existing_on_disk or norm_dest in seen_dest_winners:
+                        col_tag = " [COLLISION: overwrite]"
+                    seen_dest_winners.add(norm_dest)
+
             pol_tag = (
                 f" [{it.conflict_policy}]"
-                if it.has_collision or it.conflict_policy != "rename"
+                if (it.has_collision and not col_tag)
+                or (not it.has_collision and it.conflict_policy != "rename")
                 else ""
             )
-            col_tag = " [COLLISION]" if it.has_collision else ""
+            action_tag = f"  [ACTION: {pol_act_raw}]" if pol_act_raw else ""
             plan_lines.append(
-                f"{os.path.basename(it.source_path)}  ->  {it.dest_path}{col_tag}{pol_tag}"
+                f"{os.path.basename(it.source_path)}  ->  {display_dest}{col_tag}{pol_tag}{action_tag}{rule_suffix}"
             )
 
         batch_plan.warnings = list(dict.fromkeys(all_warnings))
@@ -2261,9 +2379,14 @@ class DropBatchCoordinator:
                     session_id=None,
                     resolved_dest=batch_plan.resolved_dest,
                     dry_run=dry_run,
+                    warnings=list(batch_plan.warnings),
+                    collisions=list(batch_plan.collisions),
+                    plan_lines=list(batch_plan.plan_lines),
                 )
 
             if dry_run:
+                from app.core.verifier import _RECOVERABLE_COLLISION_TYPES
+
                 target_results: list[dict[str, Any]] = []
                 for grp in batch_plan.groups:
                     serializable_plan = _make_json_serializable(grp.plan)
@@ -2280,11 +2403,23 @@ class DropBatchCoordinator:
                                 },
                             }
                         )
-                active_moved = 0
+                moving_sources_dry = {
+                    it.item_id for it in batch_plan.items if not it.is_excluded
+                }
+                critical_dest_norms_dry = {
+                    os.path.normcase(os.path.abspath(str(col.get("path"))))
+                    for col in batch_plan.collisions
+                    if col.get("path")
+                    and col.get("type") not in _RECOVERABLE_COLLISION_TYPES
+                }
+                seen_winners_dry: set[str] = set()
+                would_move_count = 0
+                would_skip_count = 0
                 active_staged = 0
                 active_trashed = 0
                 for it in batch_plan.items:
                     if it.is_excluded:
+                        would_skip_count += 1
                         continue
                     d_act = (
                         str(it.node_ref.get("duplicate_action") or "").strip().lower()
@@ -2304,15 +2439,38 @@ class DropBatchCoordinator:
                     elif d_act == "stage":
                         active_staged += 1
                     else:
-                        active_moved += 1
+                        norm_dest = os.path.normcase(os.path.abspath(it.dest_path))
+                        existing_on_disk = (
+                            os.path.lexists(it.dest_path)
+                            and not os.path.isdir(it.dest_path)
+                            and norm_dest not in moving_sources_dry
+                            and norm_dest != it.item_id
+                        )
+                        if norm_dest in critical_dest_norms_dry:
+                            would_skip_count += 1
+                        elif it.has_collision and it.conflict_policy == "skip":
+                            if existing_on_disk or norm_dest in seen_winners_dry:
+                                would_skip_count += 1
+                            else:
+                                seen_winners_dry.add(norm_dest)
+                                would_move_count += 1
+                        else:
+                            seen_winners_dry.add(norm_dest)
+                            would_move_count += 1
                 return DropBatchResult(
                     session_id=None,
                     resolved_dest=batch_plan.resolved_dest,
-                    moved_count=active_moved,
+                    moved_count=0,
                     staged_count=active_staged,
                     trashed_count=active_trashed,
+                    skipped_count=would_skip_count,
                     dry_run=True,
                     target_results=target_results,
+                    warnings=list(batch_plan.warnings),
+                    collisions=list(batch_plan.collisions),
+                    plan_lines=list(batch_plan.plan_lines),
+                    would_move_count=would_move_count,
+                    would_skip_count=would_skip_count,
                 )
 
             lock_targets: list[str] = [grp.source_root for grp in batch_plan.groups]

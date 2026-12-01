@@ -46,9 +46,9 @@ The wizard opens automatically on first launch of `smart-autosorter`:
 2. **Proxy & Deferred Download Options**: Optionally enter a corporate HTTP/HTTPS proxy URL (`#input-wizard-proxy`) or check **Defer model download (metered or offline network)** (`#chk-defer-download`) to skip background transfers and sort immediately using offline keyword/TF-IDF rules.
 3. **Workspace Directory & Quick Presets**: Enter the target directory path (`#input-dir`), or choose a quick preset button:
    - **Demo Workspace**: creates `sandbox/demo_workspace` and automatically enables **Generate Sample Documents** (`#chk-sample-corpus`) so finishing setup renders a non-empty sorting plan immediately.
-   - **Downloads**: your user `~/Downloads` directory.
+   - **Downloads**: selects your user `~/Downloads` directory and suggests Downloads starter packs (`Media & Downloads`, `Screenshots & Captures`, and `Installers & Packages`) staged disabled for review.
    - **Documents**: your user `~/Documents` directory.
-4. **Opt-In Starter Rule Templates & Live Rule Counter**: All six built-in starter rule template packs start unchecked on clean profiles so no rules are added unless you select them. Checking packs updates the pinned rule counter (`#lbl-wizard-rule-summary`) above **Finish & Save** in real time. Select **Try Interactive Sample Playground** (`#btn-open-playground`) to preview sample documents and test how starter packs change live classification predictions before saving.
+4. **Opt-In Starter Rule Templates, Disabled Staging & Live Rule Counter**: All ten built-in starter rule template packs (`Media & Downloads`, `Developer Workspace`, `Screenshots & Captures`, `Installers & Packages`, `Financial & Tax Documents`, `Medical & Health Records`, `Legal & Contracts`, `Personal Admin & Utilities`, `Work & Projects`, and `Office & HR Records`) start unchecked on clean profiles so no rules are added unless you select them, and **Stage new starter rules disabled for review** (`#chk-wizard-stage-disabled`) is enabled by default so newly staged rules are scoped to your chosen folder without moving files unexpectedly. Checking packs updates the pinned rule counter and target preview (`#lbl-wizard-rule-summary`) above **Finish & Save** in real time. Select **Try Interactive Sample Playground** (`#btn-open-playground`) to preview sample documents and test how starter packs change live classification predictions before saving.
 5. **Validation and Error Handling**: If an invalid or non-existent path is entered, selecting **Finish & Save** (or pressing `[Enter]` inside `#input-dir`) displays an inline error banner (`#lbl-error`), announces the error message via screen reader, and restores focus directly to the input field so you can correct it.
 6. **Finish & Save**: Highlight **Finish & Save** (or press `[Enter]` inside `#input-dir`). If you selected starter packs, a confirmation toast reports the saved keyword rule and policy counts. When AI consent is enabled and verified weights are absent (unless deferred), Sortify automatically starts a non-blocking background model download and scans the chosen workspace immediately using local keyword/TF-IDF clustering. Once SHA-256 verification completes (with `onnxruntime` installed), the status bar switches to `[AI: Active]` and automatically re-scans the workspace if the mock plan has no manual edits, locks, or running moves.
 
@@ -130,7 +130,7 @@ Each file goes through these steps in order, and the first one that matches deci
 1. Locked paths you pinned in the TUI.
 2. Compliance policies and the sensitivity classifier. Highly sensitive files go to a quarantine folder for review.
 3. Keyword rules, imported rules, and policies (see [Rule Migration and Export](#rule-migration-and-export)), alongside rules learned from your past corrections.
-4. Extension categories for files whose text isn't extracted (for example `Images`, `Archives`, `Executables`).
+4. Extension categories for files whose text isn't extracted (for example `Images`, `Screenshots`, `Installers`, `Ebooks`, `Fonts`, `Torrents`, `Archives`, `Executables`).
 5. The folder a file with the same content went to before.
 6. Content clustering for everything else.
 
@@ -184,12 +184,20 @@ Sortify allows you to import existing rules from competitor automation tools—s
 In the terminal interface (TUI):
 1. Press `[Ctrl+O]` to open the **Application Settings** dialog.
 2. Select the **AI & Privacy Settings** tab.
-3. Choose **Starter Rule Template Gallery** (`#btn-open-templates`) to view built-in template packs (such as Developer Workspace and Media & Downloads).
+3. Choose **Starter Rule Template Gallery** (`#btn-open-templates`) to open the split-pane gallery scoped to your active workspace folder (`self.app.base_dir`). The left pane lists all ten built-in packs (`Media & Downloads`, `Developer Workspace`, `Screenshots & Captures`, `Installers & Packages`, `Financial & Tax Documents`, `Medical & Health Records`, `Legal & Contracts`, `Personal Admin & Utilities`, `Work & Projects`, and `Office & HR Records`) with `[Active]`, `[Staged]`, `[Partial]`, or `[Ready]` status badges, while the right-pane inspector (`#dt-template-preview`) previews patterns, rule kinds, target folders, notes, and conflicts. **Stage new rules disabled for review** (`#chk-gallery-stage-disabled`) is checked by default so new keywords and policies land disabled in `FOLDER_RULE_SCOPES` until you enable them in the Active Rule Manager.
 4. Use the bottom action buttons to manage external rules:
    - **Import External Rules** (`#btn-import-rules`): opens the rule import dialog to migrate rules from Hazel, DropIt, or TagSpaces.
    - **Export Rules** (`#btn-export-rules`): opens the rule export dialog to save active keyword rules and policies to disk.
-   - **Apply Selected Templates** (`#btn-apply-templates`): merges checked starter template packs into your configuration.
+   - **Apply Selected Templates** (`#btn-apply-templates`): stages (or immediately activates when unchecked) checked starter template packs into the active folder scope without overwriting custom rules (`keep_existing`).
    - **Close** (`#btn-close-gallery`) or `[Esc]`: returns to the settings dialog.
+
+From the headless CLI, inspect and stage starter packs directly:
+```bash
+smart-autosorter rules templates list --folder ~/Downloads --json
+smart-autosorter rules templates apply media_downloads screenshots_captures --folder ~/Downloads --dry-run
+smart-autosorter rules templates apply media_downloads --folder ~/Downloads --disabled
+smart-autosorter rules templates apply developer_workspace --folder ~/Code --enable
+```
 
 ### Active Rule Manager
 <a id="active-rule-manager"></a>
@@ -326,7 +334,7 @@ smart-autosorter daemon stop
 
 ![Watchdog Event Aggregation & Debounce State Machine](assets/diagrams/user_guide_watchdog_state.svg)
 
-- **Incomplete downloads are ignored.** Files ending in `.crdownload`, `.tmp` or `.download` are skipped until they are finished.
+- **Incomplete downloads and lock files are ignored.** Files ending in `.crdownload`, `.tmp`, `.download`, `.part`, `.partial`, `.opdownload`, `.aria2`, or `.!qb`, Office and LibreOffice lock files (`~$*`, `.~lock.*#`), and Safari `*.download/` bundles are skipped, and files with open write handles or active companion files are held until they finish and close.
 - **Bursts are batched.** After a file event the daemon waits 0.6 seconds (`DEBOUNCE_DELAY`) for more changes, and never more than 5 seconds (`MAX_DEBOUNCE_DELAY`) during a continuous stream of writes.
 
 ## Offline Mode

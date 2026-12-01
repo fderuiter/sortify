@@ -397,7 +397,7 @@ Maximum total extracted character budget (> 0 characters) retained per tabular d
 
 ### `IGNORED_EXTENSIONS`
 - **Type**: `list[str]`
-- **Default**: `['.crdownload', '.tmp', '.download']`
+- **Default**: 8 built-in entries (see `app/config.py`)
 
 List of temporary or incomplete file extensions skipped during scanning and daemon watching (non-empty strings normalized with a leading '.', such as '.tmp').
 
@@ -1812,16 +1812,18 @@ usage: smart-autosorter rules [-h]
                               [--accept-ai-consent | --decline-ai-consent]
                               [--defer-model-download] [--skip-wizard]
                               [--non-interactive] [--folder FOLDER]
-                              {import,export,list,add,remove,enable,disable}
+                              {import,export,templates,list,add,remove,enable,disable}
                               ...
 
 positional arguments:
-  {import,export,list,add,remove,enable,disable}
+  {import,export,templates,list,add,remove,enable,disable}
                         Rule management subcommands
     import              Parse, preview, and merge external rule packages into
                         Sortify settings
     export              Export active keyword rules and policies to Sortify
                         JSON, Hazel, or DropIt INI
+    templates           List, preview, and stage built-in starter rule
+                        template packs
     list                List active and disabled rules in global or folder-
                         scoped settings
     add                 Add or update a keyword, learned, extension, or policy
@@ -1961,6 +1963,142 @@ options:
                         when omitted)
   --dry-run             Preview rule counts and target format without writing
                         export file
+```
+
+###### `rules templates`
+```text
+usage: smart-autosorter rules templates [-h]
+                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                        [-q] [--no-color] [--json] [--tui]
+                                        [--interactive]
+                                        [--accept-ai-consent | --decline-ai-consent]
+                                        [--defer-model-download]
+                                        [--skip-wizard] [--non-interactive]
+                                        [--folder FOLDER]
+                                        {list,apply} ...
+
+positional arguments:
+  {list,apply}          Starter rule template operations
+    list                List built-in starter rule template packs and their
+                        installation status
+    apply               Preview or stage built-in starter rule template packs
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Optional path to a specific Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --folder FOLDER       Scope rule operation to a specific target directory
+```
+
+###### `rules templates list`
+```text
+usage: smart-autosorter rules templates list [-h]
+                                             [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                             [-q] [--no-color] [--json]
+                                             [--tui] [--interactive]
+                                             [--accept-ai-consent | --decline-ai-consent]
+                                             [--defer-model-download]
+                                             [--skip-wizard]
+                                             [--non-interactive]
+                                             [--folder FOLDER]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Optional path to a specific Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --folder FOLDER       Scope rule operation to a specific target directory
+```
+
+###### `rules templates apply`
+```text
+usage: smart-autosorter rules templates apply [-h]
+                                              [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                              [-q] [--no-color] [--json]
+                                              [--tui] [--interactive]
+                                              [--accept-ai-consent | --decline-ai-consent]
+                                              [--defer-model-download]
+                                              [--skip-wizard]
+                                              [--non-interactive]
+                                              [--folder FOLDER] [--dry-run]
+                                              [--conflict-strategy {keep_existing,overwrite,skip_conflicting}]
+                                              [--resolve IDENT=STRATEGY]
+                                              [--disabled | --enable]
+                                              [PACK_ID ...]
+
+positional arguments:
+  PACK_ID               Starter template pack ID(s) to preview or apply (or
+                        'all')
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Optional path to a specific Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --folder FOLDER       Scope rule operation to a specific target directory
+  --dry-run             Preview extracted rules, notes, and conflicts without
+                        modifying settings
+  --conflict-strategy {keep_existing,overwrite,skip_conflicting}
+                        Default resolution strategy for rule collisions
+                        (default: keep_existing)
+  --resolve IDENT=STRATEGY
+                        Per-rule conflict override, e.g. --resolve
+                        invoice=overwrite (repeatable)
+  --disabled            Stage new template rules disabled for review (default)
+  --enable, --enabled   Activate newly applied template rules immediately
+                        instead of staging disabled
 ```
 
 ###### `rules list`

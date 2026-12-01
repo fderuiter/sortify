@@ -1,13 +1,15 @@
 """Rule template gallery and rule import dialogs."""
 
+import contextlib
 import copy
 from pathlib import Path
 from typing import Any
 
 from textual import events, on, work
-from textual.app import ComposeResult
+from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select
 
 from app.ui.heading import Heading
@@ -25,7 +27,7 @@ class _CancelToCloseMixin:
 
 
 class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
-    """Modal screen for browsing and applying starter rule template packs."""
+    """Split-pane modal screen for inspecting, staging, and applying starter rule template packs."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
@@ -35,24 +37,121 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
 
     MODAL_CSS = """
     .modal-box {
-        max-width: 88;
+        width: 96%;
+        max-width: 124;
         max-height: 92%;
     }
-    .field-label {
-        margin-top: 1;
-        color: $text;
+    .gallery-header-row {
+        width: 100%;
+        height: auto;
+        margin-bottom: 0;
+    }
+    .gallery-scope-badge {
+        width: 1fr;
+        color: $accent;
         text-style: bold;
     }
-    .template-card {
+    .gallery-staging-badge {
+        width: auto;
+        color: $success;
+        text-style: bold;
+    }
+    #chk-gallery-stage-disabled {
+        height: auto;
+        border: none;
+        padding: 0;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    #chk-gallery-stage-disabled:focus {
+        border: none;
+        background: $boost;
+        color: $accent;
+        text-style: bold;
+    }
+    .gallery-split-panes {
+        width: 100%;
+        height: auto;
         margin-top: 1;
-        margin-bottom: 1;
-        padding: 0 1;
-        border: solid $accent;
+    }
+    .gallery-packs-pane {
+        width: 35%;
+        height: auto;
+        max-height: 16;
+        overflow-y: auto;
+        padding-right: 1;
+        border-right: solid $primary;
+    }
+    .gallery-preview-pane {
+        width: 65%;
+        height: auto;
+        padding-left: 1;
+    }
+    .pane-header {
+        color: $accent;
+        text-style: bold;
+        margin-bottom: 0;
+    }
+    .template-card {
+        margin-top: 0;
+        margin-bottom: 0;
+        padding: 0;
         height: auto;
     }
-    .template-desc {
+    .template-card-top {
+        width: 100%;
+        height: auto;
+    }
+    .template-card-top Checkbox {
+        width: 1fr;
+        height: auto;
+        border: none;
+        padding: 0;
+        margin: 0;
+    }
+    .template-card-top Checkbox:focus {
+        border: none;
+        background: $boost;
+        color: $accent;
+        text-style: bold;
+    }
+    .pack-badge {
+        width: auto;
+        margin-left: 1;
+        text-style: bold;
+    }
+    .badge-active {
+        color: $success;
+    }
+    .badge-staged {
+        color: $warning;
+    }
+    .badge-partial {
+        color: $accent;
+    }
+    .badge-none {
         color: $text-muted;
-        margin-left: 3;
+    }
+    .template-desc {
+        display: none;
+    }
+    .gallery-summary {
+        color: $text-muted;
+        margin-top: 1;
+    }
+    #dt-template-preview {
+        width: 100%;
+        height: 12;
+        min-height: 6;
+        border: solid $accent;
+    }
+    .gallery-conflict-bar {
+        color: $text-muted;
+        margin-top: 0;
+    }
+    .gallery-conflict-warning {
+        color: $warning;
+        text-style: bold;
     }
     .button-row {
         layout: grid;
@@ -65,7 +164,7 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
         min-width: 0;
         margin: 0;
     }
-    Button:focus, Checkbox:focus {
+    Button:focus, Checkbox:focus, DataTable:focus {
         border: heavy $accent;
         text-style: bold;
     }
@@ -73,9 +172,27 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
         &.compact .modal-title {
             margin-bottom: 0;
         }
+        &.compact .gallery-header-row {
+            margin-bottom: 0;
+        }
+        &.compact .gallery-split-panes {
+            margin-top: 0;
+        }
+        &.compact .gallery-packs-pane {
+            max-height: 9;
+        }
         &.compact .template-card {
             margin-top: 0;
             margin-bottom: 0;
+            border: none;
+            padding: 0;
+        }
+        &.compact .template-desc {
+            display: none;
+        }
+        &.compact #dt-template-preview {
+            height: 7;
+            min-height: 6;
         }
         &.compact .button-row {
             margin-top: 0;
@@ -86,19 +203,124 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
             border: none;
             margin-bottom: 0;
         }
+        &.narrow .gallery-header-row {
+            layout: vertical;
+        }
+        &.narrow .gallery-split-panes {
+            layout: vertical;
+        }
+        &.narrow .gallery-packs-pane {
+            width: 100%;
+            max-height: 6;
+            padding-right: 0;
+            border-right: none;
+        }
+        &.narrow .gallery-preview-pane {
+            width: 100%;
+            padding-left: 0;
+        }
         &.narrow .button-row Button {
             padding: 0;
         }
     }
     """
 
-    def __init__(self, settings, defer_rescan: bool = False):
+    def __init__(self, settings: Any, defer_rescan: bool = False):
         super().__init__()
         self.settings = settings
         self.defer_rescan = defer_rescan
+        self._focused_pack_id: str | None = None
+
+    def _resolve_target_scope(self) -> tuple[Any, str]:
+        """Resolve folder-scoped settings view (anchored to ``self.app.base_dir``) and display label."""
+        from app.core.rule_scopes import ScopedSettingsView, resolve_scoped_settings
+
+        if isinstance(self.settings, ScopedSettingsView):
+            scope_dir = str(self.settings.folder_path or "").strip()
+            return self.settings, (
+                f"{scope_dir} (Folder Scope)" if scope_dir else "Folder Scope"
+            )
+
+        if self.defer_rescan:
+            return self.settings, "Global Scope"
+
+        base_dir = ""
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            raw_base = getattr(self.app, "base_dir", None)
+            if raw_base:
+                base_dir = str(raw_base).strip()
+
+        if base_dir:
+            scoped = resolve_scoped_settings(
+                self.settings, base_dir, fallback_to_global=True
+            )
+            return scoped, f"{base_dir} (Folder Scope)"
+
+        return self.settings, "Global Scope"
+
+    @staticmethod
+    def _format_pack_badge(status: str, selected: bool) -> str:
+        """Render concise status badge text without hiding installed state."""
+        status_map = {
+            "active": "Active",
+            "staged": "Staged",
+            "partial": "Partial",
+            "none": "Ready",
+        }
+        base = status_map.get(status, "Ready")
+        if selected and status == "none":
+            return "[Selected]"
+        if selected:
+            return f"[{base} · Selected]"
+        return f"[{base}]"
+
+    def _is_stage_disabled(self) -> bool:
+        """Return True when new starter rules should be staged disabled for review."""
+        try:
+            return bool(self.query_one("#chk-gallery-stage-disabled", Checkbox).value)
+        except NoMatches:
+            return True
+
+    def _get_checked_pack_ids(self) -> list[str]:
+        """Return starter template pack IDs currently checked in the gallery."""
+        from app.core.rule_templates import get_starter_templates
+
+        checked: list[str] = []
+        for pack in get_starter_templates():
+            with contextlib.suppress(NoMatches):
+                if self.query_one(f"#chk-gallery-{pack.id}", Checkbox).value:
+                    checked.append(pack.id)
+        return checked
+
+    def _get_preview_pack_ids(self) -> tuple[list[str], bool]:
+        """Return ``(pack_ids_to_preview, from_checked_selection)``."""
+        from app.core.rule_templates import get_starter_templates
+
+        checked = self._get_checked_pack_ids()
+        if checked:
+            return checked, True
+
+        templates = get_starter_templates()
+        if self._focused_pack_id and any(
+            p.id == self._focused_pack_id for p in templates
+        ):
+            return [self._focused_pack_id], False
+        if templates:
+            return [templates[0].id], False
+        return [], False
 
     def compose(self) -> ComposeResult:
-        """Compose template gallery children."""
+        """Compose split-pane starter template gallery children."""
+        from app.core.rule_templates import (
+            get_starter_template_status,
+            get_starter_templates,
+        )
+
+        templates = get_starter_templates()
+        target_settings, scope_label = self._resolve_target_scope()
+        if templates and self._focused_pack_id is None:
+            self._focused_pack_id = templates[0].id
+
         with ModalBox(classes="modal-box"):
             yield Heading(
                 "Starter Rule Template Gallery",
@@ -107,22 +329,81 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
                 id="modal-title",
             )
             with Vertical(classes="modal-body"):
-                yield Label(
-                    "Select starter template packs to apply. Template rules merge safely without overwriting custom rules:"
+                with Horizontal(classes="gallery-header-row"):
+                    yield Label(
+                        f"Target Scope: {scope_label}",
+                        id="lbl-gallery-scope",
+                        classes="gallery-scope-badge",
+                        markup=False,
+                    )
+                    yield Label(
+                        "[SAFE STAGING MODE ACTIVE]",
+                        id="lbl-gallery-staging-badge",
+                        classes="gallery-staging-badge",
+                        markup=False,
+                    )
+
+                chk_stage = Checkbox(
+                    "Stage new rules disabled for review",
+                    value=True,
+                    id="chk-gallery-stage-disabled",
                 )
+                chk_stage.tooltip = "Stage newly applied template rules disabled until reviewed and enabled"
+                yield chk_stage
 
-                from app.core.rule_templates import get_starter_templates
-
-                for pack in get_starter_templates():
-                    with Vertical(classes="template-card"):
-                        chk = Checkbox(
-                            f"{pack.icon} {pack.title}",
-                            value=False,
-                            id=f"chk-gallery-{pack.id}",
+                with Horizontal(classes="gallery-split-panes"):
+                    with Vertical(classes="gallery-packs-pane"):
+                        yield Label(
+                            f"STARTER PACKS [{len(templates)}]",
+                            id="lbl-gallery-packs-header",
+                            classes="pane-header",
+                            markup=False,
                         )
-                        chk.tooltip = pack.description
-                        yield chk
-                        yield Label(pack.description, classes="template-desc")
+                        for pack in templates:
+                            status = get_starter_template_status(pack, target_settings)
+                            with Vertical(classes="template-card"):
+                                with Horizontal(classes="template-card-top"):
+                                    chk = Checkbox(
+                                        f"{pack.icon} {pack.title}",
+                                        value=False,
+                                        id=f"chk-gallery-{pack.id}",
+                                    )
+                                    chk.tooltip = pack.description
+                                    yield chk
+                                    yield Label(
+                                        self._format_pack_badge(status, False),
+                                        id=f"lbl-gallery-status-{pack.id}",
+                                        classes=f"pack-badge badge-{status}",
+                                        markup=False,
+                                    )
+                                yield Label(
+                                    pack.description,
+                                    classes="template-desc",
+                                    markup=False,
+                                )
+                        yield Label(
+                            "",
+                            id="lbl-gallery-pack-summary",
+                            classes="gallery-summary",
+                            markup=False,
+                        )
+
+                    with Vertical(classes="gallery-preview-pane"):
+                        yield Label(
+                            "RULE & CONFLICT PREVIEW",
+                            id="lbl-gallery-inspector-title",
+                            classes="pane-header",
+                            markup=False,
+                        )
+                        dt_preview = DataTable(id="dt-template-preview")
+                        dt_preview.tooltip = "Preview starter pack patterns, rule kinds, target folders, notes, and conflicts"
+                        yield dt_preview
+                        yield Label(
+                            "✔ 0 conflicts across previewed rules.",
+                            id="lbl-gallery-conflicts",
+                            classes="gallery-conflict-bar",
+                            markup=False,
+                        )
 
             with Horizontal(classes="button-row"):
                 btn_close = Button("Close", id="btn-close-gallery", variant="default")
@@ -147,30 +428,156 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
                     id="btn-apply-templates",
                     variant="primary",
                 )
-                btn_apply.tooltip = "Merge selected template packs into settings"
+                btn_apply.tooltip = "Merge selected template packs into target scope"
                 yield btn_apply
 
+    def _refresh_gallery_state(self) -> None:
+        """Refresh scope badge, pack status badges, rule preview table, and conflict summary."""
+        from app.core.rule_templates import (
+            analyze_starter_template_conflicts,
+            build_starter_template_preview_rows,
+            get_starter_template_by_id,
+            get_starter_template_status,
+            get_starter_templates,
+        )
+
+        target_settings, scope_label = self._resolve_target_scope()
+        stage_disabled = self._is_stage_disabled()
+        checked_set = set(self._get_checked_pack_ids())
+
+        with contextlib.suppress(NoMatches):
+            self.query_one("#lbl-gallery-scope", Label).update(
+                f"Target Scope: {scope_label}"
+            )
+
+        with contextlib.suppress(NoMatches):
+            staging_lbl = self.query_one("#lbl-gallery-staging-badge", Label)
+            staging_lbl.update(
+                "[SAFE STAGING MODE ACTIVE]"
+                if stage_disabled
+                else "[IMMEDIATE ACTIVATION]"
+            )
+
+        for pack in get_starter_templates():
+            status = get_starter_template_status(pack, target_settings)
+            with contextlib.suppress(NoMatches):
+                badge = self.query_one(f"#lbl-gallery-status-{pack.id}", Label)
+                badge.update(self._format_pack_badge(status, pack.id in checked_set))
+                for cls_name in (
+                    "badge-active",
+                    "badge-staged",
+                    "badge-partial",
+                    "badge-none",
+                ):
+                    badge.remove_class(cls_name)
+                badge.add_class(f"badge-{status}")
+
+        preview_ids, from_checked = self._get_preview_pack_ids()
+        rows = build_starter_template_preview_rows(
+            preview_ids,
+            target_settings,
+            stage_disabled=stage_disabled,
+        )
+        conflicts = analyze_starter_template_conflicts(target_settings, preview_ids)
+
+        with contextlib.suppress(NoMatches):
+            title_lbl = self.query_one("#lbl-gallery-inspector-title", Label)
+            if from_checked:
+                pack_word = "PACK" if len(preview_ids) == 1 else "PACKS"
+                title_lbl.update(
+                    f"RULE & CONFLICT PREVIEW — {len(preview_ids)} {pack_word} ({len(rows)} RULES)"
+                )
+            elif preview_ids:
+                focused_pack = get_starter_template_by_id(preview_ids[0])
+                p_name = focused_pack.title if focused_pack else preview_ids[0]
+                title_lbl.update(
+                    f"RULE & CONFLICT PREVIEW — {p_name} ({len(rows)} RULES)"
+                )
+            else:
+                title_lbl.update("RULE & CONFLICT PREVIEW")
+
+        with contextlib.suppress(NoMatches):
+            dt = self.query_one("#dt-template-preview", DataTable)
+            dt.clear()
+            for idx, row in enumerate(rows):
+                dt.add_row(
+                    row["pattern"],
+                    row["kind"],
+                    row["target_folder"],
+                    row["note"],
+                    f"[{row['status']}]",
+                    key=f"{row['pack_id']}:{idx}",
+                )
+
+        with contextlib.suppress(NoMatches):
+            summary_lbl = self.query_one("#lbl-gallery-pack-summary", Label)
+            summary_lbl.update(
+                f"Presets: {len(checked_set)} | Rules: {len(rows)} | Conf: {len(conflicts)}"
+            )
+
+        with contextlib.suppress(NoMatches):
+            conf_lbl = self.query_one("#lbl-gallery-conflicts", Label)
+            if conflicts:
+                sample_idents = ", ".join(c.identifier for c in conflicts[:3])
+                conf_lbl.update(
+                    f"⚠ {len(conflicts)} conflict(s) ({sample_idents}) — existing custom rules preserved (keep_existing)."
+                )
+                conf_lbl.add_class("gallery-conflict-warning")
+            else:
+                conf_lbl.update("✔ 0 conflicts across previewed rules.")
+                conf_lbl.remove_class("gallery-conflict-warning")
+
     def on_mount(self) -> None:
-        """Focus initial checkbox on mount and emit announcement."""
+        """Set up preview table columns, populate inspector, and focus initial pack checkbox."""
         super().on_mount()
         from app.core.rule_templates import get_starter_templates
+
+        with contextlib.suppress(NoMatches):
+            dt = self.query_one("#dt-template-preview", DataTable)
+            dt.cursor_type = "row"
+            dt.zebra_stripes = True
+            dt.add_column("Pattern", width=12)
+            dt.add_column("Kind", width=12)
+            dt.add_column("Target Folder", width=14)
+            dt.add_column("Note", width=15)
+            dt.add_column("Status", width=13)
 
         templates = get_starter_templates()
         if templates:
             first_id = templates[0].id
-            try:
+            self._focused_pack_id = first_id
+            with contextlib.suppress(NoMatches):
                 self.query_one(f"#chk-gallery-{first_id}", Checkbox).focus()
-            except Exception:
-                pass
+
+        self._refresh_gallery_state()
         self.announce("Opened starter rule template gallery.")
+
+    @on(events.DescendantFocus)
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        """Update right-pane rule preview when focus moves across starter pack checkboxes."""
+        widget_id = getattr(event.widget, "id", None) or ""
+        if (
+            widget_id.startswith("chk-gallery-")
+            and widget_id != "chk-gallery-stage-disabled"
+        ):
+            pack_id = widget_id[len("chk-gallery-") :]
+            if pack_id != self._focused_pack_id:
+                self._focused_pack_id = pack_id
+                self._refresh_gallery_state()
 
     @on(Checkbox.Changed)
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        """Announce starter template gallery checkbox selection state changes."""
+        """Refresh rule preview and announce starter template gallery checkbox changes."""
         chk_id = getattr(event.checkbox, "id", None) or getattr(
             event.control, "id", None
         )
         if not chk_id:
+            return
+
+        if chk_id == "chk-gallery-stage-disabled":
+            self._refresh_gallery_state()
+            mode = "disabled for review" if event.value else "enabled immediately"
+            self.announce(f"Starter rule staging mode set to {mode}.")
             return
 
         prefix = ""
@@ -182,6 +589,9 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
             return
 
         pack_id = chk_id[len(prefix) :]
+        self._focused_pack_id = pack_id
+        self._refresh_gallery_state()
+
         from app.core.rule_templates import get_starter_templates
 
         for pack in get_starter_templates():
@@ -192,25 +602,23 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
 
     @on(Button.Pressed, "#btn-apply-templates")
     def action_apply_templates(self) -> None:
-        """Apply selected starter template packs to settings."""
-        from app.core.rule_templates import (
-            apply_starter_templates,
-            get_starter_templates,
-        )
+        """Apply or stage selected starter template packs into target scope."""
+        from app.core.rule_templates import apply_starter_templates
 
-        selected_pack_ids = []
-        for pack in get_starter_templates():
-            try:
-                chk = self.query_one(f"#chk-gallery-{pack.id}", Checkbox)
-                if chk.value:
-                    selected_pack_ids.append(pack.id)
-            except Exception:
-                pass
+        selected_pack_ids = self._get_checked_pack_ids()
+        stage_disabled = self._is_stage_disabled()
+        target_settings, _ = self._resolve_target_scope()
 
         if selected_pack_ids:
             try:
-                apply_starter_templates(self.settings, selected_pack_ids)
-                msg = f"Applied {len(selected_pack_ids)} starter rule template pack(s) to settings."
+                apply_starter_templates(
+                    target_settings,
+                    selected_pack_ids,
+                    stage_disabled=stage_disabled,
+                )
+                verb = "Staged" if stage_disabled else "Applied"
+                suffix = " (disabled for review)" if stage_disabled else " to settings"
+                msg = f"{verb} {len(selected_pack_ids)} starter rule template pack(s){suffix}."
                 self.announce(msg)
                 if hasattr(self.app, "notify"):
                     self.app.notify(msg)
@@ -230,13 +638,15 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
 
     @on(Button.Pressed, "#btn-import-rules")
     def action_import_rules(self) -> None:
-        """Open external rule importer modal."""
-        self.app.push_screen(RuleImportModal(self.settings))
+        """Open external rule importer modal scoped to the active target settings."""
+        target_settings, _ = self._resolve_target_scope()
+        self.app.push_screen(RuleImportModal(target_settings))
 
     @on(Button.Pressed, "#btn-export-rules")
     def action_export_rules(self) -> None:
-        """Open export rules modal."""
-        self.app.push_screen(ExportRulesModal(self.settings))
+        """Open export rules modal scoped to the active target settings."""
+        target_settings, _ = self._resolve_target_scope()
+        self.app.push_screen(ExportRulesModal(target_settings))
 
     @on(Button.Pressed, "#btn-close-gallery")
     def action_close(self) -> None:

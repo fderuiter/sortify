@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "212f3508a521b0902a2d2fe8faad97926f425ea6f9da44c3cfb462d0ce6e5666"
+    "checksum": "bc87fe01427a6ca66e6cdd1d7d694d434cc76cfa9911b86550c057eb2d8e93d1"
   },
   "classes": [
     {
@@ -12,6 +12,29 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "analyze_starter_template_conflicts",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "list[str]",
+          "default": null,
+          "name": "pack_ids"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "folder"
+        }
+      ],
+      "returns": "list[RuleConflict]"
+    },
     {
       "async": false,
       "decorators": [],
@@ -31,9 +54,65 @@
           "annotation": "str | Path | None",
           "default": "None",
           "name": "folder"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "stage_disabled"
+        },
+        {
+          "annotation": "str",
+          "default": "'keep_existing'",
+          "name": "default_strategy"
+        },
+        {
+          "annotation": "dict[str, str] | None",
+          "default": "None",
+          "name": "resolutions"
         }
       ],
       "returns": "tuple[dict[str, str], list[dict[str, Any]]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_starter_template_import_result",
+      "parameters": [
+        {
+          "annotation": "list[str]",
+          "default": null,
+          "name": "pack_ids"
+        }
+      ],
+      "returns": "ImportResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_starter_template_preview_rows",
+      "parameters": [
+        {
+          "annotation": "list[str]",
+          "default": null,
+          "name": "pack_ids"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "folder"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "stage_disabled"
+        }
+      ],
+      "returns": "list[dict[str, str]]"
     },
     {
       "async": false,
@@ -66,6 +145,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "get_recommended_starter_pack_ids",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "preset"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "get_starter_template_by_id",
       "parameters": [
         {
@@ -75,6 +167,57 @@
         }
       ],
       "returns": "StarterTemplatePack | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_starter_template_status",
+      "parameters": [
+        {
+          "annotation": "StarterTemplatePack | str",
+          "default": null,
+          "name": "pack_or_id"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "folder"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "fallback_to_global"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_starter_template_statuses",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "folder"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "fallback_to_global"
+        }
+      ],
+      "returns": "dict[str, str]"
     },
     {
       "async": false,

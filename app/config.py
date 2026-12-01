@@ -957,7 +957,16 @@ class Settings(BaseSettings):
 
     IGNORED_EXTENSIONS: list[Annotated[str, Field(min_length=1, pattern=r"^\..+")]] = (
         Field(
-            default=[".crdownload", ".tmp", ".download"],
+            default=[
+                ".crdownload",
+                ".tmp",
+                ".download",
+                ".part",
+                ".partial",
+                ".opdownload",
+                ".aria2",
+                ".!qb",
+            ],
             description=(
                 "List of temporary or incomplete file extensions skipped during scanning "
                 "and daemon watching (non-empty strings normalized with a leading '.', such as '.tmp')."

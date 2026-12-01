@@ -188,6 +188,8 @@ class WizardModal(ResponsiveModalScreen[None]):
         self.current_dir = current_dir
         self._playground_committed_dir: str | None = None
         self._sample_auto_enabled_by_demo: bool = False
+        self._packs_auto_suggested_by_preset: set[str] = set()
+        self._updating_preset_packs: bool = False
 
     def compose(self) -> ComposeResult:
         """Compose modal dialog children."""
@@ -337,6 +339,13 @@ class WizardModal(ResponsiveModalScreen[None]):
                 yield Label(
                     "Select pre-built template packs to populate keyword rules & compliance policies:"
                 )
+                chk_stage_wizard = Checkbox(
+                    "Stage new starter rules disabled for review",
+                    value=True,
+                    id="chk-wizard-stage-disabled",
+                )
+                chk_stage_wizard.tooltip = "Stage newly applied starter template rules in disabled state until reviewed in Active Rule Manager"
+                yield chk_stage_wizard
 
                 from app.core.rule_templates import get_starter_templates
 
@@ -488,17 +497,46 @@ class WizardModal(ResponsiveModalScreen[None]):
     def _format_selected_rules_summary(
         self, selected_pack_ids: list[str] | None = None
     ) -> str:
-        """Build concise summary of selected starter rules pinned above Finish."""
-        pack_count, kw_count, pol_count = self._selected_pack_rule_totals(
-            selected_pack_ids
+        """Build concise summary of selected starter rules and target folders pinned above Finish."""
+        from app.core.rule_templates import get_starter_templates
+
+        ids = (
+            list(selected_pack_ids)
+            if selected_pack_ids is not None
+            else self._get_selected_pack_ids()
         )
+        pack_count, kw_count, pol_count = self._selected_pack_rule_totals(ids)
         pack_word = "pack" if pack_count == 1 else "packs"
         rule_word = "rule" if kw_count == 1 else "rules"
         pol_word = "policy" if pol_count == 1 else "policies"
-        return (
+        base = (
             f"Selected: {kw_count} keyword {rule_word}, "
             f"{pol_count} {pol_word} ({pack_count} {pack_word})"
         )
+        if not ids:
+            return base
+
+        targets: list[str] = []
+        id_set = set(ids)
+        for pack in get_starter_templates():
+            if pack.id not in id_set:
+                continue
+            for folder in pack.keyword_rules.values():
+                if folder not in targets:
+                    targets.append(folder)
+            for pol in pack.policies:
+                t_path = str(pol.get("target_path", "")).strip()
+                if t_path and t_path not in targets:
+                    targets.append(t_path)
+            for cat_folder in pack.extension_categories:
+                if cat_folder not in targets:
+                    targets.append(str(cat_folder))
+        if not targets:
+            return base
+        shown = ", ".join(targets[:3])
+        if len(targets) > 3:
+            shown = f"{shown} +{len(targets) - 3}"
+        return f"{base} -> {shown}"
 
     def _refresh_rule_summary_label(self) -> None:
         """Refresh the pinned starter rule counter label inside the button row."""
@@ -538,6 +576,22 @@ class WizardModal(ResponsiveModalScreen[None]):
         """Finish wizard when Enter is pressed inside directory input."""
         self.action_finish()
 
+    def _clear_auto_suggested_packs(self) -> None:
+        """Clear starter packs that were auto-suggested by a quick preset without touching manual selections."""
+        import contextlib
+
+        if not self._packs_auto_suggested_by_preset:
+            return
+        self._updating_preset_packs = True
+        try:
+            for pack_id in list(self._packs_auto_suggested_by_preset):
+                with contextlib.suppress(NoMatches):
+                    self.query_one(f"#chk-template-{pack_id}", Checkbox).value = False
+            self._packs_auto_suggested_by_preset.clear()
+        finally:
+            self._updating_preset_packs = False
+        self._refresh_rule_summary_label()
+
     @on(Button.Pressed, "#preset-demo")
     def action_preset_demo(self) -> None:
         """Select sandbox demo workspace quick preset and enable sample generation."""
@@ -548,6 +602,7 @@ class WizardModal(ResponsiveModalScreen[None]):
             except Exception as exc:
                 self._show_error(f"Failed to create directory '{path}': {exc}")
                 return
+        self._clear_auto_suggested_packs()
         self._set_directory_input(path, "demo workspace")
         try:
             chk_sample = self.query_one("#chk-sample-corpus", Checkbox)
@@ -559,7 +614,9 @@ class WizardModal(ResponsiveModalScreen[None]):
 
     @on(Button.Pressed, "#preset-downloads")
     def action_preset_downloads(self) -> None:
-        """Select user Downloads folder quick preset."""
+        """Select user Downloads folder quick preset and suggest Downloads starter packs."""
+        from app.core.rule_templates import get_recommended_starter_pack_ids
+
         path = os.path.expanduser("~/Downloads")
         if self._sample_auto_enabled_by_demo:
             self._sample_auto_enabled_by_demo = False
@@ -568,6 +625,30 @@ class WizardModal(ResponsiveModalScreen[None]):
             except Exception:
                 pass
         self._set_directory_input(path, "Downloads")
+
+        current_checked = set(self._get_selected_pack_ids())
+        if (
+            not current_checked
+            or current_checked == self._packs_auto_suggested_by_preset
+        ):
+            suggested = get_recommended_starter_pack_ids("downloads")
+            import contextlib
+
+            self._updating_preset_packs = True
+            try:
+                for pack_id in suggested:
+                    with contextlib.suppress(NoMatches):
+                        self.query_one(
+                            f"#chk-template-{pack_id}", Checkbox
+                        ).value = True
+                        self._packs_auto_suggested_by_preset.add(pack_id)
+            finally:
+                self._updating_preset_packs = False
+            self._refresh_rule_summary_label()
+            if suggested:
+                self.announce(
+                    f"Suggested {len(suggested)} Downloads starter packs staged disabled for review."
+                )
 
     @on(Button.Pressed, "#preset-documents")
     def action_preset_documents(self) -> None:
@@ -579,6 +660,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                 self.query_one("#chk-sample-corpus", Checkbox).value = False
             except Exception:
                 pass
+        self._clear_auto_suggested_packs()
         self._set_directory_input(path, "Documents")
 
     def _set_directory_input(self, path: str, preset_name: str) -> None:
@@ -674,6 +756,11 @@ class WizardModal(ResponsiveModalScreen[None]):
             self.announce(f"Sample document corpus generation {state}.")
             return
 
+        if chk_id == "chk-wizard-stage-disabled":
+            mode = "disabled for review" if event.value else "enabled immediately"
+            self.announce(f"Starter rule staging mode set to {mode}.")
+            return
+
         prefix = ""
         if chk_id.startswith("chk-template-"):
             prefix = "chk-template-"
@@ -683,6 +770,8 @@ class WizardModal(ResponsiveModalScreen[None]):
             return
 
         pack_id = chk_id[len(prefix) :]
+        if not self._updating_preset_packs and not event.value:
+            self._packs_auto_suggested_by_preset.discard(pack_id)
         self._refresh_rule_summary_label()
         from app.core.rule_templates import get_starter_templates
 
@@ -710,6 +799,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         from app.core.rule_templates import get_starter_templates
 
         selected_packs = set(payload.get("selected_packs") or [])
+        self._packs_auto_suggested_by_preset.clear()
         for pack in get_starter_templates():
             try:
                 chk = self.query_one(f"#chk-template-{pack.id}", Checkbox)
@@ -718,6 +808,13 @@ class WizardModal(ResponsiveModalScreen[None]):
                     chk.value = desired
             except Exception:
                 pass
+        if "stage_disabled" in payload:
+            import contextlib
+
+            with contextlib.suppress(NoMatches):
+                self.query_one("#chk-wizard-stage-disabled", Checkbox).value = bool(
+                    payload["stage_disabled"]
+                )
         self._refresh_rule_summary_label()
 
         if payload.get("committed"):
@@ -885,6 +982,14 @@ class WizardModal(ResponsiveModalScreen[None]):
         from app.core.rule_templates import apply_starter_templates
 
         selected_packs = self._get_selected_pack_ids()
+        stage_disabled = True
+        try:
+            stage_disabled = bool(
+                self.query_one("#chk-wizard-stage-disabled", Checkbox).value
+            )
+        except NoMatches:
+            stage_disabled = True
+
         applied_starter_ok = True
         toast_msg = "Saved onboarding settings (0 starter rules added)."
         if selected_packs:
@@ -892,25 +997,34 @@ class WizardModal(ResponsiveModalScreen[None]):
                 scoped_settings = resolve_scoped_settings(
                     self.settings, target_dir, fallback_to_global=True
                 )
-                prev_kw_count = len(getattr(scoped_settings, "KEYWORD_RULES", {}) or {})
+                prev_kw_count = len(
+                    getattr(scoped_settings, "KEYWORD_RULES", {}) or {}
+                ) + len(getattr(scoped_settings, "DISABLED_KEYWORD_RULES", {}) or {})
                 prev_pol_count = len(getattr(scoped_settings, "POLICIES", []) or [])
                 new_keywords, new_policies = apply_starter_templates(
-                    scoped_settings, selected_packs
+                    scoped_settings,
+                    selected_packs,
+                    stage_disabled=stage_disabled,
                 )
-                added_kw = max(0, len(new_keywords) - prev_kw_count)
+                after_kw_count = len(new_keywords) + len(
+                    getattr(scoped_settings, "DISABLED_KEYWORD_RULES", {}) or {}
+                )
+                added_kw = max(0, after_kw_count - prev_kw_count)
                 added_pol = max(0, len(new_policies) - prev_pol_count)
                 pack_count, total_kw, total_pol = self._selected_pack_rule_totals(
                     selected_packs
                 )
+                state_word = "staged" if stage_disabled else "active"
+                action_word = "Staged" if stage_disabled else "Applied"
                 if added_kw > 0 or added_pol > 0:
                     toast_msg = (
-                        f"Applied {pack_count} starter pack(s): "
+                        f"{action_word} {pack_count} starter pack(s): "
                         f"added {added_kw} keyword rule(s) and {added_pol} policy rule(s)."
                     )
                 else:
                     toast_msg = (
                         f"Saved {pack_count} starter pack(s) "
-                        f"({total_kw} keyword rule(s) and {total_pol} policy rule(s) active)."
+                        f"({total_kw} keyword rule(s) and {total_pol} policy rule(s) {state_word})."
                     )
             except Exception as exc:
                 applied_starter_ok = False

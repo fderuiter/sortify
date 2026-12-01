@@ -571,3 +571,49 @@ def test_wizard_80x24_unchecked_starter_packs_live_rule_counter_and_finish_toast
                 assert f"{expected_pol} policy rule(s)" in toast_msg
 
     asyncio.run(_test())
+
+
+def test_wizard_downloads_preset_suggests_packs_and_stages_disabled(tmp_path):
+    """Pressing Downloads preset suggests Downloads starter packs, previews target folders, and stages disabled rules."""
+    from textual.widgets import Button, Checkbox, Label
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(tmp_path))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            # Press Downloads preset
+            modal.query_one("#preset-downloads", Button).press()
+            await pilot.pause(0.05)
+
+            assert (
+                modal.query_one("#chk-template-media_downloads", Checkbox).value is True
+            )
+            assert (
+                modal.query_one("#chk-template-screenshots_captures", Checkbox).value
+                is True
+            )
+            assert (
+                modal.query_one("#chk-template-installers_packages", Checkbox).value
+                is True
+            )
+
+            summary_text = str(
+                modal.query_one("#lbl-wizard-rule-summary", Label).render()
+            )
+            assert "-> Ebooks" in summary_text
+            assert modal.query_one("#chk-wizard-stage-disabled", Checkbox).value is True
+
+            # Switching to Documents clears auto-suggested Downloads packs cleanly
+            modal.query_one("#preset-documents", Button).press()
+            await pilot.pause(0.05)
+            assert (
+                modal.query_one("#chk-template-media_downloads", Checkbox).value
+                is False
+            )
+
+    asyncio.run(_test())

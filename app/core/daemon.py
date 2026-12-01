@@ -169,13 +169,29 @@ class DaemonFolderHandler(FileSystemEventHandler):
         if event_type in ("opened", "closed_no_write"):
             return
 
-        src_path = getattr(event, "src_path", "")
-        dest_path = getattr(event, "dest_path", None)
+        raw_src = getattr(event, "src_path", "")
+        src_path = (
+            os.fsdecode(raw_src)
+            if isinstance(raw_src, (str, bytes, os.PathLike))
+            else ""
+        )
+        raw_dest = getattr(event, "dest_path", None)
+        dest_path = (
+            os.fsdecode(raw_dest)
+            if isinstance(raw_dest, (str, bytes, os.PathLike)) and raw_dest
+            else None
+        )
 
-        if self.daemon.should_ignore_path(src_path):
-            return
-        if dest_path and self.daemon.should_ignore_path(dest_path):
-            return
+        if event_type == "moved" and dest_path:
+            if self.daemon.should_ignore_path(dest_path):
+                return
+            target_path = dest_path
+        else:
+            if self.daemon.should_ignore_path(src_path):
+                return
+            if dest_path and self.daemon.should_ignore_path(dest_path):
+                return
+            target_path = src_path
 
         # Suppress self-generated events while file moves are actively running,
         # but mark dirty and enqueue external filesystem events onto the queue.
@@ -185,8 +201,8 @@ class DaemonFolderHandler(FileSystemEventHandler):
             self.daemon.mark_pending_dirty()
 
         change_event = FileChangeEvent(
-            event_type=event_type,
-            file_path=src_path,
+            event_type=event_type if isinstance(event_type, str) else "modified",
+            file_path=target_path,
             timestamp=time.time(),
             dest_path=dest_path,
         )
@@ -231,6 +247,8 @@ _VALID_TRANSITIONS: dict[DaemonState, set[DaemonState]] = {
 class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     """Daemon that continuously monitors a folder using an async queue pipeline."""
 
+    MAX_QUIESCENCE_RETRIES: int = 10
+
     def __init__(self, settings: AppSettings, base_dir: str):
         self.settings = settings
         self.base_dir = os.path.abspath(base_dir)
@@ -262,6 +280,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._active_triage_paths: set[str] = set()
         self._queued_triage_paths: set[str] = set()
         self._pending_retriage_paths: set[str] = set()
+        self._quiescence_retries: dict[str, int] = {}
+        self._deferred_requeue_handles: dict[str, asyncio.TimerHandle] = {}
         self._last_settings_stat: tuple[int, int] | None = None
         self._worker_tasks: list[asyncio.Task] = []
         self._reconciliation_task: asyncio.Task | None = None
@@ -801,7 +821,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 return False
 
             last_time = self._recent_events.get(norm_p)
-            if last_time is not None and (now - last_time) < self.dedup_window:
+            if (
+                change_event.event_type != "moved"
+                and last_time is not None
+                and (now - last_time) < self.dedup_window
+            ):
                 logger.debug(f"Deduplicating rapid event for path: {file_path}")
                 return False
 
@@ -849,7 +873,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 return False
 
             last_time = self._recent_events.get(norm_p)
-            if last_time is not None and (now - last_time) < self.dedup_window:
+            if (
+                change_event.event_type != "moved"
+                and last_time is not None
+                and (now - last_time) < self.dedup_window
+            ):
                 logger.debug(f"Deduplicating rapid event for path: {file_path}")
                 return False
 
@@ -858,6 +886,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     f"Path is already queued, deduplicating event: {file_path}"
                 )
                 return False
+
+            pending_timer = self._deferred_requeue_handles.pop(norm_p, None)
+            if pending_timer is not None:
+                with contextlib.suppress(RuntimeError):
+                    pending_timer.cancel()
 
             self._recent_events[norm_p] = now
             if len(self._recent_events) > 2000:
@@ -1094,7 +1127,25 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 self._active_triage_paths.add(norm_p)
                 self._queued_triage_paths.discard(norm_p)
                 self._pending_retriage_paths.discard(norm_p)
+            deferred_requeue = False
             try:
+                is_stable, file_exists = await self._wait_for_file_quiescence(
+                    abs_path, cancel_token=cancel_token
+                )
+                if not file_exists:
+                    with self._lock:
+                        self._quiescence_retries.pop(norm_p, None)
+                    return
+                if not is_stable or await asyncio.to_thread(
+                    self._is_file_actively_written, abs_path
+                ):
+                    deferred_requeue = True
+                    self._schedule_quiescence_requeue(
+                        abs_path, cancel_token=cancel_token
+                    )
+                    return
+                with self._lock:
+                    self._quiescence_retries.pop(norm_p, None)
                 await self._triage_file_path(abs_path, cancel_token=cancel_token)
             finally:
                 should_retriage = False
@@ -1102,7 +1153,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     self._active_triage_paths.discard(norm_p)
                     if norm_p in self._pending_retriage_paths:
                         self._pending_retriage_paths.discard(norm_p)
-                        should_retriage = True
+                        should_retriage = not deferred_requeue
                 if (
                     should_retriage
                     and self.is_running
@@ -1119,6 +1170,160 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                             timestamp=time.time(),
                         )
                     )
+
+    @staticmethod
+    def _stat_file_signature(abs_path: str) -> tuple[int, int, int] | None:
+        """Return ``(st_size, st_mtime_ns, st_ino)`` for an existing regular file, or None."""
+        try:
+            st = os.stat(abs_path)
+        except OSError:
+            return None
+        if not os.path.isfile(abs_path):
+            return None
+        return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+    def _is_file_actively_written(self, abs_path: str) -> bool:
+        """Return True when abs_path has an open write handle or an active companion file."""
+        from app.core.resilient_file_ops import has_open_write_handle
+        from app.core.scanner import has_active_companion_file
+
+        ignored_exts = getattr(self.settings, "IGNORED_EXTENSIONS", None)
+        if has_active_companion_file(abs_path, ignored_extensions=ignored_exts):
+            return True
+        return has_open_write_handle(abs_path)
+
+    async def _wait_for_file_quiescence(
+        self, abs_path: str, cancel_token: threading.Event | None = None
+    ) -> tuple[bool, bool]:
+        """Await DEBOUNCE_DELAY up to MAX_DEBOUNCE_DELAY and verify stable os.stat values."""
+        prev_sig = await asyncio.to_thread(self._stat_file_signature, abs_path)
+        if prev_sig is None:
+            return False, False
+
+        raw_debounce = getattr(self.settings, "DEBOUNCE_DELAY", 0.6)
+        debounce_delay = (
+            float(raw_debounce) if isinstance(raw_debounce, (int, float)) else 0.6
+        )
+        if debounce_delay <= 0.0:
+            return True, True
+
+        raw_max = getattr(self.settings, "MAX_DEBOUNCE_DELAY", 5.0)
+        max_debounce_delay = (
+            float(raw_max) if isinstance(raw_max, (int, float)) else 5.0
+        )
+        max_debounce_delay = max(debounce_delay, max_debounce_delay)
+
+        norm_p = os.path.normcase(abs_path)
+        start_mono = time.monotonic()
+        accumulated_sleep = 0.0
+
+        while True:
+            if self._is_cancelled(cancel_token):
+                return False, False
+            elapsed = max(accumulated_sleep, time.monotonic() - start_mono)
+            remaining = max_debounce_delay - elapsed
+            if remaining <= 1e-6:
+                return False, True
+            step = min(debounce_delay, remaining)
+            await asyncio.sleep(step)
+            accumulated_sleep += step
+            if self._is_cancelled(cancel_token):
+                return False, False
+            curr_sig = await asyncio.to_thread(self._stat_file_signature, abs_path)
+            if curr_sig is None:
+                return False, False
+            if curr_sig == prev_sig:
+                return True, True
+            prev_sig = curr_sig
+            with self._lock:
+                self._pending_retriage_paths.discard(norm_p)
+
+    def _register_requeue_timer(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        norm_p: str,
+        retry_delay: float,
+        callback: Any,
+    ) -> None:
+        """Schedule a delayed requeue callback on loop while tracking its TimerHandle."""
+        if loop.is_closed() or not self.is_running:
+            return
+        handle = loop.call_later(retry_delay, callback)
+        with self._lock:
+            self._deferred_requeue_handles[norm_p] = handle
+
+    def _schedule_quiescence_requeue(
+        self, abs_path: str, cancel_token: threading.Event | None = None
+    ) -> bool:
+        """Schedule a delayed re-queue via loop.call_later for an active or unstable file."""
+        norm_p = os.path.normcase(abs_path)
+        raw_delay = getattr(self.settings, "DEBOUNCE_DELAY", 0.6)
+        retry_delay = (
+            max(0.05, float(raw_delay)) if isinstance(raw_delay, (int, float)) else 0.6
+        )
+
+        with self._lock:
+            if (
+                not self.is_running
+                or self._is_cancelled(cancel_token)
+                or self._event_queue is None
+            ):
+                return False
+            retries = self._quiescence_retries.get(norm_p, 0)
+            if retries >= self.MAX_QUIESCENCE_RETRIES:
+                self._quiescence_retries.pop(norm_p, None)
+                logger.warning(
+                    "File %s remained active after %d quiescence retries; deferring until next event.",
+                    abs_path,
+                    self.MAX_QUIESCENCE_RETRIES,
+                )
+                return False
+            self._quiescence_retries[norm_p] = retries + 1
+            self._pending_retriage_paths.discard(norm_p)
+            existing_handle = self._deferred_requeue_handles.pop(norm_p, None)
+            if existing_handle is not None:
+                with contextlib.suppress(RuntimeError):
+                    existing_handle.cancel()
+
+        try:
+            running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        target_loop = running_loop or self._event_loop
+        if target_loop is None or target_loop.is_closed():
+            return False
+
+        def _requeue() -> None:
+            with self._lock:
+                self._deferred_requeue_handles.pop(norm_p, None)
+                if not self.is_running or self._is_cancelled(cancel_token):
+                    return
+                self._recent_events.pop(norm_p, None)
+            if not os.path.isfile(abs_path) or self.should_ignore_path(abs_path):
+                with self._lock:
+                    self._quiescence_retries.pop(norm_p, None)
+                return
+            self.enqueue_event(
+                FileChangeEvent(
+                    event_type="modified",
+                    file_path=abs_path,
+                    timestamp=time.time(),
+                )
+            )
+
+        try:
+            if running_loop is target_loop:
+                self._register_requeue_timer(target_loop, norm_p, retry_delay, _requeue)
+            else:
+                target_loop.call_soon_threadsafe(
+                    lambda: self._register_requeue_timer(
+                        target_loop, norm_p, retry_delay, _requeue
+                    )
+                )
+        except RuntimeError:
+            return False
+        return True
 
     async def _in_sort_thread(self, fn, /, *args, **kwargs):
         """Run blocking sort work on the daemon's sort thread and await it."""
@@ -1297,6 +1502,14 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._reload_settings_if_needed()
 
         if cancel_check():
+            return
+
+        if await asyncio.to_thread(self._is_file_actively_written, abs_path):
+            logger.debug(
+                "Skipping staging for actively written or companion-locked file: %s",
+                abs_path,
+            )
+            self._schedule_quiescence_requeue(abs_path, cancel_token=cancel_token)
             return
 
         # Phase 0: Quarantine Interceptor Staging & Compliance Policy Evaluation
@@ -1806,6 +2019,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._active_triage_paths.clear()
             self._queued_triage_paths.clear()
             self._pending_retriage_paths.clear()
+            self._quiescence_retries.clear()
+            self._deferred_requeue_handles.clear()
             self._last_settings_stat = None
             self._sorting_process = None
             self._proc_cancel_event = None
@@ -1845,6 +2060,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._active_move_paths.clear()
             self._queued_triage_paths.clear()
             self._pending_retriage_paths.clear()
+            for handle in list(self._deferred_requeue_handles.values()):
+                with contextlib.suppress(RuntimeError):
+                    handle.cancel()
+            self._deferred_requeue_handles.clear()
+            self._quiescence_retries.clear()
             self._cancel_event.set()
             if self._scoped_run_token is not None:
                 self._scoped_run_token.set()

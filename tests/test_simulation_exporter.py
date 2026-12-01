@@ -299,3 +299,199 @@ def test_tui_export_report_modal(tmp_path):
             assert "<!DOCTYPE html>" in default_out.read_text(encoding="utf-8")
 
     asyncio.run(_test())
+
+
+def test_simulation_exporter_conflict_policies_and_safety_status(tmp_path):
+    """Recoverable collisions report SAFETY_HOLD on skip and WARNINGS_DETECTED on rename/overwrite, while critical collisions stay SAFETY_HOLD."""
+    src_file = tmp_path / "report.pdf"
+    src_file.write_text("Incoming report")
+    finance_dir = tmp_path / "Finance"
+    finance_dir.mkdir()
+    existing_file = finance_dir / "report.pdf"
+    existing_file.write_text("Existing stationary report")
+
+    plan = {
+        "Finance": {
+            "report.pdf": {
+                "__type__": "file",
+                "source_path": str(src_file),
+                "relative_source": "../report.pdf",
+                "target_filename": "report.pdf",
+                "confirmed": True,
+            }
+        }
+    }
+
+    rep_skip = SimulationExporter(
+        plan, base_dir=str(tmp_path), conflict_policy="skip"
+    ).generate_report_data()
+    assert rep_skip["summary"]["conflict_policy"] == "skip"
+    assert rep_skip["summary"]["safety_status"] == "SAFETY_HOLD"
+    assert rep_skip["summary"]["collisions_count"] == 1
+
+    rep_rename = SimulationExporter(
+        plan, base_dir=str(tmp_path), conflict_policy="rename"
+    ).generate_report_data()
+    assert rep_rename["summary"]["conflict_policy"] == "rename"
+    assert rep_rename["summary"]["safety_status"] == "WARNINGS_DETECTED"
+    assert rep_rename["summary"]["collisions_count"] == 1
+
+    rep_overwrite = SimulationExporter(
+        plan, base_dir=str(tmp_path), conflict_policy="overwrite"
+    ).generate_report_data()
+    assert rep_overwrite["summary"]["conflict_policy"] == "overwrite"
+    assert rep_overwrite["summary"]["safety_status"] == "WARNINGS_DETECTED"
+
+    # Critical collision (destination is an existing directory) remains SAFETY_HOLD even under rename
+    existing_file.unlink()
+    existing_file.mkdir()
+    rep_critical = SimulationExporter(
+        plan, base_dir=str(tmp_path), conflict_policy="rename"
+    ).generate_report_data()
+    assert rep_critical["summary"]["safety_status"] == "SAFETY_HOLD"
+
+
+def test_simulation_exporter_nested_routes_routing_fields_and_disposal_statuses(
+    tmp_path,
+):
+    """_extract_move_mappings resolves nested routes inside base_dir, scrubs routing fields, and emits accurate disposal statuses."""
+    nda_file = tmp_path / "nda_partner.txt"
+    nda_file.write_text("Confidential NDA")
+    trash_pol_file = tmp_path / "temp_build.log"
+    trash_pol_file.write_text("Build log")
+    dup_trash_file = tmp_path / "copy_1.pdf"
+    dup_trash_file.write_text("Dup")
+    dup_stage_file = tmp_path / "copy_2.pdf"
+    dup_stage_file.write_text("Dup")
+    dup_skip_file = tmp_path / "copy_3.pdf"
+    dup_skip_file.write_text("Dup")
+
+    secret_token = "sk_live_987654321098765432109876"
+    plan = {
+        "Legal": {
+            "Contracts": {
+                "nda_partner.txt": {
+                    "__type__": "file",
+                    "relative_source": "../../nda_partner.txt",
+                    "target_filename": "nda_partner.txt",
+                    "routed_by": "pattern",
+                    "match": f"nda_{secret_token}",
+                    "confirmed": True,
+                }
+            }
+        },
+        "_Trash": {
+            "temp_build.log": {
+                "__type__": "file",
+                "source_path": "temp_build.log",
+                "relative_source": "../temp_build.log",
+                "target_filename": "temp_build.log",
+                "routed_by": "keyword",
+                "keyword": "*.log",
+                "policy_action": "trash",
+                "is_duplicate": False,
+                "confirmed": True,
+            },
+            "copy_1.pdf": {
+                "__type__": "file",
+                "source_path": str(dup_trash_file),
+                "relative_source": "../copy_1.pdf",
+                "target_filename": "copy_1.pdf",
+                "policy_action": "trash",
+                "duplicate_action": "trash",
+                "is_duplicate": True,
+                "confirmed": True,
+            },
+        },
+        "Docs": {
+            "copy_2.pdf": {
+                "__type__": "file",
+                "source_path": str(dup_stage_file),
+                "relative_source": "../copy_2.pdf",
+                "target_filename": "copy_2.pdf",
+                "duplicate_action": "stage",
+                "is_duplicate": True,
+                "confirmed": True,
+            },
+            "copy_3.pdf": {
+                "__type__": "file",
+                "source_path": str(dup_skip_file),
+                "relative_source": "../copy_3.pdf",
+                "target_filename": "copy_3.pdf",
+                "duplicate_action": "skip",
+                "is_duplicate": True,
+                "is_excluded": True,
+                "is_checked": False,
+                "confirmed": True,
+            },
+        },
+    }
+
+    exporter = SimulationExporter(
+        plan, base_dir=str(tmp_path), conflict_policy="rename"
+    )
+    data = exporter.generate_report_data()
+    by_fn = {m["target_filename"]: m for m in data["move_mappings"]}
+
+    nda_entry = by_fn["nda_partner.txt"]
+    assert nda_entry["source_path"] == exporter._scrub(str(nda_file))
+    assert nda_entry["routed_by"] == "pattern"
+    assert secret_token not in (nda_entry["match"] or "")
+    assert nda_entry["status"] == "PLANNED"
+
+    pol_trash_entry = by_fn["temp_build.log"]
+    assert pol_trash_entry["source_path"] == exporter._scrub(str(trash_pol_file))
+    assert pol_trash_entry["routed_by"] == "keyword"
+    assert pol_trash_entry["match"] == "*.log"
+    assert pol_trash_entry["policy_action"] == "trash"
+    assert pol_trash_entry["status"] == "POLICY_TRASH"
+
+    assert by_fn["copy_1.pdf"]["status"] == "DUPLICATE_TRASH"
+    assert by_fn["copy_2.pdf"]["status"] == "DUPLICATE_STAGED"
+    assert by_fn["copy_3.pdf"]["status"] == "DUPLICATE_SKIPPED"
+
+
+def test_tui_export_report_modal_uses_settings_conflict_policy(tmp_path):
+    """TUI action_export_simulation_report passes settings.CONFLICT_POLICY to SimulationExporter."""
+    import asyncio
+
+    from app.config import AppSettings
+    from app.ui.tui import AutoSorterTUI
+
+    src_doc = tmp_path / "test.txt"
+    src_doc.write_text("Incoming text")
+    docs_dir = tmp_path / "Docs"
+    docs_dir.mkdir()
+    (docs_dir / "test.txt").write_text("Stationary text")
+
+    async def _test():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings.override("CONFLICT_POLICY", "rename")
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+        app.plan = {
+            "Docs": {
+                "test.txt": {
+                    "__type__": "file",
+                    "source_path": str(src_doc),
+                    "relative_source": "../test.txt",
+                    "target_filename": "test.txt",
+                    "sensitivity_rating": "LOW",
+                    "confirmed": True,
+                }
+            }
+        }
+
+        out_json = tmp_path / "tui_policy_report.json"
+        async with app.run_test() as pilot:
+            app.action_export_simulation_report()
+            await pilot.pause()
+            app.screen.dismiss((str(out_json), "json"))
+            await pilot.pause()
+
+            assert out_json.exists()
+            parsed = json.loads(out_json.read_text(encoding="utf-8"))
+            assert parsed["summary"]["conflict_policy"] == "rename"
+            assert parsed["summary"]["safety_status"] == "WARNINGS_DETECTED"
+
+    asyncio.run(_test())

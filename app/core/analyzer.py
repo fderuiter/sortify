@@ -1364,6 +1364,7 @@ class IncrementalAnalyzer:
             )
 
             from app.core.metadata import (
+                _is_screenshot_capture_filename,
                 get_extension_category_target,
                 matches_learned_rule_pattern,
             )
@@ -2046,7 +2047,11 @@ class IncrementalAnalyzer:
                             matched = True
                             break
 
-                if not matched and (status_match or ext not in supported_exts):
+                if not matched and (
+                    status_match
+                    or ext not in supported_exts
+                    or _is_screenshot_capture_filename(f, ext)
+                ):
                     cat_target = get_extension_category_target(f, scoped_file_settings)
                     if cat_target:
                         keyword_plan_files.append(
@@ -2149,7 +2154,10 @@ class IncrementalAnalyzer:
                                     )
                                     matched_static_r = True
                                     break
-                        if not matched_static_r and ext_r not in supported_exts:
+                        if not matched_static_r and (
+                            ext_r not in supported_exts
+                            or _is_screenshot_capture_filename(f_path, ext_r)
+                        ):
                             cat_r = get_extension_category_target(f_path, scoped_r_cfg)
                             if cat_r:
                                 keyword_plan_files.append(
@@ -2984,8 +2992,6 @@ class IncrementalAnalyzer:
                     pol_node_info["policy_priority"] = pol_priority
                 if pol_action:
                     pol_node_info["policy_action"] = pol_action
-                    if pol_action == "trash":
-                        pol_node_info["duplicate_action"] = "trash"
                 if post_unarchive_act:
                     pol_node_info["post_unarchive_action"] = post_unarchive_act
                 if post_unarchive_tgt is not None:
@@ -3189,8 +3195,6 @@ class IncrementalAnalyzer:
                     pol_flat_info["policy_priority"] = pol_priority
                 if pol_action:
                     pol_flat_info["policy_action"] = pol_action
-                    if pol_action == "trash":
-                        pol_flat_info["duplicate_action"] = "trash"
                 if post_unarchive_act:
                     pol_flat_info["post_unarchive_action"] = post_unarchive_act
                 if post_unarchive_tgt is not None:
@@ -3310,8 +3314,6 @@ class IncrementalAnalyzer:
                     )
                     if pol_act_override:
                         info["policy_action"] = pol_act_override
-                        if pol_act_override == "trash":
-                            info["duplicate_action"] = "trash"
                     post_act_override = (
                         matched_pol.get("post_unarchive_action")
                         if isinstance(matched_pol, dict)

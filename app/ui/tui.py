@@ -2019,7 +2019,14 @@ class AutoSorterTUI(
             try:
                 from app.core.simulation_exporter import SimulationExporter
 
-                exporter = SimulationExporter(self.plan, self.base_dir)
+                conflict_pol = str(
+                    getattr(self.settings, "CONFLICT_POLICY", "skip") or "skip"
+                )
+                exporter = SimulationExporter(
+                    self.plan,
+                    self.base_dir,
+                    conflict_policy=conflict_pol,
+                )
                 if report_format == "json":
                     exporter.export_json(export_path)
                 else:

@@ -5,6 +5,11 @@ from unittest.mock import patch
 import pytest
 
 from app.core.resilient_file_ops import (
+    _darwin_fd_has_write_flag,
+    _has_open_write_handle_linux,
+    _has_open_write_handle_psutil,
+    _has_open_write_handle_windows,
+    has_open_write_handle,
     resilient_file_hash,
     resilient_move,
     resilient_remove,
@@ -333,3 +338,300 @@ def test_resilient_rmtree_ignore_errors(tmp_path, caplog):
         or f"Failed to rmtree <USER_HOME>/{d.name} after" in caplog.text
         or f"Failed to rmtree <USER_HOME>\\{d.name} after" in caplog.text
     )
+
+
+def test_has_open_write_handle_live_file_modes(tmp_path):
+    assert has_open_write_handle("") is False
+    assert has_open_write_handle(tmp_path / "nonexistent.bin") is False
+    assert has_open_write_handle(tmp_path) is False
+
+    target = tmp_path / "payload.bin"
+    target.write_bytes(b"")
+    assert has_open_write_handle(target) is False
+
+    with open(target, "rb"):
+        assert has_open_write_handle(target) is False
+
+    with open(target, "wb"):
+        assert has_open_write_handle(target) is True
+
+    with open(target, "ab"):
+        assert has_open_write_handle(target) is True
+
+    with open(target, "r+b"):
+        assert has_open_write_handle(target) is True
+
+    assert has_open_write_handle(target) is False
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "win32"),
+        patch(
+            "app.core.resilient_file_ops._has_open_write_handle_windows",
+            return_value=True,
+        ) as mock_win,
+    ):
+        assert has_open_write_handle(target) is True
+        mock_win.assert_called_once()
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch(
+            "app.core.resilient_file_ops._has_open_write_handle_psutil",
+            return_value=False,
+        ) as mock_psutil,
+    ):
+        assert has_open_write_handle(target) is False
+        mock_psutil.assert_called_once()
+
+
+def test_has_open_write_handle_linux_proc_tree_and_permissions(tmp_path):
+    target = tmp_path / "download.bin"
+    target.write_bytes(b"chunk")
+    st = os.stat(target)
+
+    assert (
+        _has_open_write_handle_linux(
+            st.st_dev, st.st_ino, proc_root=str(tmp_path / "no_proc")
+        )
+        is False
+    )
+
+    fake_proc = tmp_path / "proc"
+    (fake_proc / "self").mkdir(parents=True)
+
+    # Process 101: read-only fdinfo (O_RDONLY = 0)
+    pid_ro = fake_proc / "101"
+    (pid_ro / "fd").mkdir(parents=True)
+    (pid_ro / "fdinfo").mkdir(parents=True)
+    os.symlink(target, pid_ro / "fd" / "3")
+    (pid_ro / "fdinfo" / "3").write_text("pos:\t0\nflags:\t0100000\n", encoding="utf-8")
+    assert (
+        _has_open_write_handle_linux(st.st_dev, st.st_ino, proc_root=str(fake_proc))
+        is False
+    )
+
+    # Process 102: write fdinfo (O_WRONLY = 1)
+    pid_rw = fake_proc / "102"
+    (pid_rw / "fd").mkdir(parents=True)
+    (pid_rw / "fdinfo").mkdir(parents=True)
+    os.symlink(target, pid_rw / "fd" / "4")
+    (pid_rw / "fdinfo" / "4").write_text("pos:\t0\nflags:\t0100001\n", encoding="utf-8")
+    assert (
+        _has_open_write_handle_linux(st.st_dev, st.st_ino, proc_root=str(fake_proc))
+        is True
+    )
+
+    # Fallback to lstat mode bit when fdinfo is missing/unreadable
+    (pid_rw / "fdinfo" / "4").unlink()
+    assert (
+        _has_open_write_handle_linux(st.st_dev, st.st_ino, proc_root=str(fake_proc))
+        is True
+    )
+
+
+def test_has_open_write_handle_psutil_and_darwin_modes(tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    import psutil
+
+    target = tmp_path / "safari_item.pdf"
+    target.write_bytes(b"")
+    st = os.stat(target)
+
+    class _FakeProc:
+        def __init__(self, pid, files, err=None):
+            self.pid = pid
+            self._files = files
+            self._err = err
+
+        def open_files(self):
+            if self._err is not None:
+                raise self._err
+            return self._files
+
+    procs_readonly = [
+        _FakeProc(10, [], err=psutil.AccessDenied(pid=10)),
+        _FakeProc(11, [SimpleNamespace(path=str(target), fd=5, mode="r")]),
+    ]
+    with patch("psutil.process_iter", return_value=procs_readonly):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+    procs_write_mode = [
+        _FakeProc(12, [SimpleNamespace(path=str(target), fd=6, mode="w")]),
+    ]
+    with patch("psutil.process_iter", return_value=procs_write_mode):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is True
+
+    # macOS popenfile omits .mode; verify live same-PID fcntl check on POSIX
+    if sys.platform != "win32":
+        with open(target, "rb") as ro_fh:
+            procs_darwin_ro = [
+                _FakeProc(
+                    os.getpid(), [SimpleNamespace(path=str(target), fd=ro_fh.fileno())]
+                )
+            ]
+            with patch("psutil.process_iter", return_value=procs_darwin_ro):
+                assert (
+                    _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino)
+                    is False
+                )
+
+        with open(target, "wb") as rw_fh:
+            procs_darwin_rw = [
+                _FakeProc(
+                    os.getpid(), [SimpleNamespace(path=str(target), fd=rw_fh.fileno())]
+                )
+            ]
+            with patch("psutil.process_iter", return_value=procs_darwin_rw):
+                assert (
+                    _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino)
+                    is True
+                )
+
+    # Platform-independent fcntl stub and win32 fallback checks
+    from types import ModuleType
+
+    def _make_fake_fcntl(fn):
+        mod = ModuleType("fcntl")
+        setattr(mod, "F_GETFL", 3)
+        setattr(mod, "fcntl", fn)
+        return mod
+
+    def _raise_ebadf(_fd: int, _cmd: int) -> int:
+        raise OSError("bad fd")
+
+    procs_same_pid = [_FakeProc(os.getpid(), [SimpleNamespace(path=str(target), fd=9)])]
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch.dict(
+            sys.modules, {"fcntl": _make_fake_fcntl(lambda _fd, _cmd: os.O_RDONLY)}
+        ),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch.dict(
+            sys.modules, {"fcntl": _make_fake_fcntl(lambda _fd, _cmd: os.O_WRONLY)}
+        ),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is True
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch.dict(sys.modules, {"fcntl": _make_fake_fcntl(_raise_ebadf)}),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "win32"),
+        patch("ctypes.CDLL", side_effect=OSError("no libc on win32")),
+        patch("psutil.process_iter", return_value=procs_same_pid),
+    ):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+    # Cross-PID proc_pidfdinfo path on Darwin
+    class _FakeLibc:
+        def __init__(self, flags_val: int, ret_val: int = 64):
+            self._flags_val = flags_val
+            self._ret_val = ret_val
+
+        def proc_pidfdinfo(self, pid, fd, flavor, buf, size):
+            if self._ret_val <= 0:
+                return self._ret_val
+            encoded = self._flags_val.to_bytes(4, byteorder=sys.byteorder)
+            buf[:4] = encoded
+            return self._ret_val
+
+    with patch("ctypes.CDLL", return_value=_FakeLibc(0x0001)):  # FREAD only
+        assert _darwin_fd_has_write_flag(os.getpid() + 99999, 7) is False
+
+    with patch("ctypes.CDLL", return_value=_FakeLibc(0x0002)):  # FWRITE set
+        assert _darwin_fd_has_write_flag(os.getpid() + 99999, 7) is True
+
+    with patch("ctypes.CDLL", return_value=_FakeLibc(0x0002, ret_val=0)):  # EBADF/EPERM
+        assert _darwin_fd_has_write_flag(os.getpid() + 99999, 7) is False
+
+    procs_no_fd = [_FakeProc(88, [SimpleNamespace(path=str(target), fd=-1)])]
+    with patch("psutil.process_iter", return_value=procs_no_fd):
+        assert _has_open_write_handle_psutil(str(target), st.st_dev, st.st_ino) is False
+
+
+def test_has_open_write_handle_windows_share_checks(tmp_path):
+    import ctypes
+
+    target = str(tmp_path / "edge_download.zip")
+    closed_handles = []
+    seen_share_modes = []
+
+    class _FakeFunc:
+        def __init__(self, fn):
+            self._fn = fn
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self._fn(*args)
+
+    class _FakeKernel32:
+        def __init__(self, handle_ret, err_obj=None):
+            def _create(*args):
+                seen_share_modes.append(args[2])
+                if err_obj is not None:
+                    raise err_obj
+                return handle_ret
+
+            def _close(h):
+                closed_handles.append(h)
+                return 1
+
+            self.CreateFileW = _FakeFunc(_create)
+            self.CloseHandle = _FakeFunc(_close)
+
+    invalid_handle = ctypes.c_void_p(-1).value
+
+    with patch("ctypes.WinDLL", None, create=True):
+        assert _has_open_write_handle_windows(target) is False
+
+    with (
+        patch(
+            "ctypes.WinDLL",
+            return_value=_FakeKernel32(invalid_handle),
+            create=True,
+        ),
+        patch("ctypes.get_last_error", return_value=32, create=True),
+    ):
+        assert _has_open_write_handle_windows(target) is True
+
+    with (
+        patch(
+            "ctypes.WinDLL",
+            return_value=_FakeKernel32(invalid_handle),
+            create=True,
+        ),
+        patch("ctypes.get_last_error", return_value=2, create=True),
+    ):
+        assert _has_open_write_handle_windows(target) is False
+
+    with patch(
+        "ctypes.WinDLL",
+        return_value=_FakeKernel32(12345),
+        create=True,
+    ):
+        assert _has_open_write_handle_windows(target) is False
+        assert closed_handles == [12345]
+
+    win_share_err = OSError("sharing violation")
+    setattr(win_share_err, "winerror", 32)
+    with patch(
+        "ctypes.WinDLL",
+        return_value=_FakeKernel32(None, err_obj=win_share_err),
+        create=True,
+    ):
+        assert _has_open_write_handle_windows(target) is True
+    assert all(mode == (0x00000001 | 0x00000004) for mode in seen_share_modes)

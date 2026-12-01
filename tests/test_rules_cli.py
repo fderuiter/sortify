@@ -259,3 +259,139 @@ def test_rules_export_formats_dry_run_and_errors(tmp_path):
         ["rules", "import", str(tmp_path / "exported.ini"), "--resolve", "bad_syntax"]
     )
     assert code_bad_res == 2
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_templates_list_and_apply_cli(tmp_path):
+    """Verify `rules templates list --json` and `rules templates apply` preview, stage disabled, and support --enable."""
+    settings_path = tmp_path / "templates_settings.json"
+    downloads_dir = tmp_path / "Downloads"
+    downloads_dir.mkdir()
+
+    seed = AppSettings(filepath=str(settings_path))
+    seed_scoped = seed.for_folder(str(downloads_dir))
+    seed_scoped.KEYWORD_RULES = {"ebook": "Existing/Books"}
+    seed._save()
+    seed.flush()
+
+    # 1. `rules templates list --json` returns all 10 packs with status and counts
+    code_list, stdout_list, stderr_list = run_cli(
+        [
+            "rules",
+            "templates",
+            "list",
+            "--folder",
+            str(downloads_dir),
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_list == 0, stderr_list
+    list_payload = json.loads(stdout_list)
+    assert list_payload["status"] == "ok"
+    assert len(list_payload["templates"]) == 10
+    pack_ids = {p["id"] for p in list_payload["templates"]}
+    assert {
+        "media_downloads",
+        "developer_workspace",
+        "screenshots_captures",
+        "installers_packages",
+    }.issubset(pack_ids)
+
+    # 2. `rules templates apply media_downloads --folder <Downloads> --dry-run --json`
+    code_dry, stdout_dry, stderr_dry = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "media_downloads",
+            "--folder",
+            str(downloads_dir),
+            "--settings-file",
+            str(settings_path),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    assert code_dry == 0, stderr_dry
+    dry_payload = json.loads(stdout_dry)
+    assert dry_payload["status"] == "preview"
+    assert dry_payload["dry_run"] is True
+    assert dry_payload["import_disabled"] is True
+    assert dry_payload["selected_packs"] == ["media_downloads"]
+    assert len(dry_payload["rules"]) > 0
+    assert any(c["identifier"] == "ebook" for c in dry_payload["conflicts"])
+
+    reloaded_dry = AppSettings(filepath=str(settings_path))
+    reloaded_dry_scoped = reloaded_dry.for_folder(str(downloads_dir))
+    assert reloaded_dry_scoped.KEYWORD_RULES == {"ebook": "Existing/Books"}
+    assert reloaded_dry_scoped.DISABLED_KEYWORD_RULES == {}
+    assert reloaded_dry_scoped.POLICIES == []
+
+    # 3. Live apply defaults to --disabled into FOLDER_RULE_SCOPES[downloads_dir] while keeping existing custom rule
+    code_apply, stdout_apply, stderr_apply = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "media_downloads",
+            "screenshots_captures",
+            "--folder",
+            str(downloads_dir),
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_apply == 0, stderr_apply
+    apply_payload = json.loads(stdout_apply)
+    assert apply_payload["status"] == "merged"
+    assert apply_payload["import_disabled"] is True
+
+    reloaded_staged = AppSettings(filepath=str(settings_path))
+    staged_scope = reloaded_staged.for_folder(str(downloads_dir))
+    assert staged_scope.KEYWORD_RULES == {"ebook": "Existing/Books"}
+    assert "audiobook" in staged_scope.DISABLED_KEYWORD_RULES
+    assert "screen_recording" in staged_scope.DISABLED_KEYWORD_RULES
+    assert len(staged_scope.POLICIES) > 0
+    assert all(p.get("enabled") is False for p in staged_scope.POLICIES)
+
+    # 4. Live apply with --enable activates rules immediately
+    dev_dir = tmp_path / "DevWorkspace"
+    dev_dir.mkdir()
+    code_en, stdout_en, stderr_en = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "developer_workspace",
+            "--folder",
+            str(dev_dir),
+            "--settings-file",
+            str(settings_path),
+            "--enable",
+        ]
+    )
+    assert code_en == 0, stderr_en
+    assert "Rule Import Summary (Starter Templates)" in stdout_en
+    reloaded_en = AppSettings(filepath=str(settings_path))
+    dev_scope = reloaded_en.for_folder(str(dev_dir))
+    assert "changelog" in dev_scope.KEYWORD_RULES
+    assert dev_scope.DISABLED_KEYWORD_RULES == {}
+    assert any(p.get("enabled", True) is True for p in dev_scope.POLICIES)
+
+    # 5. Unknown pack ID returns exit code 2
+    code_unknown, stdout_unknown, _ = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "unknown_pack_xyz",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_unknown == 2
+    assert json.loads(stdout_unknown)["status"] == "error"

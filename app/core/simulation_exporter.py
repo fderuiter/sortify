@@ -18,6 +18,10 @@ from app.core.accessible_html import (
 )
 from app.core.domain_contracts import _get_val, _make_json_serializable
 from app.core.path_utils import scrub_user_home_paths
+from app.core.plan_format import (
+    compute_simulation_safety_status,
+    normalize_conflict_policy,
+)
 from app.core.text_utils import sanitize_secret_patterns
 from app.core.verifier import VerificationEngine
 
@@ -30,14 +34,16 @@ class SimulationExporter:
         plan: Any,
         base_dir: str = "",
         simulation_results: dict[str, Any] | None = None,
+        conflict_policy: str = "skip",
     ):
         self.plan = plan
         self.base_dir = os.path.normpath(base_dir) if base_dir else ""
+        self.conflict_policy = normalize_conflict_policy(conflict_policy)
         if simulation_results is not None:
             self.simulation_results = simulation_results
         else:
             self.simulation_results = VerificationEngine.verify_plan_integrity(
-                self.base_dir, self.plan
+                self.base_dir, self.plan, conflict_policy=self.conflict_policy
             )
 
         self._cached_report_data: dict[str, Any] | None = None
@@ -122,11 +128,16 @@ class SimulationExporter:
         )
 
         collision_paths = set()
-        for col in self.simulation_results.get("collisions", []):
-            if "path" in col:
-                collision_paths.add(os.path.normpath(col["path"]))
-            if "source" in col:
-                collision_paths.add(os.path.normpath(col["source"]))
+        for col in list(self.simulation_results.get("collisions", [])) + list(
+            self.simulation_results.get("recoverable_collisions", [])
+        ):
+            if "path" in col and col["path"]:
+                collision_paths.add(os.path.normpath(str(col["path"])))
+            if "source" in col and col["source"]:
+                collision_paths.add(os.path.normpath(str(col["source"])))
+            for extra_src in col.get("sources") or []:
+                if extra_src:
+                    collision_paths.add(os.path.normpath(str(extra_src)))
 
         circular_paths = set()
         for circ in self.simulation_results.get("circular_renames", []):
@@ -143,36 +154,100 @@ class SimulationExporter:
                 return
 
             for key, content in curr_dict.items():
+                if str(key).startswith("__"):
+                    continue
                 node_type = _get_val(content, "node_type") or _get_val(
                     content, "__type__"
                 )
-                is_file = node_type == "file" or (
-                    isinstance(content, dict)
-                    and (
-                        "filepath" in content
-                        or "relative_source" in content
-                        or "target_filename" in content
-                        or "sensitivity_rating" in content
+                is_file = (
+                    content is None
+                    or node_type == "file"
+                    or (
+                        isinstance(content, dict)
+                        and node_type != "directory"
+                        and (
+                            "filepath" in content
+                            or "source_path" in content
+                            or "relative_source" in content
+                            or "target_filename" in content
+                            or "sensitivity_rating" in content
+                            or "routed_by" in content
+                        )
                     )
                 )
 
                 if is_file:
-                    rel_src = _get_val(content, "relative_source") or key
-                    if self.base_dir and not os.path.isabs(rel_src):
-                        source_path = os.path.normpath(
-                            os.path.join(self.base_dir, rel_src)
-                        )
+                    src_root_val = str(
+                        _get_val(content, "source_root") or self.base_dir or ""
+                    )
+                    raw_sp = _get_val(content, "source_path") or _get_val(
+                        content, "filepath"
+                    )
+                    if raw_sp:
+                        sp_str = str(raw_sp)
+                        if "::" in sp_str:
+                            root_part, rel_part = sp_str.split("::", 1)
+                            eff_root = src_root_val or root_part
+                            sp_str = rel_part
+                        else:
+                            eff_root = src_root_val
+                        if os.path.isabs(sp_str):
+                            source_path = os.path.normpath(sp_str)
+                        elif eff_root:
+                            source_path = os.path.normpath(
+                                os.path.join(eff_root, sp_str)
+                            )
+                        else:
+                            source_path = os.path.normpath(sp_str)
                     else:
-                        source_path = os.path.normpath(rel_src)
+                        raw_rel = str(_get_val(content, "relative_source") or key)
+                        if "::" in raw_rel:
+                            root_part, rel_src = raw_rel.split("::", 1)
+                            eff_root = src_root_val or root_part
+                        else:
+                            rel_src = raw_rel
+                            eff_root = src_root_val
+                        if os.path.isabs(rel_src):
+                            source_path = os.path.normpath(rel_src)
+                        elif (
+                            (rel_src.startswith(("../", "..\\")) or rel_src == "..")
+                            and current_dest
+                            and not os.path.isabs(current_dest)
+                        ):
+                            base_with_dest = (
+                                os.path.join(eff_root, current_dest)
+                                if eff_root
+                                else current_dest
+                            )
+                            source_path = os.path.normpath(
+                                os.path.join(base_with_dest, rel_src)
+                            )
+                        elif eff_root:
+                            source_path = os.path.normpath(
+                                os.path.join(eff_root, rel_src)
+                            )
+                        else:
+                            source_path = os.path.normpath(rel_src)
 
-                    raw_tf = str(_get_val(content, "target_filename") or key)
+                    clean_key = (
+                        str(key).split("::", 1)[1] if "::" in str(key) else str(key)
+                    )
+                    raw_tf = str(_get_val(content, "target_filename") or clean_key)
                     target_fn = raw_tf.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
 
-                    if current_dest:
+                    dest_override = _get_val(content, "destination_override")
+                    if dest_override:
+                        do_str = str(dest_override)
+                        dest_dir = (
+                            os.path.normpath(do_str)
+                            if os.path.isabs(do_str) or not self.base_dir
+                            else os.path.normpath(os.path.join(self.base_dir, do_str))
+                        )
+                    elif current_dest:
                         dest_dir = (
                             os.path.normpath(os.path.join(self.base_dir, current_dest))
-                            if self.base_dir
-                            else current_dest
+                            if self.base_dir and not os.path.isabs(current_dest)
+                            else os.path.normpath(current_dest)
                         )
                     else:
                         dest_dir = self.base_dir
@@ -190,9 +265,29 @@ class SimulationExporter:
                         _get_val(content, "sensitivity_score", 0.0) or 0.0
                     )
 
-                    policy_action = str(
+                    policy_action_raw = str(
                         _get_val(content, "policy_action", "") or ""
-                    ).lower()
+                    ).strip()
+                    policy_action = policy_action_raw.lower()
+                    dup_action = (
+                        str(_get_val(content, "duplicate_action", "") or "")
+                        .strip()
+                        .lower()
+                    )
+                    is_duplicate = bool(_get_val(content, "is_duplicate"))
+                    is_excl = bool(
+                        _get_val(content, "is_excluded")
+                        or _get_val(content, "excluded")
+                        or _get_val(content, "is_checked") is False
+                    )
+
+                    routed_by_raw = str(
+                        _get_val(content, "routed_by", "") or ""
+                    ).strip()
+                    raw_match = _get_val(content, "match")
+                    if raw_match is None:
+                        raw_match = _get_val(content, "keyword")
+                    match_raw = str(raw_match).strip() if raw_match is not None else ""
 
                     status_val = str(_get_val(content, "status", "") or "")
                     is_confirmed = bool(
@@ -216,11 +311,39 @@ class SimulationExporter:
                         "QUARANTINE",
                     ) or policy_action in ("sensitivity_hold", "quarantine")
 
+                    if (is_excl and (dup_action == "skip" or is_duplicate)) or (
+                        dup_action == "skip"
+                    ):
+                        mapping_status = "DUPLICATE_SKIPPED"
+                    elif policy_action == "trash" and not is_duplicate:
+                        mapping_status = "POLICY_TRASH"
+                    elif dup_action == "trash" or (
+                        policy_action == "trash" and is_duplicate
+                    ):
+                        mapping_status = "DUPLICATE_TRASH"
+                    elif dup_action == "stage":
+                        mapping_status = "DUPLICATE_STAGED"
+                    elif is_quarantine_hold:
+                        mapping_status = "QUARANTINED"
+                    elif has_collision:
+                        mapping_status = "COLLISION"
+                    else:
+                        mapping_status = "PLANNED"
+
                     moves.append(
                         {
                             "source_path": self._scrub(source_path),
                             "target_path": self._scrub(target_path),
                             "target_filename": self._scrub(target_fn),
+                            "routed_by": (
+                                self._scrub(routed_by_raw) if routed_by_raw else None
+                            ),
+                            "match": self._scrub(match_raw) if match_raw else None,
+                            "policy_action": (
+                                self._scrub(policy_action_raw)
+                                if policy_action_raw
+                                else None
+                            ),
                             "sensitivity_rating": sens_rating,
                             "sensitivity_score": sens_score,
                             "collision_flag": has_collision,
@@ -228,13 +351,16 @@ class SimulationExporter:
                             if is_confirmed
                             else "Unconfirmed",
                             "quarantine_hold": is_quarantine_hold,
-                            "status": "QUARANTINED"
-                            if is_quarantine_hold
-                            else ("COLLISION" if has_collision else "PLANNED"),
+                            "status": mapping_status,
                         }
                     )
                 elif isinstance(content, dict) and node_type != "file":
-                    _traverse(content, os.path.join(current_dest, key))
+                    next_dest = (
+                        str(key)
+                        if not current_dest or os.path.isabs(str(key))
+                        else os.path.join(current_dest, str(key))
+                    )
+                    _traverse(content, next_dest)
 
         _traverse(raw_plan)
         return moves
@@ -249,9 +375,22 @@ class SimulationExporter:
 
         move_mappings = self._extract_move_mappings()
 
-        collisions = self._scrub_structure(
-            self.simulation_results.get("collisions", [])
-        )
+        raw_combined_collisions: list[dict[str, Any]] = []
+        seen_col_keys: set[tuple[Any, ...]] = set()
+        for col in list(self.simulation_results.get("collisions", [])) + list(
+            self.simulation_results.get("recoverable_collisions", [])
+        ):
+            dedup_k = (
+                col.get("type"),
+                col.get("path"),
+                col.get("source"),
+                tuple(col.get("sources") or ()),
+            )
+            if dedup_k not in seen_col_keys:
+                seen_col_keys.add(dedup_k)
+                raw_combined_collisions.append(col)
+
+        collisions = self._scrub_structure(raw_combined_collisions)
         circular_renames = self._scrub_structure(
             self.simulation_results.get("circular_renames", [])
         )
@@ -280,12 +419,11 @@ class SimulationExporter:
         )
 
         success = self.simulation_results.get("success", False)
-        if not success or len(collisions) > 0 or len(circular_renames) > 0:
-            safety_status = "SAFETY_HOLD"
-        elif len(all_warnings) > 0 or sensitivity_holds_count > 0:
-            safety_status = "WARNINGS_DETECTED"
-        else:
-            safety_status = "PASSED_SAFETY_CHECK"
+        safety_status = compute_simulation_safety_status(
+            self.simulation_results,
+            conflict_policy=self.conflict_policy,
+            sensitivity_holds_count=sensitivity_holds_count,
+        )
 
         now_str = datetime.now(UTC).isoformat()
 
@@ -293,6 +431,7 @@ class SimulationExporter:
             "title": "Sortify Dry-Run Simulation Report",
             "generated_at": now_str,
             "base_directory": self._scrub(self.base_dir),
+            "conflict_policy": self.conflict_policy,
             "summary": {
                 "total_files": len(move_mappings),
                 "total_moves": len(move_mappings),
@@ -304,6 +443,7 @@ class SimulationExporter:
                 "unconfirmed_renames_count": unconfirmed_count,
                 "sensitivity_holds_count": sensitivity_holds_count,
                 "total_warnings": len(all_warnings),
+                "conflict_policy": self.conflict_policy,
                 "success": success,
                 "safety_status": safety_status,
             },
@@ -390,6 +530,36 @@ class SimulationExporter:
             is_col = m["collision_flag"]
             is_conf = m["confirmation_status"] == "Confirmed"
             is_hold = m.get("quarantine_hold", False)
+            fn_escaped = html.escape(m["target_filename"], quote=True)
+            routed_by_val = m.get("routed_by")
+            match_val = m.get("match")
+            status_val = m.get("status", "PLANNED")
+            extra_fn_badges = ""
+            if routed_by_val:
+                rule_lbl = (
+                    f'{routed_by_val} "{match_val}"'
+                    if match_val and str(match_val).lower() != "none"
+                    else str(routed_by_val)
+                )
+                extra_fn_badges += (
+                    f' <span class="badge badge-info">RULE: '
+                    f"{html.escape(rule_lbl, quote=True)}</span>"
+                )
+            if status_val in (
+                "POLICY_TRASH",
+                "DUPLICATE_TRASH",
+                "DUPLICATE_STAGED",
+                "DUPLICATE_SKIPPED",
+            ):
+                disp_cls = (
+                    "badge-warning"
+                    if status_val in ("POLICY_TRASH", "DUPLICATE_TRASH")
+                    else "badge-muted"
+                )
+                extra_fn_badges += (
+                    f' <span class="badge {disp_cls}">'
+                    f"{html.escape(status_val, quote=True)}</span>"
+                )
 
             table_rows.append(
                 row_template.format(
@@ -398,7 +568,7 @@ class SimulationExporter:
                     conf="true" if is_conf else "false",
                     src=html.escape(m["source_path"], quote=True),
                     tgt=html.escape(m["target_path"], quote=True),
-                    fn=html.escape(m["target_filename"], quote=True),
+                    fn=f"{fn_escaped}{extra_fn_badges}",
                     sens_cls=sens_badge_class,
                     sens=html.escape(sens, quote=True),
                     hold_badge=badge_quarantine_hold if is_hold else "",
@@ -577,7 +747,7 @@ class SimulationExporter:
             <div class="header-title">
                 <h1>Sortify Dry-Run Simulation Report</h1>
                 <div class="header-meta">
-                    Generated: {data["generated_at"]} | Target Directory: <code>{data_base_dir}</code>
+                    Generated: {data["generated_at"]} | Target Directory: <code>{data_base_dir}</code> | Conflict Policy: <code>{html.escape(summary["conflict_policy"], quote=True)}</code>
                 </div>
             </div>
             <div>

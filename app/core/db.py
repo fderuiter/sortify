@@ -1826,8 +1826,6 @@ class Database:
                 old_filepath = old_filepath.replace("\\", "/")
                 new_filepath = new_filepath.replace("\\", "/")
                 ephem_hash = self._pop_ephemeral_bypass_hash(base_dir, old_filepath)
-                import os
-
                 new_dir = (
                     None
                     if clear_vt
