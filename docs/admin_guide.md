@@ -397,7 +397,7 @@ Maximum total extracted character budget (> 0 characters) retained per tabular d
 
 ### `IGNORED_EXTENSIONS`
 - **Type**: `list[str]`
-- **Default**: `['.crdownload', '.tmp', '.download']`
+- **Default**: 8 built-in entries (see `app/config.py`)
 
 List of temporary or incomplete file extensions skipped during scanning and daemon watching (non-empty strings normalized with a leading '.', such as '.tmp').
 

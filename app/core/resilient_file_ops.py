@@ -335,6 +335,221 @@ def resilient_move(src: str, dst: str) -> str:
     return current_dst
 
 
+_WIN32_GENERIC_READ = 0x80000000
+_WIN32_FILE_SHARE_READ = 0x00000001
+_WIN32_FILE_SHARE_DELETE = 0x00000004
+_WIN32_OPEN_EXISTING = 3
+_WIN32_FILE_ATTRIBUTE_NORMAL = 0x00000080
+_WIN32_SHARING_VIOLATION_CODES = (32, 33)
+_DARWIN_PROC_PIDFDVNODEINFO = 1
+_DARWIN_VNODE_FDINFO_SIZE = 256
+_DARWIN_FWRITE = 0x0002
+
+
+def _linux_fd_has_write_flag(
+    pid_str: str, fd_name: str, fd_path: str, proc_root: str = "/proc"
+) -> bool:
+    """Return True when /proc/<pid>/fdinfo/<fd> (or fd lstat fallback) indicates write access."""
+    accmode = getattr(os, "O_ACCMODE", 3)
+    fdinfo_path = os.path.join(proc_root, pid_str, "fdinfo", fd_name)
+    try:
+        with open(fdinfo_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("flags:"):
+                    raw_flags = line.partition(":")[2].strip()
+                    flags = int(raw_flags, 8)
+                    return (flags & accmode) in (os.O_WRONLY, os.O_RDWR)
+    except (OSError, ValueError):
+        try:
+            fd_lstat = os.lstat(fd_path)
+        except OSError:
+            return False
+        return bool(fd_lstat.st_mode & stat.S_IWUSR)
+    return False
+
+
+def _has_open_write_handle_linux(
+    target_dev: int, target_ino: int, proc_root: str = "/proc"
+) -> bool:
+    """Inspect /proc/<pid>/fd and /proc/<pid>/fdinfo on Linux for open write descriptors."""
+    try:
+        proc_entries = os.scandir(proc_root)
+    except OSError:
+        return False
+    with proc_entries:
+        for proc_entry in proc_entries:
+            pid_name = proc_entry.name
+            if not pid_name.isdigit():
+                continue
+            fd_dir = os.path.join(proc_root, pid_name, "fd")
+            try:
+                fd_entries = os.scandir(fd_dir)
+            except OSError:
+                continue
+            with fd_entries:
+                for fd_entry in fd_entries:
+                    try:
+                        fd_st = os.stat(fd_entry.path)
+                    except OSError:
+                        continue
+                    if fd_st.st_ino == target_ino and fd_st.st_dev == target_dev:
+                        if _linux_fd_has_write_flag(
+                            pid_name, fd_entry.name, fd_entry.path, proc_root=proc_root
+                        ):
+                            return True
+    return False
+
+
+def _darwin_fd_has_write_flag(pid: int, fd_num: int) -> bool:
+    """Return True when file descriptor fd_num on macOS process pid is open for writing."""
+    if pid == os.getpid() and sys.platform != "win32":
+        import fcntl
+
+        accmode = getattr(os, "O_ACCMODE", 3)
+        try:
+            flags = fcntl.fcntl(fd_num, fcntl.F_GETFL)
+        except OSError:
+            return False
+        return (flags & accmode) in (os.O_WRONLY, os.O_RDWR)
+
+    try:
+        libc = ctypes.CDLL(None)
+        proc_pidfdinfo = getattr(libc, "proc_pidfdinfo", None)
+        if proc_pidfdinfo is not None:
+            buf = ctypes.create_string_buffer(_DARWIN_VNODE_FDINFO_SIZE)
+            ret = int(
+                proc_pidfdinfo(
+                    ctypes.c_int(pid),
+                    ctypes.c_int(fd_num),
+                    ctypes.c_int(_DARWIN_PROC_PIDFDVNODEINFO),
+                    buf,
+                    ctypes.c_int(_DARWIN_VNODE_FDINFO_SIZE),
+                )
+            )
+            if ret >= 4:
+                open_flags = int.from_bytes(buf.raw[:4], byteorder=sys.byteorder)
+                return bool(open_flags & _DARWIN_FWRITE)
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    return False
+
+
+def _has_open_write_handle_psutil(
+    target_path: str, target_dev: int, target_ino: int
+) -> bool:
+    """Inspect open process descriptors via psutil on macOS and non-Linux POSIX."""
+    import psutil
+
+    norm_target = os.path.normcase(os.path.abspath(target_path))
+    try:
+        real_target = os.path.normcase(os.path.realpath(target_path))
+    except OSError:
+        real_target = norm_target
+
+    try:
+        proc_iter = psutil.process_iter(["pid"])
+    except (psutil.Error, OSError):
+        return False
+
+    for proc in proc_iter:
+        try:
+            open_files = proc.open_files()
+        except (psutil.Error, OSError):
+            continue
+        for of in open_files:
+            of_path = getattr(of, "path", "")
+            if not of_path:
+                continue
+            matched = os.path.normcase(os.path.abspath(of_path)) in (
+                norm_target,
+                real_target,
+            )
+            if not matched:
+                try:
+                    of_st = os.stat(of_path)
+                    matched = of_st.st_ino == target_ino and of_st.st_dev == target_dev
+                except OSError:
+                    matched = False
+            if not matched:
+                continue
+            raw_mode = getattr(of, "mode", None)
+            if isinstance(raw_mode, str) and raw_mode:
+                if any(ch in raw_mode for ch in ("w", "a", "+")):
+                    return True
+                continue
+            fd_num = getattr(of, "fd", -1)
+            proc_pid = int(getattr(proc, "pid", -1))
+            if (
+                isinstance(fd_num, int)
+                and fd_num >= 0
+                and _darwin_fd_has_write_flag(proc_pid, fd_num)
+            ):
+                return True
+    return False
+
+
+def _has_open_write_handle_windows(target_path: str) -> bool:
+    """Probe Windows file share flags via CreateFileW omitting FILE_SHARE_WRITE."""
+    win_dll_cls = getattr(ctypes, "WinDLL", None)
+    if win_dll_cls is None:
+        return False
+    try:
+        kernel32 = win_dll_cls("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        create_file.restype = ctypes.c_void_p
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+
+        handle = create_file(
+            target_path,
+            _WIN32_GENERIC_READ,
+            _WIN32_FILE_SHARE_READ | _WIN32_FILE_SHARE_DELETE,
+            None,
+            _WIN32_OPEN_EXISTING,
+            _WIN32_FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        invalid_handle = ctypes.c_void_p(-1).value
+        if handle is None or handle == invalid_handle:
+            get_last_err = getattr(ctypes, "get_last_error", None)
+            last_err = int(get_last_err()) if callable(get_last_err) else 0
+            return last_err in _WIN32_SHARING_VIOLATION_CODES
+        close_handle(handle)
+        return False
+    except OSError as exc:
+        return getattr(exc, "winerror", None) in _WIN32_SHARING_VIOLATION_CODES
+
+
+def has_open_write_handle(path: str | os.PathLike[str]) -> bool:
+    """Return True when any process currently holds an open write handle on path."""
+    if not path:
+        return False
+    target_path = os.path.abspath(os.fspath(path))
+    try:
+        st = os.stat(target_path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+
+    if sys.platform == "win32":
+        return _has_open_write_handle_windows(target_path)
+    if sys.platform.startswith("linux"):
+        return _has_open_write_handle_linux(st.st_dev, st.st_ino)
+    return _has_open_write_handle_psutil(target_path, st.st_dev, st.st_ino)
+
+
 @contextmanager
 def atomic_quarantine_relocation(
     staged_path: str | os.PathLike | None,

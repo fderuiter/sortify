@@ -985,7 +985,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         from app.core.scanner import ScanFilter
 
         scan_filter = ScanFilter.from_settings(settings=self.settings)
-        if scan_filter.has_ignored_extension(abs_p):
+        if scan_filter.has_ignored_extension(abs_p) or scan_filter.is_transient_lock(
+            abs_p
+        ):
             return False
 
         _, _, halt_evaluation = evaluate_static_file_routing(

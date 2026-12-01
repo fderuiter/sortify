@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "2653915ee0eed9f6bd69cf7eb90c9ddcb105df14ebb9a061c3ea3ee6c32137ef"
+    "checksum": "7c04bf1ce115195adb593686077e0930b0e23bf65d9a9befdccc8695bc78eb5d"
   },
   "classes": [
     {
@@ -303,6 +303,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "has_active_companion_file",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "has_ignored_extension",
           "parameters": [
             {
@@ -314,6 +332,11 @@
               "annotation": "str",
               "default": null,
               "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
             }
           ],
           "returns": "bool"
@@ -510,6 +533,29 @@
         {
           "async": false,
           "decorators": [],
+          "name": "is_transient_lock",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "matched_ignored_extension",
           "parameters": [
             {
@@ -521,6 +567,11 @@
               "annotation": "str",
               "default": null,
               "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
             }
           ],
           "returns": "str | None"
@@ -685,6 +736,24 @@
       "name": "get_last_scan_diagnostics",
       "parameters": [],
       "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "has_active_companion_file",
+      "parameters": [
+        {
+          "annotation": "str | os.PathLike[str]",
+          "default": null,
+          "name": "path_str"
+        },
+        {
+          "annotation": "Sequence[str] | None",
+          "default": "None",
+          "name": "ignored_extensions"
+        }
+      ],
+      "returns": "bool"
     },
     {
       "async": false,

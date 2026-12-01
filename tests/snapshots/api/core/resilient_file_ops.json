@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "eb7183797ee5d097677990090ac51010282d4139bd60513312c41f56b4291c19"
+    "checksum": "10fda5889df344dc8a9b7c5e2488ce9000e745f84e4da867cd374785a77dc8cb"
   },
   "classes": [],
   "functions": [
@@ -82,6 +82,19 @@
         }
       ],
       "returns": "list[dict[str, Any]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "has_open_write_handle",
+      "parameters": [
+        {
+          "annotation": "str | os.PathLike[str]",
+          "default": null,
+          "name": "path"
+        }
+      ],
+      "returns": "bool"
     },
     {
       "async": false,
