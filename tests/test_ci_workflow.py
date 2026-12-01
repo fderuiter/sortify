@@ -1836,6 +1836,7 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         git_ref: str,
         b_sha: str,
         h_sha: str,
+        mg_b_sha: str = "",
     ) -> dict[str, str]:
         base_env = os.environ.copy()
         base_env.pop("DOCS_BUILD_FLAG", None)
@@ -1846,6 +1847,7 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
                 "GITHUB_REF_FULL": git_ref,
                 "BASE_SHA": b_sha,
                 "HEAD_SHA": h_sha,
+                "MERGE_GROUP_BASE_SHA": mg_b_sha,
             }
         )
         return base_env
@@ -1855,12 +1857,13 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         git_ref: str,
         b_sha: str,
         h_sha: str,
+        mg_b_sha: str = "",
     ) -> str:
         args_log.write_text("", encoding="utf-8")
         subprocess.run(
             [bash_exe, "-e", "-c", compile_script],
             cwd=repo_dir,
-            env=_make_base_env(event_name, git_ref, b_sha, h_sha),
+            env=_make_base_env(event_name, git_ref, b_sha, h_sha, mg_b_sha),
             check=True,
         )
         return args_log.read_text(encoding="utf-8").strip()
@@ -1870,12 +1873,13 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         git_ref: str,
         b_sha: str,
         h_sha: str,
+        mg_b_sha: str = "",
     ) -> tuple[str, str]:
         args_log.write_text("", encoding="utf-8")
         gh_env = tmp_path / "github_env.txt"
         gh_env.write_text("", encoding="utf-8")
 
-        base_env = _make_base_env(event_name, git_ref, b_sha, h_sha)
+        base_env = _make_base_env(event_name, git_ref, b_sha, h_sha, mg_b_sha)
         sync_env = {**base_env, "GITHUB_ENV": str(gh_env)}
         subprocess.run(
             [bash_exe, "-e", "-c", sync_script],
@@ -1989,6 +1993,16 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         assert disp_sync == "sync --frozen --group dev"
         assert disp_doc.endswith("--check --local-only --no-build")
 
+        mg_sync, mg_doc = run_static_doc_pipeline(
+            "merge_group",
+            f"refs/heads/gh-readonly-queue/main/pr-{idx + 50}-{base_sha[:8]}",
+            "",
+            "",
+            base_sha,
+        )
+        assert mg_sync == "sync --frozen --group dev"
+        assert mg_doc.endswith("--check --local-only --no-build")
+
     # 3. ci.yml runs on refs/heads/main skip --group docs and pass --no-build (docs.yml owns main HTML builds)
     _run_git(repo_dir, "checkout", "--quiet", "main")
     for event_name in ("push", "workflow_dispatch"):
@@ -2043,6 +2057,10 @@ def test_static_checks_enforces_origin_main_ancestor_freshness(tmp_path: Path):
     )
     env_cfg = freshness_step.get("env") or {}
     assert env_cfg.get("PR_HEAD_SHA") == "${{ github.event.pull_request.head.sha }}"
+    assert (
+        env_cfg.get("MERGE_GROUP_BASE_SHA")
+        == "${{ github.event.merge_group.base_sha }}"
+    )
 
     ruleset_step = next(
         (s for s in static_steps if s.get("name") == "Validate Main Branch Ruleset"),
@@ -2123,6 +2141,26 @@ def test_static_checks_enforces_origin_main_ancestor_freshness(tmp_path: Path):
         )
         == []
     )
+
+    # Speculative merge_group entries verify merge_group.base_sha ancestor freshness even if origin/main squash-advances
+    _run_git(repo_dir, "checkout", "--quiet", "-b", "queue-entry-b", pr_sha_v1)
+    _run_git(repo_dir, "update-ref", "refs/remotes/origin/main", main_v2)
+    assert (
+        check_branch_freshness(
+            repo_dir,
+            event_name="merge_group",
+            github_ref="refs/heads/gh-readonly-queue/main/pr-2-a1",
+            merge_group_base_sha=main_v1,
+        )
+        == []
+    )
+    mg_stale_errs = check_branch_freshness(
+        repo_dir,
+        event_name="merge_group",
+        github_ref="refs/heads/gh-readonly-queue/main/pr-2-a1",
+        merge_group_base_sha=main_v2,
+    )
+    assert mg_stale_errs and "merge_group.base_sha" in mg_stale_errs[0]
 
 
 def test_main_ruleset_schema_and_live_enforcement_audit():

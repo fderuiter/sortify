@@ -1053,6 +1053,7 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
     assert "merge_base_commit" in script
     assert "github.rest.repos.getContent" in script
     assert "uv.lock" in script
+    assert "context.eventName === 'pull_request_review'" in script
     assert "offline_bundle/requirements.txt" not in script
 
 

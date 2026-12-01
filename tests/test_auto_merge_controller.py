@@ -1225,6 +1225,10 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
         "auto-merge-controller.yml must not declare workflow-level concurrency"
     )
     assert workflow.get("permissions") == {"contents": "read"}
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    workflow_run_cfg = triggers.get("workflow_run") or {}
+    assert workflow_run_cfg.get("workflows") == ["CI Pipeline", "PR Risk Classifier"]
+    assert workflow_run_cfg.get("types") == ["completed"]
 
     check_job = workflow["jobs"]["check-queue"]
     assert "concurrency" not in check_job
@@ -2480,13 +2484,22 @@ def test_auto_merge_controller_workflow_check_queue_script_in_node(tmp_path: Pat
     script_body = workflow["jobs"]["check-queue"]["steps"][0]["with"]["script"]
 
     def run_check_queue(
-        pulls: list[dict[str, Any]], reviews_map: dict[str, Any]
+        pulls: list[dict[str, Any]],
+        reviews_map: dict[str, Any],
+        commits_map: dict[str, Any] | None = None,
     ) -> str:
         state_path = tmp_path / "queue_state.json"
         out_path = tmp_path / "queue_out.json"
         runner = tmp_path / "run_check_queue.cjs"
         state_path.write_text(
-            json.dumps({"pulls": pulls, "reviews": reviews_map}), encoding="utf-8"
+            json.dumps(
+                {
+                    "pulls": pulls,
+                    "reviews": reviews_map,
+                    "commits": commits_map or {},
+                }
+            ),
+            encoding="utf-8",
         )
         runner.write_text(
             """
@@ -2500,6 +2513,7 @@ const github = {
     pulls: {
       list: async () => ({ data: state.pulls || [] }),
       listReviews: async ({ pull_number }) => ({ data: (state.reviews || {})[String(pull_number)] || [] }),
+      listCommits: async ({ pull_number }) => ({ data: (state.commits || {})[String(pull_number)] || [] }),
     },
   },
 };
@@ -2589,3 +2603,145 @@ const core = {
         )
         == "true"
     )
+
+    # 4. Protected PR with automerge + automerge:blocked updated via verified web-flow base merge -> true
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 13,
+                    "draft": False,
+                    "head": {"sha": "s_webflow_merge"},
+                    "base": {"ref": "main"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {
+                "13": [
+                    {
+                        "id": 100,
+                        "user": {"login": "fderuiter", "type": "User"},
+                        "state": "APPROVED",
+                        "commit_id": "s_approved_v1",
+                    }
+                ]
+            },
+            {
+                "13": [
+                    {
+                        "sha": "s_approved_v1",
+                        "parents": [{"sha": "main_v1"}],
+                        "commit": {
+                            "message": "fix: protected change",
+                            "verification": {"verified": True},
+                        },
+                    },
+                    {
+                        "sha": "s_webflow_merge",
+                        "parents": [{"sha": "s_approved_v1"}, {"sha": "main_v2"}],
+                        "committer": {"login": "web-flow"},
+                        "commit": {
+                            "message": "Merge branch 'main' into fix/protected",
+                            "verification": {"verified": True},
+                        },
+                    },
+                ]
+            },
+        )
+        == "true"
+    )
+
+    # 5. Stale automerge:approved label with unapproved post-review commit -> false
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 14,
+                    "draft": False,
+                    "head": {"sha": "s_unapproved_push"},
+                    "base": {"ref": "main"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+                }
+            ],
+            {
+                "14": [
+                    {
+                        "id": 101,
+                        "user": {"login": "fderuiter", "type": "User"},
+                        "state": "APPROVED",
+                        "commit_id": "s_approved_v1",
+                    }
+                ]
+            },
+            {
+                "14": [
+                    {
+                        "sha": "s_unapproved_push",
+                        "parents": [{"sha": "s_approved_v1"}],
+                        "committer": {"login": "stitch"},
+                        "commit": {
+                            "message": "feat: extra unapproved commit",
+                            "verification": {"verified": True},
+                        },
+                    }
+                ]
+            },
+        )
+        == "false"
+    )
+
+
+def test_is_pr_owner_approved_candidate_preserves_verified_webflow_merge_when_blocked_label_present():
+    """Verify is_pr_owner_approved_candidate accepts verified web-flow base merges even before automerge:blocked is cleared."""
+    from scripts.auto_merge_controller import is_pr_owner_approved_candidate
+
+    client = MagicMock(spec=GitHubClient)
+    pr_summary = {
+        "number": 950,
+        "draft": False,
+        "head": {"sha": "sha_merged_v2"},
+        "base": {"ref": "main"},
+        "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+    }
+    client.list_pull_request_reviews.return_value = [
+        {
+            "id": 1,
+            "user": {"login": "fderuiter", "type": "User"},
+            "state": "APPROVED",
+            "commit_id": "sha_approved_v1",
+        }
+    ]
+    client.list_pull_request_commits.return_value = [
+        {
+            "sha": "sha_approved_v1",
+            "parents": [{"sha": "main_v1"}],
+            "commit": {
+                "message": "fix: protected path",
+                "verification": {"verified": True},
+            },
+        },
+        {
+            "sha": "sha_merged_v2",
+            "parents": [{"sha": "sha_approved_v1"}, {"sha": "main_v2"}],
+            "committer": {"login": "web-flow"},
+            "commit": {
+                "message": "Merge branch 'main' into fix/protected",
+                "verification": {"verified": True},
+            },
+        },
+    ]
+    assert is_pr_owner_approved_candidate(client, pr_summary) is True
+
+    # Non-web-flow commit after approval fails closed
+    client.list_pull_request_commits.return_value = [
+        {
+            "sha": "sha_merged_v2",
+            "parents": [{"sha": "sha_approved_v1"}],
+            "committer": {"login": "stitch"},
+            "commit": {
+                "message": "fix: sneaky post-review commit",
+                "verification": {"verified": True},
+            },
+        }
+    ]
+    assert is_pr_owner_approved_candidate(client, pr_summary) is False

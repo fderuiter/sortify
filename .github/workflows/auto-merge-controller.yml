@@ -2,7 +2,7 @@ name: Auto-Merge Controller
 
 on:
   workflow_run:
-    workflows: ["CI Pipeline"]
+    workflows: ["CI Pipeline", "PR Risk Classifier"]
     types: [completed]
   workflow_dispatch:
   schedule:
@@ -63,27 +63,105 @@ jobs:
               }
             }
 
+            function hasValidWebFlowMergeChain(commits, headSha, approvedSha, baseRef) {
+              if (!Array.isArray(commits) || commits.length === 0) return false;
+              const commitsBySha = new Map();
+              for (const entry of commits) {
+                if (entry && typeof entry === 'object') {
+                  const sha = String(entry.sha || '').trim();
+                  if (sha) commitsBySha.set(sha, entry);
+                }
+              }
+              const cleanBaseRef = String(baseRef || '').trim() || 'main';
+              const expectedPrefix = `Merge branch '${cleanBaseRef}' into `;
+              const visited = new Set();
+              let curr = headSha;
+              while (curr !== approvedSha) {
+                if (visited.has(curr)) return false;
+                visited.add(curr);
+                const cObj = commitsBySha.get(curr);
+                if (!cObj || typeof cObj !== 'object') return false;
+                const commitMeta = cObj.commit;
+                if (!commitMeta || typeof commitMeta !== 'object') return false;
+                const verification = commitMeta.verification;
+                if (!verification || verification.verified !== true) return false;
+                const committerUser = cObj.committer;
+                if (committerUser && typeof committerUser === 'object') {
+                  const committerLogin = String(committerUser.login || '').trim();
+                  if (committerLogin && committerLogin !== 'web-flow') return false;
+                }
+                const msg = String(commitMeta.message || '').trim();
+                if (!msg.startsWith(expectedPrefix)) return false;
+                const parents = cObj.parents;
+                if (!Array.isArray(parents) || parents.length !== 2) return false;
+                const nextSha = String((parents[0] && parents[0].sha) || '').trim();
+                const secondSha = String((parents[1] && parents[1].sha) || '').trim();
+                if (!nextSha || !secondSha) return false;
+                curr = nextSha;
+              }
+              return true;
+            }
+
             const ownerApprovedEligible = [];
             for (const pr of ownerReviewCandidates) {
-              const names = new Set((pr.labels || []).map((lbl) => lbl.name));
               const reviews = await github.paginate(github.rest.pulls.listReviews, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 pull_number: pr.number,
                 per_page: 100,
               });
-              const ownerReviews = reviews.filter((r) => {
-                const login = ((r.user && r.user.login) || '').toLowerCase();
-                const type = (r.user && r.user.type) || '';
-                const state = (r.state || '').toUpperCase();
-                return login === 'fderuiter' && type !== 'Bot' && actionableStates.has(state);
+              const indexedOwnerReviews = [];
+              reviews.forEach((r, idx) => {
+                const login = String((r && r.user && r.user.login) || '').trim().toLowerCase();
+                const type = String((r && r.user && r.user.type) || '');
+                const state = String((r && r.state) || '').trim().toUpperCase();
+                if (
+                  login === 'fderuiter' &&
+                  type !== 'Bot' &&
+                  !login.endsWith('[bot]') &&
+                  actionableStates.has(state)
+                ) {
+                  indexedOwnerReviews.push({ idx, review: r });
+                }
               });
-              if (ownerReviews.length === 0) continue;
-              const latest = ownerReviews[ownerReviews.length - 1];
-              if ((latest.state || '').toUpperCase() !== 'APPROVED') continue;
-              const headSha = (pr.head && pr.head.sha) || '';
-              if (names.has('automerge:blocked') && headSha && latest.commit_id !== headSha) {
-                continue;
+              if (indexedOwnerReviews.length === 0) continue;
+              const allHaveSubmittedAt = indexedOwnerReviews.every(
+                ({ review }) => typeof review.submitted_at === 'string' && review.submitted_at.trim().length > 0
+              );
+              const allHaveNumericId = indexedOwnerReviews.every(
+                ({ review }) => typeof review.id === 'number'
+              );
+              if (allHaveSubmittedAt) {
+                indexedOwnerReviews.sort((a, b) => {
+                  const sa = a.review.submitted_at.trim();
+                  const sb = b.review.submitted_at.trim();
+                  if (sa !== sb) return sa < sb ? -1 : 1;
+                  const ia = typeof a.review.id === 'number' ? a.review.id : 0;
+                  const ib = typeof b.review.id === 'number' ? b.review.id : 0;
+                  if (ia !== ib) return ia - ib;
+                  return a.idx - b.idx;
+                });
+              } else if (allHaveNumericId) {
+                indexedOwnerReviews.sort((a, b) => (a.review.id !== b.review.id ? a.review.id - b.review.id : a.idx - b.idx));
+              }
+              const latest = indexedOwnerReviews[indexedOwnerReviews.length - 1].review;
+              if (String(latest.state || '').trim().toUpperCase() !== 'APPROVED') continue;
+              const approvedSha = String(latest.commit_id || '').trim();
+              if (!approvedSha) continue;
+              const headSha = String((pr.head && pr.head.sha) || '').trim();
+              if (headSha && approvedSha !== headSha) {
+                const commits = typeof github.rest.pulls.listCommits === 'function'
+                  ? await github.paginate(github.rest.pulls.listCommits, {
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      pull_number: pr.number,
+                      per_page: 100,
+                    })
+                  : [];
+                const baseRef = String((pr.base && pr.base.ref) || 'main').trim() || 'main';
+                if (!hasValidWebFlowMergeChain(commits, headSha, approvedSha, baseRef)) {
+                  continue;
+                }
               }
               ownerApprovedEligible.push(pr);
             }

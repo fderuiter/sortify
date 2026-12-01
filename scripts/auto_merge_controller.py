@@ -416,9 +416,60 @@ def is_pr_owner_approved_candidate(client: GitHubClient, pr: dict[str, Any]) -> 
         return False
 
     pr_head_sha = str((pr.get("head") or {}).get("sha") or "").strip()
-    if "automerge:blocked" in labels and pr_head_sha and approved_sha != pr_head_sha:
+    base_ref = (
+        str((pr.get("base") or {}).get("ref") or DEFAULT_BASE_BRANCH).strip()
+        or DEFAULT_BASE_BRANCH
+    )
+    if not pr_head_sha:
+        return has_active_owner_approval(
+            reviews,
+            approved_sha,
+            base_ref=base_ref,
+            commits=(),
+            owner_login=OWNER_LOGIN,
+        )
+    if has_active_owner_approval(
+        reviews,
+        pr_head_sha,
+        base_ref=base_ref,
+        commits=(),
+        owner_login=OWNER_LOGIN,
+    ):
+        return True
+    if not has_active_owner_approval(
+        reviews,
+        approved_sha,
+        base_ref=base_ref,
+        commits=(),
+        owner_login=OWNER_LOGIN,
+    ):
         return False
-    return True
+
+    try:
+        commits = client.list_pull_request_commits(pr_number)
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
+        logger.warning(
+            f"Could not fetch commits while pre-filtering PR #{pr_number}: {exc}"
+        )
+        return False
+
+    return has_active_owner_approval(
+        reviews,
+        pr_head_sha,
+        base_ref=base_ref,
+        commits=commits,
+        owner_login=OWNER_LOGIN,
+    )
 
 
 def automerge_label_applied_by_maintainer(client: GitHubClient, pr_number: int) -> bool:

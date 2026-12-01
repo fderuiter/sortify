@@ -51,6 +51,7 @@ jobs:
         GITHUB_REF_FULL: ${{ github.ref }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
       run: |
         if [ "$EVENT_NAME" != "pull_request" ] && [ "$GITHUB_REF_FULL" = "refs/heads/main" ]; then
           BUILD_FLAG="--no-build"
@@ -61,6 +62,15 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             DIFF_BASE="$BASE_SHA"
             DIFF_HEAD="$HEAD_SHA"
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            if [ -n "${MERGE_GROUP_BASE_SHA:-}" ] && git rev-parse --verify "${MERGE_GROUP_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              DIFF_BASE="$MERGE_GROUP_BASE_SHA"
+              DIFF_HEAD="HEAD"
+            elif git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 \
+              || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main >/dev/null 2>&1; then
+              DIFF_BASE="refs/remotes/origin/main"
+              DIFF_HEAD="HEAD"
+            fi
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 \
               || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main >/dev/null 2>&1; then
@@ -228,6 +238,7 @@ jobs:
         EVENT_NAME: ${{ github.event_name }}
         GITHUB_REF_FULL: ${{ github.ref }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
       run: |
         uv run python scripts/validate_ruleset.py --check-freshness --fetch
 
@@ -283,6 +294,7 @@ jobs:
         GITHUB_REF_FULL: ${{ github.ref }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
       run: |
         if [ -n "${DOCS_BUILD_FLAG:-}" ]; then
@@ -296,6 +308,15 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             DIFF_BASE="$BASE_SHA"
             DIFF_HEAD="$HEAD_SHA"
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            if [ -n "${MERGE_GROUP_BASE_SHA:-}" ] && git rev-parse --verify "${MERGE_GROUP_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              DIFF_BASE="$MERGE_GROUP_BASE_SHA"
+              DIFF_HEAD="HEAD"
+            elif git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 \
+              || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main >/dev/null 2>&1; then
+              DIFF_BASE="refs/remotes/origin/main"
+              DIFF_HEAD="HEAD"
+            fi
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1 \
               || git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main >/dev/null 2>&1; then

@@ -7,6 +7,8 @@ on:
   pull_request_target:
     branches: [ main ]
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
 
 concurrency:
   group: pr-classify-${{ github.event.pull_request.number || github.ref }}
@@ -20,6 +22,12 @@ jobs:
     name: Classify PR Risk
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    if: >-
+      github.event_name != 'pull_request_review' || (
+        github.event.pull_request.base.ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.event.action == 'dismissed' || (github.event.review.state != 'commented' && github.event.review.state != 'COMMENTED'))
+      )
     permissions:
       contents: read
       issues: write
@@ -223,7 +231,7 @@ jobs:
             }
 
             let reviews = [];
-            if (labels.includes('automerge') && headSha) {
+            if ((labels.includes('automerge') || context.eventName === 'pull_request_review') && headSha) {
               try {
                 reviews = await github.paginate(github.rest.pulls.listReviews, {
                   owner: context.repo.owner,
