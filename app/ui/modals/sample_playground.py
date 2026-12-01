@@ -184,6 +184,13 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         yield Label(
                             "Starter Rule Template Packs:", classes="field-label"
                         )
+                        chk_stage_pg = Checkbox(
+                            "Stage committed starter rules disabled for review",
+                            value=True,
+                            id="chk-playground-stage-disabled",
+                        )
+                        chk_stage_pg.tooltip = "Stage committed starter template rules disabled until reviewed in Active Rule Manager"
+                        yield chk_stage_pg
                         initial_set = set(self._initial_selected_packs)
                         for pack in get_starter_templates():
                             is_default = pack.id in initial_set
@@ -303,6 +310,17 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             self._update_doc_preview(fn)
             self.announce(f"Selected sample document {fn}.")
 
+    def _is_stage_disabled(self) -> bool:
+        """Return True when committed starter pack rules should be staged disabled."""
+        from textual.css.query import NoMatches
+
+        try:
+            return bool(
+                self.query_one("#chk-playground-stage-disabled", Checkbox).value
+            )
+        except NoMatches:
+            return True
+
     def _notify_sync(self, *, committed: bool) -> None:
         """Invoke optional synchronization callback with current playground state."""
         if callable(self._on_sync):
@@ -310,6 +328,7 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                 self._on_sync(
                     {
                         "selected_packs": self._get_selected_pack_ids(),
+                        "stage_disabled": self._is_stage_disabled(),
                         "committed": committed,
                         "target_dir": self.target_dir,
                     }
@@ -323,6 +342,11 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         chk_id = getattr(event.checkbox, "id", None) or getattr(
             event.control, "id", None
         )
+        if chk_id == "chk-playground-stage-disabled":
+            self._notify_sync(committed=False)
+            mode = "disabled for review" if event.value else "enabled immediately"
+            self.announce(f"Starter rule staging mode set to {mode}.")
+            return
         if chk_id and chk_id.startswith("chk-playground-pack-"):
             pack_id = chk_id[len("chk-playground-pack-") :]
             self._refresh_simulation()
@@ -336,12 +360,17 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         from app.config import resolve_scoped_settings
 
         selected_packs = self._get_selected_pack_ids()
+        stage_disabled = self._is_stage_disabled()
         if selected_packs:
             try:
                 scoped_settings = resolve_scoped_settings(
                     self.settings, self.target_dir, fallback_to_global=True
                 )
-                apply_starter_templates(scoped_settings, selected_packs)
+                apply_starter_templates(
+                    scoped_settings,
+                    selected_packs,
+                    stage_disabled=stage_disabled,
+                )
                 if hasattr(self.settings, "_save"):
                     self.settings._save()
             except Exception as exc:

@@ -15,7 +15,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.core.rule_importers import _find_matching_policy_index
+from app.core.rule_importers import (
+    ImportResult,
+    RuleConflict,
+    RuleConflictAnalyzer,
+    _find_matching_policy_index,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +35,182 @@ class StarterTemplatePack:
     keyword_rules: dict[str, str] = field(default_factory=dict)
     policies: list[dict[str, Any]] = field(default_factory=list)
     icon: str = "📂"
+    extension_categories: dict[str, Any] = field(default_factory=dict)
+    notes: dict[str, str] = field(default_factory=dict)
+    recommended_presets: list[str] = field(default_factory=list)
 
 
 BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
+    StarterTemplatePack(
+        id="media_downloads",
+        title="Media & Downloads",
+        description="Route downloaded ebooks, fonts, torrents, podcasts, audiobooks, and media clips.",
+        icon="📥",
+        keyword_rules={
+            "ebook": "Ebooks",
+            "audiobook": "Media/Audiobooks",
+            "podcast": "Media/Audio",
+        },
+        policies=[
+            {
+                "type": "pattern",
+                "expression": "*.mp3",
+                "target_path": "Media/Audio",
+                "priority": 72,
+                "halting": False,
+            },
+            {
+                "type": "pattern",
+                "expression": "*.mp4",
+                "target_path": "Media/Video",
+                "priority": 72,
+                "halting": False,
+            },
+        ],
+        extension_categories={
+            "Ebooks": [".epub", ".mobi", ".azw3"],
+            "Fonts": [".ttf", ".otf", ".woff", ".woff2"],
+            "Torrents": [".torrent"],
+        },
+        notes={
+            "ebook": "Routes ebook documents and study guides",
+            "audiobook": "Separates spoken-word audiobooks from music",
+            "podcast": "Groups downloaded podcast episodes",
+            "*.mp3": "Moves MP3 audio downloads to Media/Audio",
+            "*.mp4": "Moves MP4 video downloads to Media/Video",
+            "Ebooks": "Overrides zip MIME fallback for EPUB/MOBI/AZW3",
+            "Fonts": "Collects desktop and web font assets",
+            "Torrents": "Isolates BitTorrent metadata files",
+        },
+        recommended_presets=["downloads"],
+    ),
+    StarterTemplatePack(
+        id="developer_workspace",
+        title="Developer Workspace",
+        description="Organize patches, build logs, SQL/data exports, source tarballs, changelogs, and postmortems.",
+        icon="💻",
+        keyword_rules={
+            "changelog": "Dev/Docs",
+            "architecture_spec": "Dev/Specs",
+            "postmortem": "Dev/Incidents",
+        },
+        policies=[
+            {
+                "type": "pattern",
+                "expression": "*.patch",
+                "target_path": "Dev/Patches",
+                "priority": 78,
+                "halting": False,
+            },
+            {
+                "type": "pattern",
+                "expression": "*.log",
+                "target_path": "Dev/Logs",
+                "priority": 74,
+                "halting": False,
+            },
+        ],
+        extension_categories={
+            "Dev/Archives": [".tar.gz", ".tgz"],
+            "Dev/Data": [".sql", ".sqlite", ".parquet"],
+        },
+        notes={
+            "changelog": "Routes release notes and changelog files",
+            "architecture_spec": "Collects engineering design specs",
+            "postmortem": "Archives incident postmortem reports",
+            "*.patch": "Collects git diff and patch artifacts",
+            "*.log": "Separates build and runtime log files",
+            "Dev/Archives": "Groups source tarballs separately from general archives",
+            "Dev/Data": "Routes SQL dumps, SQLite DBs, and Parquet datasets",
+        },
+        recommended_presets=["developer"],
+    ),
+    StarterTemplatePack(
+        id="screenshots_captures",
+        title="Screenshots & Captures",
+        description="Separate desktop screenshots, CleanShot captures, and screen recordings from general photos.",
+        icon="📸",
+        keyword_rules={
+            "screen_recording": "Media/Recordings",
+            "screencast": "Media/Recordings",
+        },
+        policies=[
+            {
+                "type": "pattern",
+                "expression": "Screenshot*",
+                "target_path": "Media/Screenshots",
+                "priority": 82,
+                "halting": False,
+            },
+            {
+                "type": "pattern",
+                "expression": "Screen Shot*",
+                "target_path": "Media/Screenshots",
+                "priority": 82,
+                "halting": False,
+            },
+            {
+                "type": "pattern",
+                "expression": "CleanShot*",
+                "target_path": "Media/Screenshots",
+                "priority": 82,
+                "halting": False,
+            },
+        ],
+        notes={
+            "screen_recording": "Routes desktop screen recording clips",
+            "screencast": "Groups tutorial and demo screencasts",
+            "Screenshot*": "Matches Linux, Windows, and modern macOS captures",
+            "Screen Shot*": "Matches legacy macOS desktop screenshot filenames",
+            "CleanShot*": "Matches CleanShot X capture filenames",
+        },
+        recommended_presets=["downloads"],
+    ),
+    StarterTemplatePack(
+        id="installers_packages",
+        title="Installers & Packages",
+        description="Route macOS disk images, system packages, and setup binaries into dedicated installer folders.",
+        icon="📦",
+        keyword_rules={
+            "setup": "Installers",
+            "installer": "Installers",
+        },
+        policies=[
+            {
+                "type": "pattern",
+                "expression": "*.dmg",
+                "target_path": "Installers/macOS",
+                "priority": 80,
+                "halting": False,
+            },
+            {
+                "type": "pattern",
+                "expression": "*.pkg",
+                "target_path": "Installers/macOS",
+                "priority": 80,
+                "halting": False,
+            },
+        ],
+        extension_categories={
+            "Installers": [
+                ".dmg",
+                ".pkg",
+                ".exe",
+                ".msi",
+                ".deb",
+                ".rpm",
+                ".appimage",
+            ],
+        },
+        notes={
+            "setup": "Routes setup bundles and wizard binaries",
+            "installer": "Routes installer packages and notes",
+            "*.dmg": "Separates macOS disk images from Archives",
+            "*.pkg": "Routes macOS installer packages",
+            "Installers": "Groups cross-platform OS installer binaries",
+        },
+        recommended_presets=["downloads"],
+    ),
     StarterTemplatePack(
         id="financial_tax",
         title="Financial & Tax Documents",
@@ -61,6 +239,16 @@ BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
                 "halting": False,
             },
         ],
+        notes={
+            "invoice": "Vendor and billing invoices",
+            "receipt": "Purchase and expense receipts",
+            "tax": "Annual tax return filings",
+            "w2": "Employer W-2 wage statements",
+            "statement": "Monthly bank and card statements",
+            "confidential tax": "High-priority confidential tax records",
+            "1099": "1099 contractor and investment tax forms",
+        },
+        recommended_presets=["documents"],
     ),
     StarterTemplatePack(
         id="medical_health",
@@ -81,6 +269,13 @@ BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
                 "halting": False,
             },
         ],
+        notes={
+            "prescription": "Pharmacy and medication records",
+            "lab_result": "Diagnostic laboratory results",
+            "medical_bill": "Clinic and hospital billing statements",
+            "insurance claim": "Health insurance EOBs and claims",
+        },
+        recommended_presets=["documents"],
     ),
     StarterTemplatePack(
         id="legal_contracts",
@@ -101,6 +296,13 @@ BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
                 "halting": False,
             },
         ],
+        notes={
+            "contract": "Signed service and vendor contracts",
+            "nda": "Non-disclosure agreements",
+            "lease": "Property and equipment leases",
+            "confidential agreement": "Restricted legal agreements",
+        },
+        recommended_presets=["documents"],
     ),
     StarterTemplatePack(
         id="personal_admin",
@@ -121,6 +323,13 @@ BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
                 "halting": False,
             },
         ],
+        notes={
+            "utility": "Electric, water, and internet bills",
+            "passport": "Identity and travel credentials",
+            "warranty": "Appliance and device warranties",
+            "registration": "Vehicle registration renewals",
+        },
+        recommended_presets=["documents"],
     ),
     StarterTemplatePack(
         id="work_projects",
@@ -141,6 +350,13 @@ BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
                 "halting": False,
             },
         ],
+        notes={
+            "project_plan": "Roadmaps and project schedules",
+            "meeting_notes": "Team meeting minutes and action items",
+            "specification": "Product and technical specifications",
+            "quarterly report": "Quarterly business review reports",
+        },
+        recommended_presets=["documents"],
     ),
     StarterTemplatePack(
         id="office_hr",
@@ -160,6 +376,12 @@ BUILTIN_STARTER_TEMPLATES: list[StarterTemplatePack] = [
                 "halting": False,
             },
         ],
+        notes={
+            "resume": "Candidate CVs and resumes",
+            "performance_review": "Annual performance evaluations",
+            "employee handbook": "Company onboarding and policy guides",
+        },
+        recommended_presets=["documents"],
     ),
 ]
 
@@ -177,18 +399,357 @@ def get_starter_template_by_id(pack_id: str) -> StarterTemplatePack | None:
     return None
 
 
+def get_recommended_starter_pack_ids(preset: str) -> list[str]:
+    """Return starter template pack IDs recommended for a workspace preset (e.g. 'downloads')."""
+    preset_low = str(preset or "").strip().lower()
+    if not preset_low:
+        return []
+    return [
+        pack.id
+        for pack in BUILTIN_STARTER_TEMPLATES
+        if preset_low in {p.lower() for p in pack.recommended_presets}
+    ]
+
+
+def build_starter_template_import_result(pack_ids: list[str]) -> ImportResult:
+    """Convert selected starter template packs into an ``ImportResult`` for preview or merging."""
+    merged_keywords: dict[str, str] = {}
+    seen_kw_lower: set[str] = set()
+    merged_policies: list[dict[str, Any]] = []
+    merged_ext_categories: dict[str, Any] = {}
+
+    for pack_id in pack_ids:
+        pack = get_starter_template_by_id(pack_id)
+        if not pack:
+            continue
+
+        for kw, target_path in pack.keyword_rules.items():
+            kw_low = kw.lower()
+            if kw_low not in seen_kw_lower:
+                seen_kw_lower.add(kw_low)
+                merged_keywords[kw] = target_path
+
+        for policy in pack.policies:
+            if _find_matching_policy_index(merged_policies, policy) is None:
+                merged_policies.append(copy.deepcopy(dict(policy)))
+
+        for cat_key, ext_val in pack.extension_categories.items():
+            if cat_key not in merged_ext_categories:
+                merged_ext_categories[cat_key] = copy.deepcopy(ext_val)
+            elif isinstance(merged_ext_categories[cat_key], list) and isinstance(
+                ext_val, (list, tuple, set)
+            ):
+                existing_list = list(merged_ext_categories[cat_key])
+                for item in ext_val:
+                    if item not in existing_list:
+                        existing_list.append(item)
+                merged_ext_categories[cat_key] = existing_list
+
+    return ImportResult(
+        keyword_rules=merged_keywords,
+        policies=merged_policies,
+        extension_categories=merged_ext_categories,
+        source_format="Starter Templates",
+    )
+
+
+def analyze_starter_template_conflicts(
+    settings: Any,
+    pack_ids: list[str],
+    *,
+    folder: str | Path | None = None,
+) -> list[RuleConflict]:
+    """Analyze conflicts between selected starter packs and active/staged rules in scope."""
+    from app.core.rule_scopes import resolve_scoped_settings
+
+    target_settings = (
+        resolve_scoped_settings(settings, folder, fallback_to_global=True)
+        if folder is not None
+        else settings
+    )
+    import_res = build_starter_template_import_result(pack_ids)
+    return RuleConflictAnalyzer.analyze(import_res, target_settings)
+
+
+def _pack_extension_category_installed(
+    cat_key: str, want_exts: Any, existing_ext_map: dict[str, Any]
+) -> bool:
+    """Return True if *cat_key*'s extensions from a starter pack are present in *existing_ext_map*."""
+    if not isinstance(existing_ext_map, dict) or not existing_ext_map:
+        return False
+    if isinstance(want_exts, str):
+        return existing_ext_map.get(cat_key) == want_exts
+    if not isinstance(want_exts, (list, tuple, set)):
+        return cat_key in existing_ext_map
+
+    want_norm = {
+        str(e).strip().lower().lstrip(".") for e in want_exts if str(e).strip()
+    }
+    if not want_norm:
+        return cat_key in existing_ext_map
+
+    existing_entry = existing_ext_map.get(cat_key)
+    if isinstance(existing_entry, (list, tuple, set)):
+        have_norm = {str(e).strip().lower().lstrip(".") for e in existing_entry}
+        if want_norm.issubset(have_norm):
+            return True
+
+    covered: set[str] = set()
+    for ex_key, ex_val in existing_ext_map.items():
+        if isinstance(ex_val, str):
+            covered.add(str(ex_key).strip().lower().lstrip("."))
+        elif isinstance(ex_val, (list, tuple, set)):
+            covered.update(str(e).strip().lower().lstrip(".") for e in ex_val)
+    return want_norm.issubset(covered)
+
+
+def get_starter_template_status(
+    pack_or_id: StarterTemplatePack | str,
+    settings: Any,
+    *,
+    folder: str | Path | None = None,
+    fallback_to_global: bool = True,
+) -> str:
+    """Classify a starter template pack's installation state as ``none``, ``staged``, ``partial``, or ``active``."""
+    from app.core.rule_scopes import resolve_scoped_settings
+
+    pack = (
+        pack_or_id
+        if isinstance(pack_or_id, StarterTemplatePack)
+        else get_starter_template_by_id(str(pack_or_id))
+    )
+    if pack is None or settings is None:
+        return "none"
+
+    target_settings = (
+        resolve_scoped_settings(settings, folder, fallback_to_global=fallback_to_global)
+        if folder is not None
+        else settings
+    )
+
+    active_kw = {
+        str(k).strip().lower()
+        for k in (getattr(target_settings, "KEYWORD_RULES", {}) or {}).keys()
+    }
+    disabled_kw = {
+        str(k).strip().lower()
+        for k in (getattr(target_settings, "DISABLED_KEYWORD_RULES", {}) or {}).keys()
+    }
+    existing_policies = list(getattr(target_settings, "POLICIES", []) or [])
+    existing_ext = dict(getattr(target_settings, "EXTENSION_CATEGORIES", {}) or {})
+
+    toggleable_total = len(pack.keyword_rules) + len(pack.policies)
+    active_count = 0
+    staged_count = 0
+
+    for kw in pack.keyword_rules:
+        kw_low = kw.strip().lower()
+        if kw_low in active_kw:
+            active_count += 1
+        elif kw_low in disabled_kw:
+            staged_count += 1
+
+    for pol in pack.policies:
+        idx = _find_matching_policy_index(existing_policies, pol, match_signature=False)
+        if idx is not None:
+            if bool(existing_policies[idx].get("enabled", True)):
+                active_count += 1
+            else:
+                staged_count += 1
+
+    ext_total = len(pack.extension_categories)
+    ext_present = sum(
+        1
+        for cat_key, want_exts in pack.extension_categories.items()
+        if _pack_extension_category_installed(cat_key, want_exts, existing_ext)
+    )
+
+    if toggleable_total + ext_total == 0:
+        return "none"
+    if active_count == 0 and staged_count == 0 and ext_present == 0:
+        return "none"
+
+    if toggleable_total > 0:
+        if active_count == toggleable_total and ext_present == ext_total:
+            return "active"
+        if staged_count == toggleable_total and ext_present == ext_total:
+            return "staged"
+        return "partial"
+
+    return "active" if ext_present == ext_total else "partial"
+
+
+def get_starter_template_statuses(
+    settings: Any,
+    *,
+    folder: str | Path | None = None,
+    fallback_to_global: bool = True,
+) -> dict[str, str]:
+    """Return ``{pack_id: status}`` across all built-in starter template packs."""
+    from app.core.rule_scopes import resolve_scoped_settings
+
+    target_settings = (
+        resolve_scoped_settings(settings, folder, fallback_to_global=fallback_to_global)
+        if folder is not None and settings is not None
+        else settings
+    )
+    return {
+        pack.id: get_starter_template_status(pack, target_settings)
+        for pack in BUILTIN_STARTER_TEMPLATES
+    }
+
+
+def build_starter_template_preview_rows(
+    pack_ids: list[str],
+    settings: Any | None = None,
+    *,
+    folder: str | Path | None = None,
+    stage_disabled: bool = True,
+) -> list[dict[str, str]]:
+    """Build normalized rule inspector preview rows for selected starter template packs."""
+    from app.core.rule_scopes import resolve_scoped_settings
+
+    target_settings = (
+        resolve_scoped_settings(settings, folder, fallback_to_global=True)
+        if folder is not None and settings is not None
+        else settings
+    )
+
+    active_kw: dict[str, str] = {}
+    disabled_kw: dict[str, str] = {}
+    existing_policies: list[dict[str, Any]] = []
+    existing_ext: dict[str, Any] = {}
+    conflict_lookup: dict[tuple[str, str], RuleConflict] = {}
+
+    if target_settings is not None:
+        active_kw = {
+            str(k).strip().lower(): str(v)
+            for k, v in (getattr(target_settings, "KEYWORD_RULES", {}) or {}).items()
+        }
+        disabled_kw = {
+            str(k).strip().lower(): str(v)
+            for k, v in (
+                getattr(target_settings, "DISABLED_KEYWORD_RULES", {}) or {}
+            ).items()
+        }
+        existing_policies = list(getattr(target_settings, "POLICIES", []) or [])
+        existing_ext = dict(getattr(target_settings, "EXTENSION_CATEGORIES", {}) or {})
+        import_res = build_starter_template_import_result(pack_ids)
+        for conflict in RuleConflictAnalyzer.analyze(import_res, target_settings):
+            conflict_lookup[(conflict.rule_type, conflict.identifier.lower())] = (
+                conflict
+            )
+
+    planned_state = "Stage Disabled" if stage_disabled else "Enable Active"
+    rows: list[dict[str, str]] = []
+
+    for pack_id in pack_ids:
+        pack = get_starter_template_by_id(pack_id)
+        if pack is None:
+            continue
+
+        for kw, target_folder in pack.keyword_rules.items():
+            kw_low = kw.strip().lower()
+            conflict = conflict_lookup.get(("keyword", kw_low))
+            if conflict is not None:
+                status = f"Conflict ({conflict.existing_target})"
+            elif kw_low in active_kw:
+                status = "Active"
+            elif kw_low in disabled_kw:
+                status = "Staged"
+            else:
+                status = planned_state
+            rows.append(
+                {
+                    "pack_id": pack.id,
+                    "pack_title": pack.title,
+                    "pattern": kw,
+                    "kind": "Keyword",
+                    "target_folder": target_folder,
+                    "note": pack.notes.get(kw, pack.description),
+                    "status": status,
+                }
+            )
+
+        for pol in pack.policies:
+            expr = str(pol.get("expression", "")).strip()
+            p_type = str(pol.get("type", "keyword")).strip().lower()
+            target_folder = str(pol.get("target_path", "")).strip()
+            kind_label = (
+                "Policy (glob)" if p_type == "pattern" else f"Policy ({p_type})"
+            )
+            pol_idx = _find_matching_policy_index(
+                existing_policies, pol, match_signature=False
+            )
+            pol_conflict = None
+            for (c_type, c_ident), c_obj in conflict_lookup.items():
+                if c_type == "policy" and expr.lower() in c_ident:
+                    pol_conflict = c_obj
+                    break
+            if pol_conflict is not None:
+                status = f"Conflict ({pol_conflict.existing_target})"
+            elif pol_idx is not None:
+                status = (
+                    "Active"
+                    if bool(existing_policies[pol_idx].get("enabled", True))
+                    else "Staged"
+                )
+            else:
+                status = planned_state
+            rows.append(
+                {
+                    "pack_id": pack.id,
+                    "pack_title": pack.title,
+                    "pattern": expr,
+                    "kind": kind_label,
+                    "target_folder": target_folder,
+                    "note": pack.notes.get(expr, pack.description),
+                    "status": status,
+                }
+            )
+
+        for cat_folder, ext_val in pack.extension_categories.items():
+            if isinstance(ext_val, (list, tuple, set)):
+                pattern_str = ", ".join(str(e) for e in ext_val)
+            else:
+                pattern_str = str(ext_val)
+            is_installed = _pack_extension_category_installed(
+                cat_folder, ext_val, existing_ext
+            )
+            rows.append(
+                {
+                    "pack_id": pack.id,
+                    "pack_title": pack.title,
+                    "pattern": pattern_str,
+                    "kind": "Extension",
+                    "target_folder": cat_folder,
+                    "note": pack.notes.get(cat_folder, pack.description),
+                    "status": "Active" if is_installed else "Category Map",
+                }
+            )
+
+    return rows
+
+
 def apply_starter_templates(
     settings: Any,
     pack_ids: list[str],
     *,
     folder: str | Path | None = None,
+    stage_disabled: bool = False,
+    default_strategy: str = "keep_existing",
+    resolutions: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    """Merge selected starter template packs into settings without overwriting existing custom rules.
+    """Merge selected starter template packs into settings via ``ImportResult`` without overwriting custom rules.
 
     Args:
         settings: Application settings object (`AppSettings` or `ScopedSettingsView`).
         pack_ids: List of template pack IDs to apply.
         folder: Optional target workspace folder path to scope starter templates to.
+        stage_disabled: When True, stage newly added keywords in ``DISABLED_KEYWORD_RULES``
+            and newly added policies with ``enabled=False``.
+        default_strategy: Bulk conflict resolution strategy (defaults to ``'keep_existing'``).
+        resolutions: Optional per-rule conflict resolution overrides.
 
     Returns
     -------
@@ -201,37 +762,14 @@ def apply_starter_templates(
         if folder is not None
         else settings
     )
-    existing_keywords = dict(getattr(target_settings, "KEYWORD_RULES", {}) or {})
-    existing_policies = list(getattr(target_settings, "POLICIES", []) or [])
-
-    new_keywords = dict(existing_keywords)
-    new_policies = [dict(p) for p in existing_policies]
-
-    # Map existing keyword keys (lowercase) to ensure custom rule preservation
-    existing_kw_keys_lower = {k.lower(): k for k in existing_keywords.keys()}
-
-    for pack_id in pack_ids:
-        pack = get_starter_template_by_id(pack_id)
-        if not pack:
-            continue
-
-        # Merge keyword rules safely (do NOT overwrite existing keywords)
-        for kw, target_path in pack.keyword_rules.items():
-            kw_lower = kw.lower()
-            if kw_lower not in existing_kw_keys_lower and kw not in new_keywords:
-                new_keywords[kw] = target_path
-
-        # Merge policies safely (do NOT add duplicate type + expression)
-        for policy in pack.policies:
-            if (
-                _find_matching_policy_index(new_policies, policy, match_signature=False)
-                is None
-            ):
-                new_policies.append(dict(policy))
-
-    # Apply to settings
-    setattr(target_settings, "KEYWORD_RULES", new_keywords)
-    setattr(target_settings, "POLICIES", new_policies)
+    import_res = build_starter_template_import_result(pack_ids)
+    new_keywords, new_policies = import_res.merge_into_settings(
+        target_settings,
+        resolutions=resolutions,
+        default_strategy=default_strategy,
+        import_disabled=stage_disabled,
+        force_enable=not stage_disabled,
+    )
 
     if hasattr(target_settings, "_save"):
         target_settings._save()

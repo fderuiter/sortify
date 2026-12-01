@@ -24,7 +24,14 @@ from app.core.rule_importers import (
     RuleConflictAnalyzer,
     get_rule_importer,
 )
-from app.core.rule_templates import export_active_rules
+from app.core.rule_templates import (
+    build_starter_template_import_result,
+    build_starter_template_preview_rows,
+    export_active_rules,
+    get_starter_template_by_id,
+    get_starter_template_status,
+    get_starter_templates,
+)
 
 _VALID_CONFLICT_STRATEGIES = ("keep_existing", "overwrite", "skip_conflicting")
 _RULES_SETTINGS_HELP = "Optional path to a specific Sortify settings.json file"
@@ -151,6 +158,71 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--dry-run",
         action="store_true",
         help="Preview rule counts and target format without writing export file",
+    )
+
+    p_templates = rules_subparsers.add_parser(
+        "templates",
+        parents=[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)],
+        help="List, preview, and stage built-in starter rule template packs",
+    )
+    add_rules_common(p_templates)
+    templates_subparsers = p_templates.add_subparsers(
+        dest="templates_command",
+        help="Starter rule template operations",
+    )
+
+    p_tpl_list = templates_subparsers.add_parser(
+        "list",
+        parents=[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)],
+        help="List built-in starter rule template packs and their installation status",
+    )
+    add_rules_common(p_tpl_list)
+
+    p_tpl_apply = templates_subparsers.add_parser(
+        "apply",
+        parents=[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)],
+        help="Preview or stage built-in starter rule template packs",
+    )
+    add_rules_common(p_tpl_apply)
+    p_tpl_apply.add_argument(
+        "pack_ids",
+        nargs="*",
+        default=[],
+        metavar="PACK_ID",
+        help="Starter template pack ID(s) to preview or apply (or 'all')",
+    )
+    p_tpl_apply.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview extracted rules, notes, and conflicts without modifying settings",
+    )
+    p_tpl_apply.add_argument(
+        "--conflict-strategy",
+        type=str,
+        choices=list(_VALID_CONFLICT_STRATEGIES),
+        default="keep_existing",
+        help="Default resolution strategy for rule collisions (default: keep_existing)",
+    )
+    p_tpl_apply.add_argument(
+        "--resolve",
+        action="append",
+        default=[],
+        metavar="IDENT=STRATEGY",
+        help="Per-rule conflict override, e.g. --resolve invoice=overwrite (repeatable)",
+    )
+    tpl_state_group = p_tpl_apply.add_mutually_exclusive_group()
+    tpl_state_group.add_argument(
+        "--disabled",
+        action="store_true",
+        dest="force_disabled",
+        help="Stage new template rules disabled for review (default)",
+    )
+    tpl_state_group.add_argument(
+        "--enable",
+        "--enabled",
+        action="store_true",
+        dest="force_enabled",
+        help="Activate newly applied template rules immediately instead of staging disabled",
     )
 
     register_crud_subparsers(rules_subparsers, add_rules_common)
@@ -368,7 +440,7 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
 
     if not rules_cmd:
         emit_cli_error(
-            "Error: Missing rules subcommand. Use 'list', 'add', 'remove', 'enable', 'disable', 'import', or 'export'.",
+            "Error: Missing rules subcommand. Use 'list', 'add', 'remove', 'enable', 'disable', 'templates', 'import', or 'export'.",
             json_mode=is_json,
             exit_code=2,
         )
@@ -379,6 +451,211 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
         json_mode=is_json,
     )
     scope_label = scope_key or "global"
+
+    if rules_cmd == "templates":
+        tpl_cmd = getattr(args, "templates_command", None)
+        if not tpl_cmd:
+            emit_cli_error(
+                "Error: Missing 'rules templates' subcommand. Use 'list' or 'apply'.",
+                json_mode=is_json,
+                exit_code=2,
+            )
+
+        effective_tpl_view = (
+            root_settings.for_folder(scope_key, fallback_to_global=True)
+            if scope_key is not None
+            else root_settings
+        )
+
+        if tpl_cmd == "list":
+            packs = get_starter_templates()
+            pack_rows: list[dict[str, Any]] = []
+            for pack in packs:
+                status = get_starter_template_status(pack, effective_tpl_view)
+                preview_rows = build_starter_template_preview_rows(
+                    [pack.id],
+                    effective_tpl_view,
+                    stage_disabled=True,
+                )
+                pack_rows.append(
+                    {
+                        "id": pack.id,
+                        "title": pack.title,
+                        "description": pack.description,
+                        "icon": pack.icon,
+                        "status": status,
+                        "recommended_presets": list(pack.recommended_presets),
+                        "keyword_count": len(pack.keyword_rules),
+                        "policy_count": len(pack.policies),
+                        "extension_category_count": len(pack.extension_categories),
+                        "rules": preview_rows,
+                    }
+                )
+
+            payload = {
+                "status": "ok",
+                "scope": scope_label,
+                "count": len(pack_rows),
+                "templates": pack_rows,
+            }
+            if is_json:
+                sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+                sys.stdout.flush()
+            elif not quiet:
+                print(f"Starter Rule Template Packs (scope: {scope_label})")
+                for item in pack_rows:
+                    badge = str(item["status"]).upper()
+                    print(
+                        f"  - {item['id']} [{badge}]: {item['title']} "
+                        f"({item['keyword_count']} keyword(s), {item['policy_count']} policy rule(s), "
+                        f"{item['extension_category_count']} extension group(s))"
+                    )
+                    print(f"      {item['description']}")
+            sys.exit(0)
+
+        if tpl_cmd == "apply":
+            raw_pack_args = list(getattr(args, "pack_ids", None) or [])
+            requested_ids: list[str] = []
+            for token in raw_pack_args:
+                for part in str(token).split(","):
+                    clean = part.strip()
+                    if clean:
+                        requested_ids.append(clean)
+
+            if not requested_ids:
+                emit_cli_error(
+                    "Error: Specify at least one starter template PACK_ID (or 'all') for 'rules templates apply'.",
+                    json_mode=is_json,
+                    exit_code=2,
+                )
+
+            all_packs = get_starter_templates()
+            if len(requested_ids) == 1 and requested_ids[0].lower() == "all":
+                selected_ids = [p.id for p in all_packs]
+            else:
+                unknown_ids = [
+                    pid
+                    for pid in requested_ids
+                    if get_starter_template_by_id(pid) is None
+                ]
+                if unknown_ids:
+                    valid_ids = ", ".join(p.id for p in all_packs)
+                    emit_cli_error(
+                        f"Error: Unknown starter template pack ID(s): {', '.join(unknown_ids)}. "
+                        f"Available packs: {valid_ids}.",
+                        json_mode=is_json,
+                        exit_code=2,
+                    )
+                selected_ids = list(dict.fromkeys(requested_ids))
+
+            dry_run = bool(getattr(args, "dry_run", False))
+            default_strategy = str(getattr(args, "conflict_strategy", "keep_existing"))
+            raw_resolves = list(getattr(args, "resolve", None) or [])
+            overrides = _parse_resolution_overrides(raw_resolves, json_mode=is_json)
+            force_enabled = bool(getattr(args, "force_enabled", False))
+            import_disabled = not force_enabled
+            force_enable = force_enabled
+
+            import_res = build_starter_template_import_result(selected_ids)
+            preview_rows = build_starter_template_preview_rows(
+                selected_ids,
+                effective_tpl_view,
+                stage_disabled=import_disabled,
+            )
+            conflicts = RuleConflictAnalyzer.analyze(import_res, effective_tpl_view)
+            conflict_rows = [
+                _serialize_conflict(c, overrides, default_strategy) for c in conflicts
+            ]
+
+            effective_resolutions: dict[str, str] = dict(overrides)
+            for c in conflicts:
+                if (
+                    c.identifier not in effective_resolutions
+                    and c.identifier.lower() in overrides
+                ):
+                    effective_resolutions[c.identifier] = overrides[
+                        c.identifier.lower()
+                    ]
+
+            if not dry_run:
+                try:
+                    import_res.merge_into_settings(
+                        effective_tpl_view,
+                        resolutions=effective_resolutions,
+                        default_strategy=default_strategy,
+                        import_disabled=import_disabled,
+                        force_enable=force_enable,
+                    )
+                    root_settings.flush()
+                except (OSError, ValueError) as exc:
+                    emit_cli_error(
+                        f"Error applying starter templates: {exc}",
+                        json_mode=is_json,
+                        exit_code=1,
+                    )
+
+            tpl_summary: dict[str, Any] = {
+                "selected_packs": len(selected_ids),
+                "extracted_keywords": len(import_res.keyword_rules),
+                "extracted_extension_categories": len(import_res.extension_categories),
+                "extracted_policies": len(import_res.policies),
+                "conflicts": len(conflict_rows),
+                "warnings": len(import_res.warnings),
+            }
+            if not dry_run:
+                tpl_summary["active_keyword_count"] = len(
+                    getattr(effective_tpl_view, "KEYWORD_RULES", {}) or {}
+                )
+                tpl_summary["disabled_keyword_count"] = len(
+                    getattr(effective_tpl_view, "DISABLED_KEYWORD_RULES", {}) or {}
+                )
+                tpl_summary["extension_category_count"] = len(
+                    getattr(effective_tpl_view, "EXTENSION_CATEGORIES", {}) or {}
+                )
+                tpl_summary["policy_count"] = len(
+                    getattr(effective_tpl_view, "POLICIES", []) or []
+                )
+
+            tpl_payload = {
+                "status": "preview" if dry_run else "merged",
+                "dry_run": dry_run,
+                "scope": scope_label,
+                "import_disabled": import_disabled,
+                "conflict_strategy": default_strategy,
+                "selected_packs": selected_ids,
+                "source_format": import_res.source_format,
+                "keyword_rules": import_res.keyword_rules,
+                "extension_categories": import_res.extension_categories,
+                "policies": import_res.policies,
+                "rules": preview_rows,
+                "conflicts": conflict_rows,
+                "warnings": import_res.warnings,
+                "summary": tpl_summary,
+            }
+
+            if is_json:
+                sys.stdout.write(json.dumps(tpl_payload, indent=2) + "\n")
+                sys.stdout.flush()
+            elif not quiet:
+                _print_human_import_report(
+                    import_res,
+                    conflict_rows,
+                    dry_run=dry_run,
+                    import_disabled=import_disabled,
+                    force_enable=force_enable,
+                    quiet=quiet,
+                    settings=effective_tpl_view,
+                )
+                if import_res.extension_categories:
+                    print("  Extension Categories:")
+                    for cat_folder, exts in import_res.extension_categories.items():
+                        ext_str = (
+                            ", ".join(str(e) for e in exts)
+                            if isinstance(exts, (list, tuple, set))
+                            else str(exts)
+                        )
+                        print(f"    - {ext_str} -> {cat_folder}")
+            sys.exit(0)
 
     if rules_cmd == "import":
         raw_file = getattr(args, "file_opt", None) or getattr(args, "file_path", None)

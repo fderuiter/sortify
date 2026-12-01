@@ -4,7 +4,7 @@ import asyncio
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Button
+from textual.widgets import Button, Checkbox
 
 from app.config import AppSettings
 from app.core.rule_templates import apply_starter_templates
@@ -51,19 +51,35 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
             assert scoped.KEYWORD_RULES == {}
             assert scoped.POLICIES == []
 
-            # Re-open wizard, opt into starter templates, and finish
+            # Re-open wizard, opt into starter templates (default stages disabled for review), and finish
             modal2 = WizardModal(settings, current_dir=app.base_dir)
             app.push_screen(modal2)
             await pilot.pause(0.1)
+            assert (
+                modal2.query_one("#chk-wizard-stage-disabled", Checkbox).value is True
+            )
             modal2.query_one("#chk-template-financial_tax", Checkbox).value = True
             modal2.query_one("#chk-template-personal_admin", Checkbox).value = True
             modal2.action_finish()
             await pilot.pause(0.1)
 
             scoped_after = settings.for_folder(app.base_dir)
-            assert "invoice" in scoped_after.KEYWORD_RULES
-            assert "utility" in scoped_after.KEYWORD_RULES
+            assert "invoice" in scoped_after.DISABLED_KEYWORD_RULES
+            assert "utility" in scoped_after.DISABLED_KEYWORD_RULES
             assert len(scoped_after.POLICIES) > 0
+            assert all(p.get("enabled") is False for p in scoped_after.POLICIES)
+
+            # Opting out of disabled staging writes active rules immediately
+            modal3 = WizardModal(settings, current_dir=app.base_dir)
+            app.push_screen(modal3)
+            await pilot.pause(0.1)
+            modal3.query_one("#chk-wizard-stage-disabled", Checkbox).value = False
+            modal3.query_one("#chk-template-office_hr", Checkbox).value = True
+            modal3.action_finish()
+            await pilot.pause(0.1)
+
+            scoped_active = settings.for_folder(app.base_dir)
+            assert "resume" in scoped_active.KEYWORD_RULES
 
     asyncio.run(_test())
 
@@ -88,16 +104,34 @@ def test_template_gallery_modal_apply_packs(tmp_path):
             gallery_modal.query_one("#chk-gallery-legal_contracts").value = True
             gallery_modal.query_one("#chk-gallery-medical_health").value = True
 
-            # Apply selected templates
+            # Default stages rules disabled into FOLDER_RULE_SCOPES[app.base_dir]
             gallery_modal.action_apply_templates()
             await pilot.pause(0.1)
 
-            # Verify rules populated safely
-            assert "contract" in settings.KEYWORD_RULES
-            assert "prescription" in settings.KEYWORD_RULES
+            scoped = settings.for_folder(app.base_dir)
+            assert "contract" in scoped.DISABLED_KEYWORD_RULES
+            assert "prescription" in scoped.DISABLED_KEYWORD_RULES
             assert any(
-                "insurance claim" in p.get("expression", "") for p in settings.POLICIES
+                "insurance claim" in p.get("expression", "")
+                and p.get("enabled") is False
+                for p in scoped.POLICIES
             )
+
+            # Unchecking stage-disabled activates selected packs immediately
+            gallery_active = TemplateGalleryModal(settings)
+            app.push_screen(gallery_active)
+            await pilot.pause(0.1)
+            gallery_active.query_one(
+                "#chk-gallery-stage-disabled", Checkbox
+            ).value = False
+            gallery_active.query_one(
+                "#chk-gallery-developer_workspace", Checkbox
+            ).value = True
+            gallery_active.action_apply_templates()
+            await pilot.pause(0.1)
+
+            scoped_active = settings.for_folder(app.base_dir)
+            assert "changelog" in scoped_active.KEYWORD_RULES
 
     asyncio.run(_test())
 
@@ -392,5 +426,75 @@ def test_template_gallery_modal_dismissal(tmp_path, mocker):
             await pilot.press("escape")
             await pilot.pause(0.1)
             assert not isinstance(app.screen, TemplateGalleryModal)
+
+    asyncio.run(_test())
+
+
+def test_template_gallery_modal_split_preview_and_scoped_badges(tmp_path):
+    """Opening TemplateGalleryModal with app.base_dir shows patterns, target folders, notes, and Active/Staged badges without resetting installed state."""
+    from textual.widgets import Checkbox, DataTable, Label
+
+    async def _test():
+        downloads = tmp_path / "Downloads"
+        downloads.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.AI_CONSENT_GRANTED = True
+
+        scoped = settings.for_folder(str(downloads))
+        # Seed `media_downloads` as Active and `screenshots_captures` as Staged
+        apply_starter_templates(scoped, ["media_downloads"], stage_disabled=False)
+        apply_starter_templates(scoped, ["screenshots_captures"], stage_disabled=True)
+
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(downloads), skip_wizard=True
+        )
+        async with app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause(0.1)
+            gallery = TemplateGalleryModal(settings)
+            app.push_screen(gallery)
+            await pilot.pause(0.1)
+
+            # Verify installed badges reflect scoped state and checkboxes stay unchecked so reopening doesn't reset state
+            badge_media = str(
+                gallery.query_one("#lbl-gallery-status-media_downloads", Label).render()
+            )
+            badge_shots = str(
+                gallery.query_one(
+                    "#lbl-gallery-status-screenshots_captures", Label
+                ).render()
+            )
+            assert "[Active]" in badge_media
+            assert "[Staged]" in badge_shots
+            assert (
+                gallery.query_one("#chk-gallery-media_downloads", Checkbox).value
+                is False
+            )
+            assert (
+                gallery.query_one("#chk-gallery-screenshots_captures", Checkbox).value
+                is False
+            )
+
+            # Verify split-pane DataTable renders patterns, target folders, notes, and status for focused pack
+            table = gallery.query_one("#dt-template-preview", DataTable)
+            assert table.row_count > 0
+            rows = [
+                tuple(str(cell) for cell in table.get_row_at(i))
+                for i in range(table.row_count)
+            ]
+            # Each row is (Pattern, Kind, Target Folder, Note, Status)
+            assert any(
+                r[0] == "ebook"
+                and r[2] == "Ebooks"
+                and len(r[3]) > 0
+                and "Active" in r[4]
+                for r in rows
+            )
+
+            # Closing without checking anything preserves installed Active and Staged state intact
+            gallery.query_one("#btn-close-gallery", Button).press()
+            await pilot.pause(0.1)
+            scoped_after = settings.for_folder(str(downloads))
+            assert "ebook" in scoped_after.KEYWORD_RULES
+            assert "screen_recording" in scoped_after.DISABLED_KEYWORD_RULES
 
     asyncio.run(_test())

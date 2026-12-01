@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "993bbab8beec53a1a69d73360a5037bd75b9e44a084fc93e57bbdf5414add8a5"
+    "checksum": "a41a98c4f3637ee130bca8f74b1618efa7596d253aa1ef7a6971ddab7e353ec2"
   },
   "classes": [],
   "cli": [
@@ -195,6 +195,114 @@
       "keywords": {
         "action": "store_true",
         "help": "Preview rule counts and target format without writing export file"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "templates"
+      ],
+      "caller": "rules_subparsers",
+      "keywords": {
+        "help": "List, preview, and stage built-in starter rule template packs",
+        "parents": "[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "list"
+      ],
+      "caller": "templates_subparsers",
+      "keywords": {
+        "help": "List built-in starter rule template packs and their installation status",
+        "parents": "[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "apply"
+      ],
+      "caller": "templates_subparsers",
+      "keywords": {
+        "help": "Preview or stage built-in starter rule template packs",
+        "parents": "[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "pack_ids"
+      ],
+      "caller": "p_tpl_apply",
+      "keywords": {
+        "default": [],
+        "help": "Starter template pack ID(s) to preview or apply (or 'all')",
+        "metavar": "PACK_ID",
+        "nargs": "*"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--dry-run"
+      ],
+      "caller": "p_tpl_apply",
+      "keywords": {
+        "action": "store_true",
+        "help": "Preview extracted rules, notes, and conflicts without modifying settings"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--conflict-strategy"
+      ],
+      "caller": "p_tpl_apply",
+      "keywords": {
+        "choices": "list(_VALID_CONFLICT_STRATEGIES)",
+        "default": "keep_existing",
+        "help": "Default resolution strategy for rule collisions (default: keep_existing)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--resolve"
+      ],
+      "caller": "p_tpl_apply",
+      "keywords": {
+        "action": "append",
+        "default": [],
+        "help": "Per-rule conflict override, e.g. --resolve invoice=overwrite (repeatable)",
+        "metavar": "IDENT=STRATEGY"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--disabled"
+      ],
+      "caller": "tpl_state_group",
+      "keywords": {
+        "action": "store_true",
+        "dest": "force_disabled",
+        "help": "Stage new template rules disabled for review (default)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--enable",
+        "--enabled"
+      ],
+      "caller": "tpl_state_group",
+      "keywords": {
+        "action": "store_true",
+        "dest": "force_enabled",
+        "help": "Activate newly applied template rules immediately instead of staging disabled"
       },
       "method": "add_argument"
     },

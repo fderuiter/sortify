@@ -1254,6 +1254,7 @@ class IncrementalAnalyzer:
             )
 
             from app.core.metadata import (
+                _is_screenshot_capture_filename,
                 get_extension_category_target,
                 matches_learned_rule_pattern,
             )
@@ -1934,7 +1935,11 @@ class IncrementalAnalyzer:
                             matched = True
                             break
 
-                if not matched and (status_match or ext not in supported_exts):
+                if not matched and (
+                    status_match
+                    or ext not in supported_exts
+                    or _is_screenshot_capture_filename(f, ext)
+                ):
                     cat_target = get_extension_category_target(f, scoped_file_settings)
                     if cat_target:
                         keyword_plan_files.append(
@@ -2037,7 +2042,10 @@ class IncrementalAnalyzer:
                                     )
                                     matched_static_r = True
                                     break
-                        if not matched_static_r and ext_r not in supported_exts:
+                        if not matched_static_r and (
+                            ext_r not in supported_exts
+                            or _is_screenshot_capture_filename(f_path, ext_r)
+                        ):
                             cat_r = get_extension_category_target(f_path, scoped_r_cfg)
                             if cat_r:
                                 keyword_plan_files.append(

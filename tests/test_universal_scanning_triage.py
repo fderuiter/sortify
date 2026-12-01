@@ -82,6 +82,82 @@ def test_extension_category_and_mime_fallbacks(tmp_path):
     assert get_extension_category_target("setup.exe", settings) == "Executables"
     assert get_extension_category_target("drawing.dwg", settings) == "Design"
     assert get_extension_category_target("clip.mp4", settings) == "Media"
+    assert get_extension_category_target("book.epub", settings) == "Ebooks"
+    assert get_extension_category_target("installer.dmg", settings) == "Installers"
+    assert get_extension_category_target("package.pkg", settings) == "Installers"
+    assert get_extension_category_target("Inter-Regular.ttf", settings) == "Fonts"
+    assert get_extension_category_target("Inter-Bold.otf", settings) == "Fonts"
+    assert get_extension_category_target("Inter-Variable.woff2", settings) == "Fonts"
+    assert get_extension_category_target("ubuntu-24.04.torrent", settings) == "Torrents"
+    assert (
+        get_extension_category_target("Screenshot_2026-02-14_12-00.png", settings)
+        == "Screenshots"
+    )
+    assert (
+        get_extension_category_target(
+            "Screen Shot 2026-02-14 at 10.22.11 AM.png", settings
+        )
+        == "Screenshots"
+    )
+    assert (
+        get_extension_category_target("CleanShot 2026-02-14 at 10.22.11.webp", settings)
+        == "Screenshots"
+    )
+
+
+def test_consumer_download_formats_and_screenshots_route_in_sorting_plan(
+    tmp_path, tmp_path_factory
+):
+    """Scanning .epub, .dmg, .pkg, .ttf, .otf, .woff2, .torrent, and screenshot files routes each to its category instead of Archives or Miscellaneous."""
+    base_dir = str(tmp_path)
+    db_dir = tmp_path_factory.mktemp("consumer_db_dir")
+    db_path = db_dir / "consumer_db.sqlite"
+    worker = DBWorker()
+    db = Database(db_path, worker)
+
+    expected_routes = {
+        "manual.epub": "Ebooks",
+        "ChromeInstaller.dmg": "Installers",
+        "NodeJS.pkg": "Installers",
+        "JetBrainsMono.ttf": "Fonts",
+        "GeistMono.otf": "Fonts",
+        "Inter.woff2": "Fonts",
+        "debian-live.torrent": "Torrents",
+        "Screenshot 2026-03-10 at 09.15.02.png": "Screenshots",
+    }
+
+    try:
+        for fname in expected_routes:
+            (tmp_path / fname).write_bytes(b"binary-stub")
+
+        settings = AppSettings()
+        scanned_files = get_files_recursively(base_dir)
+        MetadataPass.run(base_dir, scanned_files, settings, db, None, None)
+
+        analyzer = IncrementalAnalyzer(max_folders=12, stop_words={"the", "and"}, db=db)
+        full_plan = analyzer.generate_sorting_plan(
+            base_dir, runtime_settings=settings, fast_path_only=False
+        )
+        full_dict = full_plan.plan if hasattr(full_plan, "plan") else full_plan
+
+        file_to_category: dict[str, str] = {}
+        for category, cat_node in full_dict.items():
+            c_dict = (
+                cat_node.plan
+                if hasattr(cat_node, "plan") and isinstance(cat_node.plan, dict)
+                else cat_node
+            )
+            if isinstance(c_dict, dict):
+                for rel_path in c_dict:
+                    file_to_category[rel_path] = category
+
+        for fname, expected_cat in expected_routes.items():
+            assert file_to_category.get(fname) == expected_cat, (
+                f"Expected {fname} -> {expected_cat}, got {file_to_category.get(fname)}"
+            )
+            assert file_to_category[fname] not in {"Archives", "Miscellaneous"}
+    finally:
+        worker.stop()
 
 
 def test_unmatched_unsupported_files_get_status_token_and_bypass_extraction(tmp_path):

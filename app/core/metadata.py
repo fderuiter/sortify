@@ -193,8 +193,10 @@ DEFAULT_EXTENSION_CATEGORIES = {
     ".bz2": "Archives",
     ".xz": "Archives",
     ".iso": "Archives",
-    ".dmg": "Archives",
-    # Executables / Binaries / Installers
+    # Installers / Disk Images / Packages
+    ".dmg": "Installers",
+    ".pkg": "Installers",
+    # Executables / Binaries
     ".exe": "Executables",
     ".msi": "Executables",
     ".apk": "Executables",
@@ -202,6 +204,17 @@ DEFAULT_EXTENSION_CATEGORIES = {
     ".rpm": "Executables",
     ".appimage": "Executables",
     ".bin": "Executables",
+    # Ebooks
+    ".epub": "Ebooks",
+    ".mobi": "Ebooks",
+    ".azw3": "Ebooks",
+    # Fonts
+    ".ttf": "Fonts",
+    ".otf": "Fonts",
+    ".woff": "Fonts",
+    ".woff2": "Fonts",
+    # Torrents
+    ".torrent": "Torrents",
     # Design / CAD / Graphics
     ".cad": "Design",
     ".dwg": "Design",
@@ -218,6 +231,41 @@ DEFAULT_EXTENSION_CATEGORIES = {
     ".wmv": "Media",
 }
 
+_SCREENSHOT_FILENAME_PREFIXES = (
+    "screenshot",
+    "screen shot",
+    "screen_shot",
+    "screen-shot",
+    "cleanshot",
+    "scrnli",
+)
+_SCREENSHOT_IMAGE_EXTENSIONS = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".tif", ".heic"}
+)
+
+
+def _is_screenshot_capture_filename(item: str, ext: str) -> bool:
+    """Return True when *item* is an image file with an OS/tool screenshot naming prefix."""
+    if ext not in _SCREENSHOT_IMAGE_EXTENSIONS:
+        return False
+    stem_lower = os.path.splitext(os.path.basename(item))[0].strip().lower()
+    return any(
+        stem_lower.startswith(prefix) for prefix in _SCREENSHOT_FILENAME_PREFIXES
+    )
+
+
+def _match_extension_in_collection(
+    ext: str, ext_no_dot: str, raw_collection: object
+) -> bool:
+    """Return True if *ext* (with or without leading dot) is in *raw_collection*."""
+    if not isinstance(raw_collection, (list, tuple, set)):
+        return False
+    for raw_ext in raw_collection:
+        clean_ext = str(raw_ext).strip().lower()
+        if clean_ext in (ext, ext_no_dot):
+            return True
+    return False
+
 
 def get_extension_category_target(item: str, settings) -> str | None:
     """Evaluate extension category mapping rules or MIME fallback categories for a file."""
@@ -225,29 +273,56 @@ def get_extension_category_target(item: str, settings) -> str | None:
     if not ext:
         return None
 
+    ext_no_dot = ext.lstrip(".")
+
     # 1. User-configured EXTENSION_CATEGORIES setting
     ext_categories = getattr(settings, "EXTENSION_CATEGORIES", {})
     if isinstance(ext_categories, dict):
         if ext in ext_categories and isinstance(ext_categories[ext], str):
             return ext_categories[ext]
-        ext_no_dot = ext.lstrip(".")
         if ext_no_dot in ext_categories and isinstance(ext_categories[ext_no_dot], str):
             return ext_categories[ext_no_dot]
         for cat_folder, ext_list in ext_categories.items():
-            if isinstance(cat_folder, str) and isinstance(ext_list, (list, tuple, set)):
-                for raw_ext in ext_list:
-                    clean_ext = str(raw_ext).strip().lower()
-                    if clean_ext in (ext, ext_no_dot):
-                        return cat_folder
+            if not isinstance(cat_folder, str):
+                continue
+            if _match_extension_in_collection(ext, ext_no_dot, ext_list):
+                return cat_folder
+            if isinstance(ext_list, dict):
+                for sub_folder, sub_exts in ext_list.items():
+                    if isinstance(sub_folder, str) and _match_extension_in_collection(
+                        ext, ext_no_dot, sub_exts
+                    ):
+                        return f"{cat_folder.rstrip('/')}/{sub_folder.lstrip('/')}"
 
-    # 2. Built-in default extension mapping
+    # 2. Screenshot capture filename detection before generic Images fallback
+    if _is_screenshot_capture_filename(item, ext):
+        return "Screenshots"
+
+    # 3. Built-in default extension mapping (runs before MIME zip/archive fallback)
     if ext in DEFAULT_EXTENSION_CATEGORIES:
         return DEFAULT_EXTENSION_CATEGORIES[ext]
 
-    # 3. Fallback MIME-type evaluation
+    # 4. Fallback MIME-type evaluation
     mime_type, _ = mimetypes.guess_type(item)
     if mime_type:
-        main_type = mime_type.split("/")[0].lower()
+        mime_low = mime_type.lower()
+        main_type = mime_low.split("/")[0]
+        if main_type == "font" or "font" in mime_low:
+            return "Fonts"
+        if "epub" in mime_low:
+            return "Ebooks"
+        if "bittorrent" in mime_low:
+            return "Torrents"
+        if any(
+            k in mime_low
+            for k in (
+                "apple-diskimage",
+                "x-apple-diskimage",
+                "x-newton-compatible-pkg",
+                "x-installshield",
+            )
+        ):
+            return "Installers"
         if main_type == "image":
             return "Images"
         elif main_type == "audio":
@@ -256,7 +331,7 @@ def get_extension_category_target(item: str, settings) -> str | None:
             return "Media"
         elif main_type == "application":
             if any(
-                k in mime_type
+                k in mime_low
                 for k in (
                     "zip",
                     "tar",
@@ -270,7 +345,7 @@ def get_extension_category_target(item: str, settings) -> str | None:
             ):
                 return "Archives"
             if any(
-                k in mime_type
+                k in mime_low
                 for k in ("executable", "x-msdownload", "x-msi", "x-deb", "x-rpm")
             ):
                 return "Executables"
@@ -660,7 +735,8 @@ class MetadataPass:
                         item_path,
                         scoped_settings,
                         filename_only=fn_only_low,
-                        check_extension_categories=not is_supported,
+                        check_extension_categories=(not is_supported)
+                        or _is_screenshot_capture_filename(rel_p, ext.lower()),
                         sorted_policies=sorted_policies,
                     )
                 )
