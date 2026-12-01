@@ -197,3 +197,77 @@ def test_extraction_preview_input_threshold_accessible_attributes():
     import asyncio
 
     asyncio.run(_run())
+
+
+def test_catalog_audit_only_defaults_headless_keyring_backend_and_restores_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify --audit-only defaults PYTHON_KEYRING_BACKEND to fail.Keyring without probing OS keyrings and restores state."""
+    import os
+
+    import keyring
+    import keyring.backend
+    import keyring.core
+    from keyring.backends.fail import Keyring as FailKeyring
+
+    import app.ui.catalog as catalog_mod
+
+    class ExplodingKeyring(keyring.backend.KeyringBackend):
+        priority = 1
+
+        def get_password(self, service: str, username: str) -> str | None:
+            raise AssertionError("OS keyring must not be probed during --audit-only")
+
+        def set_password(self, service: str, username: str, password: str) -> None:
+            raise AssertionError("OS keyring must not be probed during --audit-only")
+
+        def delete_password(self, service: str, username: str) -> None:
+            raise AssertionError("OS keyring must not be probed during --audit-only")
+
+    exploding = ExplodingKeyring()
+    prev_backend = getattr(keyring.core, "_keyring_backend", None)
+    monkeypatch.delenv("PYTHON_KEYRING_BACKEND", raising=False)
+    keyring.set_keyring(exploding)
+
+    observed_during_audit: dict[str, object] = {}
+
+    async def fake_audit_async(target_components, settings):
+        observed_during_audit["env"] = os.environ.get("PYTHON_KEYRING_BACKEND")
+        observed_during_audit["backend"] = keyring.get_keyring()
+        return len(target_components), []
+
+    monkeypatch.setattr(catalog_mod, "_audit_components_async", fake_audit_async)
+    try:
+        rc = main(["--audit-only", "--component", "rename_modal"])
+        assert rc == 0
+        assert observed_during_audit["env"] == "keyring.backends.fail.Keyring"
+        assert isinstance(observed_during_audit["backend"], FailKeyring)
+        assert "PYTHON_KEYRING_BACKEND" not in os.environ
+        assert keyring.get_keyring() is exploding
+    finally:
+        if prev_backend is not None:
+            keyring.set_keyring(prev_backend)
+        else:
+            setattr(keyring.core, "_keyring_backend", None)
+
+
+def test_catalog_audit_only_preserves_explicit_keyring_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify --audit-only preserves a non-empty caller-configured PYTHON_KEYRING_BACKEND."""
+    import os
+
+    import app.ui.catalog as catalog_mod
+
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "custom.test.Keyring")
+    observed_env: list[str | None] = []
+
+    async def fake_audit_async(target_components, settings):
+        observed_env.append(os.environ.get("PYTHON_KEYRING_BACKEND"))
+        return len(target_components), []
+
+    monkeypatch.setattr(catalog_mod, "_audit_components_async", fake_audit_async)
+    rc = main(["--audit-only", "--component", "rename_modal"])
+    assert rc == 0
+    assert observed_env == ["custom.test.Keyring"]
+    assert os.environ.get("PYTHON_KEYRING_BACKEND") == "custom.test.Keyring"

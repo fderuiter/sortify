@@ -8,10 +8,10 @@ Press `?` or `F1` in the app to see these shortcuts.
 
 | Keys | Action |
 |---|---|
-| `Space` | Toggle Checkbox |
-| `x` | Exclude Checked |
-| `i` | Include Checked |
-| `r` | Reassign Checked |
+| `Space` | Toggle Selection |
+| `x` | Exclude |
+| `i` | Include |
+| `r` | Reassign |
 | `v` | Range Select |
 | `a` | Select/Deselect All |
 | `Ctrl+L` | Lock/Unlock |
@@ -36,6 +36,7 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `Ctrl+B` | Browse Dir |
 | `Ctrl+F` | Search Tree |
 | `g` / `Shift+G` | Sample Dataset |
+| `d` / `Shift+D` | Scan Subfolders |
 | `?` | Help |
 | `F1` | Help (F1) |
 | `Ctrl+Alt+K` | Toggle Shortcuts |

@@ -9,6 +9,7 @@ from app.core.crypto import CryptoManager, SessionCrypto
 from app.core.db_conn import get_db_connection
 from app.core.ledger import KeyAuditLedger, sanitize_audit_metadata
 from app.core.text_utils import contains_secrets
+from tests.synthetic_secrets import make_symbol_password
 
 
 def test_key_audit_ledger_schema(tmp_path):
@@ -156,7 +157,7 @@ def test_audit_records_contain_no_plain_text_keys_or_secrets(tmp_path):
     sensitive_caller_metadata = {
         "raw_key": raw_key,
         "fernet_key": "gAAAAABk1234567890abcdefsecretkeybytes==",
-        "password": "SuperSecretPassphrase123!",
+        "password": make_symbol_password("SuperSecret", "Passphrase123!"),
         "auth_token": "ghp_123456789012345678901234567890123456",
         "safe_note": "Regular non-sensitive operational note",
     }

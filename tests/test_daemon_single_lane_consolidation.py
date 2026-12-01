@@ -1021,3 +1021,46 @@ def test_phase0_cached_document_bypasses_duplicate_phase2_extraction(
     finally:
         daemon.stop()
         clear_connection_cache(only_current_and_inactive=False)
+
+
+def test_paused_daemon_holds_parked_triage_workers_until_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Workers already parked at _event_queue.get() before pause() wait until resume() before triaging."""
+    settings = _make_settings(tmp_path, monkeypatch)
+    settings.KEYWORD_RULES = {"invoice": "Invoices"}
+    settings._save()
+    ws = tmp_path / "pause_parked_ws"
+    ws.mkdir()
+
+    daemon = ContinuousWatchdogDaemon(settings, str(ws))
+    try:
+        daemon.start()
+        # Let all _triage_worker tasks park on _event_queue.get() while state is RUNNING
+        time.sleep(0.12)
+        daemon.pause()
+
+        target = ws / "invoice_paused.txt"
+        target.write_text("Invoice #42 paused check", encoding="utf-8")
+
+        with daemon.scoped_move_phase(plan={"seed.txt": "Invoices/seed.txt"}):
+            daemon.enqueue_event(FileChangeEvent("created", str(target)))
+            time.sleep(0.15)
+            assert target.is_file()
+            assert daemon._events_processed_count == 0
+
+        assert daemon.is_moving is False
+        assert target.is_file()
+
+        daemon.resume()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if (ws / "Invoices" / "invoice_paused.txt").is_file():
+                break
+            time.sleep(0.05)
+
+        assert (ws / "Invoices" / "invoice_paused.txt").is_file()
+        assert not target.exists()
+    finally:
+        daemon.stop()
+        clear_connection_cache(only_current_and_inactive=False)

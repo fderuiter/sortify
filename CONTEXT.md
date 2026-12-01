@@ -7,7 +7,7 @@ Sortify (shipped as "Smart AutoSorter AI Pro", command `smart-autosorter`) is a 
 ### Sorting
 
 **Source folder**:
-The folder the user asks Sortify to sort. Files are discovered in it, and by default moved within it.
+The folder the user asks Sortify to sort. Files are discovered in its top level by default (`SCAN_MAX_DEPTH = 0`, so previously sorted subfolders are never re-clustered unless the user opts into recursion with `--max-depth` / `Max Scan Depth` or `--preserve-hierarchy`), and by default moved within it.
 _Avoid_: input dir, root, base path (in prose)
 
 **Destination folder**:
@@ -113,7 +113,7 @@ The long-running watcher that sorts a folder as files arrive, controlled over lo
 _Avoid_: service, watcher (alone), background mode
 
 **Drop**:
-Handing specific files to Sortify to sort into an existing tree (`smart-autosorter drop`, the Drop Zone in the TUI).
+Handing specific files or folders to Sortify to sort into an existing tree (`smart-autosorter drop`, the Drop Zone in the TUI). Unlike workspace `scan` and `sort` (which default to top-level `SCAN_MAX_DEPTH = 0`), `drop` recursively expands any dropped folder (`max_depth = None` in `expand_drop_scope_files`).
 _Avoid_: import, ingest
 
 **Plugin**:

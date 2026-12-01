@@ -168,45 +168,53 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  Ctrl+L      - Toggle file lock state", classes="shortcut-row"
+                    "  Ctrl+L      - Lock / unlock focused, folder, or selected files",
+                    classes="shortcut-row",
                 )
                 yield Label(
                     "  Ctrl+R      - Open active rule manager", classes="shortcut-row"
                 )
                 yield Label(
-                    "  F2          - Rename selected node", classes="shortcut-row"
+                    "  F2          - Rename focused node or batch-rename selected files",
+                    classes="shortcut-row",
                 )
                 yield Label(
                     "  Ctrl+N      - Create new target folder", classes="shortcut-row"
                 )
                 yield Label(
-                    "  + / -       - Rate classification quality (+ / -)",
+                    "  + / -       - Rate classification quality (+ / -) on file or folder",
                     classes="shortcut-row",
                 )
 
-                yield Heading("Selecting Files:", level=2, classes="section-title")
+                yield Heading(
+                    "Selection & Plan Inclusion:", level=2, classes="section-title"
+                )
                 yield Label(
-                    "  Space       - Check / uncheck the selected file or folder",
+                    "  Space       - Select / deselect file, folder, or visual range",
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  a           - Check or uncheck everything",
+                    "  Shift+↑ / ↓ - Extend selection across adjacent tree rows",
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  v           - Range select from the last checked node",
+                    "  a           - Select or deselect all visible files",
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  x / i       - Exclude / include the checked files",
+                    "  v           - Toggle visual range selection (j / k / ↑ / ↓)",
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  r           - Move the checked files to another folder",
+                    "  x / i       - Exclude / include selected or focused files",
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  Ctrl+F      - Search the plan tree",
+                    "  r           - Reassign selected or focused files to a folder",
+                    classes="shortcut-row",
+                )
+                yield Label(
+                    "  Ctrl+F      - Search plan tree (badges, status:, route:, ext:, !, |)",
                     classes="shortcut-row",
                 )
 
@@ -215,6 +223,10 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                 )
                 yield Label(
                     "  Ctrl+S      - Scan directory and generate plan",
+                    classes="shortcut-row",
+                )
+                yield Label(
+                    "  D           - Scan nested subfolders (Max Scan Depth 5)",
                     classes="shortcut-row",
                 )
                 yield Label(

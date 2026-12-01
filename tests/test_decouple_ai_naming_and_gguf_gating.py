@@ -493,65 +493,89 @@ def test_ac5_cli_scan_and_sort_expose_degraded_fallback_json_and_stderr_warning(
         registry._model_health.clear()
 
 
-def test_generative_singleton_recovers_from_prior_degraded_state_on_valid_custom_gguf(
+def test_clustering_registry_generative_singleton_recovers_from_degraded_to_healthy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cached GenerativeNamingStrategy singleton clears prior DEGRADED_FALLBACK state when reconfigured with valid GGUF."""
+    """Cached GenerativeNamingStrategy singleton refreshes implicit model_path and resets degradation state."""
+    monkeypatch.delenv("GENERATIVE_NAMING_PATH", raising=False)
+    monkeypatch.delitem(sys.modules, "llama_cpp", raising=False)
+    clustering_registry._strategies.pop("generative", None)
+
+    strat = clustering_registry.get_strategy("generative")
+    assert isinstance(strat, GenerativeNamingStrategy)
+    strat._validate_generative_runtime_before_plan()
+    assert strat.is_degraded is True
+    assert strat.degradation_state == "DEGRADED_FALLBACK"
+
+    gguf_file = _write_valid_gguf(tmp_path / "recovered_qwen.gguf")
+    monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_file))
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.ModuleType("llama_cpp"))
+
+    strat_same = clustering_registry.get_strategy("generative")
+    assert strat_same is strat
+    strat_same._validate_generative_runtime_before_plan()
+    assert strat_same.model_path == str(gguf_file)
+    assert strat_same.is_degraded is False
+    assert strat_same.degradation_state == "HEALTHY"
+    assert strat_same.degradation_reason is None
+    assert strat_same.suggested_recovery_action is None
+
+
+def test_singleton_generative_strategy_recovers_after_degraded_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Singleton GenerativeNamingStrategy clears DEGRADED_FALLBACK when reconfigured with valid GGUF weights."""
+    monkeypatch.delenv("GENERATIVE_NAMING_PATH", raising=False)
+    ws = tmp_path / "recover_ws"
+    ws.mkdir()
+    (ws / "invoice_a.txt").write_text("Quarterly invoice alpha 2026.", encoding="utf-8")
+    (ws / "invoice_b.txt").write_text("Quarterly invoice beta 2026.", encoding="utf-8")
+
+    # 1. Degrade the process-wide singleton strategy via a session with missing GGUF weights.
     strat = clustering_registry.get_strategy("generative")
     assert isinstance(strat, GenerativeNamingStrategy)
 
-    orig_model_path = strat.model_path
-    orig_custom_flag = getattr(strat, "_custom_generative_path", False)
-    orig_gguf_failed = getattr(strat, "_gguf_failed", False)
-    orig_model_initialized = getattr(strat, "_model_initialized", False)
-    registry = SharedModelRegistry.get_instance()
-
+    degraded_settings = AppSettings(filepath=str(tmp_path / "degraded_settings.json"))
+    degraded_settings.AI_CONSENT_GRANTED = True
+    degraded_settings.SORTING_STRATEGY = "generative"
+    degraded_session = AppSession(degraded_settings, base_dir=str(ws))
     try:
-        # Simulate an earlier session leaving the singleton in DEGRADED_FALLBACK
-        strat.model_path = str(tmp_path / "missing_model.gguf")
-        strat._custom_generative_path = False
-        strat._gguf_failed = True
-        strat._model_initialized = True
         strat._validate_generative_runtime_before_plan()
         assert strat.is_degraded is True
         assert strat.degradation_state == "DEGRADED_FALLBACK"
         assert (
-            registry.get_model_health("generative_naming")["status"]
+            SharedModelRegistry.get_instance()
+            .get_model_health("generative_naming")
+            .get("status")
             == "DEGRADED_FALLBACK"
         )
-
-        # Reconfigure with valid custom GGUF + llama_cpp via AppSession
-        gguf_file = _write_valid_gguf(tmp_path / "recovered_qwen.gguf")
-        monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_file))
-        monkeypatch.setitem(sys.modules, "llama_cpp", types.ModuleType("llama_cpp"))
-        DownloadManager.reset_instance()
-
-        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
-        settings.AI_CONSENT_GRANTED = True
-        settings.SORTING_STRATEGY = "generative"
-        session = AppSession(settings, base_dir=str(tmp_path))
-        try:
-            assert strat.is_degraded is False
-            assert strat.degradation_state == "HEALTHY"
-            assert strat._gguf_failed is False
-            assert strat._model_initialized is False
-
-            strat._validate_generative_runtime_before_plan()
-            assert strat.is_degraded is False
-            assert strat.degradation_state == "HEALTHY"
-            assert strat.degradation_reason is None
-            assert strat.suggested_recovery_action is None
-            assert registry.get_model_health("generative_naming")["status"] == "HEALTHY"
-        finally:
-            session.close()
     finally:
-        strat.model_path = orig_model_path
-        strat._custom_generative_path = orig_custom_flag
-        strat._gguf_failed = orig_gguf_failed
-        strat._model_initialized = orig_model_initialized
-        strat.is_degraded = False
-        strat.degradation_state = "HEALTHY"
-        strat.degradation_reason = None
-        strat.suggested_recovery_action = None
-        with registry._lock:
-            registry._model_health.clear()
+        degraded_session.close()
+
+    # 2. Reconfigure GENERATIVE_NAMING_PATH to a valid custom GGUF + llama_cpp in the same process.
+    gguf_file = _write_valid_gguf(tmp_path / "recovered-qwen.gguf")
+    monkeypatch.setenv("GENERATIVE_NAMING_PATH", str(gguf_file))
+    monkeypatch.setitem(sys.modules, "llama_cpp", types.ModuleType("llama_cpp"))
+
+    recovered_settings = AppSettings(filepath=str(tmp_path / "recovered_settings.json"))
+    recovered_settings.AI_CONSENT_GRANTED = True
+    recovered_settings.SORTING_STRATEGY = "generative"
+    recovered_session = AppSession(recovered_settings, base_dir=str(ws))
+    try:
+        assert clustering_registry.get_strategy("generative") is strat
+        strat._validate_generative_runtime_before_plan()
+        assert strat.is_degraded is False
+        assert strat.degradation_state == "HEALTHY"
+        assert strat.degradation_reason is None
+        assert strat.suggested_recovery_action is None
+        assert strat._gguf_failed is False
+        assert (
+            SharedModelRegistry.get_instance()
+            .get_model_health("generative_naming")
+            .get("status")
+            == "HEALTHY"
+        )
+    finally:
+        recovered_session.close()
+    assert strat.is_degraded is False
+    assert strat.degradation_state == "HEALTHY"

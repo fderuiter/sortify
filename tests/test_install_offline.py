@@ -13,6 +13,16 @@ from scripts.install_offline import (
     offline_install,
     safe_extract_zip,
 )
+from scripts.prepare_offline import export_offline_requirements
+
+
+@pytest.fixture(scope="module")
+def exported_offline_manifest(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Export requirements.txt from uv.lock into a temporary directory once per module."""
+    repo_root = Path(__file__).resolve().parent.parent
+    out_file = tmp_path_factory.mktemp("offline_manifest") / "requirements.txt"
+    export_offline_requirements(out_file, cwd=repo_root)
+    return out_file
 
 
 def test_safe_extract_zip_valid(tmp_path):
@@ -123,13 +133,17 @@ def test_extract_and_install_offline_requires_hashes(
     assert "offline_bundle/app_wheel.txt" in cmd
 
 
-def test_offline_requirements_manifest_specifies_hashes():
-    """Verify that all packages in offline_bundle/requirements.txt specify at least one cryptographic hash."""
+def test_offline_requirements_manifest_specifies_hashes(
+    exported_offline_manifest: Path,
+):
+    """Verify that uv.lock exports a hash-pinned requirements.txt and offline_bundle/requirements.txt is untracked."""
     repo_root = Path(__file__).resolve().parent.parent
-    req_file = repo_root / "offline_bundle" / "requirements.txt"
-    assert req_file.is_file(), f"Requirements file not found at {req_file}"
+    assert not (repo_root / "offline_bundle" / "requirements.txt").exists(), (
+        "offline_bundle/requirements.txt must not be tracked in the repository"
+    )
+    assert exported_offline_manifest.is_file()
 
-    lines = req_file.read_text(encoding="utf-8").splitlines()
+    lines = exported_offline_manifest.read_text(encoding="utf-8").splitlines()
     entries = []
     current_entry = []
 
@@ -160,15 +174,16 @@ def test_offline_requirements_manifest_specifies_hashes():
             )
 
 
-def test_offline_requirements_manifest_covers_base_and_ml_packages():
-    """Verify that offline_bundle/requirements.txt pins all base and ml packages and CPU torch."""
+def test_offline_requirements_manifest_covers_base_and_ml_packages(
+    exported_offline_manifest: Path,
+):
+    """Verify that exported requirements.txt pins all base and ml packages and CPU torch."""
     from scripts.prepare_offline import (
         _load_required_project_packages,
         _parse_manifest_entries,
     )
 
     repo_root = Path(__file__).resolve().parent.parent
-    req_file = repo_root / "offline_bundle" / "requirements.txt"
     pyproject_file = repo_root / "pyproject.toml"
 
     base_deps, ml_deps = _load_required_project_packages(pyproject_file)
@@ -180,7 +195,9 @@ def test_offline_requirements_manifest_covers_base_and_ml_packages():
         "torch",
     }.issubset(ml_deps)
 
-    entries = _parse_manifest_entries(req_file.read_text(encoding="utf-8"))
+    entries = _parse_manifest_entries(
+        exported_offline_manifest.read_text(encoding="utf-8")
+    )
     pinned_names = {str(item["name"]) for item in entries}
     active_names = {str(item["name"]) for item in entries if item["active"]}
 
@@ -205,15 +222,17 @@ def test_offline_requirements_manifest_covers_base_and_ml_packages():
         )
 
 
-def test_offline_requirements_manifest_sympy_mpmath_compatibility():
-    """Verify sympy and mpmath pins in offline_bundle/requirements.txt satisfy sympy's upper bound."""
+def test_offline_requirements_manifest_sympy_mpmath_compatibility(
+    exported_offline_manifest: Path,
+):
+    """Verify sympy and mpmath pins exported from uv.lock satisfy sympy's upper bound."""
     from packaging.version import Version
 
     from scripts.prepare_offline import _parse_manifest_entries
 
-    repo_root = Path(__file__).resolve().parent.parent
-    req_file = repo_root / "offline_bundle" / "requirements.txt"
-    entries = _parse_manifest_entries(req_file.read_text(encoding="utf-8"))
+    entries = _parse_manifest_entries(
+        exported_offline_manifest.read_text(encoding="utf-8")
+    )
 
     pinned_versions = {
         str(item["name"]): str(item["spec"]).split("==", 1)[1].split(";", 1)[0].strip()
@@ -271,3 +290,79 @@ def test_offline_install_subcommand(mock_get_uv, mock_extract_install):
     args = MagicMock()
     offline_install(args)
     mock_extract_install.assert_called_once_with("uv")
+
+
+def test_end_to_end_bundle_zip_installs_with_require_hashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify offline_bundle.zip carrying hash-pinned requirements.txt and app_wheel.txt installs via uv --require-hashes."""
+    import hashlib
+    import shutil
+
+    from scripts.install_offline import main as install_main
+
+    def _make_minimal_wheel(
+        target_dir: Path, dist_name: str, version: str
+    ) -> tuple[Path, str]:
+        norm_dist = dist_name.replace("-", "_")
+        whl_path = target_dir / f"{norm_dist}-{version}-py3-none-any.whl"
+        dist_info = f"{norm_dist}-{version}.dist-info"
+        metadata = f"Metadata-Version: 2.1\nName: {dist_name}\nVersion: {version}\n"
+        wheel_meta = (
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+            "Tag: py3-none-any\n"
+        )
+        init_py = f"__version__ = {version!r}\n"
+        records = []
+        files = [
+            (f"{norm_dist}/__init__.py", init_py.encode("utf-8")),
+            (f"{dist_info}/METADATA", metadata.encode("utf-8")),
+            (f"{dist_info}/WHEEL", wheel_meta.encode("utf-8")),
+        ]
+        with zipfile.ZipFile(whl_path, "w") as zf:
+            for arc_name, data in files:
+                zf.writestr(arc_name, data)
+                digest = hashlib.sha256(data).hexdigest()
+                records.append(f"{arc_name},sha256={digest},{len(data)}")
+            records.append(f"{dist_info}/RECORD,,")
+            zf.writestr(f"{dist_info}/RECORD", "\n".join(records) + "\n")
+        return whl_path, hashlib.sha256(whl_path.read_bytes()).hexdigest()
+
+    build_stage = tmp_path / "build_stage" / "offline_bundle"
+    wheels_dir = build_stage / "wheels"
+    wheels_dir.mkdir(parents=True)
+
+    _, dep_sha = _make_minimal_wheel(wheels_dir, "demo-dep", "1.2.3")
+    _, app_sha = _make_minimal_wheel(wheels_dir, "smart-autosorter", "0.1.0")
+
+    (build_stage / "requirements.txt").write_text(
+        f"demo-dep==1.2.3 --hash=sha256:{dep_sha}\n", encoding="utf-8"
+    )
+    (build_stage / "app_wheel.txt").write_text(
+        f"smart-autosorter==0.1.0 --hash=sha256:{app_sha}\n", encoding="utf-8"
+    )
+
+    airgap_host = tmp_path / "airgap_host"
+    airgap_host.mkdir()
+    shutil.make_archive(str(airgap_host / "offline_bundle"), "zip", str(build_stage))
+
+    monkeypatch.chdir(airgap_host)
+    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+
+    install_main(["offline-install"])
+
+    from scripts.offline_bundle_utils import venv_python_path
+
+    venv_py = venv_python_path(airgap_host / ".venv")
+    res = subprocess.run(
+        [
+            str(venv_py),
+            "-c",
+            "import demo_dep, smart_autosorter; print(demo_dep.__version__, smart_autosorter.__version__)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res.stdout.strip() == "1.2.3 0.1.0"

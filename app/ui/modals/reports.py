@@ -1,5 +1,6 @@
 """Report dialogs: extraction preview, report export and the audit report."""
 
+import contextlib
 import logging
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from textual import on
 from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.coordinate import Coordinate
 from textual.css.query import QueryError
 from textual.widgets import (
     Button,
@@ -726,6 +728,10 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                                         literal_content("Mismatch Fail [FAIL]"),
                                         "MISMATCH_FAIL",
                                     ),
+                                    (
+                                        literal_content("Move Fail [MOVE FAIL]"),
+                                        "MOVE_FAIL",
+                                    ),
                                     (literal_content("Skipped [SKIPPED]"), "SKIPPED"),
                                     (
                                         literal_content("Unverified [UNVERIFIED]"),
@@ -810,8 +816,9 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
         query = search_query.strip().lower()
         records = self.report_data.get("records", [])
+        self._audit_row_records: dict[str, dict[str, Any]] = {}
 
-        for rec in records:
+        for idx, rec in enumerate(records):
             status = rec.get("status", "")
             filename = rec.get("filename", "")
             rel_dst = rec.get("relative_destination", "") or rec.get(
@@ -837,7 +844,9 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 (post_h[:12] + "...") if len(post_h) > 12 else (post_h or "N/A")
             )
 
-            table.add_row(badge, filename, pre_trunc, post_trunc, rel_dst)
+            row_key = f"rec-{idx}"
+            self._audit_row_records[row_key] = rec
+            table.add_row(badge, filename, pre_trunc, post_trunc, rel_dst, key=row_key)
 
         self._populate_failed_table()
 
@@ -854,14 +863,17 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         )
 
         failed_records = self._get_failed_records()
+        self._failed_row_records: dict[str, dict[str, Any]] = {}
 
-        for rec in failed_records:
+        for idx, rec in enumerate(failed_records):
             fn = rec.get("filename", "")
             st = rec.get("status_badge", rec.get("status", ""))
             err = rec.get("error") or rec.get("error_description") or "Operation failed"
             src = rec.get("relative_source") or rec.get("source_path", "")
             dst = rec.get("relative_destination") or rec.get("destination_path", "")
-            table.add_row(fn, st, err, src, dst)
+            row_key = f"failed-{idx}"
+            self._failed_row_records[row_key] = rec
+            table.add_row(fn, st, err, src, dst, key=row_key)
 
     def _get_failed_records(self) -> list[dict[str, Any]]:
         """Get list of failed item records from report data."""
@@ -887,26 +899,54 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         search_val = self.query_one("#audit-search-input", Input).value
         self._populate_table(search_query=search_val, status_filter=str(event.value))
 
+    def _resolve_active_row_record(
+        self, table: DataTable, row_map: dict[str, dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Resolve the record bound to ``table.cursor_row`` via its Textual row key."""
+        if table.cursor_row is None or table.row_count <= 0:
+            return None
+        if not (0 <= table.cursor_row < table.row_count):
+            return None
+        try:
+            row_key_obj, _ = table.coordinate_to_cell_key(
+                Coordinate(table.cursor_row, 0)
+            )
+            key_str = str(row_key_obj.value)
+            return row_map.get(key_str)
+        except (
+            KeyError,
+            ValueError,
+            LookupError,
+            TypeError,
+            AppError,
+            ScreenError,
+            QueryError,
+        ):
+            return None
+
     def action_retry_selected(self) -> None:
-        """Retry move operation for selected failed item."""
-        failed_table = self.query_one("#failed-items-table", DataTable)
-        selected_record = None
+        """Retry move operation for selected failed item on the active tab."""
+        active_tab = "tab-all-records"
+        with contextlib.suppress(QueryError):
+            active_tab = str(
+                self.query_one("#audit-tabs", TabbedContent).active or "tab-all-records"
+            )
 
-        if failed_table.cursor_row is not None and failed_table.row_count > 0:
-            failed_records = self._get_failed_records()
-            if 0 <= failed_table.cursor_row < len(failed_records):
-                selected_record = failed_records[failed_table.cursor_row]
-
-        if not selected_record:
+        selected_record: dict[str, Any] | None = None
+        if active_tab == "tab-failed-queue":
+            failed_table = self.query_one("#failed-items-table", DataTable)
+            selected_record = self._resolve_active_row_record(
+                failed_table, getattr(self, "_failed_row_records", {})
+            )
+        else:
             audit_table = self.query_one("#audit-table", DataTable)
-            if audit_table.cursor_row is not None and audit_table.row_count > 0:
-                records = self.report_data.get("records", [])
-                if 0 <= audit_table.cursor_row < len(records):
-                    rec = records[audit_table.cursor_row]
-                    if rec.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL") or rec.get(
-                        "error"
-                    ):
-                        selected_record = rec
+            rec = self._resolve_active_row_record(
+                audit_table, getattr(self, "_audit_row_records", {})
+            )
+            if rec and (
+                rec.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL") or rec.get("error")
+            ):
+                selected_record = rec
 
         if not selected_record:
             msg = "No failed item selected to retry."

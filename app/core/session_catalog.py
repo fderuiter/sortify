@@ -108,20 +108,92 @@ def _step_count_with_legacy_fallback(conn, session_id: str) -> int:
     return _count(conn, "transaction_ledger", session_id)
 
 
-def find_abandoned_sessions(store=None) -> list:
-    """Return the sessions a crash left unfinished, newest first.
+def _inspect_lifecycle_audit(conn, session_id: str) -> dict[str, Any]:
+    """Inspect ``session_lifecycle_audit`` for undo conflicts, rollback errors, or prior completion."""
+    import json
 
-    A session with recorded moves can be resumed or rolled back, and one
-    without moves is listed when it is in a failed state or when files are
-    still trapped in its ``.branches`` safety folder (including a partially
-    rolled-back session whose branch folder was not drained).
+    info: dict[str, Any] = {
+        "was_completed_or_partial": False,
+        "incomplete_undo": False,
+        "conflicts_count": 0,
+        "conflict_paths": [],
+        "error_details": None,
+    }
+    try:
+        audit_rows = conn.execute(
+            "SELECT previous_status, new_status, error_details, metadata "
+            "FROM session_lifecycle_audit WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - table may not exist in legacy database
+        return info
+
+    for prev_st, new_st, err_det, raw_meta in audit_rows:
+        p_norm = str(prev_st or "").strip().lower()
+        n_norm = str(new_st or "").strip().lower()
+        if p_norm in ("completed", "partially_rolled_back") or n_norm in (
+            "completed",
+            "partially_rolled_back",
+        ):
+            info["was_completed_or_partial"] = True
+        meta: dict[str, Any] = {}
+        if isinstance(raw_meta, str) and raw_meta:
+            try:
+                parsed = json.loads(raw_meta)
+                if isinstance(parsed, dict):
+                    meta = parsed
+            except ValueError:
+                meta = {}
+        if n_norm in ("partially_rolled_back", "failed"):
+            c_cnt = int(meta.get("conflicts_count") or 0)
+            inc_undo = bool(meta.get("incomplete_undo"))
+            err_str = str(err_det or "").strip()
+            is_rb_err = any(
+                tok in err_str.lower()
+                for tok in (
+                    "rollback incomplete",
+                    "recovery incomplete",
+                    "undo conflict",
+                    "hash mismatch",
+                )
+            )
+            if c_cnt > 0 or inc_undo or is_rb_err:
+                info["incomplete_undo"] = True
+                info["conflicts_count"] = c_cnt
+                info["conflict_paths"] = list(meta.get("conflict_paths") or [])
+                if err_str:
+                    info["error_details"] = err_str
+            elif (
+                p_norm in ("completed", "partially_rolled_back") and n_norm == "failed"
+            ):
+                info["incomplete_undo"] = True
+                if err_str:
+                    info["error_details"] = err_str
+            else:
+                # Settled selective or missing-target partial rollback clears prior undo conflict marker
+                info["incomplete_undo"] = False
+                info["conflicts_count"] = 0
+                info["conflict_paths"] = []
+                info["error_details"] = None
+    return info
+
+
+def find_abandoned_sessions(store=None) -> list:
+    """Return the sessions a crash or conflicted undo left unfinished, newest first.
+
+    Each returned dictionary classifies the session as ``interrupted_sort``
+    (eligible for ``Resume`` using ``plan_path`` under the original ``session_id``)
+    or ``incomplete_undo`` (highlighting ``Rollback`` or ``Clean`` with
+    ``conflict_summary`` and ``can_resume=False``).
     """
     from app.core.db_conn import get_db_connection
+    from app.core.path_utils import get_session_base_dir
     from app.core.store import open_store
 
     store = store or open_store()
     abandoned = []
     candidate_statuses = (*UNFINISHED_STATUSES, "partially_rolled_back")
+    session_base = get_session_base_dir()
 
     conn = get_db_connection(str(store.path))
     placeholders = ", ".join("?" for _ in candidate_statuses)
@@ -154,15 +226,55 @@ def find_abandoned_sessions(store=None) -> list:
         branch_dir = os.path.join(base_dir, ".branches", sid) if base_dir else ""
         has_trapped = bool(branch_dir) and os.path.isdir(branch_dir)
         has_trapped = has_trapped and _has_files(branch_dir)
+        audit_info = _inspect_lifecycle_audit(conn, sid)
+
         if status == "partially_rolled_back":
-            if not has_trapped:
+            if not has_trapped and not audit_info["incomplete_undo"]:
                 continue
         elif status != "failed" and not steps[sid] and not has_trapped:
             continue
-        entry = {
+
+        is_incomplete_undo = bool(
+            status == "partially_rolled_back"
+            or audit_info["incomplete_undo"]
+            or (status == "failed" and audit_info["was_completed_or_partial"])
+        )
+        recovery_kind = "incomplete_undo" if is_incomplete_undo else "interrupted_sort"
+        can_resume = not is_incomplete_undo
+
+        cand_session_dir = session_base / str(sid)
+        session_dir_str = (
+            str(cand_session_dir)
+            if cand_session_dir.is_dir()
+            else str(cand_session_dir)
+        )
+        cand_plan = cand_session_dir / "plan.json"
+        plan_path_str = str(cand_plan) if cand_plan.is_file() else None
+
+        conflict_reasons: list[str] = []
+        if audit_info.get("error_details"):
+            conflict_reasons.append(str(audit_info["error_details"]))
+        elif audit_info.get("conflicts_count", 0) > 0:
+            conflict_reasons.append(
+                f"{audit_info['conflicts_count']} modified file(s) had SHA-256 hash mismatches and were left in place."
+            )
+        if has_trapped:
+            conflict_reasons.append(
+                "Safety backup files remain in the .branches recovery folder."
+            )
+        conflict_summary = " ".join(conflict_reasons).strip() or None
+
+        entry: dict[str, Any] = {
             "session_id": sid,
             "base_dir": base_dir,
             "status": status,
+            "recovery_kind": recovery_kind,
+            "can_resume": can_resume,
+            "session_dir": session_dir_str,
+            "plan_path": plan_path_str,
+            "conflict_summary": conflict_summary,
+            "conflict_count": int(audit_info.get("conflicts_count") or 0),
+            "conflict_paths": list(audit_info.get("conflict_paths") or []),
             "has_trapped_files": has_trapped,
             "safety_folder": branch_dir if has_trapped else None,
         }
@@ -235,18 +347,25 @@ def mark_session_abandoned(session_id: str, store=None) -> None:
         services.worker.execute_write(_write)
 
 
-def roll_back_abandoned_session(settings, session_info: dict) -> bool:
+def roll_back_abandoned_session(
+    settings,
+    session_info: dict,
+    *,
+    allow_missing: bool = False,
+    ignore_missing: bool = False,
+) -> bool:
     """Undo an unfinished session's moves and delete its session folder.
 
-    The folder is deleted only when every move was undone, so a failed
-    rollback leaves the session files and safety storage in place. Returns
-    whether the rollback succeeded.
+    The folder is deleted only when every move was undone, so a failed or
+    partial rollback leaves the session files and safety storage in place.
+    Returns whether the rollback succeeded without errors.
     """
     import shutil
 
     from app.core.pipeline import SortPipeline
     from app.core.session import AppSession
 
+    effective_allow_missing = bool(allow_missing or ignore_missing)
     base_dir = session_info.get("base_dir")
     session_id = session_info.get("session_id")
     if not (base_dir and session_id):
@@ -254,7 +373,11 @@ def roll_back_abandoned_session(settings, session_info: dict) -> bool:
     try:
         temp_session = AppSession(settings, base_dir, session_id=session_id)
         try:
-            result = SortPipeline(temp_session).undo(session_id)
+            result = SortPipeline(temp_session).undo(
+                session_id,
+                ignore_missing=effective_allow_missing,
+                allow_missing=effective_allow_missing,
+            )
         finally:
             temp_session.close()
     except Exception as e:  # noqa: BLE001 - a failed rollback must keep the session files, whatever the cause
@@ -264,9 +387,10 @@ def roll_back_abandoned_session(settings, session_info: dict) -> bool:
         logger.error(f"Session rollback left files in place: {result.failed}")
         return False
 
-    session_dir = session_info.get("session_dir")
-    if session_dir and os.path.exists(session_dir):
-        shutil.rmtree(session_dir, ignore_errors=True)
+    if getattr(result, "rollback_completed", True):
+        session_dir = session_info.get("session_dir")
+        if session_dir and os.path.exists(session_dir):
+            shutil.rmtree(session_dir, ignore_errors=True)
     return True
 
 
@@ -290,12 +414,14 @@ def preview_session_rollback(
     *,
     selected_step_ids: Collection[int | str] | None = None,
     ignore_missing: bool = False,
+    allow_missing: bool = False,
     fallback_items: Sequence[dict[str, Any]] | None = None,
     store=None,
 ) -> dict[str, Any]:
     """Simulate a selective or full rollback without modifying files on disk."""
     from app.core.history import HistoryManager, open_session_history
 
+    effective_allow_missing = bool(allow_missing or ignore_missing)
     if session_id:
         try:
             ctx = (
@@ -305,7 +431,8 @@ def preview_session_rollback(
                 preview = history_mgr.preview_rollback(
                     session_id=session_id,
                     selected_step_ids=selected_step_ids,
-                    ignore_missing=ignore_missing,
+                    ignore_missing=effective_allow_missing,
+                    allow_missing=effective_allow_missing,
                 )
             if preview.get("total_operations", 0) > 0 or not fallback_items:
                 return preview
@@ -324,5 +451,6 @@ def preview_session_rollback(
     return HistoryManager.simulate_rollback_steps(
         steps_to_analyze,
         session_id=session_id,
-        ignore_missing=ignore_missing,
+        ignore_missing=effective_allow_missing,
+        allow_missing=effective_allow_missing,
     )

@@ -14,7 +14,7 @@ Every Pull Request undergoes automated risk classification via `.github/workflow
 
 ### A. Automatically Eligible by Default
 - **Maintainer documentation-only changes** (`docs/**`, `README.md`) opened from an in-repository branch by a non-bot human collaborator with `write`, `maintain`, or `admin` repository access within low-risk size limits ($\le 10$ changed files and $\le 500$ changed lines) that do not touch sensitive/security files. Documentation changes from bots, external forks, non-collaborators, or oversized diffs require a human maintainer-applied `automerge` label (failing closed if collaborator permission lookup fails).
-- **Dependabot minor or patch updates** (both single-package PRs and grouped `python-minor-patch` updates from `.github/dependabot.yml`) to `pyproject.toml`/`uv.lock`/`offline_bundle/requirements.txt` after full CI verification, when verified lockfile diffs and/or signed Dependabot commit/PR metadata confirm every package bump is a non-`0.x` minor or patch update. Major bumps, `0.x` minor bumps, and updates with missing version metadata fail closed to human review. Only PRs authored by `dependabot[bot]` or `dependabot` qualify; a `dependencies` label alone does not. GitHub Actions bumps touch `.github/**` and always need a human merge.
+- **Dependabot minor or patch updates** (single-package PRs and grouped `python-minor-patch` or `python-zero-major-patch` updates from `.github/dependabot.yml`) to `pyproject.toml`/`uv.lock` after full CI verification, when verified merge-base `uv.lock` diffs and/or signed Dependabot commit/PR metadata confirm every package bump is a non-`0.x` minor or patch update (including `0.x` patch updates). Major bumps, `0.x` minor bumps, and updates with missing version metadata fail closed to human review. Only PRs authored by `dependabot[bot]` qualify; a `dependencies` label alone does not. GitHub Actions bumps touch `.github/**` and always need a human merge.
 
 ### B. Explicit Opt-In (`automerge` label) vs Classifier Approval (`automerge:eligible`)
 Production-code maintenance, refactor, and non-maintainer/bot/fork/oversized documentation PRs require an explicit **`automerge`** label to authorize automated evaluation.
@@ -37,8 +37,8 @@ Thresholds for low-risk opt-in PRs:
 
 *(Note: Resolved review conversations are mandatory and enforced directly by GitHub main branch rulesets.)*
 
-### C. Never Auto-Merge (Human Review Mandatory)
-The controller **fails closed** and blocks auto-merge for PRs touching any of the following sensitive categories:
+### C. Never Unreviewed Auto-Merge (Owner `@fderuiter` Approval Mandatory)
+`scripts/classify_pr.py` separates **unreviewed auto-merge eligibility** (`eligible=True`, label `automerge:eligible`) from **owner-approved serialized queue eligibility** (`queue_eligible=True`, label `automerge:approved`). PRs touching any of the following Tier 3 sensitive or baseline categories **never** receive `automerge:eligible`; they stay blocked (`automerge:blocked`) unless the repository owner (`@fderuiter`) has an active `APPROVED` GitHub pull-request review on the current head commit (preserving approval across verified GitHub `web-flow` base-branch merge updates onto `main`, while rejecting any unapproved post-review commit) **and** a human maintainer has applied the `automerge` label, in which case the serialized controller updates, retests (`Required CI`), and squash-merges them sequentially:
 - Workflow or action configuration (`.github/**`)
 - Documentation build configuration (`mkdocs.yml`, with `scripts/generate_docs.py` rejecting non-allowlisted YAML tags before `mkdocs build`)
 - Local pre-commit hooks, repository git attributes, and custom merge drivers (`.pre-commit-config.yaml`, `.gitattributes`)
@@ -49,7 +49,7 @@ The controller **fails closed** and blocks auto-merge for PRs touching any of th
 - Safe file movement, ledger, database, & rollback logic (`app/core/mover.py`, `app/core/resilient_file_ops.py`, `app/core/ledger.py`, `app/core/history.py`, `app/core/db.py`, `app/core/db_conn.py`, `app/core/db_worker.py`)
 - Quarantine & interceptor logic (`app/core/quarantine_interceptor.py`, `app/core/session.py`)
 - Release & compilation toolchains and CI/merge tooling (`scripts/**`, `smart-autosorter.spec`)
-- Dependency manifests and lockfiles (`pyproject.toml`, `uv.lock`, `offline_bundle/requirements.txt`, with `.github/CODEOWNERS` requiring owner review on `offline_bundle/requirements.txt`), unless the PR is an approved native Dependabot update (`dependabot[bot]`) or an automated security patch with a maintainer-applied `automerge` label
+- Dependency manifests and lockfiles (`pyproject.toml`, `uv.lock`), unless the PR is an approved native Dependabot update (`dependabot[bot]`) or an automated security patch with a maintainer-applied `automerge` label (`offline_bundle/requirements.txt` is derived at bundle build time, untracked in Git, and kept in `PROTECTED_PATHS` and `.github/CODEOWNERS` so any accidental re-addition fails closed as `risk:sensitive`)
 - Major dependency updates (e.g. major version bumps)
 - Snapshot and type-check baselines (`tests/snapshots/api/**`, `tests/snapshots/tui_svg/**`, `tests/ty_baseline.json`)
 

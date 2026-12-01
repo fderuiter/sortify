@@ -21,26 +21,82 @@ class VimTree(Tree):
 
         char_shortcuts_enabled = self._character_shortcuts_enabled()
 
+        reg_fn = getattr(self.app, "register_visual_selected_node", None)
+        refresh_fn = getattr(self.app, "refresh_tree_selection_markers", None)
+        extend_shift_fn = getattr(self.app, "extend_shift_range_selection", None)
+
         if event.key == "j":
+            anchor = self.cursor_node
+            if (
+                getattr(self.app, "visual_select_active", False)
+                and anchor
+                and callable(reg_fn)
+            ):
+                reg_fn(anchor)
             self.action_cursor_down()
-            reg_fn = getattr(self.app, "register_visual_selected_node", None)
             if (
                 getattr(self.app, "visual_select_active", False)
                 and self.cursor_node
                 and callable(reg_fn)
             ):
                 reg_fn(self.cursor_node)
+                if callable(refresh_fn):
+                    refresh_fn()
             event.stop()
             event.prevent_default()
         elif event.key == "k":
+            anchor = self.cursor_node
+            if (
+                getattr(self.app, "visual_select_active", False)
+                and anchor
+                and callable(reg_fn)
+            ):
+                reg_fn(anchor)
             self.action_cursor_up()
-            reg_fn = getattr(self.app, "register_visual_selected_node", None)
             if (
                 getattr(self.app, "visual_select_active", False)
                 and self.cursor_node
                 and callable(reg_fn)
             ):
                 reg_fn(self.cursor_node)
+                if callable(refresh_fn):
+                    refresh_fn()
+            event.stop()
+            event.prevent_default()
+        elif event.key == "down" and getattr(self.app, "visual_select_active", False):
+            anchor = self.cursor_node
+            if anchor and callable(reg_fn):
+                reg_fn(anchor)
+            self.action_cursor_down()
+            if self.cursor_node and callable(reg_fn):
+                reg_fn(self.cursor_node)
+            if callable(refresh_fn):
+                refresh_fn()
+            event.stop()
+            event.prevent_default()
+        elif event.key == "up" and getattr(self.app, "visual_select_active", False):
+            anchor = self.cursor_node
+            if anchor and callable(reg_fn):
+                reg_fn(anchor)
+            self.action_cursor_up()
+            if self.cursor_node and callable(reg_fn):
+                reg_fn(self.cursor_node)
+            if callable(refresh_fn):
+                refresh_fn()
+            event.stop()
+            event.prevent_default()
+        elif event.key == "shift+down":
+            anchor = self.cursor_node
+            self.action_cursor_down()
+            if callable(extend_shift_fn):
+                extend_shift_fn(anchor, self.cursor_node)
+            event.stop()
+            event.prevent_default()
+        elif event.key == "shift+up":
+            anchor = self.cursor_node
+            self.action_cursor_up()
+            if callable(extend_shift_fn):
+                extend_shift_fn(anchor, self.cursor_node)
             event.stop()
             event.prevent_default()
         elif event.key == "h":
@@ -99,6 +155,12 @@ class VimTree(Tree):
             event.prevent_default()
         elif event.key in ("g", "G", "shift+g"):
             action = getattr(self.app, "action_generate_sample_corpus", None)
+            if char_shortcuts_enabled and callable(action):
+                action(True)
+            event.stop()
+            event.prevent_default()
+        elif event.key in ("d", "D", "shift+d"):
+            action = getattr(self.app, "action_scan_subfolders", None)
             if char_shortcuts_enabled and callable(action):
                 action(True)
             event.stop()

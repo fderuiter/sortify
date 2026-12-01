@@ -28,7 +28,6 @@ RELEASE_PACKAGING_PATHS = frozenset(
         "app/core/path_utils.py",
         "app/core/resilient_file_ops.py",
         "app/frozen_runtime.py",
-        "offline_bundle/requirements.txt",
         "scripts/build.py",
         "scripts/check_release_changes.py",
         "scripts/offline_bundle_utils.py",

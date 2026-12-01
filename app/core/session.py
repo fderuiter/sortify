@@ -61,6 +61,7 @@ class AppSession:
         self.db = self._service_lease.db
         self.cache_manager = self._service_lease.cache
         self.history_manager = self._service_lease.history
+        self.last_scan_diagnostics: dict[str, Any] = {}
         self._closed = False
 
         try:
@@ -182,23 +183,21 @@ class AppSession:
                                 except OSError:
                                     gen_model_path = None
                     if gen_strat is not None and hasattr(gen_strat, "model_path"):
-                        prev_gen_path = getattr(gen_strat, "model_path", None)
-                        prev_custom_flag = bool(
+                        prev_model_path = getattr(gen_strat, "model_path", None)
+                        prev_custom_path = bool(
                             getattr(gen_strat, "_custom_generative_path", False)
                         )
+                        unload_fn = getattr(gen_strat, "unload", None)
+                        if (
+                            prev_model_path != gen_model_path
+                            or prev_custom_path != is_custom_gen_path
+                        ) and callable(unload_fn):
+                            unload_fn()
                         setattr(gen_strat, "model_path", gen_model_path)
                         setattr(
                             gen_strat, "_custom_generative_path", is_custom_gen_path
                         )
-                        if (
-                            prev_gen_path != gen_model_path
-                            or prev_custom_flag != is_custom_gen_path
-                        ):
-                            setattr(gen_strat, "_gguf_failed", False)
-                            if getattr(gen_strat, "_generator", None) is None and not (
-                                bool(getattr(gen_strat, "_gguf_active", False))
-                            ):
-                                setattr(gen_strat, "_model_initialized", False)
+                        setattr(gen_strat, "_gguf_failed", False)
                         setattr(gen_strat, "is_degraded", False)
                         setattr(gen_strat, "degradation_state", "HEALTHY")
                         setattr(gen_strat, "degradation_reason", None)
@@ -365,9 +364,22 @@ class AppSession:
             self.transition_to(PipelineLifecycleState.PLANNED)
         return plan
 
-    def rollback(self, session_id, ignore_missing=False):
+    def rollback(
+        self,
+        session_id,
+        ignore_missing=False,
+        *,
+        allow_missing=False,
+        selected_step_ids=None,
+    ):
         """Rollback a past session."""
-        self.history_manager.rollback(session_id)
+        effective_allow_missing = bool(allow_missing or ignore_missing)
+        return self.history_manager.rollback(
+            session_id,
+            selected_step_ids=selected_step_ids,
+            ignore_missing=effective_allow_missing,
+            allow_missing=effective_allow_missing,
+        )
 
     def execute_moves(
         self,
@@ -466,6 +478,12 @@ class AppSession:
         acquire_locks = bool(move_kwargs.pop("acquire_locks", True))
         if chunk_size is not None:
             move_kwargs["chunk_size"] = chunk_size
+        if (
+            resume
+            and "session_id" not in move_kwargs
+            and getattr(self, "session_id", None)
+        ):
+            move_kwargs["session_id"] = self.session_id
 
         lock_ctx = self._lock_folders() if acquire_locks else contextlib.nullcontext()
         with lock_ctx:

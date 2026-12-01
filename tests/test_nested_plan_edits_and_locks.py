@@ -607,10 +607,8 @@ def test_f2_single_and_batch_renames_persist_in_sqlite_across_fresh_sessions(
                     == "2025_Q1_Acme_Invoice.txt"
                 )
 
-                # Now check all files and perform a batch F2 rename with destination override
-                for fi in app._collect_file_nodes_from_dict(app.plan):
-                    fi["is_checked"] = True
-                app.rebuild_tree(run_validation=False)
+                # Now select all files and perform a batch F2 rename with destination override
+                app.action_toggle_select_all()
                 await pilot.pause()
                 tree = app.query_one("#plan-tree", Tree)
                 first_file_node = _find_tree_node(tree.root, is_file=True)

@@ -30,7 +30,7 @@ pytestmark = pytest.mark.xdist_group(name="tui")
 def test_directory_select_modal_replaces_sources_by_default_and_clears_sources(
     tmp_path, monkeypatch
 ):
-    """Verify Ctrl+B replaces selected_sources on confirm, presets, and Native Browse unless Add Path was clicked, and Clear Sources resets staged roots."""
+    """Verify Ctrl+B preserves staged source_dirs until removed or cleared, clears #input-dir on add/clear, and stages presets before confirm."""
     dir_a = tmp_path / "dir_a"
     dir_b = tmp_path / "dir_b"
     dir_c = tmp_path / "dir_c"
@@ -59,66 +59,76 @@ def test_directory_select_modal_replaces_sources_by_default_and_clears_sources(
         app.action_scan_directory = lambda: scans.append(list(app.source_dirs))
 
         async with app.run_test() as pilot:
-            # 1. Opening modal with 2 existing sources, typing dir_c and pressing Select replaces sources
+            # 1. Reopening modal with 2 existing sources and pressing Select preserves both roots
             await pilot.press("ctrl+b")
             await pilot.pause(0.05)
             modal = app.screen
             assert isinstance(modal, DirectorySelectModal)
-            assert len(modal.selected_sources) == 2
-
-            inp = modal.query_one("#input-dir", Input)
-            inp.value = str(dir_c)
-            modal.query_one("#btn-confirm", Button).press()
-            await pilot.pause(0.05)
-
-            assert app.base_dir == str(dir_c)
-            assert app.source_dirs == [str(dir_c)]
-            assert scans[-1] == [str(dir_c)]
-
-            # 2. Native Browse without Add Path replaces selected_sources instead of appending
-            await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
-            modal = app.screen
-            assert isinstance(modal, DirectorySelectModal)
-            modal._on_native_dir_selected(str(dir_d))
-            await pilot.pause(0.05)
-            assert modal.selected_sources == [str(dir_d)]
-            modal.query_one("#btn-confirm", Button).press()
-            await pilot.pause(0.05)
-            assert app.base_dir == str(dir_d)
-            assert app.source_dirs == [str(dir_d)]
-
-            # 3. Clear Sources empties staged sources; Add Path opts into multi-source mode
-            await pilot.press("ctrl+b")
-            await pilot.pause(0.05)
-            modal = app.screen
-            assert isinstance(modal, DirectorySelectModal)
-            btn_clear = modal.query_one("#btn-clear-sources", Button)
-            assert btn_clear.tooltip is not None
-            btn_clear.press()
-            await pilot.pause(0.05)
-            assert modal.selected_sources == []
-            assert "(No source directories selected)" in str(
-                modal.query_one("#static-sources-list", Static).render()
-            )
-
-            inp = modal.query_one("#input-dir", Input)
-            inp.value = str(dir_a)
-            modal.query_one("#btn-add-dir", Button).press()
-            await pilot.pause(0.05)
-            modal._on_native_dir_selected(str(dir_b))
-            await pilot.pause(0.05)
+            assert modal.selected_sources == [str(dir_a), str(dir_b)]
             modal.query_one("#btn-confirm", Button).press()
             await pilot.pause(0.05)
             assert app.source_dirs == [str(dir_a), str(dir_b)]
             assert app.base_dir == str(dir_a)
 
-            # 4. Preset button replaces multi-source list with single preset root
+            # 2. Removing individual entries with per-source Remove buttons updates staged roots
             await pilot.press("ctrl+b")
             await pilot.pause(0.05)
             modal = app.screen
             assert isinstance(modal, DirectorySelectModal)
+            remove_btns = list(modal.query(".btn-remove-source"))
+            assert len(remove_btns) == 2
+            remove_btns[0].press()
+            await pilot.pause(0.05)
+            assert modal.selected_sources == [str(dir_b)]
+            inp = modal.query_one("#input-dir", Input)
+            inp.value = str(dir_c)
+            modal.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.05)
+            assert app.source_dirs == [str(dir_b), str(dir_c)]
+            assert app.base_dir == str(dir_b)
+            assert scans[-1] == [str(dir_b), str(dir_c)]
+
+            # 3. Clear Sources empties staged sources and clears #input-dir; Add Path + Native Browse stage multi-roots
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.05)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            inp = modal.query_one("#input-dir", Input)
+            inp.value = str(dir_d)
+            btn_clear = modal.query_one("#btn-clear-sources", Button)
+            assert btn_clear.tooltip is not None
+            btn_clear.press()
+            await pilot.pause(0.05)
+            assert modal.selected_sources == []
+            assert inp.value == ""
+            assert "(No source directories selected)" in str(
+                modal.query_one("#static-sources-list", Static).render()
+            )
+
+            inp.value = str(dir_a)
+            modal.query_one("#btn-add-dir", Button).press()
+            await pilot.pause(0.05)
+            assert inp.value == ""
+            modal._on_native_dir_selected(str(dir_b))
+            await pilot.pause(0.05)
+            inp.value = ""
+            modal.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.05)
+            assert app.source_dirs == [str(dir_a), str(dir_b)]
+            assert app.base_dir == str(dir_a)
+
+            # 4. Preset button stages path inside DirectorySelectModal without auto-dismissing
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.05)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            modal.query_one("#btn-clear-sources", Button).press()
+            await pilot.pause(0.05)
             modal.query_one("#preset-downloads", Button).press()
+            await pilot.pause(0.05)
+            assert isinstance(app.screen, DirectorySelectModal)
+            assert modal.selected_sources == [str(fake_downloads)]
+            modal.query_one("#btn-confirm", Button).press()
             await pilot.pause(0.05)
             assert app.source_dirs == [str(fake_downloads)]
             assert app.base_dir == str(fake_downloads)

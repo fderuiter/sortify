@@ -197,12 +197,11 @@ async def test_rollback_confirm_modal_flow(tui_rollback_env):
         )
         assert session_id in str(lbl_sid.render())
 
-        # Step-ledger sessions always skip missing files, so no force option (#742)
-        assert not confirm_screen.query("#chk-ignore-missing")
-        lbl_missing = await _wait_for_widget(
-            confirm_screen, "#lbl-confirm-missing", Label, pilot=pilot
+        # Consolidated pre-flight review offers Allow missing targets (#chk-ignore-missing)
+        chk_missing = await _wait_for_widget(
+            confirm_screen, "#chk-ignore-missing", Checkbox, pilot=pilot
         )
-        assert "skipped" in str(lbl_missing.render())
+        assert chk_missing.value is False
 
 
 @pytest.mark.anyio

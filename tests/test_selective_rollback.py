@@ -1,7 +1,7 @@
 import shutil
 
 import pytest
-from textual.widgets import Button, DataTable, Input, Label
+from textual.widgets import Button, Checkbox, DataTable, Input, Label
 
 from app.config import AppSettings
 from app.core.db_worker import DBWorker
@@ -338,7 +338,7 @@ def test_preview_rollback_subset_step_filtering(selective_env):
 
 @pytest.mark.anyio
 async def test_two_stage_rollback_confirm_modal_workflow(selective_env):
-    """Test two-stage RollbackConfirmModal navigation, dry-run diff review, and back action."""
+    """Test consolidated RollbackConfirmModal upfront pre-flight review, summary badges, and execution."""
     session_id = selective_env["session_id"]
     history_mgr = selective_env["history_mgr"]
     file3 = selective_env["file3"]
@@ -363,43 +363,26 @@ async def test_two_stage_rollback_confirm_modal_workflow(selective_env):
         app.push_screen(modal, handle_dismiss)
         await pilot.pause()
 
-        assert modal.current_stage == 1
-        assert modal.query_one("#stage-1-container").styles.display != "none"
-        assert modal.query_one("#stage-2-container").styles.display == "none"
-
-        btn_preview = modal.query_one("#btn-preview-dryrun", Button)
-        btn_preview.press()
-        await pilot.pause()
-
-        assert modal.current_stage == 2
-        assert modal.query_one("#stage-1-container").styles.display == "none"
-        assert modal.query_one("#stage-2-container").styles.display != "none"
+        assert not modal.query("#stage-2-container")
+        assert not modal.query("#btn-preview-dryrun")
 
         lbl_collisions = modal.query_one("#lbl-summary-collisions", Label)
         assert "Collisions: 1" in str(lbl_collisions.render())
 
-        diff_table = modal.query_one("#dryrun-diff-table", DataTable)
-        await wait_for_rows(pilot, diff_table, 3)
+        items_table = modal.query_one("#rollback-items-table", DataTable)
+        await wait_for_rows(pilot, items_table, 3)
 
-        btn_back = modal.query_one("#btn-back-to-selection", Button)
-        btn_back.press()
-        await pilot.pause()
+        chk_allow = modal.query_one("#chk-ignore-missing", Checkbox)
+        assert chk_allow.value is False
 
-        assert modal.current_stage == 1
-        assert modal.query_one("#stage-1-container").styles.display != "none"
-        assert modal.query_one("#stage-2-container").styles.display == "none"
-
-        btn_preview.press()
-        await pilot.pause()
-        assert modal.current_stage == 2
-
-        btn_execute = modal.query_one("#btn-execute-rollback", Button)
+        btn_execute = modal.query_one("#btn-confirm-rollback", Button)
         btn_execute.press()
         await pilot.pause()
 
         assert dismiss_result is not None
         assert dismiss_result["confirmed"] is True
         assert dismiss_result["session_id"] == session_id
+        assert dismiss_result["allow_missing"] is False
 
 
 @pytest.mark.anyio

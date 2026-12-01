@@ -333,6 +333,7 @@ class SortingPlanModel(BaseModel):
     suggested_recovery_action: str | None = None
     failure_reason: str | None = None
     invalid_locks: dict[str, str] = Field(default_factory=dict)
+    scan_diagnostics: dict[str, Any] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="allow")
 

@@ -201,7 +201,22 @@ def reset_shared_registry():
         except Exception:
             pass
 
+    def _cleanup_root_log_filters() -> None:
+        import logging
+
+        from app.log_filter import LogScrubbingFilter
+
+        root_logger = logging.getLogger()
+        for flt in list(root_logger.filters):
+            if isinstance(flt, LogScrubbingFilter):
+                root_logger.removeFilter(flt)
+        for handler in list(root_logger.handlers):
+            for flt in list(handler.filters):
+                if isinstance(flt, LogScrubbingFilter):
+                    handler.removeFilter(flt)
+
     _cleanup_test_app_dir(clear_cache=False)
+    _cleanup_root_log_filters()
     reset_app_settings_observers()
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None
@@ -215,6 +230,7 @@ def reset_shared_registry():
         SharedWorkerPool._instance = None
     yield
     _cleanup_test_app_dir(clear_cache=True)
+    _cleanup_root_log_filters()
     reset_app_settings_observers()
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None

@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 from contextvars import ContextVar
 from typing import Any
 
@@ -13,9 +14,208 @@ from app.core.path_utils import is_junction_entry
 _DEFAULT_QUARANTINE_DIRS = ("_Quarantine_Staging", "_Compliance_Quarantine")
 _INTERNAL_OWNED_DIRS = (".sortify_duplicates", ".sortify_overwritten", ".branches")
 DEFAULT_IGNORED_EXTENSIONS = (".crdownload", ".tmp", ".download")
+SCAN_EXCLUSION_REASONS = (
+    "max_depth",
+    "ignored_extension",
+    "hidden",
+    "protected",
+    "quarantine",
+)
+_MAX_DIAGNOSTIC_SAMPLES = 3
+MACOS_PACKAGE_SUFFIXES: tuple[str, ...] = (
+    ".app",
+    ".rtfd",
+    ".pages",
+    ".numbers",
+    ".key",
+    ".photoslibrary",
+    ".fcpbundle",
+    ".logicx",
+    ".xcodeproj",
+    ".xcworkspace",
+    ".bundle",
+    ".framework",
+    ".playground",
+    ".sparsebundle",
+)
+PROJECT_SENTINELS: tuple[str, ...] = (
+    ".git",
+    "pyproject.toml",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "node_modules",
+    "venv",
+)
+PROJECT_DIR_NAMES: frozenset[str] = frozenset({".git", "node_modules", "venv"})
+SORTIFYIGNORE_FILENAME = ".sortifyignore"
 _ACTIVE_SCAN_FILTER: ContextVar["ScanFilter | None"] = ContextVar(
     "_ACTIVE_SCAN_FILTER", default=None
 )
+_LAST_SCAN_DIAGNOSTICS: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_LAST_SCAN_DIAGNOSTICS", default=None
+)
+
+
+class ScanDiagnostics:
+    """Structured tracker for files and directories skipped by ScanFilter rules."""
+
+    def __init__(self, effective_max_depth: int | None = None) -> None:
+        self.effective_max_depth: int | None = effective_max_depth
+        self._counts: dict[str, int] = dict.fromkeys(SCAN_EXCLUSION_REASONS, 0)
+        self._samples: dict[str, list[str]] = {k: [] for k in SCAN_EXCLUSION_REASONS}
+
+    def reset(self, effective_max_depth: int | None = None) -> None:
+        """Clear recorded exclusion counts and samples for a new scan pass."""
+        self.effective_max_depth = effective_max_depth
+        for key in SCAN_EXCLUSION_REASONS:
+            self._counts[key] = 0
+            self._samples[key].clear()
+
+    def record(self, reason: str, sample: str | None = None) -> None:
+        """Increment exclusion count for reason and retain up to three sample names."""
+        norm_reason = (
+            "protected"
+            if reason
+            in (
+                "app_bundle",
+                "package_bundle",
+                "project_dir",
+                "ignored_dir",
+                "sortifyignore",
+            )
+            else reason
+        )
+        if norm_reason not in self._counts:
+            return
+        self._counts[norm_reason] += 1
+        if sample:
+            clean_sample = str(sample).strip()
+            bucket = self._samples[norm_reason]
+            if (
+                clean_sample
+                and clean_sample not in bucket
+                and len(bucket) < _MAX_DIAGNOSTIC_SAMPLES
+            ):
+                bucket.append(clean_sample)
+
+    def merge(self, other: "ScanDiagnostics | dict[str, Any] | None") -> None:
+        """Merge counts and samples from another ScanDiagnostics instance or dict."""
+        if other is None:
+            return
+        if isinstance(other, ScanDiagnostics):
+            if self.effective_max_depth is None:
+                self.effective_max_depth = other.effective_max_depth
+            for key in SCAN_EXCLUSION_REASONS:
+                self._counts[key] += other._counts[key]
+                for item in other._samples[key]:
+                    if (
+                        item not in self._samples[key]
+                        and len(self._samples[key]) < _MAX_DIAGNOSTIC_SAMPLES
+                    ):
+                        self._samples[key].append(item)
+            return
+        if isinstance(other, dict):
+            if (
+                self.effective_max_depth is None
+                and other.get("effective_max_depth") is not None
+            ):
+                self.effective_max_depth = other.get("effective_max_depth")
+            other_samples = other.get("samples")
+            for key in SCAN_EXCLUSION_REASONS:
+                raw_val = other.get(key, 0)
+                if isinstance(raw_val, int) and not isinstance(raw_val, bool):
+                    self._counts[key] += raw_val
+                if isinstance(other_samples, dict):
+                    for item in other_samples.get(key) or ():
+                        s_item = str(item).strip()
+                        if (
+                            s_item
+                            and s_item not in self._samples[key]
+                            and len(self._samples[key]) < _MAX_DIAGNOSTIC_SAMPLES
+                        ):
+                            self._samples[key].append(s_item)
+
+    @property
+    def total_excluded(self) -> int:
+        """Return total count of excluded entries across all filter categories."""
+        return sum(self._counts.values())
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize structured exclusion diagnostics to a JSON-ready dictionary."""
+        return {
+            "max_depth": self._counts["max_depth"],
+            "ignored_extension": self._counts["ignored_extension"],
+            "hidden": self._counts["hidden"],
+            "protected": self._counts["protected"],
+            "quarantine": self._counts["quarantine"],
+            "total_excluded": self.total_excluded,
+            "effective_max_depth": self.effective_max_depth,
+            "samples": {k: list(v) for k, v in self._samples.items()},
+        }
+
+
+def get_last_scan_diagnostics() -> dict[str, Any]:
+    """Return a copy of structured exclusion diagnostics from the most recent scan."""
+    current = _LAST_SCAN_DIAGNOSTICS.get()
+    if not isinstance(current, dict):
+        return ScanDiagnostics().to_dict()
+    diag = ScanDiagnostics(effective_max_depth=current.get("effective_max_depth"))
+    diag.merge(current)
+    return diag.to_dict()
+
+
+def format_scan_diagnostics_summary(diag: dict[str, Any] | None) -> str:
+    """Format non-zero scan filter exclusion counts into a concise human summary."""
+    if not isinstance(diag, dict) or int(diag.get("total_excluded") or 0) <= 0:
+        return ""
+    samples_map = diag.get("samples") if isinstance(diag.get("samples"), dict) else {}
+    eff_depth = diag.get("effective_max_depth")
+    parts: list[str] = []
+
+    depth_count = int(diag.get("max_depth") or 0)
+    if depth_count > 0:
+        noun = "subfolder" if depth_count == 1 else "subfolders"
+        s_list = (samples_map or {}).get("max_depth") or []
+        depth_note = (
+            f"at Max Scan Depth {eff_depth}"
+            if eff_depth is not None
+            else "due to Max Scan Depth"
+        )
+        if s_list:
+            parts.append(f"{depth_count} {noun} ({', '.join(s_list)} {depth_note})")
+        else:
+            parts.append(f"{depth_count} {noun} ({depth_note})")
+
+    ext_count = int(diag.get("ignored_extension") or 0)
+    if ext_count > 0:
+        noun = "ignored extension" if ext_count == 1 else "ignored extensions"
+        s_list = (samples_map or {}).get("ignored_extension") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{ext_count} {noun}{detail}")
+
+    hidden_count = int(diag.get("hidden") or 0)
+    if hidden_count > 0:
+        noun = "hidden entry" if hidden_count == 1 else "hidden entries"
+        s_list = (samples_map or {}).get("hidden") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{hidden_count} {noun}{detail}")
+
+    prot_count = int(diag.get("protected") or 0)
+    if prot_count > 0:
+        noun = "protected path" if prot_count == 1 else "protected paths"
+        s_list = (samples_map or {}).get("protected") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{prot_count} {noun}{detail}")
+
+    quar_count = int(diag.get("quarantine") or 0)
+    if quar_count > 0:
+        noun = "quarantine folder" if quar_count == 1 else "quarantine folders"
+        s_list = (samples_map or {}).get("quarantine") or []
+        detail = f" ({', '.join(s_list)})" if s_list else ""
+        parts.append(f"{quar_count} {noun}{detail}")
+
+    return ", ".join(parts)
 
 
 @contextlib.contextmanager
@@ -109,8 +309,177 @@ def _is_same_or_under(candidate_abs: str, parent_abs: str) -> bool:
     return False
 
 
+def _glob_to_regex_body(pattern: str) -> str:
+    """Translate a forward-slash glob pattern into a safe non-backtracking regex body."""
+    out: list[str] = []
+    idx = 0
+    length = len(pattern)
+    while idx < length:
+        ch = pattern[idx]
+        if ch == "\\" and idx + 1 < length:
+            out.append(re.escape(pattern[idx + 1]))
+            idx += 2
+            continue
+        if pattern.startswith("**/", idx):
+            out.append("(?:.+/)?")
+            idx += 3
+            continue
+        if pattern.startswith("/**", idx):
+            out.append("(?:/.*)?")
+            idx += 3
+            continue
+        if pattern.startswith("**", idx):
+            out.append(".*")
+            idx += 2
+            continue
+        if ch == "*":
+            out.append("[^/]*")
+            idx += 1
+            continue
+        if ch == "?":
+            out.append("[^/]")
+            idx += 1
+            continue
+        if ch == "[":
+            end_idx = idx + 1
+            if end_idx < length and pattern[end_idx] in ("!", "^"):
+                end_idx += 1
+            if end_idx < length and pattern[end_idx] == "]":
+                end_idx += 1
+            while end_idx < length and pattern[end_idx] != "]":
+                end_idx += 1
+            if end_idx < length:
+                inner = pattern[idx + 1 : end_idx]
+                if "/" not in inner:
+                    if inner.startswith("!"):
+                        inner = "^" + inner[1:]
+                    candidate_cls = f"[{inner}]"
+                    try:
+                        re.compile(candidate_cls)
+                        out.append(candidate_cls)
+                        idx = end_idx + 1
+                        continue
+                    except re.error:
+                        pass
+            out.append(re.escape(ch))
+            idx += 1
+            continue
+        out.append(re.escape(ch))
+        idx += 1
+    return "".join(out)
+
+
+def _compile_ignored_dir_rule(
+    raw_pattern: str,
+) -> tuple[bool, re.Pattern[str]] | None:
+    """Compile a relative IGNORED_DIRS entry into (anchored, regex)."""
+    cleaned = str(raw_pattern or "").strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if not cleaned:
+        return None
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    if cleaned in ("**", "**/"):
+        return (False, re.compile("^.+$", flags))
+    if not cleaned.endswith("/**"):
+        cleaned = cleaned.rstrip("/")
+    if not cleaned or cleaned == ".":
+        return None
+    parts = [seg for seg in cleaned.strip("/").split("/") if seg]
+    if not parts or any(seg == ".." for seg in parts):
+        return None
+    anchored = "/" in cleaned
+    body = _glob_to_regex_body(cleaned)
+    if anchored:
+        return (True, re.compile(f"^{body}(?:/.*)?$", flags))
+    return (False, re.compile(f"^{body}$", flags))
+
+
+def _parse_sortifyignore_line(
+    raw_line: str,
+) -> tuple[bool, bool, bool, re.Pattern[str]] | None:
+    """Parse one .sortifyignore line into (negated, dir_only, anchored, regex)."""
+    line = raw_line.rstrip("\r\n")
+    while line.endswith(" ") and not line.endswith(r"\ "):
+        line = line[:-1]
+    if not line.startswith(r"\ "):
+        line = line.lstrip(" \t")
+    if not line or line.startswith("#"):
+        return None
+
+    negated = False
+    if line.startswith("!"):
+        negated = True
+        line = line[1:].strip()
+    elif line.startswith((r"\!", r"\#")):
+        line = line[1:]
+
+    while line.startswith("./"):
+        line = line[2:]
+    if not line:
+        return None
+
+    anchored = line.startswith("/")
+    if anchored:
+        line = line.lstrip("/")
+    dir_only = line.endswith("/") and not line.endswith(r"\/")
+    if dir_only:
+        line = line.rstrip("/")
+    if not line or line == ".":
+        return None
+
+    if "/" in line:
+        anchored = True
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    body = _glob_to_regex_body(line)
+    return (negated, dir_only, anchored, re.compile(f"^{body}$", flags))
+
+
+def _read_persisted_scanner_options() -> tuple[list[str], bool, bool]:
+    """Read IGNORED_DIRS, PROTECT_PROJECT_DIRS, and RESPECT_SORTIFYIGNORE from active or persisted settings."""
+    ignored_dirs: list[str] = []
+    protect_projects = True
+    respect_ignore = True
+    try:
+        from app.config import AppSettings, get_app_dir
+
+        active_inst = getattr(AppSettings, "_instance", None)
+        if active_inst is not None:
+            raw_dirs = getattr(active_inst, "IGNORED_DIRS", None)
+            if isinstance(raw_dirs, (list, tuple, set)):
+                ignored_dirs = [str(d) for d in raw_dirs if isinstance(d, str) and d]
+            raw_proj = getattr(active_inst, "PROTECT_PROJECT_DIRS", None)
+            if isinstance(raw_proj, bool):
+                protect_projects = raw_proj
+            raw_resp = getattr(active_inst, "RESPECT_SORTIFYIGNORE", None)
+            if isinstance(raw_resp, bool):
+                respect_ignore = raw_resp
+            return ignored_dirs, protect_projects, respect_ignore
+
+        settings_path = get_app_dir() / "settings.json"
+        if settings_path.exists():
+            with open(settings_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                raw_dirs = data.get("IGNORED_DIRS")
+                if isinstance(raw_dirs, list):
+                    ignored_dirs = [
+                        str(d) for d in raw_dirs if isinstance(d, str) and d
+                    ]
+                raw_proj = data.get("PROTECT_PROJECT_DIRS")
+                if isinstance(raw_proj, bool):
+                    protect_projects = raw_proj
+                raw_resp = data.get("RESPECT_SORTIFYIGNORE")
+                if isinstance(raw_resp, bool):
+                    respect_ignore = raw_resp
+    except (OSError, ValueError, TypeError) as exc:
+        logging.debug("Could not read scanner options from settings: %s", exc)
+    return ignored_dirs, protect_projects, respect_ignore
+
+
 class ScanFilter:
-    """Unified path filter enforcing PROTECTED_PATHS, IGNORED_EXTENSIONS, .app bundles, quarantine, hidden files, and scan depth."""
+    """Unified path filter enforcing PROTECTED_PATHS, IGNORED_EXTENSIONS, macOS package bundles, project sentinels, IGNORED_DIRS, .sortifyignore, quarantine, hidden files, and scan depth."""
 
     def __init__(
         self,
@@ -120,10 +489,15 @@ class ScanFilter:
         include_hidden: bool = False,
         max_depth: int | None = None,
         base_dir: str | None = None,
+        ignored_dirs: list[str] | tuple[str, ...] | None = None,
+        protect_project_dirs: bool = True,
+        respect_sortifyignore: bool = True,
     ) -> None:
         self.base_dir = os.path.abspath(base_dir) if base_dir else None
         self.include_hidden = bool(include_hidden)
         self.max_depth = int(max_depth) if max_depth is not None else None
+        self.protect_project_dirs = bool(protect_project_dirs)
+        self.respect_sortifyignore = bool(respect_sortifyignore)
         self.quarantine_prefixes = (
             tuple(quarantine_prefixes)
             if quarantine_prefixes is not None
@@ -171,6 +545,26 @@ class ScanFilter:
             for p in (protected_paths or ())
             if p and not os.path.isabs(os.path.expanduser(str(p).strip()))
         )
+        self.diagnostics = ScanDiagnostics(effective_max_depth=self.max_depth)
+
+        norm_ignored_dirs: list[str] = []
+        compiled_ignored: list[tuple[bool, re.Pattern[str]]] = []
+        for raw_dir in ignored_dirs or ():
+            if not isinstance(raw_dir, str) or not raw_dir.strip():
+                continue
+            compiled = _compile_ignored_dir_rule(raw_dir)
+            if compiled is not None:
+                norm_ignored_dirs.append(raw_dir.strip())
+                compiled_ignored.append(compiled)
+        self.ignored_dirs: tuple[str, ...] = tuple(norm_ignored_dirs)
+        self._compiled_ignored_dirs: tuple[tuple[bool, re.Pattern[str]], ...] = tuple(
+            compiled_ignored
+        )
+        self._plist_bundle_cache: dict[str, bool] = {}
+        self._project_sentinel_cache: dict[str, bool] = {}
+        self._sortifyignore_cache: dict[
+            str, tuple[tuple[bool, bool, bool, re.Pattern[str]], ...]
+        ] = {}
 
     @classmethod
     def from_settings(
@@ -183,6 +577,9 @@ class ScanFilter:
         """Build a ScanFilter from an AppSettings/Settings object or duck-typed mock."""
         prot: list[str] = []
         ignored_exts: list[str] | tuple[str, ...] | None = None
+        ignored_dirs: list[str] = []
+        protect_project_dirs = True
+        respect_sortifyignore = True
         eff_max_depth = max_depth
 
         if settings is not None:
@@ -194,10 +591,28 @@ class ScanFilter:
             if isinstance(raw_exts, (list, tuple, set)):
                 ignored_exts = list(raw_exts)
 
+            raw_ignored_dirs = getattr(settings, "IGNORED_DIRS", None)
+            if isinstance(raw_ignored_dirs, (list, tuple, set)):
+                ignored_dirs = [
+                    str(d) for d in raw_ignored_dirs if isinstance(d, str) and d
+                ]
+
+            raw_protect_proj = getattr(settings, "PROTECT_PROJECT_DIRS", None)
+            if isinstance(raw_protect_proj, bool):
+                protect_project_dirs = raw_protect_proj
+
+            raw_respect_ignore = getattr(settings, "RESPECT_SORTIFYIGNORE", None)
+            if isinstance(raw_respect_ignore, bool):
+                respect_sortifyignore = raw_respect_ignore
+
             if eff_max_depth is None:
                 cfg_depth = getattr(settings, "SCAN_MAX_DEPTH", None)
                 if isinstance(cfg_depth, int) and not isinstance(cfg_depth, bool):
                     eff_max_depth = cfg_depth
+        else:
+            ignored_dirs, protect_project_dirs, respect_sortifyignore = (
+                _read_persisted_scanner_options()
+            )
 
         q_prefixes = _get_quarantine_ignore_prefixes(settings=settings)
         return cls(
@@ -207,6 +622,9 @@ class ScanFilter:
             include_hidden=include_hidden,
             max_depth=eff_max_depth,
             base_dir=base_dir,
+            ignored_dirs=ignored_dirs,
+            protect_project_dirs=protect_project_dirs,
+            respect_sortifyignore=respect_sortifyignore,
         )
 
     @staticmethod
@@ -263,32 +681,308 @@ class ScanFilter:
                     return True
         return False
 
-    def is_app_bundle(self, path_str: str, base_dir: str | None = None) -> bool:
-        """Return True when path_str is a .app bundle directory or nested inside one."""
+    def _resolve_abs_path(self, path_str: str, base_dir: str | None = None) -> str:
+        eff_base = os.path.abspath(base_dir) if base_dir else self.base_dir
+        expanded = os.path.expanduser(str(path_str))
+        if os.path.isabs(expanded) or not eff_base:
+            return os.path.abspath(expanded)
+        return os.path.abspath(os.path.join(eff_base, expanded))
+
+    def _dir_has_contents_info_plist(self, dir_abs: str) -> bool:
+        norm_key = _norm_boundary_path(dir_abs)
+        cached = self._plist_bundle_cache.get(norm_key)
+        if cached is not None:
+            return cached
+        is_bundle = False
+        try:
+            if os.path.isdir(dir_abs):
+                contents_dir = os.path.join(dir_abs, "Contents")
+                if os.path.isdir(contents_dir) and os.path.lexists(
+                    os.path.join(contents_dir, "Info.plist")
+                ):
+                    is_bundle = True
+        except OSError:
+            is_bundle = False
+        self._plist_bundle_cache[norm_key] = is_bundle
+        return is_bundle
+
+    def _dir_has_project_sentinel(self, dir_abs: str) -> bool:
+        norm_key = _norm_boundary_path(dir_abs)
+        cached = self._project_sentinel_cache.get(norm_key)
+        if cached is not None:
+            return cached
+        has_sentinel = False
+        try:
+            if os.path.isdir(dir_abs):
+                has_sentinel = any(
+                    os.path.lexists(os.path.join(dir_abs, sentinel))
+                    for sentinel in PROJECT_SENTINELS
+                )
+        except OSError:
+            has_sentinel = False
+        self._project_sentinel_cache[norm_key] = has_sentinel
+        return has_sentinel
+
+    def _load_sortifyignore_rules(
+        self, dir_abs: str
+    ) -> tuple[tuple[bool, bool, bool, re.Pattern[str]], ...]:
+        norm_key = _norm_boundary_path(dir_abs)
+        cached = self._sortifyignore_cache.get(norm_key)
+        if cached is not None:
+            return cached
+        rules: list[tuple[bool, bool, bool, re.Pattern[str]]] = []
+        ignore_file = os.path.join(dir_abs, SORTIFYIGNORE_FILENAME)
+        try:
+            if os.path.isfile(ignore_file) and not os.path.islink(ignore_file):
+                with open(ignore_file, encoding="utf-8", errors="replace") as fh:
+                    for raw_line in fh:
+                        parsed = _parse_sortifyignore_line(raw_line)
+                        if parsed is not None:
+                            rules.append(parsed)
+        except OSError:
+            pass
+        result = tuple(rules)
+        self._sortifyignore_cache[norm_key] = result
+        return result
+
+    def is_package_bundle(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when path_str is a macOS package bundle (suffix or Contents/Info.plist) or nested inside one."""
         if not path_str:
             return False
+        abs_p = self._resolve_abs_path(path_str, base_dir=base_dir)
         parts = self._full_segments(path_str, base_dir=base_dir)
         for idx, part in enumerate(parts):
-            if part.lower().endswith(".app"):
-                # Either an ancestor directory segment (idx < len - 1) or a .app directory/entry itself.
+            if part.lower().endswith(MACOS_PACKAGE_SUFFIXES):
                 if idx < len(parts) - 1:
                     return True
-                eff_base = os.path.abspath(base_dir) if base_dir else self.base_dir
-                abs_p = (
-                    os.path.abspath(path_str)
-                    if os.path.isabs(path_str) or not eff_base
-                    else os.path.abspath(os.path.join(eff_base, path_str))
-                )
                 if not os.path.exists(abs_p) or os.path.isdir(abs_p):
+                    return True
+            if (
+                idx > 0
+                and idx < len(parts) - 1
+                and part.lower() == "contents"
+                and parts[idx + 1].lower() == "info.plist"
+            ):
+                return True
+
+        eff_base = os.path.abspath(base_dir) if base_dir else self.base_dir
+        if eff_base and _is_same_or_under(abs_p, eff_base):
+            scoped = self._scoped_relative_parts(abs_p, base_dir=eff_base)
+            if scoped is not None:
+                if not scoped:
+                    return self._dir_has_contents_info_plist(eff_base)
+                for idx in range(len(scoped)):
+                    cand_dir = os.path.join(eff_base, *scoped[: idx + 1])
+                    if idx < len(scoped) - 1 or os.path.isdir(cand_dir):
+                        if self._dir_has_contents_info_plist(cand_dir):
+                            return True
+                return False
+
+        curr = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
+        while curr:
+            if self._dir_has_contents_info_plist(curr):
+                return True
+            parent = os.path.dirname(curr)
+            if parent == curr:
+                break
+            curr = parent
+        return False
+
+    def is_app_bundle(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when path_str is a macOS package/.app bundle directory or nested inside one."""
+        return self.is_package_bundle(path_str, base_dir=base_dir)
+
+    def is_project_dir(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when PROTECT_PROJECT_DIRS is active and path_str is or resides inside a sentinel-guarded project."""
+        if not path_str or not self.protect_project_dirs:
+            return False
+        abs_p = self._resolve_abs_path(path_str, base_dir=base_dir)
+        eff_base = os.path.abspath(base_dir) if base_dir else self.base_dir
+
+        if eff_base and _is_same_or_under(abs_p, eff_base):
+            scoped = self._scoped_relative_parts(abs_p, base_dir=eff_base)
+            if not scoped:
+                return False
+            for idx, seg in enumerate(scoped):
+                cand_dir = os.path.join(eff_base, *scoped[: idx + 1])
+                is_last = idx == len(scoped) - 1
+                if seg.lower() in PROJECT_DIR_NAMES:
+                    if (
+                        not is_last
+                        or not os.path.exists(cand_dir)
+                        or os.path.isdir(cand_dir)
+                    ):
+                        return True
+                if not is_last or os.path.isdir(cand_dir):
+                    if self._dir_has_project_sentinel(cand_dir):
+                        return True
+            return False
+
+        parts = self._full_segments(path_str, base_dir=base_dir)
+        for idx, seg in enumerate(parts):
+            if seg.lower() in PROJECT_DIR_NAMES:
+                if (
+                    idx < len(parts) - 1
+                    or not os.path.exists(abs_p)
+                    or os.path.isdir(abs_p)
+                ):
+                    return True
+        if os.path.isdir(abs_p) and self._dir_has_project_sentinel(abs_p):
+            return True
+        return False
+
+    def is_ignored_dir(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when path_str matches or resides inside any configured IGNORED_DIRS pattern."""
+        if not path_str or not self._compiled_ignored_dirs:
+            return False
+        abs_p = self._resolve_abs_path(path_str, base_dir=base_dir)
+        eff_base = os.path.abspath(base_dir) if base_dir else self.base_dir
+        trailing_slash = str(path_str).endswith(("/", "\\"))
+
+        scoped = self._scoped_relative_parts(path_str, base_dir=eff_base)
+        if scoped is not None:
+            if not scoped:
+                return False
+            if os.path.exists(abs_p):
+                dir_depth = len(scoped) if os.path.isdir(abs_p) else len(scoped) - 1
+            else:
+                leaf = scoped[-1]
+                dir_depth = (
+                    len(scoped)
+                    if trailing_slash or "." not in leaf
+                    else len(scoped) - 1
+                )
+            for depth_idx in range(1, dir_depth + 1):
+                rel_dir = "/".join(scoped[:depth_idx])
+                dir_name = scoped[depth_idx - 1]
+                for anchored, pattern_re in self._compiled_ignored_dirs:
+                    target = rel_dir if anchored else dir_name
+                    if pattern_re.match(target):
+                        return True
+            return False
+
+        parts = self._full_segments(path_str, base_dir=base_dir)
+        if not parts:
+            return False
+        if os.path.exists(abs_p):
+            dir_depth = len(parts) if os.path.isdir(abs_p) else len(parts) - 1
+        else:
+            dir_depth = (
+                len(parts) if trailing_slash or "." not in parts[-1] else len(parts) - 1
+            )
+        for seg in parts[:dir_depth]:
+            for anchored, pattern_re in self._compiled_ignored_dirs:
+                if not anchored and pattern_re.match(seg):
                     return True
         return False
 
+    def is_sortifyignored(
+        self,
+        path_str: str,
+        base_dir: str | None = None,
+        *,
+        is_dir: bool | None = None,
+    ) -> bool:
+        """Return True when path_str is .sortifyignore itself or matched by active .sortifyignore rules."""
+        if not path_str:
+            return False
+        basename = os.path.basename(str(path_str).rstrip("/\\"))
+        if basename == SORTIFYIGNORE_FILENAME:
+            return True
+        if not self.respect_sortifyignore:
+            return False
+
+        abs_p = self._resolve_abs_path(path_str, base_dir=base_dir)
+        eff_base = os.path.abspath(base_dir) if base_dir else self.base_dir
+        if is_dir is not None:
+            target_is_dir = bool(is_dir)
+        elif os.path.exists(abs_p):
+            target_is_dir = os.path.isdir(abs_p)
+        else:
+            target_is_dir = str(path_str).endswith(("/", "\\"))
+
+        if eff_base and _is_same_or_under(abs_p, eff_base):
+            scoped = self._scoped_relative_parts(abs_p, base_dir=eff_base)
+            if not scoped:
+                return False
+            rule_sources: list[
+                tuple[int, tuple[tuple[bool, bool, bool, re.Pattern[str]], ...]]
+            ] = []
+            root_rules = self._load_sortifyignore_rules(eff_base)
+            if root_rules:
+                rule_sources.append((0, root_rules))
+            for idx in range(1, len(scoped)):
+                anc_dir = os.path.join(eff_base, *scoped[:idx])
+                anc_rules = self._load_sortifyignore_rules(anc_dir)
+                if anc_rules:
+                    rule_sources.append((idx, anc_rules))
+            if not rule_sources:
+                return False
+
+            for k in range(1, len(scoped) + 1):
+                prefix_is_dir = True if k < len(scoped) else target_is_dir
+                seg_name = scoped[k - 1]
+                matched_state: bool | None = None
+                for src_depth, rules in rule_sources:
+                    if src_depth >= k:
+                        continue
+                    rel_sub = "/".join(scoped[src_depth:k])
+                    for negated, dir_only, anchored, regex in rules:
+                        if dir_only and not prefix_is_dir:
+                            continue
+                        did_match = (
+                            bool(regex.match(rel_sub))
+                            if anchored
+                            else bool(regex.match(seg_name) or regex.match(rel_sub))
+                        )
+                        if did_match:
+                            matched_state = not negated
+                if k < len(scoped) and matched_state is True:
+                    return True
+                if k == len(scoped):
+                    return bool(matched_state)
+            return False
+
+        parent_dir = os.path.dirname(abs_p)
+        if not parent_dir or parent_dir == abs_p:
+            return False
+        local_rules = self._load_sortifyignore_rules(parent_dir)
+        if not local_rules:
+            return False
+        leaf_name = os.path.basename(abs_p)
+        matched_state = None
+        for negated, dir_only, _anchored, regex in local_rules:
+            if dir_only and not target_is_dir:
+                continue
+            if regex.match(leaf_name):
+                matched_state = not negated
+        return bool(matched_state)
+
+    def should_preserve_dir(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when directory path_str must not be deleted during empty-folder cleanup."""
+        if not path_str:
+            return False
+        return (
+            self.is_protected(path_str, base_dir=base_dir)
+            or self.is_package_bundle(path_str, base_dir=base_dir)
+            or self.is_project_dir(path_str, base_dir=base_dir)
+            or self.is_ignored_dir(path_str, base_dir=base_dir)
+            or self.is_sortifyignored(path_str, base_dir=base_dir, is_dir=True)
+        )
+
     def has_ignored_extension(self, path_str: str) -> bool:
         """Return True when path_str ends with one of IGNORED_EXTENSIONS."""
+        return self.matched_ignored_extension(path_str) is not None
+
+    def matched_ignored_extension(self, path_str: str) -> str | None:
+        """Return the matched ignored extension for path_str, or None."""
         if not path_str or not self.ignored_extensions:
-            return False
+            return None
         lower_name = os.path.basename(str(path_str).rstrip("/\\")).lower()
-        return any(lower_name.endswith(ext) for ext in self.ignored_extensions)
+        for ext in self.ignored_extensions:
+            if lower_name.endswith(ext):
+                return ext
+        return None
 
     def is_quarantine(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when path_str belongs to a staging or compliance quarantine folder."""
@@ -336,11 +1030,17 @@ class ScanFilter:
             return False
         if _is_quarantine_entry_name(name, self.quarantine_prefixes):
             return False
-        if name.lower().endswith(".app") or self.is_app_bundle(
+        if name.lower().endswith(MACOS_PACKAGE_SUFFIXES) or self.is_package_bundle(
             dir_abs_path, base_dir=base_dir
         ):
             return False
         if self.is_protected(dir_abs_path, base_dir=base_dir):
+            return False
+        if self.is_project_dir(dir_abs_path, base_dir=base_dir):
+            return False
+        if self.is_ignored_dir(dir_abs_path, base_dir=base_dir):
+            return False
+        if self.is_sortifyignored(dir_abs_path, base_dir=base_dir, is_dir=True):
             return False
         if self.max_depth is not None and current_depth >= self.max_depth:
             return False
@@ -353,13 +1053,19 @@ class ScanFilter:
         check_depth: bool = False,
         check_hidden: bool = True,
     ) -> str | None:
-        """Return exclusion reason ('protected', 'app_bundle', 'quarantine', 'hidden', 'ignored_extension', 'max_depth') or None."""
+        """Return exclusion reason ('protected', 'app_bundle', 'project_dir', 'ignored_dir', 'sortifyignore', 'quarantine', 'hidden', 'ignored_extension', 'max_depth') or None."""
         if not path_str:
             return "empty"
         if self.is_protected(path_str, base_dir=base_dir):
             return "protected"
-        if self.is_app_bundle(path_str, base_dir=base_dir):
+        if self.is_package_bundle(path_str, base_dir=base_dir):
             return "app_bundle"
+        if self.is_project_dir(path_str, base_dir=base_dir):
+            return "project_dir"
+        if self.is_ignored_dir(path_str, base_dir=base_dir):
+            return "ignored_dir"
+        if self.is_sortifyignored(path_str, base_dir=base_dir):
+            return "sortifyignore"
         if self.is_quarantine(path_str, base_dir=base_dir):
             return "quarantine"
         if check_hidden and self.is_hidden(path_str, base_dir=base_dir):
@@ -379,7 +1085,8 @@ def discover_existing_folders(
 ) -> list[str]:
     """Discover existing user folders on disk in base_dir and optional dest_dir.
 
-    Skips hidden folders, quarantine folders, .app bundles, symlinks/junctions,
+    Skips hidden folders, quarantine folders, macOS package bundles, sentinel
+    project roots, IGNORED_DIRS, .sortifyignore matches, symlinks/junctions,
     and PROTECTED_PATHS so only legitimate user category directories are returned.
     """
     discovered_by_key: dict[str, str] = {}
@@ -419,9 +1126,17 @@ def discover_existing_folders(
                         continue
                     if _is_quarantine_entry_name(entry.name, filt.quarantine_prefixes):
                         continue
-                    if entry.name.lower().endswith(".app"):
+                    if entry.name.lower().endswith(
+                        MACOS_PACKAGE_SUFFIXES
+                    ) or filt.is_package_bundle(entry.path, base_dir=root):
                         continue
                     if filt.is_protected(entry.path, base_dir=root):
+                        continue
+                    if filt.is_project_dir(entry.path, base_dir=root):
+                        continue
+                    if filt.is_ignored_dir(entry.path, base_dir=root):
+                        continue
+                    if filt.is_sortifyignored(entry.path, base_dir=root, is_dir=True):
                         continue
                     norm_key = entry.name.lower()
                     discovered_by_key[norm_key] = entry.name
@@ -441,21 +1156,42 @@ def _scan_dir_recursive(
     files: list[str] = []
     try:
         scan_target = os.path.join(base, rel_path) if rel_path else base
+        target_label = os.path.basename(scan_target.rstrip("/\\")) or scan_target
+        if scan_filter.is_quarantine(scan_target, base_dir=base):
+            scan_filter.diagnostics.record("quarantine", target_label)
+            return files
         if (
             scan_filter.is_protected(scan_target, base_dir=base)
-            or scan_filter.is_app_bundle(scan_target, base_dir=base)
-            or scan_filter.is_quarantine(scan_target, base_dir=base)
+            or scan_filter.is_package_bundle(scan_target, base_dir=base)
+            or (
+                bool(rel_path)
+                and (
+                    scan_filter.is_project_dir(scan_target, base_dir=base)
+                    or scan_filter.is_ignored_dir(scan_target, base_dir=base)
+                    or scan_filter.is_sortifyignored(
+                        scan_target, base_dir=base, is_dir=True
+                    )
+                )
+            )
         ):
+            scan_filter.diagnostics.record("protected", target_label)
             return files
 
         with os.scandir(scan_target) as entries:
             sorted_entries = sorted(entries, key=lambda e: e.name)
             for entry in sorted_entries:
+                if (
+                    entry.name in _INTERNAL_OWNED_DIRS
+                    or entry.name == SORTIFYIGNORE_FILENAME
+                ):
+                    continue
                 if not scan_filter.include_hidden and entry.name.startswith("."):
+                    scan_filter.diagnostics.record("hidden", entry.name)
                     continue
                 if _is_quarantine_entry_name(
                     entry.name, scan_filter.quarantine_prefixes
                 ):
+                    scan_filter.diagnostics.record("quarantine", entry.name)
                     continue
                 entry_rel_path = (
                     os.path.join(rel_path, entry.name) if rel_path else entry.name
@@ -463,6 +1199,7 @@ def _scan_dir_recursive(
                 entry_abs_path = entry.path
 
                 if scan_filter.is_protected(entry_abs_path, base_dir=base):
+                    scan_filter.diagnostics.record("protected", entry.name)
                     continue
 
                 # Check for junction, symlink, or .lnk file
@@ -471,9 +1208,17 @@ def _scan_dir_recursive(
                     or entry.is_symlink()
                     or entry.name.lower().endswith(".lnk")
                 ):
-                    if entry.name.lower().endswith(
-                        ".app"
-                    ) or scan_filter.has_ignored_extension(entry.name):
+                    if entry.name.lower().endswith(MACOS_PACKAGE_SUFFIXES):
+                        scan_filter.diagnostics.record("protected", entry.name)
+                        continue
+                    matched_ext = scan_filter.matched_ignored_extension(entry.name)
+                    if matched_ext is not None:
+                        scan_filter.diagnostics.record("ignored_extension", matched_ext)
+                        continue
+                    if scan_filter.is_sortifyignored(
+                        entry_abs_path, base_dir=base, is_dir=False
+                    ):
+                        scan_filter.diagnostics.record("protected", entry.name)
                         continue
                     LinkManager.register_link(base, entry_rel_path)
                     files.append(entry_rel_path)
@@ -492,8 +1237,32 @@ def _scan_dir_recursive(
                                 current_depth=current_depth + 1,
                             )
                         )
+                    elif (
+                        entry.name.lower().endswith(MACOS_PACKAGE_SUFFIXES)
+                        or scan_filter.is_package_bundle(entry_abs_path, base_dir=base)
+                        or scan_filter.is_project_dir(entry_abs_path, base_dir=base)
+                        or scan_filter.is_ignored_dir(entry_abs_path, base_dir=base)
+                        or scan_filter.is_sortifyignored(
+                            entry_abs_path, base_dir=base, is_dir=True
+                        )
+                    ):
+                        scan_filter.diagnostics.record("protected", entry.name)
+                    elif (
+                        scan_filter.max_depth is not None
+                        and current_depth >= scan_filter.max_depth
+                    ):
+                        scan_filter.diagnostics.record(
+                            "max_depth", entry_rel_path.replace("\\", "/")
+                        )
                 else:
-                    if scan_filter.has_ignored_extension(entry.name):
+                    matched_ext = scan_filter.matched_ignored_extension(entry.name)
+                    if matched_ext is not None:
+                        scan_filter.diagnostics.record("ignored_extension", matched_ext)
+                        continue
+                    if scan_filter.is_sortifyignored(
+                        entry_abs_path, base_dir=base, is_dir=False
+                    ):
+                        scan_filter.diagnostics.record("protected", entry.name)
                         continue
                     files.append(entry_rel_path)
     except Exception as e:
@@ -534,13 +1303,25 @@ def get_files_recursively(
             max_depth=max_depth,
         )
     )
+    if rel_path == "":
+        active_filter.diagnostics.reset(effective_max_depth=active_filter.max_depth)
+
     if rel_path:
         first_seg = rel_path.replace("\\", "/").strip("/").split("/")[0]
         if _is_quarantine_entry_name(first_seg, active_filter.quarantine_prefixes):
+            active_filter.diagnostics.record("quarantine", first_seg)
             return []
-        if active_filter.is_protected(
-            os.path.join(base, rel_path), base_dir=base
-        ) or active_filter.is_app_bundle(os.path.join(base, rel_path), base_dir=base):
+        target_rel_abs = os.path.join(base, rel_path)
+        if (
+            active_filter.is_protected(target_rel_abs, base_dir=base)
+            or active_filter.is_package_bundle(target_rel_abs, base_dir=base)
+            or active_filter.is_project_dir(target_rel_abs, base_dir=base)
+            or active_filter.is_ignored_dir(target_rel_abs, base_dir=base)
+            or active_filter.is_sortifyignored(
+                target_rel_abs, base_dir=base, is_dir=True
+            )
+        ):
+            active_filter.diagnostics.record("protected", first_seg)
             return []
 
     start_depth = (
@@ -555,6 +1336,7 @@ def get_files_recursively(
         current_depth=start_depth,
     )
     if rel_path == "":
+        _LAST_SCAN_DIAGNOSTICS.set(active_filter.diagnostics.to_dict())
         return sorted(files)
     return files
 
@@ -584,6 +1366,8 @@ def get_files_from_sources(
                 norm_sources.append(abs_d)
 
     if not norm_sources:
+        empty_diag = ScanDiagnostics(effective_max_depth=max_depth)
+        _LAST_SCAN_DIAGNOSTICS.set(empty_diag.to_dict())
         return []
 
     if len(norm_sources) == 1:
@@ -596,15 +1380,30 @@ def get_files_from_sources(
         )
 
     all_files = []
+    combined_diag = ScanDiagnostics(
+        effective_max_depth=(
+            scan_filter.max_depth if scan_filter is not None else max_depth
+        )
+    )
     for src_root in norm_sources:
+        root_filter = scan_filter or ScanFilter.from_settings(
+            settings=settings,
+            base_dir=src_root,
+            include_hidden=include_hidden,
+            max_depth=max_depth,
+        )
         scanned = get_files_recursively(
             src_root,
             include_hidden=include_hidden,
             max_depth=max_depth,
             settings=settings,
-            scan_filter=scan_filter,
+            scan_filter=root_filter,
         )
+        combined_diag.merge(root_filter.diagnostics)
         for rel_path in scanned:
             all_files.append(f"{src_root}::{rel_path}")
 
+    if scan_filter is not None:
+        scan_filter.diagnostics = combined_diag
+    _LAST_SCAN_DIAGNOSTICS.set(combined_diag.to_dict())
     return sorted(all_files)

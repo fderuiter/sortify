@@ -386,6 +386,33 @@ def apply_config_overrides(settings: AppSettings, args: argparse.Namespace):
     if detect_original_by is not None:
         settings.override("DETECT_ORIGINAL_BY", detect_original_by)
 
+    preserve_hierarchy = getattr(args, "preserve_hierarchy", None)
+    if preserve_hierarchy is not None:
+        settings.override("PRESERVE_HIERARCHY", preserve_hierarchy)
+
+    max_depth = getattr(args, "max_depth", None)
+    has_recursive = _extract_bool_arg(args, "recursive")
+    has_no_recursive = _extract_bool_arg(args, "no_recursive")
+    explicit_depth_flag = max_depth is not None or has_recursive or has_no_recursive
+    if max_depth is not None:
+        settings.override("SCAN_MAX_DEPTH", max_depth)
+    elif has_recursive:
+        settings.override("SCAN_MAX_DEPTH", 20)
+    elif has_no_recursive:
+        settings.override("SCAN_MAX_DEPTH", 0)
+
+    if getattr(settings, "PRESERVE_HIERARCHY", False):
+        current_depth = getattr(settings, "SCAN_MAX_DEPTH", 0)
+        if current_depth == 0:
+            if preserve_hierarchy is True and not explicit_depth_flag:
+                settings.override("SCAN_MAX_DEPTH", 5)
+            elif not getattr(args, "quiet", False):
+                print(
+                    "Warning: Preserve Folder Hierarchy is enabled while Max Scan Depth is 0; "
+                    "no nested subfolders will be scanned. Pass --max-depth 5 to include subfolders.",
+                    file=sys.stderr,
+                )
+
     apply_global_cli_flags(settings, args)
 
 
@@ -588,19 +615,42 @@ def resolve_preset_and_directory(
     return target
 
 
+def _emit_scan_filter_diagnostics_stderr(
+    scan_diagnostics: dict[str, Any] | None,
+) -> None:
+    """Print human-readable scan filter exclusion counts and subfolder tip to stderr."""
+    from app.core.scanner import format_scan_diagnostics_summary
+
+    diag_summary = format_scan_diagnostics_summary(scan_diagnostics)
+    if not diag_summary:
+        return
+    print(f"Skipped by scan filters: {diag_summary}.", file=sys.stderr)
+    if int((scan_diagnostics or {}).get("max_depth") or 0) > 0:
+        print(
+            "Tip: Pass --max-depth 5 to include nested subfolders.",
+            file=sys.stderr,
+        )
+
+
 def _print_plan_for_humans(
-    plan: dict, target_path: Path, verb: str, quiet: bool = False
+    plan: dict,
+    target_path: Path,
+    verb: str,
+    quiet: bool = False,
+    scan_diagnostics: dict[str, Any] | None = None,
 ) -> None:
     """Print the plan tree to stdout and a one-line summary to stderr."""
     lines, n_files, n_folders = format_plan_tree(plan)
     plan_counts = count_plan_actions(plan)
     if not lines:
         print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
-        if not quiet and plan_counts["skipped"] > 0:
-            print(
-                f"0 moved, {plan_counts['skipped']} skipped.",
-                file=sys.stderr,
-            )
+        if not quiet:
+            _emit_scan_filter_diagnostics_stderr(scan_diagnostics)
+            if plan_counts["skipped"] > 0:
+                print(
+                    f"0 moved, {plan_counts['skipped']} skipped.",
+                    file=sys.stderr,
+                )
         return
     if not quiet:
         dup_parts: list[str] = []
@@ -781,6 +831,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
         session = AppSession(settings, base_dir=str(target_path))
         pipeline = SortPipeline(session)
         plan = pipeline.plan(dest_dir=dest_abs)
+        scan_diagnostics = pipeline.scan_diagnostics
         plan_health = _extract_plan_health_telemetry(plan)
 
         if dest_dir and dest_abs:
@@ -798,6 +849,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "destination_directory": (
                     str(Path(dest_dir).resolve()) if dest_dir else str(target_path)
                 ),
+                "scan_diagnostics": scan_diagnostics,
                 "model_status": plan_health["model_status"],
                 "degradation_reason": plan_health["degradation_reason"],
                 "recovery_action": plan_health["recovery_action"],
@@ -823,6 +875,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "trashed_count": trashed_count,
                 "staged": list(outcome.staged),
                 "trashed": list(outcome.trashed),
+                "scan_diagnostics": scan_diagnostics,
                 "model_status": plan_health["model_status"],
                 "degradation_reason": plan_health["degradation_reason"],
                 "recovery_action": plan_health["recovery_action"],
@@ -844,6 +897,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     target_path,
                     "Would move",
                     quiet=quiet,
+                    scan_diagnostics=scan_diagnostics,
                 )
                 if not quiet:
                     print(
@@ -859,8 +913,10 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         f"Nothing to sort in '{target_path}'.",
                         file=sys.stderr,
                     )
-                    if not quiet and outcome.skipped:
-                        print(outcome.describe(), file=sys.stderr)
+                    if not quiet:
+                        _emit_scan_filter_diagnostics_stderr(scan_diagnostics)
+                        if outcome.skipped:
+                            print(outcome.describe(), file=sys.stderr)
                 else:
                     lines, _n_files, n_folders = format_plan_tree(serializable_plan)
                     if lines:
@@ -955,12 +1011,23 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
     session = None
     try:
         from app.core.pipeline import SortPipeline
-        from app.core.scanner import get_files_recursively
+        from app.core.scanner import (
+            ScanDiagnostics,
+            get_files_recursively,
+            get_last_scan_diagnostics,
+        )
         from app.core.session import AppSession
 
         session = AppSession(settings, base_dir=str(target_path))
         files = get_files_recursively(str(target_path), settings=settings)
-        plan = SortPipeline(session).plan(files)
+        scan_diag_tracker = ScanDiagnostics(
+            effective_max_depth=getattr(settings, "SCAN_MAX_DEPTH", 0)
+        )
+        scan_diag_tracker.merge(get_last_scan_diagnostics())
+        pipeline = SortPipeline(session)
+        plan = pipeline.plan(files)
+        scan_diag_tracker.merge(pipeline.scan_diagnostics)
+        scan_diagnostics = scan_diag_tracker.to_dict()
         plan_health = _extract_plan_health_telemetry(plan)
         serializable_plan = _make_json_serializable(plan)
 
@@ -970,6 +1037,7 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             "status": "success",
             "target_directory": str(target_path),
             "files_scanned": len(files),
+            "scan_diagnostics": scan_diagnostics,
             "model_status": plan_health["model_status"],
             "degradation_reason": plan_health["degradation_reason"],
             "recovery_action": plan_health["recovery_action"],
@@ -988,7 +1056,11 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
                     file=sys.stderr,
                 )
             _print_plan_for_humans(
-                serializable_plan, target_path, "Would move", quiet=quiet
+                serializable_plan,
+                target_path,
+                "Would move",
+                quiet=quiet,
+                scan_diagnostics=scan_diagnostics,
             )
 
         sys.exit(0)
@@ -1442,7 +1514,7 @@ class SortifyArgumentParser(argparse.ArgumentParser):
                 normalized.extend(raw_args[idx:])
                 break
             if (
-                token == "--detect-original-by"
+                token in ("--detect-original-by", "--max-depth", "--scan-max-depth")
                 and idx + 1 < len(raw_args)
                 and raw_args[idx + 1].startswith("-")
                 and not raw_args[idx + 1].startswith("--")
@@ -1837,15 +1909,43 @@ def _main_impl():
         run_smoke_test()
 
     added_handlers: list[logging.Handler] = []
-    settings = _configure_settings_and_logging(args, tracked_handlers=added_handlers)
+    added_filters: list[tuple[logging.Filterer, logging.Filter]] = []
+    settings = _configure_settings_and_logging(
+        args,
+        tracked_handlers=added_handlers,
+        tracked_filters=added_filters,
+    )
     try:
         _run_configured_main(args, parser, settings)
     finally:
-        _close_tracked_log_handlers(added_handlers)
+        _close_tracked_log_handlers(added_handlers, added_filters)
 
 
-def _close_tracked_log_handlers(handlers: list[logging.Handler]) -> None:
-    """Flush, detach, and close log handlers added for the current CLI run."""
+def _attach_scrubber_filter(
+    target: logging.Filterer,
+    scrubber: LogScrubbingFilter,
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
+) -> None:
+    """Attach ``scrubber`` to ``target`` if an equivalent scrubber is not already present."""
+    if any(
+        isinstance(existing, LogScrubbingFilter)
+        and getattr(existing, "home_dir", None) == scrubber.home_dir
+        for existing in target.filters
+    ):
+        return
+    target.addFilter(scrubber)
+    if tracked_filters is not None:
+        tracked_filters.append((target, scrubber))
+
+
+def _close_tracked_log_handlers(
+    handlers: list[logging.Handler],
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
+) -> None:
+    """Flush, detach, and close log handlers and filters added for the current CLI run."""
+    if tracked_filters:
+        for filter_target, flt in tracked_filters:
+            filter_target.removeFilter(flt)
     root_logger = logging.getLogger()
     for handler in handlers:
         try:
@@ -2018,6 +2118,8 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
 def _configure_settings_and_logging(
     args: Any,
     tracked_handlers: list[logging.Handler] | None = None,
+    *,
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
 ) -> AppSettings:
     """Load AppSettings while buffering early warnings into the configured log file."""
 
@@ -2099,10 +2201,10 @@ def _configure_settings_and_logging(
             pass
 
     scrubber = LogScrubbingFilter(str(Path.home()))
-    root_logger.addFilter(scrubber)
+    _attach_scrubber_filter(root_logger, scrubber, tracked_filters)
     new_handlers: list[logging.Handler] = []
     for handler in root_logger.handlers:
-        handler.addFilter(scrubber)
+        _attach_scrubber_filter(handler, scrubber, tracked_filters)
         if handler not in pre_existing_handlers:
             new_handlers.append(handler)
             if tracked_handlers is not None:

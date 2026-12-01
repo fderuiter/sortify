@@ -31,31 +31,42 @@ uv run python sandbox_cli.py analyze -q --json  # isolated sandbox analysis (aut
 uv run pytest -m "not slow"             # fast suite (includes TUI snapshots), parallel by default (pytest-xdist)
 uv run pytest -m slow -n 0              # ML, full-repo gate and integration tests
 uv run ruff check . && uv run ruff format .
+uv run python scripts/check_ruff_exception_ceilings.py  # enforce [tool.sortify.ruff-exception-ceilings] ratchets
 uv run ty check                         # type check app/, scripts/, .agents/ and sandbox_cli.py (config in pyproject.toml)
 uv run python scripts/check_ty_warnings.py  # 3-OS type check including tests/ against tests/ty_baseline.json ceilings
 SKIP=no-commit-to-branch uv run pre-commit run --all-files       # every hook offline, including on main
+uv run python scripts/validate_ruleset.py --check                # verify .github/rulesets/main.json branch-protection invariants
 uv run python scripts/validate_config.py --check                 # verify config schema and pyproject.toml bounds read-only
+uv run python scripts/prompt_manifest.py verify --strict         # verify Ed25519-signed .github/AGENTS/ prompt manifest
+uv run python -m app.ui.catalog --audit-only                     # headless accessibility scan of registered TUI screens/modals
+uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile  # verify uv.lock exports a valid hash-pinned offline manifest
 uv run python scripts/generate_docs.py --check --no-build --local-only  # verify generated docs/diagrams offline and read-only
 uv run mkdocs serve                     # preview the docs site at http://127.0.0.1:8000
 ```
 
-Headless runs probe an unavailable OS keyring at most once (within a 2-second timeout) before falling back to local `.key` files, and `sandbox_cli.py` runs inside `sandbox/` without writing to `$HOME`. You can still set `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` in CI to skip backend discovery upfront.
+Headless runs probe an unavailable OS keyring at most once (within a 2-second timeout) before falling back to local `.key` files, `python -m app.ui.catalog --audit-only` defaults `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` automatically when unset, and `sandbox_cli.py` runs inside `sandbox/` without writing to `$HOME`. You can still set `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` in CI to skip backend discovery upfront.
 
 ## What the hooks and CI check
 
-`.pre-commit-config.yaml` runs offline `uv`-provisioned local hooks: file hygiene (`pre-commit-hooks`), ruff (lint, format, and exception ceilings), staged and non-ignored working-tree secret detection (`gitleaks` and `gitleaks-dir` via `scripts/run_secret_scan.py` with `.gitleaks.toml`, delegating to `gitleaks` when installed on `PATH` and running offline Python credential/entropy rules otherwise), workflow linting (`actionlint` provisioned via `actionlint-py` and executed by `scripts/run_actionlint.py` with `.github/actionlint.yaml`, falling back to offline YAML checks when `actionlint` is absent or `--offline` is passed), ty (type check) plus the repo's own read-only validators in `scripts/` across the full repository:
+`.pre-commit-config.yaml` runs offline `uv`-provisioned local hooks: file hygiene (`pre-commit-hooks`), ruff (lint, format, and exception ceilings), staged and non-ignored working-tree secret detection (`gitleaks-dir` via `scripts/run_secret_scan.py` with `.gitleaks.toml`, delegating to `gitleaks` when installed on `PATH` and running offline Python credential/entropy rules otherwise), workflow linting (`actionlint` provisioned via `actionlint-py` and executed by `scripts/run_actionlint.py` with `.github/actionlint.yaml`, falling back to offline YAML checks when `actionlint` is absent or `--offline` is passed), ty (3-OS type check), main-branch ruleset validation (`validate-ruleset`), headless TUI catalog accessibility (`audit-tui-catalog`), offline lockfile verification (`verify-offline-lockfile`), plus the repo's own read-only validators in `scripts/` across the repository:
 
 | Hook | Script | Fails when |
 |---|---|---|
-| `gitleaks` / `gitleaks-dir` | `uv run python scripts/run_secret_scan.py --mode staged --config .gitleaks.toml` / `uv run python scripts/run_secret_scan.py --mode working-tree --config .gitleaks.toml` | staged diffs (including force-staged files) or any non-ignored working-tree file match credential rules outside the scoped allowlists in `.gitleaks.toml` |
+| `gitleaks-dir` | `uv run python scripts/run_secret_scan.py --mode working-tree --config .gitleaks.toml` | staged diffs (including force-staged and partially staged files) or any non-ignored working-tree file match credential rules outside the scoped allowlists in `.gitleaks.toml` (`--mode staged` remains available for standalone index-only runs) |
 | `actionlint` | `uv run python scripts/run_actionlint.py` | a workflow under `.github/workflows/` or `.github/actionlint.yaml` fails the `uv`-provisioned `actionlint` binary (or offline safe YAML and workflow-schema validation when `--offline` is passed) |
+| `ruff-exception-ceilings` | `uv run python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `app/`, `scripts/`, or `.agents/` drift above or below `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
+| `ty-check` | `uv run python scripts/check_ty_warnings.py` | type errors appear outside `tests/`, per-file ceilings in `[tool.sortify.ty-warning-ceilings]` drift, or test `(file, rule)` counts exceed `tests/ty_baseline.json` across `linux`, `darwin`, and `win32` |
 | `validate-docs` | `uv run python scripts/generate_docs.py --check --no-build --local-only` | generated docs (`docs/api_reference.md`, `docs/ui.md`, `docs/admin_guide.md`, `docs/keyboard_shortcuts.md`, `SECURITY.md`, `app/config_schema.json`) are stale, or a handwritten doc links to a missing path |
 | `validate-diagram-artifacts` | `uv run python scripts/diagram_toolchain.py --verify` | a Mermaid diagram spec or `.mmd`/`.svg` artifact in `docs/assets/diagrams/` is stale or invalid |
+| `validate-links` | `uv run python scripts/validate_links.py --local-only` | a URL in a changed `.py` or `.md` file is malformed (`.github/workflows/scheduled-link-audit.yml` runs `scripts/validate_links.py` to check that live external links resolve) |
+| `validate-config-schema` | `uv run python scripts/validate_config.py --check` | `app/config.py` and `app/config_schema.json` disagree, or `pyproject.toml` `hatchling` bounds drift |
+| `validate-agent-prompts` | `uv run python scripts/prompt_manifest.py verify --strict` | `.github/AGENTS/` prompt files or `.github/AGENTS/manifest.json` fail Ed25519 signature or SHA-256 hash verification |
+| `validate-ruleset` | `uv run python scripts/validate_ruleset.py --check` | `.github/rulesets/main.json` drops active enforcement, adds `bypass_actors`, disables `do_not_enforce_on_create: false`, or omits required PR/status rules |
 | `validate-signatures` | `uv run python scripts/validate_signatures.py` | a public API or CLI signature changed without updating its baseline in `tests/snapshots/api/`, or an orphaned snapshot exists under `tests/snapshots/` |
 | `validate-architecture` | `uv run python scripts/validate_architecture.py` | a centralized helper, `Settings` usage, or architecture diagram inventory drifts across `app/`, `scripts/diagram_schema.py`, or `docs/assets/diagrams/` |
 | `deptry` | `uv run deptry .` | a declared dependency is unused, an import comes only in transitively, or runtime code imports a dev-only package (exceptions are in `[tool.deptry]` in `pyproject.toml`) |
-| `validate-config-schema` | `uv run python scripts/validate_config.py --check` | `app/config.py` and `app/config_schema.json` disagree, or `pyproject.toml` `hatchling` bounds drift |
-| `validate-links` | `uv run python scripts/validate_links.py --local-only` | a URL in a changed `.py` or `.md` file is malformed (`.github/workflows/scheduled-link-audit.yml` runs `scripts/validate_links.py` to check that live external links resolve) |
+| `verify-offline-lockfile` | `uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile` | `uv.lock` fails to export a complete hash-pinned runtime + `ml` manifest with CPU PyTorch wheels, or drifts from `pyproject.toml` |
+| `audit-tui-catalog` | `uv run python -m app.ui.catalog --audit-only` | a registered Textual screen or modal in `app/ui/catalog.py` fails headless accessibility checks (`inspect_tui_component`) |
 
 CI (`.github/workflows/ci.yml`) runs the same checks, a dependency audit and secret scan, then the test suite on Linux, Windows and macOS. The fast suite must keep coverage of `app/` at 70% or above (`--cov-fail-under` in `ci.yml`; on Linux this counts branches too). On Linux, the modules that move, undo and encrypt files must also stay above their own floors in `[tool.sortify.coverage-floors]` in `pyproject.toml`, checked by `scripts/check_coverage_floors.py`. Raise a floor when your tests raise its module. Tests run with a synchronous stand-in for the database write queue; mark a test `@pytest.mark.real_db_worker` to run it against the real asynchronous queue. The aggregate `Required CI` job is the merge gate.
 

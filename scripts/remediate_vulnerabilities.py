@@ -38,9 +38,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 logger = logging.getLogger(__name__)
 
 MANIFEST_FILENAME = "remediation_manifest.json"
-ALLOWED_STAGED_REPO_PATHS = frozenset(
-    {"uv.lock", "pyproject.toml", "offline_bundle/requirements.txt"}
-)
+ALLOWED_STAGED_REPO_PATHS = frozenset({"uv.lock", "pyproject.toml"})
 SAFE_BRANCH_RE = re.compile(r"^security/patch-[a-z0-9._-]+$")
 _STRIPPED_ENV_EXACT = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
 _STRIPPED_ENV_PREFIXES = ("GIT_CONFIG_",)
@@ -3294,30 +3292,6 @@ def remediate_vulnerabilities(
             )
             continue
 
-        # Export offline_bundle/requirements.txt alongside uv.lock when present
-        if offline_reqs.is_file():
-            sync_ok, sync_msg = sync_offline_requirements_manifest(repo_root)
-            if not sync_ok:
-                sanitized_sync_msg = sanitize_sensitive_info(sync_msg, token=token)
-                report_line = (
-                    f"- **{package_name}** ({old_version} -> {new_version}) [Severity: {pkg_sev}]: "
-                    f"Offline manifest synchronization failed: {sanitized_sync_msg}"
-                )
-                base_entry["failure_stage"] = "offline_manifest"
-                base_entry["failure_reason"] = (
-                    f"Offline manifest synchronization failed: {sanitized_sync_msg}"
-                )
-                base_entry["report_markdown"] = report_line
-                manifest["packages"].append(base_entry)
-                failed_entries.append(base_entry)
-                _revert_working_tree_lockfiles(
-                    repo_root,
-                    original_uv_lock,
-                    original_pyproject,
-                    original_offline_reqs,
-                )
-                continue
-
         # Execute smoke checks + targeted test suite with baseline comparison
         test_exit, test_output = run_local_tests(
             repo_root,
@@ -3386,10 +3360,6 @@ def remediate_vulnerabilities(
             current_pyproject = pyproject_toml.read_text(encoding="utf-8")
             if current_pyproject != original_pyproject:
                 files_to_commit["pyproject.toml"] = current_pyproject
-        if offline_reqs.is_file():
-            files_to_commit["offline_bundle/requirements.txt"] = offline_reqs.read_text(
-                encoding="utf-8"
-            )
 
         _revert_working_tree_lockfiles(
             repo_root, original_uv_lock, original_pyproject, original_offline_reqs
