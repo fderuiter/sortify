@@ -154,6 +154,130 @@ def test_precommit_config_uses_only_offline_local_hooks():
     assert re.search(actionlint_hook["files"], ".github/actionlint.yaml")
 
     assert "ruff-exception-ceilings" in hooks
+    assert "validate-ruleset" in hooks
+    assert "verify-offline-lockfile" in hooks
+    assert "audit-tui-catalog" in hooks
+
+    ruleset_hook = hooks["validate-ruleset"]
+    assert ruleset_hook.get("language") == "system"
+    assert ruleset_hook.get("pass_filenames") is False
+    assert "uv run python scripts/validate_ruleset.py --check" == ruleset_hook.get(
+        "entry"
+    )
+
+    lockfile_hook = hooks["verify-offline-lockfile"]
+    assert lockfile_hook.get("language") == "system"
+    assert lockfile_hook.get("pass_filenames") is False
+    assert (
+        "uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile"
+        == lockfile_hook.get("entry")
+    )
+
+    catalog_hook = hooks["audit-tui-catalog"]
+    assert catalog_hook.get("language") == "system"
+    assert catalog_hook.get("pass_filenames") is False
+    assert "uv run python -m app.ui.catalog --audit-only" == catalog_hook.get("entry")
+
+    # Every local hook must use offline system/fail language and reference existing local scripts/modules
+    for hook_id, hook in hooks.items():
+        assert hook.get("language") in {"system", "fail"}, (
+            f"Hook {hook_id!r} must use offline 'system' or 'fail' language, got {hook.get('language')!r}"
+        )
+        entry = str(hook.get("entry", ""))
+        for script_match in re.finditer(r"\bscripts/[A-Za-z0-9_./-]+\.py\b", entry):
+            script_rel = script_match.group(0)
+            assert (REPO_ROOT / script_rel).is_file(), (
+                f"Hook {hook_id!r} references missing script {script_rel!r}"
+            )
+        mod_match = re.search(r"\bpython\s+-m\s+([A-Za-z0-9_.]+)\b", entry)
+        if mod_match:
+            mod_rel = Path(*mod_match.group(1).split(".")).with_suffix(".py")
+            assert (REPO_ROOT / mod_rel).is_file(), (
+                f"Hook {hook_id!r} references missing module {mod_match.group(1)!r}"
+            )
+
+    # Owner review rules remain enforced for .pre-commit-config.yaml and AGENTS.md
+    for protected_path in (".pre-commit-config.yaml", "AGENTS.md"):
+        res = classify_pr(
+            PRMetadata(
+                pr_number=2100,
+                title=f"chore: update {protected_path}",
+                author="contributor",
+                labels=["automerge"],
+                changed_files=[protected_path],
+                additions=10,
+                deletions=2,
+            )
+        )
+        assert res.eligible is False, (
+            f"Expected owner review gate to block auto-merge on {protected_path!r}"
+        )
+
+
+def test_verify_offline_lockfile_detects_manifest_drift_offline(tmp_path: Path):
+    """Verify scripts/prepare_offline.py --cpu --verify-lockfile passes cleanly and catches uv.lock drift offline."""
+    import sys
+
+    work_dir = tmp_path / "offline_verify"
+    work_dir.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "pyproject.toml", work_dir / "pyproject.toml")
+    shutil.copy2(REPO_ROOT / "uv.lock", work_dir / "uv.lock")
+
+    env = os.environ.copy()
+    env["UV_OFFLINE"] = "1"
+    script_path = str(REPO_ROOT / "scripts" / "prepare_offline.py")
+
+    clean_res = subprocess.run(
+        [sys.executable, script_path, "--cpu", "--verify-lockfile"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean_res.returncode == 0, clean_res.stderr
+    assert not (work_dir / "offline_bundle").exists()
+
+    # 1. Desynchronizing pyproject.toml from uv.lock fails uv export --frozen offline
+    pyproject_path = work_dir / "pyproject.toml"
+    original_pyproject = pyproject_path.read_text(encoding="utf-8")
+    drifted_pyproject = original_pyproject.replace(
+        "dependencies = [",
+        'dependencies = [\n    "nonexistent-unpinned-sortify-dep>=1.0.0",',
+        1,
+    )
+    assert drifted_pyproject != original_pyproject
+    pyproject_path.write_text(drifted_pyproject, encoding="utf-8")
+
+    drift_res = subprocess.run(
+        [sys.executable, script_path, "--cpu", "--verify-lockfile"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert drift_res.returncode != 0
+
+    # 2. Restoring pyproject.toml and stripping hashes in uv.lock fails _validate_manifest offline
+    pyproject_path.write_text(original_pyproject, encoding="utf-8")
+    lock_path = work_dir / "uv.lock"
+    original_lock = lock_path.read_text(encoding="utf-8")
+    hashless_lock = re.sub(
+        r',\s*hash\s*=\s*"sha256:[0-9a-f]{64}"', "", original_lock, count=5
+    )
+    assert hashless_lock != original_lock
+    lock_path.write_text(hashless_lock, encoding="utf-8")
+
+    hash_drift_res = subprocess.run(
+        [sys.executable, script_path, "--cpu", "--verify-lockfile"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hash_drift_res.returncode != 0
 
 
 def test_contributor_onboarding_diagram_spec_is_deduplicated_and_lazy():

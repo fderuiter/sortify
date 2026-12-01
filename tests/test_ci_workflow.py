@@ -809,10 +809,22 @@ def test_precommit_hooks_full_repo_readonly_parity():
         "validate-docs",
         "validate-diagram-artifacts",
         "validate-config-schema",
+        "validate-ruleset",
+        "verify-offline-lockfile",
+        "audit-tui-catalog",
     ):
         assert hooks[hook_id].get("pass_filenames") is False, (
             f"{hook_id} must set pass_filenames: false"
         )
+
+    assert "scripts/validate_ruleset.py --check" in hooks["validate-ruleset"]["entry"]
+    assert (
+        "scripts/prepare_offline.py --cpu --verify-lockfile"
+        in hooks["verify-offline-lockfile"]["entry"]
+    )
+    assert (
+        "python -m app.ui.catalog --audit-only" in hooks["audit-tui-catalog"]["entry"]
+    )
 
     for hook_id in (
         "validate-signatures",
@@ -831,10 +843,62 @@ def test_precommit_hooks_full_repo_readonly_parity():
 
     assert "--check" in hooks["validate-config-schema"]["entry"]
 
-    # Trigger regex coverage checks
-    assert re.search(hooks["validate-docs"]["files"], "network_rules.json")
-    assert re.search(hooks["validate-docs"]["files"], "app/config_schema.json")
-    assert re.search(hooks["validate-docs"]["files"], "pyproject.toml")
+    # Trigger regex coverage checks: validate-docs
+    for doc_input in (
+        "docs/guide.md",
+        "docs/adr/0001-offline-first.md",
+        "scripts/generate_docs.py",
+        "app/main.py",
+        "sandbox_cli.py",
+        "network_rules.json",
+        "app/config_schema.json",
+        "pyproject.toml",
+        "uv.lock",
+        "mkdocs.yml",
+        "README.md",
+        "PRIVACY.md",
+        "SECURITY.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "CLAUDE.md",
+        "CONTEXT.md",
+        "CHANGELOG.md",
+    ):
+        assert re.search(hooks["validate-docs"]["files"], doc_input), (
+            f"validate-docs files filter must match {doc_input!r}"
+        )
+    assert not re.search(hooks["validate-docs"]["files"], "tests/test_analyzer.py")
+
+    # Trigger regex coverage checks: validate-diagram-artifacts
+    import scripts.diagram_schema as diagram_schema
+
+    core_arch_spec = diagram_schema.SYSTEM_DIAGRAM_SPECS["core_architecture"]
+    modeled_core_paths = {
+        f"{m.group(0).replace('.', '/')}.py"
+        for node in core_arch_spec.nodes
+        for m in re.finditer(r"\bapp\.core\.[A-Za-z0-9_]+\b", node.label)
+    }
+    disk_core_paths = {
+        p.relative_to(repo_root).as_posix()
+        for p in (repo_root / "app" / "core").glob("*.py")
+    }
+    assert "app/core/pipeline.py" in modeled_core_paths
+    for diag_input in (
+        *sorted(modeled_core_paths | disk_core_paths),
+        "app/main.py",
+        "app/ui/tui.py",
+        "app/plugins/clinical_compliance/plugin.py",
+        "scripts/diagram_schema.py",
+        "scripts/diagram_toolchain.py",
+        "docs/assets/diagrams/core_architecture.svg",
+        "docs/architecture.md",
+    ):
+        assert re.search(hooks["validate-diagram-artifacts"]["files"], diag_input), (
+            f"validate-diagram-artifacts files filter must match {diag_input!r}"
+        )
+    assert not re.search(
+        hooks["validate-diagram-artifacts"]["files"], "tests/test_analyzer.py"
+    )
 
     for path in (
         "app/config.py",
@@ -844,7 +908,43 @@ def test_precommit_hooks_full_repo_readonly_parity():
     ):
         assert re.search(hooks["validate-config-schema"]["files"], path)
 
+    # Dynamically discover every test module invoking assert_svg_snapshot in tests/
+    import ast
+
+    from scripts.validate_signatures import discover_monitored_modules
+
+    svg_snapshot_callers: set[str] = set()
+    for test_py in sorted((repo_root / "tests").rglob("test_*.py")):
+        src = test_py.read_text(encoding="utf-8")
+        if "assert_svg_snapshot" not in src:
+            continue
+        tree = ast.parse(src, filename=str(test_py))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn_name = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else (
+                        node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                    )
+                )
+                if fn_name == "assert_svg_snapshot":
+                    svg_snapshot_callers.add(test_py.relative_to(repo_root).as_posix())
+                    break
+
+    assert "tests/test_visual_snapshots.py" in svg_snapshot_callers
+    assert "tests/test_svg_snapshot_harness.py" in svg_snapshot_callers
+
+    monitored_sig_paths = {
+        str(m["source_rel"]) for m in discover_monitored_modules()
+    } | {
+        os.path.relpath(str(m["snapshot_path"]), repo_root).replace("\\", "/")
+        for m in discover_monitored_modules()
+    }
+
     for path in (
+        *sorted(monitored_sig_paths),
+        *sorted(svg_snapshot_callers),
         "app/main.py",
         "app/config.py",
         "app/cli/ledger_cli.py",
@@ -852,18 +952,72 @@ def test_precommit_hooks_full_repo_readonly_parity():
         "app/plugins/clinical_compliance/plugin.py",
         "app/ui/protocols.py",
         "sandbox_cli.py",
+        "scripts/validate_signatures.py",
+        "scripts/snapshot_utils.py",
         "tests/snapshots/api/core/orphan.json",
         "tests/test_visual_snapshots.py",
+        "tests/test_svg_snapshot_harness.py",
         "pyproject.toml",
         "uv.lock",
     ):
-        assert re.search(hooks["validate-signatures"]["files"], path)
+        assert re.search(hooks["validate-signatures"]["files"], path), (
+            f"validate-signatures files filter must match {path!r}"
+        )
 
     for ignored_sig_path in (
         "tests/test_analyzer.py",
+        "tests/test_component_catalog.py",
         "app/ui/tui.py",
     ):
         assert not re.search(hooks["validate-signatures"]["files"], ignored_sig_path)
+
+    # Trigger regex coverage checks: validate-ruleset, verify-offline-lockfile & audit-tui-catalog
+    for ruleset_path in (
+        ".github/rulesets/main.json",
+        "scripts/validate_ruleset.py",
+    ):
+        assert re.search(hooks["validate-ruleset"]["files"], ruleset_path), (
+            f"validate-ruleset files filter must match {ruleset_path!r}"
+        )
+    for non_ruleset_path in ("README.md", "app/ui/tui.py", "tests/test_ci_workflow.py"):
+        assert not re.search(hooks["validate-ruleset"]["files"], non_ruleset_path)
+
+    for lock_path in (
+        "pyproject.toml",
+        "uv.lock",
+        "scripts/prepare_offline.py",
+        "scripts/offline_bundle_utils.py",
+    ):
+        assert re.search(hooks["verify-offline-lockfile"]["files"], lock_path), (
+            f"verify-offline-lockfile files filter must match {lock_path!r}"
+        )
+    for non_lock_path in (
+        "README.md",
+        "app/ui/tui.py",
+        "tests/test_analyzer.py",
+        "offline_bundle/requirements.txt",
+    ):
+        assert not re.search(hooks["verify-offline-lockfile"]["files"], non_lock_path)
+
+    for ui_path in (
+        "app/ui/tui.py",
+        "app/ui/catalog.py",
+        "app/ui/modals/edit.py",
+        "app/plugins/clinical_compliance/tui_views.py",
+    ):
+        assert re.search(hooks["audit-tui-catalog"]["files"], ui_path), (
+            f"audit-tui-catalog files filter must match {ui_path!r}"
+        )
+    for non_ui_path in (
+        "app/core/pipeline.py",
+        "app/plugins/clinical_compliance/plugin.py",
+        "pyproject.toml",
+        "README.md",
+        "tests/test_tui.py",
+    ):
+        assert not re.search(hooks["audit-tui-catalog"]["files"], non_ui_path), (
+            f"audit-tui-catalog files filter must exclude non-UI path {non_ui_path!r}"
+        )
 
     for path in (
         "app/main.py",
@@ -896,6 +1050,295 @@ def test_precommit_hooks_full_repo_readonly_parity():
     assert not any(
         "scripts/validate_config.py" in s.get("run", "") for s in build_steps
     ), "validate_config.py --check must run once in static-checks, not build-and-test"
+
+
+_OFFLINE_CI_GATE_SPECS = (
+    {
+        "job": "static-checks",
+        "step_name": "Secret Scanning Guardrails",
+        "ci_needle": "gitleaks/gitleaks-action@",
+        "hook_ids": ("gitleaks-dir",),
+        "hook_needle": "scripts/run_secret_scan.py",
+        "agents_needle": "scripts/run_secret_scan.py",
+        "contributing_needle": "scripts/run_secret_scan.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Workflow Linting",
+        "ci_needle": "raven-actions/actionlint@",
+        "hook_ids": ("actionlint",),
+        "hook_needle": "scripts/run_actionlint.py",
+        "agents_needle": "scripts/run_actionlint.py",
+        "contributing_needle": "scripts/run_actionlint.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Run Multi-Platform ty Guardrail",
+        "ci_needle": "scripts/check_ty_warnings.py",
+        "hook_ids": ("ty-check",),
+        "hook_needle": "scripts/check_ty_warnings.py",
+        "agents_needle": "scripts/check_ty_warnings.py",
+        "contributing_needle": "scripts/check_ty_warnings.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate Main Branch Ruleset",
+        "ci_needle": "scripts/validate_ruleset.py --check",
+        "hook_ids": ("validate-ruleset",),
+        "hook_needle": "scripts/validate_ruleset.py --check",
+        "agents_needle": "scripts/validate_ruleset.py --check",
+        "contributing_needle": "scripts/validate_ruleset.py --check",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Lint with Ruff",
+        "ci_needle": "uv run ruff check",
+        "hook_ids": ("ruff-check",),
+        "hook_needle": "uv run ruff check",
+        "agents_needle": "uv run ruff check",
+        "contributing_needle": "uv run ruff check",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Check Ruff Exception Ceilings",
+        "ci_needle": "scripts/check_ruff_exception_ceilings.py",
+        "hook_ids": ("ruff-exception-ceilings",),
+        "hook_needle": "scripts/check_ruff_exception_ceilings.py",
+        "agents_needle": "scripts/check_ruff_exception_ceilings.py",
+        "contributing_needle": "scripts/check_ruff_exception_ceilings.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Format with Ruff",
+        "ci_needle": "uv run ruff format --check",
+        "hook_ids": ("ruff-format",),
+        "hook_needle": "uv run ruff format",
+        "agents_needle": "uv run ruff format",
+        "contributing_needle": "uv run ruff format",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate External Links",
+        "ci_needle": "scripts/validate_links.py --local-only",
+        "hook_ids": ("validate-links",),
+        "hook_needle": "scripts/validate_links.py --local-only",
+        "agents_needle": "scripts/validate_links.py --local-only",
+        "contributing_needle": "scripts/validate_links.py --local-only",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate API and CLI Signatures",
+        "ci_needle": "scripts/validate_signatures.py",
+        "hook_ids": ("validate-signatures",),
+        "hook_needle": "scripts/validate_signatures.py",
+        "agents_needle": "scripts/validate_signatures.py",
+        "contributing_needle": "scripts/validate_signatures.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate Architectural Guardrails",
+        "ci_needle": "scripts/validate_architecture.py",
+        "hook_ids": ("validate-architecture",),
+        "hook_needle": "scripts/validate_architecture.py",
+        "agents_needle": "scripts/validate_architecture.py",
+        "contributing_needle": "scripts/validate_architecture.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Check dependency declarations",
+        "ci_needle": "uv run deptry .",
+        "hook_ids": ("deptry",),
+        "hook_needle": "uv run deptry .",
+        "agents_needle": "uv run deptry .",
+        "contributing_needle": "uv run deptry .",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate Agent Prompts Manifest",
+        "ci_needle": "scripts/prompt_manifest.py verify --strict",
+        "hook_ids": ("validate-agent-prompts",),
+        "hook_needle": "scripts/prompt_manifest.py verify --strict",
+        "agents_needle": "scripts/prompt_manifest.py verify --strict",
+        "contributing_needle": "scripts/prompt_manifest.py verify --strict",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate Configuration Schema",
+        "ci_needle": "scripts/validate_config.py --check",
+        "hook_ids": ("validate-config-schema",),
+        "hook_needle": "scripts/validate_config.py --check",
+        "agents_needle": "scripts/validate_config.py --check",
+        "contributing_needle": "scripts/validate_config.py --check",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Audit TUI Component Catalog Accessibility",
+        "ci_needle": "python -m app.ui.catalog --audit-only",
+        "hook_ids": ("audit-tui-catalog",),
+        "hook_needle": "python -m app.ui.catalog --audit-only",
+        "agents_needle": "python -m app.ui.catalog --audit-only",
+        "contributing_needle": "python -m app.ui.catalog --audit-only",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate Documentation and Integrity",
+        "ci_needle": "scripts/generate_docs.py --check --local-only",
+        "hook_ids": ("validate-docs", "validate-diagram-artifacts"),
+        "hook_needle": "scripts/generate_docs.py --check",
+        "agents_needle": "scripts/generate_docs.py --check --no-build --local-only",
+        "contributing_needle": "scripts/generate_docs.py --check --no-build --local-only",
+    },
+    {
+        "job": "verify-offline-bundle",
+        "step_name": "Verify Offline Manifest Matches Lockfile",
+        "ci_needle": "scripts/prepare_offline.py --cpu --verify-lockfile",
+        "hook_ids": ("verify-offline-lockfile",),
+        "hook_needle": "scripts/prepare_offline.py --cpu --verify-lockfile",
+        "agents_needle": "scripts/prepare_offline.py --cpu --verify-lockfile",
+        "contributing_needle": "scripts/prepare_offline.py --cpu --verify-lockfile",
+    },
+)
+
+_NON_OFFLINE_OR_SETUP_STEPS = frozenset(
+    {
+        ("static-checks", "Install uv"),
+        ("static-checks", "Set up Python"),
+        ("static-checks", "Install dependencies"),
+        ("static-checks", "Run Dependency Audit"),
+        ("static-checks", "Scope Secret Scan Commits"),
+        ("static-checks", "Verify Branch Freshness Against origin/main"),
+    }
+)
+
+
+def _validate_offline_ci_gate_parity(
+    workflow: dict,
+    precommit_cfg: dict,
+    agents_md: str,
+    contributing_md: str,
+) -> None:
+    """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
+    assert len(_OFFLINE_CI_GATE_SPECS) == 16
+    local_repo = next(
+        (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
+        None,
+    )
+    assert local_repo is not None, "Missing local repo in .pre-commit-config.yaml"
+    hooks = {h["id"]: h for h in local_repo.get("hooks", [])}
+    jobs = workflow.get("jobs", {})
+
+    known_gate_keys = {(g["job"], g["step_name"]) for g in _OFFLINE_CI_GATE_SPECS}
+
+    # Any new gate step added to static-checks must be registered
+    for gated_job in ("static-checks",):
+        for step in jobs.get(gated_job, {}).get("steps", []):
+            uses = str(step.get("uses", ""))
+            if uses.startswith("actions/checkout@"):
+                continue
+            step_name = str(step.get("name", ""))
+            key = (gated_job, step_name)
+            assert key in known_gate_keys or key in _NON_OFFLINE_OR_SETUP_STEPS, (
+                f"Unmapped offline CI gate step {key!r}: add a local pre-commit hook "
+                f"and document it in AGENTS.md and CONTRIBUTING.md"
+            )
+
+    for gate in _OFFLINE_CI_GATE_SPECS:
+        job_name = str(gate["job"])
+        step_name = str(gate["step_name"])
+        steps = jobs.get(job_name, {}).get("steps", [])
+        step = next((s for s in steps if s.get("name") == step_name), None)
+        assert step is not None, (
+            f"Missing expected CI gate step {step_name!r} in job {job_name!r}"
+        )
+        step_payload = f"{step.get('uses', '')}\n{step.get('run', '')}"
+        assert str(gate["ci_needle"]) in step_payload, (
+            f"CI step {step_name!r} missing {gate['ci_needle']!r}"
+        )
+
+        hook_ids = gate["hook_ids"]
+        assert isinstance(hook_ids, tuple)
+        for hid in hook_ids:
+            assert hid in hooks, (
+                f"Offline CI gate {step_name!r} lacks hook {hid!r} in .pre-commit-config.yaml"
+            )
+        combined_entries = "\n".join(hooks[hid].get("entry", "") for hid in hook_ids)
+        assert str(gate["hook_needle"]) in combined_entries, (
+            f"Pre-commit hook(s) {hook_ids!r} for {step_name!r} missing {gate['hook_needle']!r}"
+        )
+
+        agents_needle = str(gate["agents_needle"])
+        assert agents_needle in agents_md, (
+            f"AGENTS.md omits offline CI gate command {agents_needle!r} for {step_name!r}"
+        )
+        contributing_needle = str(gate["contributing_needle"])
+        assert contributing_needle in contributing_md, (
+            f"CONTRIBUTING.md omits offline CI gate command {contributing_needle!r} for {step_name!r}"
+        )
+
+
+def test_offline_ci_gates_precommit_and_docs_parity():
+    """Verify all 16 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    import copy
+
+    repo_root = Path(__file__).resolve().parent.parent
+    workflow = _load_ci_workflow()
+    precommit_cfg = yaml.safe_load(
+        (repo_root / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    )
+    agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+    contributing_md = (repo_root / "CONTRIBUTING.md").read_text(encoding="utf-8")
+
+    _validate_offline_ci_gate_parity(
+        workflow, precommit_cfg, agents_md, contributing_md
+    )
+
+    # Fail closed if an offline hook is removed from .pre-commit-config.yaml
+    for missing_hook_id in (
+        "validate-ruleset",
+        "verify-offline-lockfile",
+        "audit-tui-catalog",
+    ):
+        mutated_pc = copy.deepcopy(precommit_cfg)
+        mutated_pc["repos"][0]["hooks"] = [
+            h for h in mutated_pc["repos"][0]["hooks"] if h["id"] != missing_hook_id
+        ]
+        with pytest.raises(AssertionError, match="lacks hook"):
+            _validate_offline_ci_gate_parity(
+                workflow, mutated_pc, agents_md, contributing_md
+            )
+
+    # Fail closed if a new offline static-checks step is added to ci.yml without hook/doc parity
+    mutated_wf = copy.deepcopy(workflow)
+    mutated_wf["jobs"]["static-checks"]["steps"].append(
+        {"name": "Validate New Guardrail", "run": "uv run python scripts/new_gate.py"}
+    )
+    with pytest.raises(AssertionError, match="Unmapped offline CI gate step"):
+        _validate_offline_ci_gate_parity(
+            mutated_wf, precommit_cfg, agents_md, contributing_md
+        )
+
+    # Fail closed if AGENTS.md or CONTRIBUTING.md drops a documented gate command
+    for token in (
+        "scripts/validate_ruleset.py --check",
+        "scripts/prepare_offline.py --cpu --verify-lockfile",
+        "python -m app.ui.catalog --audit-only",
+        "scripts/check_ruff_exception_ceilings.py",
+        "scripts/prompt_manifest.py verify --strict",
+    ):
+        with pytest.raises(AssertionError, match="AGENTS.md omits"):
+            _validate_offline_ci_gate_parity(
+                workflow,
+                precommit_cfg,
+                agents_md.replace(token, ""),
+                contributing_md,
+            )
+        with pytest.raises(AssertionError, match="CONTRIBUTING.md omits"):
+            _validate_offline_ci_gate_parity(
+                workflow,
+                precommit_cfg,
+                agents_md,
+                contributing_md.replace(token, ""),
+            )
 
 
 def test_gitleaks_config_fails_closed_on_missing_extend_or_blanket_exclusions():
