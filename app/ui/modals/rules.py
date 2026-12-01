@@ -1962,23 +1962,21 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 )
                 status_tag = status_re.group(1) if status_re else None
 
-            if kind == "policy" or is_compound or has_flags:
+            wants_policy = bool(
+                kind == "policy"
+                or is_compound
+                or has_flags
+                or (
+                    kind in ("keyword", "learned")
+                    and (draft["rename_pattern"] or draft["action"])
+                )
+            )
+            if wants_policy:
                 try:
                     prio_int = int(draft["priority_raw"] or "0")
                 except ValueError:
                     prio_int = 0
-                eff_type = pol_type
-                if kind != "policy" and not is_compound:
-                    eff_type = (
-                        "pattern"
-                        if (
-                            draft["regex"]
-                            or "*" in pattern
-                            or "?" in pattern
-                            or pattern.startswith(".")
-                        )
-                        else "keyword"
-                    )
+                eff_type = pol_type if kind == "policy" else "keyword"
                 pol_dict: dict[str, Any] = {
                     "type": eff_type,
                     "expression": eff_pattern or "*",

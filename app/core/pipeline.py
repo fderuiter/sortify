@@ -971,13 +971,14 @@ class SortPipeline(LifecycleTelemetryMixin):
                     self.emit_telemetry("plan_cancelled")
                     return None
 
+            bypassed_set = {str(f).replace("\\", "/") for f in metadata_bypassed} | {
+                str(d).replace("\\", "/") for d in (bypassed_items or ())
+            }
+
             if not bool(fast_path_only):
                 from app.core.extractor import build_corpus_generator
                 from app.core.progress import emit_progress
 
-                bypassed_set = {
-                    str(f).replace("\\", "/") for f in metadata_bypassed
-                } | {str(d).replace("\\", "/") for d in (bypassed_items or ())}
                 items_to_extract = (
                     [f for f in items if str(f).replace("\\", "/") not in bypassed_set]
                     if bypassed_set
@@ -1046,6 +1047,7 @@ class SortPipeline(LifecycleTelemetryMixin):
                 if (target_paths is None and explicit_items)
                 else target_paths
             )
+            ordered_bypassed = sorted(bypassed_set) if bypassed_set else None
             try:
                 gen_sig = inspect.signature(self.session.generate_sorting_plan)
                 has_var_kw = any(
@@ -1064,6 +1066,10 @@ class SortPipeline(LifecycleTelemetryMixin):
                     plan_kwargs["existing_folders"] = resolved_existing
                 if dest_dir and (has_var_kw or "dest_dir" in gen_sig.parameters):
                     plan_kwargs["dest_dir"] = dest_dir
+                if ordered_bypassed and (
+                    has_var_kw or "bypassed_items" in gen_sig.parameters
+                ):
+                    plan_kwargs["bypassed_items"] = ordered_bypassed
             except (ValueError, TypeError):
                 if target_paths is None and effective_target_paths is not None:
                     plan_kwargs["target_paths"] = effective_target_paths
@@ -1071,6 +1077,8 @@ class SortPipeline(LifecycleTelemetryMixin):
                     plan_kwargs["existing_folders"] = resolved_existing
                 if dest_dir:
                     plan_kwargs["dest_dir"] = dest_dir
+                if ordered_bypassed:
+                    plan_kwargs["bypassed_items"] = ordered_bypassed
 
             plan = self.session.generate_sorting_plan(**plan_kwargs)
             if plan is not None and not isinstance(plan, dict):

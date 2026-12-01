@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import zipfile
 from datetime import datetime
 from typing import Any, Protocol, cast
@@ -22,6 +23,7 @@ import pypdf
 from app.core.exceptions import ArchiveSafetyError
 from app.core.progress import emit_progress
 
+_PDFIUM_LOCK = threading.Lock()
 _IMAGE_EMBEDDED_DATE_EXTENSIONS = {
     ".jpg",
     ".jpeg",
@@ -910,11 +912,27 @@ class PdfExtractor:
         try:
             import pypdfium2 as pdfium
 
-            pdf = pdfium.PdfDocument(file_path)
-            if page_idx < len(pdf):
-                page = pdf[page_idx]
-                pil_image = page.render(scale=2.0).to_pil()
-                return pil_image
+            with _PDFIUM_LOCK:
+                pdf = pdfium.PdfDocument(file_path)
+                try:
+                    if page_idx < len(pdf):
+                        page = pdf[page_idx]
+                        try:
+                            bitmap = page.render(scale=2.0)
+                            try:
+                                return bitmap.to_pil()
+                            finally:
+                                if hasattr(bitmap, "close"):
+                                    with contextlib.suppress(Exception):
+                                        bitmap.close()
+                        finally:
+                            if hasattr(page, "close"):
+                                with contextlib.suppress(Exception):
+                                    page.close()
+                finally:
+                    if hasattr(pdf, "close"):
+                        with contextlib.suppress(Exception):
+                            pdf.close()
         except Exception as e:
             logging.warning(
                 f"Full-page rasterization via pypdfium2 failed for page {page_idx + 1} of {file_path}: {e}",

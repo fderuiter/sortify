@@ -285,6 +285,7 @@ def evaluate_static_file_routing(
     filename_only: str | None = None,
     check_extension_categories: bool = True,
     sorted_policies: list[dict] | None = None,
+    defer_content_inspection: bool = True,
 ) -> tuple[str | None, bool, bool]:
     """Evaluate static policies, keyword/learned rules, and extension categories.
 
@@ -302,19 +303,30 @@ def evaluate_static_file_routing(
         or keyword/learned rule matches.
     sorted_policies : list[dict] | None, optional
         Pre-sorted policy definitions to avoid re-sorting on every file.
+    defer_content_inspection : bool, optional
+        When ``True`` (default), halt static fallback on supported document
+        types whenever an earlier unmatched rule inspects extracted text.
 
     Returns
     -------
     tuple[str | None, bool, bool]
         ``(matched_target, matched_action, halt_evaluation)`` describing any
         matched destination folder, whether a valid policy action matched,
-        and whether a halting rule stopped downstream evaluation.
+        and whether a halting or content-deferring rule stopped downstream evaluation.
     """
     fn_lower = (
         filename_only
         if filename_only is not None
         else os.path.basename(file_path).lower()
     )
+    _, ext = os.path.splitext(file_path)
+    is_supported = registry.is_supported(ext)
+    static_status = (
+        "[STATUS:STATIC]"
+        if (is_supported and defer_content_inspection)
+        else "[STATUS:UNSUPPORTED]"
+    )
+
     if sorted_policies is None:
         raw_policies = getattr(settings, "POLICIES", []) if settings else []
         valid_policies = (
@@ -349,7 +361,7 @@ def evaluate_static_file_routing(
     eval_out = PolicyEngine.evaluate_policies(
         file_path,
         "",
-        "[STATUS:STATIC]",
+        static_status,
         pre_learned_policies,
         return_halting=True,
         is_sorted=True,
@@ -379,7 +391,7 @@ def evaluate_static_file_routing(
         post_out = PolicyEngine.evaluate_policies(
             file_path,
             "",
-            "[STATUS:STATIC]",
+            static_status,
             post_learned_policies,
             return_halting=True,
             is_sorted=True,
@@ -397,8 +409,13 @@ def evaluate_static_file_routing(
         if isinstance(kw_rules, dict):
             for keyword, target_folder in kw_rules.items():
                 kw_str = str(keyword)
-                if kw_str.strip() and kw_str.lower() in fn_lower and target_folder:
+                if not kw_str.strip() or not target_folder:
+                    continue
+                if kw_str.lower() in fn_lower:
                     matched_target = str(target_folder)
+                    break
+                if is_supported and defer_content_inspection:
+                    halt_evaluation = True
                     break
 
     if (
@@ -435,7 +452,9 @@ class MetadataPass:
         effective_callback = progress_callback or callback
 
         auto_quarantine_ratings = [
-            r for r in (getattr(settings, "AUTO_QUARANTINE_RATINGS", []) or []) if r
+            r
+            for r in (getattr(settings, "AUTO_QUARANTINE_RATINGS", None) or [])
+            if isinstance(r, str) and r.strip()
         ]
 
         def _policy_field(pol: object, key: str, default: object = "") -> object:
@@ -468,12 +487,18 @@ class MetadataPass:
                 else []
             )
             sorted_pols = PolicyEngine.sort_policies(valid_pols)
-            has_compliance = bool(auto_quarantine_ratings) or any(
-                bool(_policy_field(p, "enabled", True))
-                and PolicyEngine.rule_inspects_content(p)
-                for p in sorted_pols
+            raw_scoped_aq = (
+                getattr(scoped_cfg, "AUTO_QUARANTINE_RATINGS", None)
+                if scoped_cfg
+                else None
             )
-            bundle = (scoped_cfg, sorted_pols, has_compliance)
+            scoped_aq = (
+                [r for r in raw_scoped_aq if isinstance(r, str) and r.strip()]
+                if isinstance(raw_scoped_aq, (list, tuple, set))
+                else auto_quarantine_ratings
+            )
+            has_auto_quarantine = bool(scoped_aq)
+            bundle = (scoped_cfg, sorted_pols, has_auto_quarantine)
             scope_bundle_cache[cache_key] = bundle
             return bundle
 
@@ -521,6 +546,14 @@ class MetadataPass:
 
         bypassed_files = []
         docs_to_upsert = []
+        ephemeral_by_root: dict[str, dict[str, str]] = {}
+        touched_roots: set[str] = set()
+        if base_dir:
+            touched_roots.add(base_dir)
+        if isinstance(source_dirs, (list, tuple, set)):
+            for s_dir in source_dirs:
+                if isinstance(s_dir, str) and s_dir:
+                    touched_roots.add(s_dir)
 
         total_items = len(items_to_sort)
         for idx, item in enumerate(items_to_sort):
@@ -531,8 +564,10 @@ class MetadataPass:
 
             src_root, rel_p = parse_item_identifier(item, default_base_dir=base_dir)
             owning_root = src_root or base_dir or ""
-            scoped_settings, sorted_policies, has_content_compliance_policy = (
-                _get_scope_bundle(owning_root)
+            if owning_root:
+                touched_roots.add(owning_root)
+            scoped_settings, sorted_policies, has_auto_quarantine = _get_scope_bundle(
+                owning_root
             )
             item_path = os.path.join(src_root, rel_p) if src_root else item
             try:
@@ -550,137 +585,167 @@ class MetadataPass:
             file_hash = get_file_hash(item_path)
             _, ext = os.path.splitext(rel_p)
             is_supported = registry.is_supported(ext)
+            eval_status = "[STATUS:STATIC]" if is_supported else "[STATUS:UNSUPPORTED]"
 
             matched_target = None
             matched_policy_action = ""
             matched_from_policy = False
+            matched_from_pre_policy = False
             unmatched_higher_content_policy = False
-            if file_hash in hash_to_target:
-                matched_target = hash_to_target[file_hash]
-                matched_from_policy = True
-            else:
 
-                def _cand_inspects_content(pol_cand: object, p_type: str) -> bool:
-                    cand_conditions = _policy_field(pol_cand, "conditions", None)
-                    if isinstance(cand_conditions, list) and cand_conditions:
-                        return PolicyEngine._conditions_inspect_content(cand_conditions)
-                    return PolicyEngine.rule_inspects_content(pol_cand) or (
-                        p_type
-                        in (
-                            "keyword",
-                            "action",
-                            "compliance",
-                            "secret",
-                            "credential",
-                            "",
-                        )
-                        and bool(
-                            str(_policy_field(pol_cand, "expression", "") or "").strip()
-                        )
-                    )
-
-                fn_only_low = os.path.basename(rel_p).lower()
-                pre_pols = [p for p in sorted_policies if is_pre_learned_policy(p)]
-                post_pols = [p for p in sorted_policies if not is_pre_learned_policy(p)]
-                pre_halted = False
-                for pol_cand in pre_pols:
-                    if not _policy_field(pol_cand, "enabled", True):
-                        continue
-                    p_type = str(_policy_field(pol_cand, "type", "") or "").lower()
-                    if PolicyEngine.match_policy(
-                        pol_cand,
-                        item_path,
-                        "",
-                        "[STATUS:STATIC]",
-                        abs_file_path=item_path,
-                    ):
-                        matched_from_policy = True
-                        matched_policy_action = str(
-                            _policy_field(pol_cand, "action", "") or ""
-                        ).lower()
-                        break
-                    if _cand_inspects_content(pol_cand, p_type):
-                        unmatched_higher_content_policy = True
-                    if _policy_field(pol_cand, "halting", False):
-                        pre_halted = True
-                        break
-
-                matched_from_learned = False
-                if not matched_from_policy and not pre_halted:
-                    learned_cfg = (
-                        getattr(scoped_settings, "LEARNED_RULES", {})
-                        if scoped_settings
-                        else {}
-                    )
-                    if isinstance(learned_cfg, dict) and learned_cfg:
-                        norm_rel_chk = rel_p.replace("\\", "/")
-                        rej_chk = rejected_by_doc.get(norm_rel_chk, set())
-                        for l_kw, l_target in learned_cfg.items():
-                            if not l_target:
-                                continue
-                            lt_clean = (
-                                str(l_target).replace("\\", "/").strip("/").lower()
-                            )
-                            if lt_clean in rej_chk or (
-                                lt_clean.split("/")[0] in rej_chk
-                            ):
-                                continue
-                            if matches_learned_rule_pattern(str(l_kw), fn_only_low):
-                                matched_from_learned = True
-                                break
-
-                if (
-                    not matched_from_policy
-                    and not pre_halted
-                    and not matched_from_learned
+            fn_only_low = os.path.basename(rel_p).lower()
+            norm_rel_p = rel_p.replace("\\", "/")
+            rejected_set = rejected_by_doc.get(norm_rel_p, set())
+            pre_pols = [p for p in sorted_policies if is_pre_learned_policy(p)]
+            post_pols = [p for p in sorted_policies if not is_pre_learned_policy(p)]
+            pre_halted = False
+            post_halted = False
+            for pol_cand in pre_pols:
+                if not _policy_field(pol_cand, "enabled", True):
+                    continue
+                if PolicyEngine.match_policy(
+                    pol_cand,
+                    item_path,
+                    "",
+                    eval_status,
+                    abs_file_path=item_path,
                 ):
+                    matched_from_policy = True
+                    matched_from_pre_policy = True
+                    raw_t = _policy_field(pol_cand, "target_path", "")
+                    if raw_t:
+                        matched_target = str(raw_t)
+                    matched_policy_action = str(
+                        _policy_field(pol_cand, "action", "") or ""
+                    ).lower()
+                    break
+                if is_supported and PolicyEngine.rule_inspects_content(pol_cand):
+                    unmatched_higher_content_policy = True
+                    pre_halted = True
+                    break
+                if _policy_field(pol_cand, "halting", False):
+                    pre_halted = True
+                    break
+
+            if not matched_from_policy and not pre_halted:
+                matched_from_learned = False
+                learned_cfg = (
+                    getattr(scoped_settings, "LEARNED_RULES", {})
+                    if scoped_settings
+                    else {}
+                )
+                if isinstance(learned_cfg, dict) and learned_cfg:
+                    for l_kw, l_target in learned_cfg.items():
+                        if not l_target:
+                            continue
+                        lt_clean = str(l_target).replace("\\", "/").strip("/").lower()
+                        if lt_clean in rejected_set or (
+                            lt_clean.split("/")[0] in rejected_set
+                        ):
+                            continue
+                        if matches_learned_rule_pattern(str(l_kw), fn_only_low):
+                            matched_from_learned = True
+                            matched_target = str(l_target)
+                            break
+
+                if not matched_from_learned:
                     for pol_cand in post_pols:
                         if not _policy_field(pol_cand, "enabled", True):
                             continue
-                        p_type = str(_policy_field(pol_cand, "type", "") or "").lower()
                         if PolicyEngine.match_policy(
                             pol_cand,
                             item_path,
                             "",
-                            "[STATUS:STATIC]",
+                            eval_status,
                             abs_file_path=item_path,
                         ):
                             matched_from_policy = True
+                            raw_t = _policy_field(pol_cand, "target_path", "")
+                            if raw_t:
+                                matched_target = str(raw_t)
                             matched_policy_action = str(
                                 _policy_field(pol_cand, "action", "") or ""
                             ).lower()
                             break
-                        if _cand_inspects_content(pol_cand, p_type):
+                        if is_supported and PolicyEngine.rule_inspects_content(
+                            pol_cand
+                        ):
                             unmatched_higher_content_policy = True
+                            post_halted = True
+                            break
                         if _policy_field(pol_cand, "halting", False):
+                            post_halted = True
                             break
 
-                matched_target, _matched_action, _halt_eval = (
-                    evaluate_static_file_routing(
-                        item_path,
-                        scoped_settings,
-                        filename_only=fn_only_low,
-                        check_extension_categories=not is_supported,
-                        sorted_policies=sorted_policies,
+                if (
+                    not matched_from_learned
+                    and not matched_from_policy
+                    and not post_halted
+                    and not unmatched_higher_content_policy
+                ):
+                    kw_halted = False
+                    kw_cfg = (
+                        getattr(scoped_settings, "KEYWORD_RULES", {})
+                        if scoped_settings
+                        else {}
                     )
-                )
+                    if isinstance(kw_cfg, dict) and kw_cfg:
+                        for kw_k, kw_target in kw_cfg.items():
+                            kw_str = str(kw_k)
+                            if not kw_str.strip() or not kw_target:
+                                continue
+                            kt_clean = (
+                                str(kw_target).replace("\\", "/").strip("/").lower()
+                            )
+                            if kt_clean in rejected_set or (
+                                kt_clean.split("/")[0] in rejected_set
+                            ):
+                                continue
+                            if kw_str.lower() in fn_only_low:
+                                matched_target = str(kw_target)
+                                break
+                            if is_supported:
+                                unmatched_higher_content_policy = True
+                                kw_halted = True
+                                break
+                    if not matched_target and not is_supported and not kw_halted:
+                        matched_target = get_extension_category_target(
+                            item_path, scoped_settings
+                        )
 
-            norm_rel_p = rel_p.replace("\\", "/")
-            rejected_set = rejected_by_doc.get(norm_rel_p, set())
             if matched_target:
                 mt_clean = str(matched_target).replace("\\", "/").strip("/").lower()
                 if mt_clean in rejected_set or (mt_clean.split("/")[0] in rejected_set):
                     matched_target = None
 
-            if (matched_target or matched_policy_action in ("unarchive", "trash")) and (
+            if (
+                not matched_target
+                and matched_policy_action not in ("unarchive", "trash")
+                and not pre_halted
+                and not post_halted
+                and not unmatched_higher_content_policy
+                and file_hash in hash_to_target
+            ):
+                cand_hist = hash_to_target[file_hash]
+                ch_clean = str(cand_hist).replace("\\", "/").strip("/").lower()
+                if ch_clean not in rejected_set and (
+                    ch_clean.split("/")[0] not in rejected_set
+                ):
+                    matched_target = cand_hist
+
+            matched_static_rule = bool(
+                matched_target or matched_policy_action in ("unarchive", "trash")
+            )
+            if matched_static_rule and (
                 not is_supported
                 or (
-                    not has_content_compliance_policy
-                    and (matched_from_policy or not unmatched_higher_content_policy)
+                    (matched_from_pre_policy or not has_auto_quarantine)
+                    and matched_static_rule
+                    and not unmatched_higher_content_policy
                 )
             ):
                 bypassed_files.append(item)
-                docs_to_upsert.append((src_root, rel_p, file_hash, "[STATUS:BYPASSED]"))
+                ephemeral_by_root.setdefault(owning_root, {})[norm_rel_p] = file_hash
                 emit_progress(
                     effective_callback,
                     progress_or_update=progress_ratio,
@@ -709,6 +774,9 @@ class MetadataPass:
                     unit_count=idx + 1,
                     unit_type="files",
                 )
+
+        if db is not None and hasattr(db, "_record_ephemeral_bypass"):
+            db._record_ephemeral_bypass(ephemeral_by_root, touched_roots=touched_roots)
 
         if docs_to_upsert and db:
             db.upsert_documents(docs_to_upsert)

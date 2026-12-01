@@ -1402,58 +1402,19 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         if not os.path.exists(abs_path):
             return
 
-        def _policy_inspects_body_text(pol: Any) -> bool:
-            if PolicyEngine.rule_inspects_content(pol):
-                return True
-            if not (
-                isinstance(pol, dict) or hasattr(pol, "get") or hasattr(pol, "type")
-            ):
-                return False
-            p_enabled = (
-                pol.get("enabled", True)
-                if isinstance(pol, dict)
-                else getattr(pol, "enabled", True)
-            )
-            if p_enabled is False:
-                return False
-            p_conds = (
-                pol.get("conditions")
-                if isinstance(pol, dict)
-                else getattr(pol, "conditions", None)
-            )
-            if isinstance(p_conds, list) and p_conds:
-                return PolicyEngine._conditions_inspect_content(p_conds)
-            p_type = (
-                str(
-                    (
-                        pol.get("type", "")
-                        if isinstance(pol, dict)
-                        else getattr(pol, "type", "")
-                    )
-                    or ""
-                )
-                .strip()
-                .lower()
-            )
-            p_expr = str(
-                (
-                    pol.get("expression", "")
-                    if isinstance(pol, dict)
-                    else getattr(pol, "expression", "")
-                )
-                or ""
-            ).strip()
-            return p_type in (
-                "keyword",
-                "action",
-                "compliance",
-                "secret",
-                "credential",
-                "",
-            ) and bool(p_expr)
+        from app.core.extractor_strategies import registry
 
-        has_text_inspecting_policies = has_compliance_content_policies or any(
-            _policy_inspects_body_text(p) for p in (policies or [])
+        is_supported_ext = registry.is_supported(os.path.splitext(rel_path)[1])
+        raw_kw_rules = getattr(scoped_settings, "KEYWORD_RULES", {})
+        has_active_keyword_rules = isinstance(raw_kw_rules, dict) and any(
+            str(k).strip() and v for k, v in raw_kw_rules.items()
+        )
+        has_text_inspecting_policies = has_compliance_content_policies or (
+            is_supported_ext
+            and (
+                any(PolicyEngine.rule_inspects_content(p) for p in (policies or []))
+                or has_active_keyword_rules
+            )
         )
 
         if not has_compliance_content_policies:
@@ -1522,9 +1483,6 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             return
 
         # Phase 2: Text Extraction, Incremental Model Training, and AI Planning via SortPipeline
-        from app.core.extractor_strategies import registry
-
-        is_supported_ext = registry.is_supported(os.path.splitext(rel_path)[1])
         slow_plan_kwargs: dict[str, Any] = {
             "fast_path_only": False,
             "target_paths": [rel_path],

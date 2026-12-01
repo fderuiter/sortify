@@ -85,9 +85,8 @@ def test_metadata_pass_cache_bypass(tmp_path):
         )
         assert res == ["file1.txt"]
         callback.assert_called_once()
-        db.upsert_documents.assert_called_once_with(
-            [(str(tmp_path), "file1.txt", "hash123", "[STATUS:BYPASSED]")]
-        )
+        db.upsert_documents.assert_not_called()
+        db._record_ephemeral_bypass.assert_called_once()
 
 
 def test_metadata_pass_keyword_rule(tmp_path):
@@ -105,9 +104,8 @@ def test_metadata_pass_keyword_rule(tmp_path):
             str(tmp_path), ["my_invoice_2026.pdf"], settings, db, None, None
         )
         assert res == ["my_invoice_2026.pdf"]
-        db.upsert_documents.assert_called_once_with(
-            [(str(tmp_path), "my_invoice_2026.pdf", "hash456", "[STATUS:BYPASSED]")]
-        )
+        db.upsert_documents.assert_not_called()
+        db._record_ephemeral_bypass.assert_called_once()
 
 
 def test_metadata_pass_keyword_rule_with_empty_keyword(tmp_path):
@@ -142,9 +140,8 @@ def test_metadata_pass_learned_rule(tmp_path):
             str(tmp_path), ["super_receipt.png"], settings, db, None, None
         )
         assert res == ["super_receipt.png"]
-        db.upsert_documents.assert_called_once_with(
-            [(str(tmp_path), "super_receipt.png", "hash789", "[STATUS:BYPASSED]")]
-        )
+        db.upsert_documents.assert_not_called()
+        db._record_ephemeral_bypass.assert_called_once()
 
 
 def test_metadata_pass_learned_rule_with_empty_keyword(tmp_path):

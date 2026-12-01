@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "ec59babc266eca8c60ea670e2e800e6413d3436a02cc1ce6700e08ba4c0fbedb"
+    "checksum": "28b0a587c67e1c4c1b34fa3dcca53b752c83fcc81daf3edabd61362b5e358039"
   },
   "classes": [
     {
@@ -103,6 +103,11 @@
           "annotation": "list[dict] | None",
           "default": "None",
           "name": "sorted_policies"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "defer_content_inspection"
         }
       ],
       "returns": "tuple[str | None, bool, bool]"
