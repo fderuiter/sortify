@@ -27,6 +27,7 @@ from app.core.pipeline import reroot_plan
 from app.core.plan_format import (
     count_plan_actions,
     format_plan_tree,
+    simulate_plan_preview,
     validate_duplicate_mode_for_headless,
 )
 from app.core.session_catalog import list_sessions
@@ -632,25 +633,46 @@ def _emit_scan_filter_diagnostics_stderr(
         )
 
 
+def _emit_simulation_warnings_stderr(warnings: list[str] | None) -> None:
+    """Print simulation integrity and collision warnings to stderr."""
+    for raw_warn in warnings or []:
+        msg = str(raw_warn).strip()
+        if not msg:
+            continue
+        prefix = "" if msg.startswith("Warning:") else "Warning: "
+        print(f"{prefix}{msg}", file=sys.stderr)
+
+
 def _print_plan_for_humans(
     plan: dict,
     target_path: Path,
     verb: str,
     quiet: bool = False,
     scan_diagnostics: dict[str, Any] | None = None,
+    simulation: dict[str, Any] | None = None,
 ) -> None:
     """Print the plan tree to stdout and a one-line summary to stderr."""
-    lines, n_files, n_folders = format_plan_tree(plan)
     plan_counts = count_plan_actions(plan)
+    if simulation is not None:
+        lines = list(simulation.get("lines") or [])
+        n_files = int(simulation.get("would_move_count") or 0)
+        n_folders = int(simulation.get("folder_count") or 0)
+        skipped_total = int(simulation.get("would_skip_count") or 0)
+    else:
+        lines, n_files, n_folders = format_plan_tree(plan)
+        skipped_total = plan_counts["skipped"]
+
     if not lines:
         print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
         if not quiet:
             _emit_scan_filter_diagnostics_stderr(scan_diagnostics)
-            if plan_counts["skipped"] > 0:
+            if skipped_total > 0:
                 print(
-                    f"0 moved, {plan_counts['skipped']} skipped.",
+                    f"0 moved, {skipped_total} skipped.",
                     file=sys.stderr,
                 )
+        if simulation is not None:
+            _emit_simulation_warnings_stderr(simulation.get("warnings"))
         return
     if not quiet:
         dup_parts: list[str] = []
@@ -658,14 +680,16 @@ def _print_plan_for_humans(
             dup_parts.append(f"{plan_counts['staged']} staged")
         if plan_counts["trashed"] > 0:
             dup_parts.append(f"{plan_counts['trashed']} staged for trash")
-        if plan_counts["skipped"] > 0:
-            dup_parts.append(f"{plan_counts['skipped']} skipped")
+        if skipped_total > 0:
+            dup_parts.append(f"{skipped_total} skipped")
         dup_note = f" ({', '.join(dup_parts)})" if dup_parts else ""
         print(
             f"{verb} {n_files} file(s) into {n_folders} folder(s){dup_note} in '{target_path}':",
             file=sys.stderr,
         )
     print("\n".join(lines))
+    if simulation is not None:
+        _emit_simulation_warnings_stderr(simulation.get("warnings"))
 
 
 _reroot_plan = reroot_plan
@@ -783,6 +807,9 @@ def _maybe_export_simulation_report(
     args: argparse.Namespace,
     plan: Any,
     base_dir: str,
+    *,
+    settings: AppSettings | None = None,
+    simulation_results: dict[str, Any] | None = None,
 ) -> None:
     """Export a JSON or HTML simulation report when ``--export-report`` is provided."""
     export_report_path = getattr(args, "export_report", None)
@@ -796,7 +823,13 @@ def _maybe_export_simulation_report(
         fmt = "json" if str(export_report_path).lower().endswith(".json") else "html"
     fmt = str(fmt).lower()
 
-    exporter = SimulationExporter(plan, base_dir=base_dir)
+    conflict_pol = str(getattr(settings, "CONFLICT_POLICY", "skip") or "skip")
+    exporter = SimulationExporter(
+        plan,
+        base_dir=base_dir,
+        simulation_results=simulation_results,
+        conflict_policy=conflict_pol,
+    )
     if fmt == "json":
         exporter.export_json(export_report_path)
     else:
@@ -835,20 +868,42 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
         plan_health = _extract_plan_health_telemetry(plan)
 
         if dest_dir and dest_abs:
-            plan = reroot_plan(plan, dest_dir, source_dir=str(target_path))
+            plan = reroot_plan(
+                plan,
+                dest_dir,
+                source_dir=str(target_path),
+                create_dest_dir=not dry_run,
+            )
             session.base_dir = dest_abs
 
+        effective_base_dir = dest_abs if (dest_dir and dest_abs) else str(target_path)
         serializable_plan = _make_json_serializable(plan)
-        _maybe_export_simulation_report(args, plan, base_dir=str(target_path))
+        sim_preview: dict[str, Any] | None = None
 
         if dry_run:
+            sim_preview = simulate_plan_preview(
+                effective_base_dir,
+                plan,
+                conflict_policy=str(
+                    getattr(settings, "CONFLICT_POLICY", "skip") or "skip"
+                ),
+            )
+            _maybe_export_simulation_report(
+                args,
+                plan,
+                base_dir=effective_base_dir,
+                settings=settings,
+                simulation_results=sim_preview["verification"],
+            )
             result = {
                 "status": "success",
                 "dry_run": True,
                 "target_directory": str(target_path),
-                "destination_directory": (
-                    str(Path(dest_dir).resolve()) if dest_dir else str(target_path)
-                ),
+                "destination_directory": effective_base_dir,
+                "conflict_policy": sim_preview["conflict_policy"],
+                "safety_status": sim_preview["safety_status"],
+                "collisions": _make_json_serializable(sim_preview["collisions"]),
+                "warnings": list(sim_preview["warnings"]),
                 "scan_diagnostics": scan_diagnostics,
                 "model_status": plan_health["model_status"],
                 "degradation_reason": plan_health["degradation_reason"],
@@ -856,6 +911,12 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "plan": serializable_plan,
             }
         else:
+            _maybe_export_simulation_report(
+                args,
+                plan,
+                base_dir=effective_base_dir,
+                settings=settings,
+            )
             flush_trash = bool(getattr(args, "flush_trash", False))
             outcome = pipeline.execute(plan, flush_trash=flush_trash)
             moved_count = len(outcome.moved) + len(outcome.quarantined)
@@ -898,6 +959,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     "Would move",
                     quiet=quiet,
                     scan_diagnostics=scan_diagnostics,
+                    simulation=sim_preview,
                 )
                 if not quiet:
                     print(
@@ -1030,13 +1092,28 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
         scan_diagnostics = scan_diag_tracker.to_dict()
         plan_health = _extract_plan_health_telemetry(plan)
         serializable_plan = _make_json_serializable(plan)
+        sim_preview = simulate_plan_preview(
+            str(target_path),
+            plan,
+            conflict_policy=str(getattr(settings, "CONFLICT_POLICY", "skip") or "skip"),
+        )
 
-        _maybe_export_simulation_report(args, plan, base_dir=str(target_path))
+        _maybe_export_simulation_report(
+            args,
+            plan,
+            base_dir=str(target_path),
+            settings=settings,
+            simulation_results=sim_preview["verification"],
+        )
 
         result = {
             "status": "success",
             "target_directory": str(target_path),
             "files_scanned": len(files),
+            "conflict_policy": sim_preview["conflict_policy"],
+            "safety_status": sim_preview["safety_status"],
+            "collisions": _make_json_serializable(sim_preview["collisions"]),
+            "warnings": list(sim_preview["warnings"]),
             "scan_diagnostics": scan_diagnostics,
             "model_status": plan_health["model_status"],
             "degradation_reason": plan_health["degradation_reason"],
@@ -1061,6 +1138,7 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
                 "Would move",
                 quiet=quiet,
                 scan_diagnostics=scan_diagnostics,
+                simulation=sim_preview,
             )
 
         sys.exit(0)
@@ -1438,6 +1516,28 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
     quiet = getattr(args, "quiet", False)
 
     batch_plan = coordinator.plan_batch(validated_paths, dest_dir=resolved_dest)
+    if getattr(args, "export_report", None):
+        from app.core.pipeline import _merge_rerooted_plans_into_dest
+
+        if batch_plan.resolved_dest and batch_plan.unified_plan is not None:
+            export_plan: Any = batch_plan.unified_plan
+            export_base_dir = batch_plan.resolved_dest
+        elif len(batch_plan.groups) == 1:
+            export_plan = batch_plan.groups[0].plan
+            export_base_dir = batch_plan.groups[0].source_root
+        elif batch_plan.groups:
+            export_plan = _merge_rerooted_plans_into_dest(batch_plan.groups)
+            export_base_dir = batch_plan.groups[0].source_root
+        else:
+            export_plan = {}
+            export_base_dir = resolved_dest or ""
+        _maybe_export_simulation_report(
+            args,
+            export_plan,
+            base_dir=export_base_dir,
+            settings=settings,
+        )
+
     batch_result = coordinator.execute_batch(
         batch_plan, dry_run=dry_run, flush_trash=flush_trash
     )
@@ -1456,6 +1556,12 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
         "trashed_count": batch_result.trashed_count,
         "results": processed_results,
     }
+    if dry_run:
+        result["conflict_policy"] = batch_plan.conflict_policy
+        result["would_move_count"] = batch_result.would_move_count
+        result["would_skip_count"] = batch_result.would_skip_count
+        result["warnings"] = list(batch_result.warnings)
+        result["collisions"] = _make_json_serializable(batch_result.collisions)
     if batch_result.trash_handoff:
         result["trash_handoff"] = batch_result.trash_handoff
     if drop_trash_errors:
@@ -1464,6 +1570,31 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
     if json_output:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
         sys.stdout.flush()
+    elif dry_run:
+        if batch_result.plan_lines:
+            if not quiet:
+                extra_parts: list[str] = []
+                if batch_result.staged_count > 0:
+                    extra_parts.append(f"{batch_result.staged_count} staged")
+                if batch_result.trashed_count > 0:
+                    extra_parts.append(f"{batch_result.trashed_count} staged for trash")
+                if batch_result.would_skip_count > 0:
+                    extra_parts.append(f"{batch_result.would_skip_count} skipped")
+                extra_note = f" ({', '.join(extra_parts)})" if extra_parts else ""
+                print(
+                    f"Would move {batch_result.would_move_count} file(s) across {len(processed_results)} target item(s){extra_note}:",
+                    file=sys.stderr,
+                )
+            print("\n".join(batch_result.plan_lines))
+        else:
+            print("Nothing to sort for dropped target(s).", file=sys.stderr)
+        _emit_simulation_warnings_stderr(batch_result.warnings)
+        if not quiet:
+            print(
+                "Dry run: no files were moved. Run again without --dry-run "
+                "to move them, or add --json for machine-readable output.",
+                file=sys.stderr,
+            )
     else:
         if not quiet:
             count_parts = [f"{batch_result.moved_count} moved"]

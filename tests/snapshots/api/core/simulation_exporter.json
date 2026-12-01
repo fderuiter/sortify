@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "8ae66c1bad662288e6b699d002151583f5ab9ebf46ff860263a9615abb1a21c6"
+    "checksum": "c36dbd4fd1bf75362b3cd8bc6191c3a1ecb9e451347df2d24a5690680c932697"
   },
   "classes": [
     {
@@ -31,6 +31,11 @@
               "annotation": "dict[str, Any] | None",
               "default": "None",
               "name": "simulation_results"
+            },
+            {
+              "annotation": "str",
+              "default": "'skip'",
+              "name": "conflict_policy"
             }
           ],
           "returns": null

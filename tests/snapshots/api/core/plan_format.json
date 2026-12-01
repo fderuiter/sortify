@@ -1,16 +1,39 @@
 {
   "_metadata": {
-    "checksum": "0c10f7069f3a719565e1f2da999041b4f29205671aff1cdb079a2556ab8aa3b1"
+    "checksum": "732112b2925509304bd8fd36f858f2c518e73026f9f0d3a072bf6e33e79ee455"
   },
   "classes": [],
   "functions": [
     {
       "async": false,
       "decorators": [],
+      "name": "compute_simulation_safety_status",
+      "parameters": [
+        {
+          "annotation": "Mapping[str, Any] | None",
+          "default": null,
+          "name": "verification"
+        },
+        {
+          "annotation": "str",
+          "default": "'skip'",
+          "name": "conflict_policy"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "sensitivity_holds_count"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "count_plan_actions",
       "parameters": [
         {
-          "annotation": "dict[str, Any] | None",
+          "annotation": "dict[str, Any] | Any | None",
           "default": null,
           "name": "plan"
         }
@@ -23,12 +46,30 @@
       "name": "format_plan_tree",
       "parameters": [
         {
-          "annotation": "dict",
+          "annotation": "dict[str, Any] | Any",
           "default": null,
           "name": "plan"
+        },
+        {
+          "annotation": "Mapping[tuple[str, ...], Mapping[str, Any]] | None",
+          "default": "None",
+          "name": "collision_annotations"
         }
       ],
       "returns": "tuple[list[str], int, int]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "format_rule_tag",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "info"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,
@@ -92,6 +133,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "normalize_conflict_policy",
+      "parameters": [
+        {
+          "annotation": "object",
+          "default": null,
+          "name": "value"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "normalize_duplicate_mode",
       "parameters": [
         {
@@ -101,6 +155,62 @@
         }
       ],
       "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "preview_safe_rename_filename",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "dest_dir"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "filename"
+        },
+        {
+          "annotation": "set[str] | None",
+          "default": "None",
+          "name": "moving_sources"
+        },
+        {
+          "annotation": "set[str] | None",
+          "default": "None",
+          "name": "reserved_paths"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "source_path"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "simulate_plan_preview",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "plan"
+        },
+        {
+          "annotation": "str",
+          "default": "'skip'",
+          "name": "conflict_policy"
+        }
+      ],
+      "returns": "dict[str, Any]"
     },
     {
       "async": false,

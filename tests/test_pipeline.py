@@ -851,3 +851,130 @@ def test_app_session_lock_folders_sorted_canonical_order(tmp_path, monkeypatch):
         assert entered == sorted(
             [os.path.realpath(str(a_dir)), os.path.realpath(str(z_dir))]
         )
+
+
+def test_reroot_plan_create_dest_dir_flag_and_nested_merge_source_path(tmp_path):
+    """reroot_plan(create_dest_dir=False) avoids mkdir on disk and _merge_rerooted_plans_into_dest reads source_path before ../ relative_source."""
+    from app.core.pipeline import (
+        DropBatchGroupPlan,
+        _merge_rerooted_plans_into_dest,
+        reroot_plan,
+    )
+
+    src_dir = tmp_path / "src_ws"
+    src_dir.mkdir()
+    nda = src_dir / "nda_partner.txt"
+    nda.write_text("Confidential partner NDA")
+
+    raw_plan = {
+        "Legal/Contracts": {
+            "nda_partner.txt": {
+                "__type__": "file",
+                "relative_source": "../../nda_partner.txt",
+                "target_filename": "nda_partner.txt",
+                "routed_by": "keyword",
+                "match": "nda",
+            }
+        }
+    }
+
+    missing_dest = tmp_path / "dry_run_dest" / "sub"
+    rerooted = reroot_plan(
+        raw_plan,
+        str(missing_dest),
+        source_dir=str(src_dir),
+        create_dest_dir=False,
+    )
+    assert not missing_dest.exists()
+    assert not missing_dest.parent.exists()
+
+    dest_key = str(missing_dest.resolve() / "Legal/Contracts")
+    assert dest_key in rerooted
+    leaf = rerooted[dest_key]["nda_partner.txt"]
+    assert leaf["source_path"] == str(nda)
+
+    group_plan = DropBatchGroupPlan(
+        source_root=str(src_dir),
+        rel_files=["nda_partner.txt"],
+        target_paths=[str(nda)],
+        session=None,
+        pipeline=SortPipeline(None, settings=AppSettings()),
+        plan=rerooted,
+        re_rooted=True,
+    )
+    merged = _merge_rerooted_plans_into_dest([group_plan])
+    merged_bucket = merged[dest_key]
+    merged_keys = list(merged_bucket.keys())
+    assert merged_keys == [f"{src_dir}::nda_partner.txt"]
+    assert ".." not in merged_keys[0]
+
+
+def test_drop_batch_coordinator_dry_run_diagnostics_trash_policy_and_rule_tags(
+    tmp_path, monkeypatch
+):
+    """DropBatchCoordinator dry_run sets moved_count=0, counts skip collisions, preserves missing dest_dir, and emits [POLICY: trash] + [RULE: ...]."""
+    from app.core.pipeline import DropBatchCoordinator
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir_dry"))
+    settings = AppSettings()
+    settings.AI_CONSENT_GRANTED = False
+    settings.CONFLICT_POLICY = "skip"
+    settings.KEYWORD_RULES = {"invoice": "Finance"}
+    settings.POLICIES = [
+        {
+            "type": "keyword",
+            "expression": "obsolete_tmp",
+            "action": "trash",
+            "target_path": "_Trash",
+            "priority": 90,
+        }
+    ]
+
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    inv_file = incoming / "invoice.txt"
+    inv_file.write_text("Monthly invoice statement")
+    trash_file = incoming / "obsolete_tmp.txt"
+    trash_file.write_text("obsolete_tmp scratch file")
+
+    # 1. Non-existent dest_dir is never created during plan_batch or dry-run execute_batch
+    missing_dest = tmp_path / "uncreated_dest"
+    coord = DropBatchCoordinator(settings)
+    bplan_missing = coord.plan_batch(
+        [str(inv_file), str(trash_file)], dest_dir=str(missing_dest)
+    )
+    assert not missing_dest.exists()
+    dry_missing_res = coord.execute_batch(bplan_missing, dry_run=True, flush_trash=True)
+    assert not missing_dest.exists()
+    assert dry_missing_res.moved_count == 0
+    assert dry_missing_res.would_move_count == 1
+    assert dry_missing_res.trashed_count == 1
+    assert dry_missing_res.would_skip_count == 0
+    joined_lines = "\n".join(dry_missing_res.plan_lines)
+    assert "[POLICY: trash] obsolete_tmp.txt" in joined_lines
+    assert "[DUPLICATE: trash]" not in joined_lines
+    assert '[RULE: keyword "obsolete_tmp"]' in joined_lines
+    assert '[RULE: keyword "invoice"]' in joined_lines
+
+    # 2. Existing collision on disk under skip vs rename
+    existing_dest = tmp_path / "existing_dest"
+    (existing_dest / "Finance").mkdir(parents=True)
+    (existing_dest / "Finance" / "invoice.txt").write_text("Already on disk")
+
+    bplan_col = coord.plan_batch([str(inv_file)], dest_dir=str(existing_dest))
+    dry_skip = coord.execute_batch(bplan_col, dry_run=True, close_sessions=False)
+    assert dry_skip.moved_count == 0
+    assert dry_skip.would_move_count == 0
+    assert dry_skip.would_skip_count == 1
+    assert len(dry_skip.warnings) >= 1
+    assert len(dry_skip.collisions) >= 1
+    assert any("[COLLISION: skip]" in ln for ln in dry_skip.plan_lines)
+
+    coord.apply_user_overrides(bplan_col, conflict_policy="rename")
+    dry_ren = coord.execute_batch(bplan_col, dry_run=True)
+    assert dry_ren.moved_count == 0
+    assert dry_ren.would_move_count == 1
+    assert dry_ren.would_skip_count == 0
+    assert any(
+        "[COLLISION: rename -> invoice_1.txt]" in ln for ln in dry_ren.plan_lines
+    )

@@ -2872,8 +2872,6 @@ class IncrementalAnalyzer:
                     pol_node_info["policy_priority"] = pol_priority
                 if pol_action:
                     pol_node_info["policy_action"] = pol_action
-                    if pol_action == "trash":
-                        pol_node_info["duplicate_action"] = "trash"
                 if post_unarchive_act:
                     pol_node_info["post_unarchive_action"] = post_unarchive_act
                 if post_unarchive_tgt is not None:
@@ -3077,8 +3075,6 @@ class IncrementalAnalyzer:
                     pol_flat_info["policy_priority"] = pol_priority
                 if pol_action:
                     pol_flat_info["policy_action"] = pol_action
-                    if pol_action == "trash":
-                        pol_flat_info["duplicate_action"] = "trash"
                 if post_unarchive_act:
                     pol_flat_info["post_unarchive_action"] = post_unarchive_act
                 if post_unarchive_tgt is not None:
@@ -3198,8 +3194,6 @@ class IncrementalAnalyzer:
                     )
                     if pol_act_override:
                         info["policy_action"] = pol_act_override
-                        if pol_act_override == "trash":
-                            info["duplicate_action"] = "trash"
                     post_act_override = (
                         matched_pol.get("post_unarchive_action")
                         if isinstance(matched_pol, dict)
