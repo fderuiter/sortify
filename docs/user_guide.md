@@ -326,7 +326,7 @@ smart-autosorter daemon stop
 
 ![Watchdog Event Aggregation & Debounce State Machine](assets/diagrams/user_guide_watchdog_state.svg)
 
-- **Incomplete downloads are ignored.** Files ending in `.crdownload`, `.tmp` or `.download` are skipped until they are finished.
+- **Incomplete downloads and lock files are ignored.** Files ending in `.crdownload`, `.tmp`, `.download`, `.part`, `.partial`, `.opdownload`, `.aria2`, or `.!qb`, Office and LibreOffice lock files (`~$*`, `.~lock.*#`), and Safari `*.download/` bundles are skipped, and files with open write handles or active companion files are held until they finish and close.
 - **Bursts are batched.** After a file event the daemon waits 0.6 seconds (`DEBOUNCE_DELAY`) for more changes, and never more than 5 seconds (`MAX_DEBOUNCE_DELAY`) during a continuous stream of writes.
 
 ## Offline Mode

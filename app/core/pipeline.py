@@ -189,6 +189,13 @@ def validate_drop_paths(
                 )
             )
             continue
+        if scan_filter.is_transient_lock(abs_path):
+            issues.append(
+                DropPathIssue(
+                    raw_path, clean_path, abs_path, "ignored", "transient_lock"
+                )
+            )
+            continue
         validated_paths.append(abs_path)
 
     return validated_paths, issues
@@ -918,7 +925,9 @@ class SortPipeline(LifecycleTelemetryMixin):
                         filtered_items.append(it)
                     else:
                         sample_val = (
-                            scan_filter.matched_ignored_extension(cand_abs)
+                            scan_filter.matched_ignored_extension(
+                                cand_abs, base_dir=src_root or self.base_dir
+                            )
                             if skip_reason == "ignored_extension"
                             else (os.path.basename(cand_abs.rstrip("/\\")) or str(it))
                         )

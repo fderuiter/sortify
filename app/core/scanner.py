@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import re
+import stat
+from collections.abc import Sequence
 from contextvars import ContextVar
 from typing import Any
 
@@ -13,7 +15,16 @@ from app.core.path_utils import is_junction_entry
 
 _DEFAULT_QUARANTINE_DIRS = ("_Quarantine_Staging", "_Compliance_Quarantine")
 _INTERNAL_OWNED_DIRS = (".sortify_duplicates", ".sortify_overwritten", ".branches")
-DEFAULT_IGNORED_EXTENSIONS = (".crdownload", ".tmp", ".download")
+DEFAULT_IGNORED_EXTENSIONS = (
+    ".crdownload",
+    ".tmp",
+    ".download",
+    ".part",
+    ".partial",
+    ".opdownload",
+    ".aria2",
+    ".!qb",
+)
 SCAN_EXCLUSION_REASONS = (
     "max_depth",
     "ignored_extension",
@@ -84,7 +95,7 @@ class ScanDiagnostics:
                 "ignored_dir",
                 "sortifyignore",
             )
-            else reason
+            else ("ignored_extension" if reason == "transient_lock" else reason)
         )
         if norm_reason not in self._counts:
             return
@@ -306,6 +317,138 @@ def _is_same_or_under(candidate_abs: str, parent_abs: str) -> bool:
                 return True
     except OSError:
         pass
+    return False
+
+
+_ACTIVE_COMPANION_DOWNLOAD_EXTS: tuple[str, ...] = (
+    ".crdownload",
+    ".download",
+    ".part",
+    ".partial",
+    ".opdownload",
+    ".aria2",
+    ".!qb",
+)
+_OFFICE_LOCK_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".doc",
+        ".docx",
+        ".docm",
+        ".dot",
+        ".dotx",
+        ".xls",
+        ".xlsx",
+        ".xlsm",
+        ".ppt",
+        ".pptx",
+        ".pptm",
+        ".rtf",
+    }
+)
+
+
+def _is_transient_lock_name(name: str) -> bool:
+    """Return True when entry name matches Office (~$*) or LibreOffice (.~lock.*#) lock patterns."""
+    if not name:
+        return False
+    return name.startswith("~$") or (name.startswith(".~lock.") and name.endswith("#"))
+
+
+def _matches_lock_companion(
+    entry_lower: str,
+    filename_lower: str,
+    stem_lower: str,
+    suffix_lower: str,
+    *,
+    allow_any_word_slice: bool,
+) -> bool:
+    """Return True when entry_lower is an Office or LibreOffice lock file for filename_lower."""
+    if entry_lower in (f"~${filename_lower}", f".~lock.{filename_lower}#"):
+        return True
+    if allow_any_word_slice or suffix_lower in _OFFICE_LOCK_SUFFIXES:
+        if len(stem_lower) == 7 and entry_lower == f"~${stem_lower[1:]}{suffix_lower}":
+            return True
+        if len(stem_lower) >= 8 and entry_lower == f"~${stem_lower[2:]}{suffix_lower}":
+            return True
+    return False
+
+
+def has_active_companion_file(
+    path_str: str | os.PathLike[str],
+    ignored_extensions: Sequence[str] | None = None,
+) -> bool:
+    """Return True when path_str has an active sibling download or lock companion file."""
+    if not path_str:
+        return False
+    abs_path = os.path.abspath(os.fspath(path_str))
+    try:
+        st = os.stat(abs_path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+
+    filename = os.path.basename(abs_path)
+    if not filename or _is_transient_lock_name(filename):
+        return False
+
+    parent_dir = os.path.dirname(abs_path) or "."
+    filename_lower = filename.lower()
+    stem, suffix = os.path.splitext(filename)
+    stem_lower = stem.lower()
+    suffix_lower = suffix.lower()
+    is_zero_byte = st.st_size == 0
+
+    all_exts: list[str] = list(_ACTIVE_COMPANION_DOWNLOAD_EXTS)
+    for raw_ext in ignored_extensions or DEFAULT_IGNORED_EXTENSIONS:
+        if not isinstance(raw_ext, str):
+            continue
+        clean_ext = raw_ext.strip().lower()
+        if not clean_ext:
+            continue
+        if not clean_ext.startswith("."):
+            clean_ext = f".{clean_ext}"
+        if clean_ext not in all_exts:
+            all_exts.append(clean_ext)
+
+    direct_sidecars = {
+        f"{filename_lower}{ext}"
+        for ext in (all_exts if is_zero_byte else _ACTIVE_COMPANION_DOWNLOAD_EXTS)
+    }
+    zero_byte_stem_sidecars = (
+        {f"{stem_lower}{ext}" for ext in _ACTIVE_COMPANION_DOWNLOAD_EXTS if stem_lower}
+        if is_zero_byte
+        else set()
+    )
+
+    try:
+        with os.scandir(parent_dir) as entries:
+            for entry in entries:
+                if entry.name == filename:
+                    continue
+                entry_lower = entry.name.lower()
+                if entry_lower == filename_lower:
+                    continue
+                if entry_lower in direct_sidecars:
+                    return True
+                if _matches_lock_companion(
+                    entry_lower,
+                    filename_lower,
+                    stem_lower,
+                    suffix_lower,
+                    allow_any_word_slice=is_zero_byte,
+                ):
+                    return True
+                if is_zero_byte and stem_lower:
+                    if entry_lower in zero_byte_stem_sidecars:
+                        return True
+                    if entry_lower.startswith(f"{stem_lower}.") and any(
+                        entry_lower.endswith(ext)
+                        for ext in _ACTIVE_COMPANION_DOWNLOAD_EXTS
+                    ):
+                        return True
+    except OSError:
+        return False
     return False
 
 
@@ -968,21 +1111,48 @@ class ScanFilter:
             or self.is_project_dir(path_str, base_dir=base_dir)
             or self.is_ignored_dir(path_str, base_dir=base_dir)
             or self.is_sortifyignored(path_str, base_dir=base_dir, is_dir=True)
+            or self.has_ignored_extension(path_str, base_dir=base_dir)
+            or self.is_transient_lock(path_str, base_dir=base_dir)
         )
 
-    def has_ignored_extension(self, path_str: str) -> bool:
-        """Return True when path_str ends with one of IGNORED_EXTENSIONS."""
-        return self.matched_ignored_extension(path_str) is not None
+    def has_ignored_extension(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when any scoped segment (or basename) ends with one of IGNORED_EXTENSIONS."""
+        return self.matched_ignored_extension(path_str, base_dir=base_dir) is not None
 
-    def matched_ignored_extension(self, path_str: str) -> str | None:
-        """Return the matched ignored extension for path_str, or None."""
+    def matched_ignored_extension(
+        self, path_str: str, base_dir: str | None = None
+    ) -> str | None:
+        """Return the matched ignored extension for path_str relative to base_dir, or None."""
         if not path_str or not self.ignored_extensions:
             return None
-        lower_name = os.path.basename(str(path_str).rstrip("/\\")).lower()
-        for ext in self.ignored_extensions:
-            if lower_name.endswith(ext):
-                return ext
+        scoped = self._scoped_relative_parts(path_str, base_dir=base_dir)
+        segments = (
+            scoped
+            if scoped is not None
+            else (os.path.basename(str(path_str).rstrip("/\\")),)
+        )
+        for seg in segments:
+            lower_name = seg.lower()
+            for ext in self.ignored_extensions:
+                if lower_name.endswith(ext):
+                    return ext
         return None
+
+    def is_transient_lock(self, path_str: str, base_dir: str | None = None) -> bool:
+        """Return True when any scoped segment (or basename) matches a transient lock pattern (~$* or .~lock.*#)."""
+        if not path_str:
+            return False
+        scoped = self._scoped_relative_parts(path_str, base_dir=base_dir)
+        if scoped is not None:
+            return any(_is_transient_lock_name(part) for part in scoped)
+        name = os.path.basename(str(path_str).rstrip("/\\"))
+        return _is_transient_lock_name(name)
+
+    def has_active_companion_file(self, path_str: str) -> bool:
+        """Return True when path_str has an active sibling download or lock companion file."""
+        return has_active_companion_file(
+            path_str, ignored_extensions=self.ignored_extensions
+        )
 
     def is_quarantine(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when path_str belongs to a staging or compliance quarantine folder."""
@@ -1030,6 +1200,13 @@ class ScanFilter:
             return False
         if _is_quarantine_entry_name(name, self.quarantine_prefixes):
             return False
+        if (
+            self.has_ignored_extension(dir_abs_path, base_dir=base_dir)
+            or self.has_ignored_extension(name)
+            or self.is_transient_lock(dir_abs_path, base_dir=base_dir)
+            or _is_transient_lock_name(name)
+        ):
+            return False
         if name.lower().endswith(MACOS_PACKAGE_SUFFIXES) or self.is_package_bundle(
             dir_abs_path, base_dir=base_dir
         ):
@@ -1053,7 +1230,7 @@ class ScanFilter:
         check_depth: bool = False,
         check_hidden: bool = True,
     ) -> str | None:
-        """Return exclusion reason ('protected', 'app_bundle', 'project_dir', 'ignored_dir', 'sortifyignore', 'quarantine', 'hidden', 'ignored_extension', 'max_depth') or None."""
+        """Return exclusion reason ('protected', 'app_bundle', 'project_dir', 'ignored_dir', 'sortifyignore', 'quarantine', 'hidden', 'ignored_extension', 'transient_lock', 'max_depth') or None."""
         if not path_str:
             return "empty"
         if self.is_protected(path_str, base_dir=base_dir):
@@ -1070,8 +1247,10 @@ class ScanFilter:
             return "quarantine"
         if check_hidden and self.is_hidden(path_str, base_dir=base_dir):
             return "hidden"
-        if self.has_ignored_extension(path_str):
+        if self.has_ignored_extension(path_str, base_dir=base_dir):
             return "ignored_extension"
+        if self.is_transient_lock(path_str, base_dir=base_dir):
+            return "transient_lock"
         if check_depth and self.exceeds_max_depth(path_str, base_dir=base_dir):
             return "max_depth"
         return None
@@ -1138,6 +1317,10 @@ def discover_existing_folders(
                         continue
                     if filt.is_sortifyignored(entry.path, base_dir=root, is_dir=True):
                         continue
+                    if filt.has_ignored_extension(
+                        entry.path, base_dir=root
+                    ) or filt.is_transient_lock(entry.path, base_dir=root):
+                        continue
                     norm_key = entry.name.lower()
                     discovered_by_key[norm_key] = entry.name
         except OSError as exc:
@@ -1160,6 +1343,16 @@ def _scan_dir_recursive(
         if scan_filter.is_quarantine(scan_target, base_dir=base):
             scan_filter.diagnostics.record("quarantine", target_label)
             return files
+        if bool(rel_path):
+            matched_target_ext = scan_filter.matched_ignored_extension(
+                scan_target, base_dir=base
+            )
+            if matched_target_ext is not None:
+                scan_filter.diagnostics.record("ignored_extension", matched_target_ext)
+                return files
+            if scan_filter.is_transient_lock(scan_target, base_dir=base):
+                scan_filter.diagnostics.record("transient_lock", target_label)
+                return files
         if (
             scan_filter.is_protected(scan_target, base_dir=base)
             or scan_filter.is_package_bundle(scan_target, base_dir=base)
@@ -1211,9 +1404,14 @@ def _scan_dir_recursive(
                     if entry.name.lower().endswith(MACOS_PACKAGE_SUFFIXES):
                         scan_filter.diagnostics.record("protected", entry.name)
                         continue
-                    matched_ext = scan_filter.matched_ignored_extension(entry.name)
+                    matched_ext = scan_filter.matched_ignored_extension(
+                        entry_abs_path, base_dir=base
+                    )
                     if matched_ext is not None:
                         scan_filter.diagnostics.record("ignored_extension", matched_ext)
+                        continue
+                    if scan_filter.is_transient_lock(entry_abs_path, base_dir=base):
+                        scan_filter.diagnostics.record("transient_lock", entry.name)
                         continue
                     if scan_filter.is_sortifyignored(
                         entry_abs_path, base_dir=base, is_dir=False
@@ -1238,6 +1436,16 @@ def _scan_dir_recursive(
                             )
                         )
                     elif (
+                        matched_dir_ext := scan_filter.matched_ignored_extension(
+                            entry_abs_path, base_dir=base
+                        )
+                    ) is not None:
+                        scan_filter.diagnostics.record(
+                            "ignored_extension", matched_dir_ext
+                        )
+                    elif scan_filter.is_transient_lock(entry_abs_path, base_dir=base):
+                        scan_filter.diagnostics.record("transient_lock", entry.name)
+                    elif (
                         entry.name.lower().endswith(MACOS_PACKAGE_SUFFIXES)
                         or scan_filter.is_package_bundle(entry_abs_path, base_dir=base)
                         or scan_filter.is_project_dir(entry_abs_path, base_dir=base)
@@ -1255,9 +1463,14 @@ def _scan_dir_recursive(
                             "max_depth", entry_rel_path.replace("\\", "/")
                         )
                 else:
-                    matched_ext = scan_filter.matched_ignored_extension(entry.name)
+                    matched_ext = scan_filter.matched_ignored_extension(
+                        entry_abs_path, base_dir=base
+                    )
                     if matched_ext is not None:
                         scan_filter.diagnostics.record("ignored_extension", matched_ext)
+                        continue
+                    if scan_filter.is_transient_lock(entry_abs_path, base_dir=base):
+                        scan_filter.diagnostics.record("transient_lock", entry.name)
                         continue
                     if scan_filter.is_sortifyignored(
                         entry_abs_path, base_dir=base, is_dir=False
@@ -1312,6 +1525,15 @@ def get_files_recursively(
             active_filter.diagnostics.record("quarantine", first_seg)
             return []
         target_rel_abs = os.path.join(base, rel_path)
+        matched_rel_ext = active_filter.matched_ignored_extension(
+            target_rel_abs, base_dir=base
+        )
+        if matched_rel_ext is not None:
+            active_filter.diagnostics.record("ignored_extension", matched_rel_ext)
+            return []
+        if active_filter.is_transient_lock(target_rel_abs, base_dir=base):
+            active_filter.diagnostics.record("transient_lock", first_seg)
+            return []
         if (
             active_filter.is_protected(target_rel_abs, base_dir=base)
             or active_filter.is_package_bundle(target_rel_abs, base_dir=base)

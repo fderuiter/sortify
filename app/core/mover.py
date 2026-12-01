@@ -1931,7 +1931,8 @@ def _prepare_chunk_move_item(
             or item_filter.is_project_dir(source_path)
             or item_filter.is_ignored_dir(source_path)
             or item_filter.is_sortifyignored(source_path)
-            or item_filter.has_ignored_extension(source_path)
+            or item_filter.has_ignored_extension(source_path, base_dir=base_dir)
+            or item_filter.is_transient_lock(source_path, base_dir=base_dir)
         ):
             return None
 
@@ -3538,7 +3539,12 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     or scan_filter.is_project_dir(item["source_path"])
                     or scan_filter.is_ignored_dir(item["source_path"])
                     or scan_filter.is_sortifyignored(item["source_path"])
-                    or scan_filter.has_ignored_extension(item["source_path"])
+                    or scan_filter.has_ignored_extension(
+                        item["source_path"], base_dir=base_dir
+                    )
+                    or scan_filter.is_transient_lock(
+                        item["source_path"], base_dir=base_dir
+                    )
                 )
             ]
             move_items = []
