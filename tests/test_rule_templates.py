@@ -3,24 +3,39 @@
 from app.config import AppSettings
 from app.core.policy_engine import PolicyEngine
 from app.core.rule_templates import (
+    analyze_starter_template_conflicts,
     apply_starter_templates,
+    build_starter_template_import_result,
+    build_starter_template_preview_rows,
+    get_recommended_starter_pack_ids,
     get_starter_template_by_id,
+    get_starter_template_status,
+    get_starter_template_statuses,
     get_starter_templates,
 )
 
 
 def test_get_starter_templates():
-    """Verify built-in starter rule template packs exist and have required fields."""
+    """Verify built-in starter rule template packs include all 10 consumer, dev, and document packs."""
     templates = get_starter_templates()
-    assert len(templates) >= 6
+    assert len(templates) == 10
 
-    ids = [t.id for t in templates]
-    assert "financial_tax" in ids
-    assert "medical_health" in ids
-    assert "legal_contracts" in ids
-    assert "personal_admin" in ids
-    assert "work_projects" in ids
-    assert "office_hr" in ids
+    by_id = {t.id: t for t in templates}
+    expected_titles = {
+        "media_downloads": "Media & Downloads",
+        "developer_workspace": "Developer Workspace",
+        "screenshots_captures": "Screenshots & Captures",
+        "installers_packages": "Installers & Packages",
+        "financial_tax": "Financial & Tax Documents",
+        "medical_health": "Medical & Health Records",
+        "legal_contracts": "Legal & Contracts",
+        "personal_admin": "Personal Admin & Utilities",
+        "work_projects": "Work & Projects",
+        "office_hr": "Office & HR Records",
+    }
+    for pack_id, title in expected_titles.items():
+        assert pack_id in by_id
+        assert by_id[pack_id].title == title
 
     for pack in templates:
         assert pack.id
@@ -28,6 +43,16 @@ def test_get_starter_templates():
         assert pack.description
         assert isinstance(pack.keyword_rules, dict)
         assert isinstance(pack.policies, list)
+        assert isinstance(pack.extension_categories, dict)
+        assert isinstance(pack.notes, dict)
+        assert isinstance(pack.recommended_presets, list)
+
+    downloads_recommended = get_recommended_starter_pack_ids("downloads")
+    assert downloads_recommended == [
+        "media_downloads",
+        "screenshots_captures",
+        "installers_packages",
+    ]
 
 
 def test_get_starter_template_by_id():
@@ -109,3 +134,70 @@ def test_policy_engine_routing_with_starter_templates(tmp_path):
     matched2 = PolicyEngine.evaluate_policies(file_path2, doc_text2, None, policies)
     assert matched2 is not None
     assert matched2.target_path == "Legal/Confidential"
+
+
+def test_starter_templates_import_result_conflicts_statuses_and_disabled_staging(
+    tmp_path,
+):
+    """Verify ImportResult conversion, conflict detection, scoped status badges, and disabled staging in FOLDER_RULE_SCOPES."""
+    downloads_dir = str(tmp_path / "Downloads")
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    scoped = settings.for_folder(downloads_dir)
+
+    # Seed custom existing keyword rule in scoped folder
+    scoped.KEYWORD_RULES = {"ebook": "Custom/MyBooks"}
+
+    import_res = build_starter_template_import_result(
+        ["media_downloads", "screenshots_captures"]
+    )
+    assert "ebook" in import_res.keyword_rules
+    assert "screen_recording" in import_res.keyword_rules
+    assert len(import_res.policies) > 0
+
+    conflicts = analyze_starter_template_conflicts(
+        settings,
+        ["media_downloads"],
+        folder=downloads_dir,
+    )
+    assert any(c.identifier == "ebook" for c in conflicts)
+
+    # Initially partial/none before applying
+    statuses_before = get_starter_template_statuses(settings, folder=downloads_dir)
+    assert statuses_before["screenshots_captures"] == "none"
+    assert statuses_before["media_downloads"] == "partial"
+
+    # Stage `screenshots_captures` disabled into FOLDER_RULE_SCOPES[downloads_dir]
+    apply_starter_templates(scoped, ["screenshots_captures"], stage_disabled=True)
+    assert "screen_recording" in scoped.DISABLED_KEYWORD_RULES
+    assert "screen_recording" not in scoped.KEYWORD_RULES
+    assert len(scoped.POLICIES) > 0
+    assert all(p.get("enabled") is False for p in scoped.POLICIES)
+    assert (
+        get_starter_template_status(
+            "screenshots_captures", settings, folder=downloads_dir
+        )
+        == "staged"
+    )
+
+    # Apply `installers_packages` active
+    apply_starter_templates(scoped, ["installers_packages"], stage_disabled=False)
+    assert (
+        get_starter_template_status(
+            "installers_packages", settings, folder=downloads_dir
+        )
+        == "active"
+    )
+
+    # Preview rows expose pattern, kind, target_folder, note, and status
+    rows = build_starter_template_preview_rows(
+        ["media_downloads", "screenshots_captures"],
+        settings=settings,
+        folder=downloads_dir,
+        stage_disabled=True,
+    )
+    assert len(rows) > 0
+    assert any(r["pattern"] == "ebook" and "Conflict" in r["status"] for r in rows)
+    assert any(
+        r["pattern"] == "screen_recording" and r["status"] == "Staged" and r["note"]
+        for r in rows
+    )

@@ -28,6 +28,18 @@ SAMPLE_CORPUS_ITEMS: dict[str, str] = {
         "Candidate resume packet, annual department performance_review rubric, and staff "
         "onboarding acknowledgement for the updated employee handbook."
     ),
+    "demo_downloads_audio.txt": (
+        "Downloaded podcast episode transcript and audiobook chapter notes from consumer feed."
+    ),
+    "demo_dev_release.patch": (
+        "Release changelog diff and postmortem hotfix patch for developer workspace build."
+    ),
+    "Screenshot_2026-02-14.txt": (
+        "Captured desktop screen_recording annotation and UI screencast review notes."
+    ),
+    "demo_setup_bundle.txt": (
+        "Desktop application setup and package installer release verification notes."
+    ),
     "empty.txt": "",
 }
 
@@ -48,8 +60,9 @@ def simulate_corpus_classification(
 ) -> dict[str, dict[str, Any]]:
     """Run an in-memory classification dry-run against the sample document corpus.
 
-    Evaluates keyword rules and compliance policies from selected starter template
-    packs and/or application settings without writing any files to disk.
+    Evaluates keyword rules, extension categories, and compliance policies from
+    selected starter template packs and/or application settings without writing
+    any files to disk.
 
     Args:
         selected_packs: Optional list of starter template pack IDs to evaluate.
@@ -71,6 +84,7 @@ def simulate_corpus_classification(
 
     keyword_rules: dict[str, str] = {}
     policies: list[dict[str, Any]] = []
+    extension_categories: dict[str, list[str]] = {}
 
     # Load base rules from settings if provided
     if settings is not None:
@@ -78,6 +92,11 @@ def simulate_corpus_classification(
             keyword_rules.update(settings.KEYWORD_RULES)
         if hasattr(settings, "POLICIES") and settings.POLICIES:
             policies.extend([dict(p) for p in settings.POLICIES])
+        raw_ext_cats = getattr(settings, "EXTENSION_CATEGORIES", None)
+        if isinstance(raw_ext_cats, dict):
+            for cat, exts in raw_ext_cats.items():
+                if isinstance(exts, (list, tuple, set)):
+                    extension_categories[str(cat)] = [str(e).lower() for e in exts]
 
     # Merge rules from selected starter template packs
     if selected_packs:
@@ -90,6 +109,14 @@ def simulate_corpus_classification(
                 for policy in pack.policies:
                     if policy not in policies:
                         policies.append(dict(policy))
+                for cat, exts in pack.extension_categories.items():
+                    if isinstance(exts, (list, tuple, set)):
+                        merged_exts = list(extension_categories.get(str(cat), []))
+                        for ext_item in exts:
+                            ext_low = str(ext_item).lower()
+                            if ext_low not in merged_exts:
+                                merged_exts.append(ext_low)
+                        extension_categories[str(cat)] = merged_exts
 
     sorted_policies = PolicyEngine.sort_policies(policies)
     sample_items = get_sample_corpus_items()
@@ -149,8 +176,26 @@ def simulate_corpus_classification(
                 matched_rule = f"Keyword ({matched_kw})"
                 confidence = 0.88
             else:
-                # 3. Fallback semantic heuristics
-                if (
+                # 3. Evaluate configured extension category mappings
+                ext = os.path.splitext(filename_lower)[1]
+                ext_no_dot = ext.lstrip(".")
+                matched_ext_folder = None
+                if ext:
+                    for cat_folder, ext_list in extension_categories.items():
+                        if ext in ext_list or ext_no_dot in ext_list:
+                            matched_ext_folder = cat_folder
+                            break
+                if matched_ext_folder:
+                    category = (
+                        matched_ext_folder.split("/")[0]
+                        if "/" in matched_ext_folder
+                        else matched_ext_folder
+                    )
+                    target_path = os.path.join(matched_ext_folder, filename)
+                    matched_rule = f"Extension ({ext})"
+                    confidence = 0.85
+                # 4. Fallback semantic heuristics
+                elif (
                     "finance" in filename_lower
                     or "finance" in content_lower
                     or "money" in content_lower
