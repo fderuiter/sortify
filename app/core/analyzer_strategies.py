@@ -1828,12 +1828,15 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
     def __init__(self, model_path: str | None = None):
         self._generator = None
+        self._explicit_generator = False
         self.task = None
         self.token_biases = {}
         self._explicit_model_path = model_path
-        self.model_path = (
+        resolved_default = (
             model_path if model_path is not None else self._resolve_default_model_path()
         )
+        self._implicit_model_path = None if model_path is not None else resolved_default
+        self.model_path = resolved_default
 
         self._model_initialized = False
         self._gguf_active = False
@@ -1889,6 +1892,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         """Re-resolve ``self.model_path`` when no explicit ``model_path`` was supplied."""
         if getattr(self, "_explicit_model_path", None) is not None:
             return
+        if getattr(self, "_explicit_generator", False):
+            return
+        if self.model_path != getattr(self, "_implicit_model_path", None):
+            return
         env_gen_path = (os.environ.get("GENERATIVE_NAMING_PATH") or "").strip()
         if env_gen_path and os.path.exists(env_gen_path):
             resolved: str | None = env_gen_path
@@ -1896,6 +1903,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             return
         else:
             resolved = self._resolve_default_model_path()
+        self._implicit_model_path = resolved
         if resolved != self.model_path:
             self.model_path = resolved
             self._generator = None
@@ -1958,6 +1966,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
     @generator.setter
     def generator(self, value):
         self._generator = value
+        self._explicit_generator = value is not None
 
     def unload(self):
         """Unload generative naming strategy model references and worker processes."""
