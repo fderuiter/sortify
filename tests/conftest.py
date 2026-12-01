@@ -380,7 +380,12 @@ def pytest_runtest_logreport(report):
         # Write to uncaptured stdout to bypass pytest buffering
         try:
             message_escaped = message.replace("\r", "").replace("\n", "%0A")
-            sys.__stdout__.write(f"\n::error:: {message_escaped}\n")
+            out_line = f"\n::error:: {message_escaped}\n"
+            enc = getattr(sys.__stdout__, "encoding", None) or "utf-8"
+            safe_line = out_line.encode(enc, errors="replace").decode(
+                enc, errors="replace"
+            )
+            sys.__stdout__.write(safe_line)
             sys.__stdout__.flush()
         except Exception:
             pass

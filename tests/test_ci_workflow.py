@@ -2238,3 +2238,36 @@ def test_main_ruleset_schema_and_live_enforcement_audit():
     assert "scripts/validate_ruleset.py" in Path("docs/branch_protection.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify pytest_runtest_logreport never drops ::error:: annotations when sys.__stdout__ is cp1252."""
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from tests.conftest import pytest_runtest_logreport
+
+    monkeypatch.chdir(tmp_path)
+    raw_buf = io.BytesIO()
+    cp1252_stdout = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "__stdout__", cp1252_stdout)
+
+    fake_report = SimpleNamespace(
+        failed=True,
+        when="call",
+        nodeid="tests/test_sample_playground.py::test_demo",
+        longrepr="╭─ Rich Traceback ─╮\n│ AssertionError   │\n╰──────────────────╯",
+    )
+    pytest_runtest_logreport(fake_report)
+    cp1252_stdout.flush()
+
+    emitted = raw_buf.getvalue().decode("cp1252")
+    assert (
+        "::error:: Test Failed (call): tests/test_sample_playground.py::test_demo"
+        in emitted
+    )
+    assert "AssertionError" in emitted
+    assert (tmp_path / "pytest_failures.txt").is_file()
