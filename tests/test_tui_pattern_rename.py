@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
+from textual.widgets import Tree
 
 from app.ui.modals.edit import RenameModal, RenameResult
 from app.ui.tui import AutoSorterTUI
@@ -360,9 +361,14 @@ def test_action_rename_node_batch_branching(sample_plan):
         app.plan = sample_plan
 
         async with app.run_test() as pilot:
-            # Only 3 Documents checked
-            sample_plan["Invoices"]["inv_2026_01.pdf"]["is_checked"] = False
             app.rebuild_tree()
+            await pilot.pause()
+            tree = app.query_one("#plan-tree", Tree)
+            doc_folder = next(
+                n for n in tree.root.children if "Documents" in str(n.label)
+            )
+            app.active_tree_node = doc_folder
+            app.action_toggle_selection()
             await pilot.pause()
 
             pushed_modals = []
@@ -466,6 +472,8 @@ def test_batch_rename_nested_folders_and_non_dict_metadata(
 
         async with app.run_test() as pilot:
             app.rebuild_tree()
+            await pilot.pause()
+            app.action_toggle_select_all()
             await pilot.pause()
 
             batch_res = RenameResult(
@@ -670,8 +678,8 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                     lambda d: d.get("is_file") and d.get("key") == "tax_2024.pdf"
                 )
                 assert tax_node is not None
-                tax_node.data["info"]["is_checked"] = True
-                app.rebuild_tree()
+                app.active_tree_node = tax_node
+                tree.select_node(tax_node)
                 await pilot.pause(0.02)
 
                 monkeypatch.setattr(

@@ -28,6 +28,119 @@ def _load_docs_workflow():
         return yaml.safe_load(f)
 
 
+def _load_dependabot_config():
+    config_path = Path(".github/dependabot.yml")
+    assert config_path.exists(), f"Dependabot config missing: {config_path}"
+    with open(config_path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_groups():
+    """Verify .github/dependabot.yml schema, offline_bundle/** exclusion, and 0.x group isolation."""
+    import re
+
+    cfg = _load_dependabot_config()
+    assert isinstance(cfg, dict)
+    assert cfg.get("version") == 2
+    assert set(cfg.keys()) <= {
+        "version",
+        "updates",
+        "registries",
+        "enable-beta-ecosystems",
+    }
+
+    updates = cfg.get("updates")
+    assert isinstance(updates, list) and len(updates) >= 2
+
+    allowed_update_keys = {
+        "package-ecosystem",
+        "directory",
+        "directories",
+        "exclude-paths",
+        "schedule",
+        "open-pull-requests-limit",
+        "labels",
+        "groups",
+        "ignore",
+        "allow",
+    }
+    allowed_group_keys = {
+        "patterns",
+        "exclude-patterns",
+        "update-types",
+        "dependency-type",
+        "applies-to",
+    }
+    for entry in updates:
+        assert isinstance(entry, dict)
+        assert set(entry.keys()) <= allowed_update_keys
+        for grp in (entry.get("groups") or {}).values():
+            assert isinstance(grp, dict)
+            assert set(grp.keys()) <= allowed_group_keys
+
+    uv_entry = next(
+        (u for u in updates if u.get("package-ecosystem") == "uv"),
+        None,
+    )
+    assert uv_entry is not None, (
+        "Missing package-ecosystem: 'uv' rule in dependabot.yml"
+    )
+    assert uv_entry.get("directory") == "/"
+    assert "offline_bundle/**" in (uv_entry.get("exclude-paths") or [])
+
+    groups = uv_entry.get("groups") or {}
+    assert "python-minor-patch" in groups
+    assert "python-zero-major-patch" in groups
+
+    minor_patch_grp = groups["python-minor-patch"]
+    assert minor_patch_grp.get("patterns") == ["*"]
+    assert set(minor_patch_grp.get("update-types") or []) == {"patch", "minor"}
+    excluded = [
+        re.sub(r"[-_.]+", "-", str(p)).strip().lower()
+        for p in (minor_patch_grp.get("exclude-patterns") or [])
+    ]
+    assert excluded == sorted(set(excluded)), (
+        "python-minor-patch exclude-patterns must be unique and sorted"
+    )
+
+    zero_major_grp = groups["python-zero-major-patch"]
+    assert zero_major_grp.get("update-types") == ["patch"]
+    zero_patterns = [
+        re.sub(r"[-_.]+", "-", str(p)).strip().lower()
+        for p in (zero_major_grp.get("patterns") or [])
+    ]
+    assert zero_patterns == excluded
+
+    uv_lock = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))
+    locked_zero_x: set[str] = set()
+    for pkg in uv_lock.get("package", []):
+        if not isinstance(pkg, dict):
+            continue
+        source = pkg.get("source")
+        if isinstance(source, dict) and (
+            source.get("virtual") == "." or source.get("editable") == "."
+        ):
+            continue
+        name = re.sub(r"[-_.]+", "-", str(pkg.get("name", ""))).strip().lower()
+        version = str(pkg.get("version", "")).strip()
+        if name and name != "smart-autosorter" and version.startswith("0."):
+            locked_zero_x.add(name)
+
+    missing_exclusions = sorted(locked_zero_x - set(excluded))
+    assert not missing_exclusions, (
+        f"0.x packages in uv.lock missing from dependabot.yml exclude-patterns: {missing_exclusions}"
+    )
+
+    gitignore_lines = {
+        line.strip()
+        for line in Path(".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "offline_bundle/*" in gitignore_lines
+    assert "!offline_bundle/requirements.txt" not in gitignore_lines
+    assert not Path("offline_bundle/requirements.txt").exists()
+
+
 def test_no_changes_path_filter_job():
     """Verify that the redundant changes path filter job is removed from ci.yml."""
     workflow = _load_ci_workflow()
@@ -452,7 +565,7 @@ def test_no_ci_job_executes_duplicate_uv_sync():
 
 
 def test_verify_offline_bundle_frozen_and_ml_verification():
-    """Verify verify-offline-bundle validates the frozen manifest, checks git diff, and tests ML imports."""
+    """Verify verify-offline-bundle validates uv.lock export, builds bundle from uv.lock, checks git diff, and tests ML imports."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert "verify-offline-bundle" in jobs
@@ -461,7 +574,13 @@ def test_verify_offline_bundle_frozen_and_ml_verification():
     steps = jobs["verify-offline-bundle"].get("steps", [])
     run_scripts = "\n".join(s.get("run", "") for s in steps)
 
-    assert "scripts/prepare_offline.py --cpu --frozen" in run_scripts
+    assert "scripts/prepare_offline.py --cpu --verify-lockfile" in run_scripts
+    prepare_step = next(s for s in steps if s.get("name") == "Prepare Offline Bundle")
+    assert (
+        prepare_step.get("run", "").strip()
+        == "uv run --no-project python scripts/prepare_offline.py --cpu"
+    )
+    assert "scripts/prepare_offline.py --cpu --frozen" not in run_scripts
     assert "git diff --exit-code" in run_scripts
     assert "RUNNER_TEMP" in run_scripts
     assert "scripts/install_offline.py offline-install" in run_scripts
@@ -668,11 +787,9 @@ def test_precommit_hooks_full_repo_readonly_parity():
     local_repo = precommit_cfg["repos"][0]
     hooks = {h["id"]: h for h in local_repo["hooks"]}
 
-    assert "gitleaks" in hooks
-    assert "scripts/run_secret_scan.py --mode staged" in hooks["gitleaks"]["entry"]
-    assert hooks["gitleaks"].get("args") == ["--config", ".gitleaks.toml"]
-    assert hooks["gitleaks"].get("pass_filenames") is False
-
+    assert "gitleaks" not in hooks, (
+        "Duplicate staged 'gitleaks' hook must be omitted in favor of unified 'gitleaks-dir'"
+    )
     assert "gitleaks-dir" in hooks
     gitleaks_dir_hook = hooks["gitleaks-dir"]
     assert gitleaks_dir_hook.get("pass_filenames") is False, (
@@ -692,6 +809,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
         "validate-docs",
         "validate-diagram-artifacts",
         "validate-config-schema",
+        "validate-ruleset",
         "verify-offline-lockfile",
         "audit-tui-catalog",
     ):
@@ -699,6 +817,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
             f"{hook_id} must set pass_filenames: false"
         )
 
+    assert "scripts/validate_ruleset.py --check" in hooks["validate-ruleset"]["entry"]
     assert (
         "scripts/prepare_offline.py --cpu --verify-lockfile"
         in hooks["verify-offline-lockfile"]["entry"]
@@ -852,18 +971,32 @@ def test_precommit_hooks_full_repo_readonly_parity():
     ):
         assert not re.search(hooks["validate-signatures"]["files"], ignored_sig_path)
 
-    # Trigger regex coverage checks: verify-offline-lockfile & audit-tui-catalog
+    # Trigger regex coverage checks: validate-ruleset, verify-offline-lockfile & audit-tui-catalog
+    for ruleset_path in (
+        ".github/rulesets/main.json",
+        "scripts/validate_ruleset.py",
+    ):
+        assert re.search(hooks["validate-ruleset"]["files"], ruleset_path), (
+            f"validate-ruleset files filter must match {ruleset_path!r}"
+        )
+    for non_ruleset_path in ("README.md", "app/ui/tui.py", "tests/test_ci_workflow.py"):
+        assert not re.search(hooks["validate-ruleset"]["files"], non_ruleset_path)
+
     for lock_path in (
         "pyproject.toml",
         "uv.lock",
-        "offline_bundle/requirements.txt",
         "scripts/prepare_offline.py",
         "scripts/offline_bundle_utils.py",
     ):
         assert re.search(hooks["verify-offline-lockfile"]["files"], lock_path), (
             f"verify-offline-lockfile files filter must match {lock_path!r}"
         )
-    for non_lock_path in ("README.md", "app/ui/tui.py", "tests/test_analyzer.py"):
+    for non_lock_path in (
+        "README.md",
+        "app/ui/tui.py",
+        "tests/test_analyzer.py",
+        "offline_bundle/requirements.txt",
+    ):
         assert not re.search(hooks["verify-offline-lockfile"]["files"], non_lock_path)
 
     for ui_path in (
@@ -924,7 +1057,7 @@ _OFFLINE_CI_GATE_SPECS = (
         "job": "static-checks",
         "step_name": "Secret Scanning Guardrails",
         "ci_needle": "gitleaks/gitleaks-action@",
-        "hook_ids": ("gitleaks", "gitleaks-dir"),
+        "hook_ids": ("gitleaks-dir",),
         "hook_needle": "scripts/run_secret_scan.py",
         "agents_needle": "scripts/run_secret_scan.py",
         "contributing_needle": "scripts/run_secret_scan.py",
@@ -946,6 +1079,15 @@ _OFFLINE_CI_GATE_SPECS = (
         "hook_needle": "scripts/check_ty_warnings.py",
         "agents_needle": "scripts/check_ty_warnings.py",
         "contributing_needle": "scripts/check_ty_warnings.py",
+    },
+    {
+        "job": "static-checks",
+        "step_name": "Validate Main Branch Ruleset",
+        "ci_needle": "scripts/validate_ruleset.py --check",
+        "hook_ids": ("validate-ruleset",),
+        "hook_needle": "scripts/validate_ruleset.py --check",
+        "agents_needle": "scripts/validate_ruleset.py --check",
+        "contributing_needle": "scripts/validate_ruleset.py --check",
     },
     {
         "job": "static-checks",
@@ -1064,6 +1206,7 @@ _NON_OFFLINE_OR_SETUP_STEPS = frozenset(
         ("static-checks", "Install dependencies"),
         ("static-checks", "Run Dependency Audit"),
         ("static-checks", "Scope Secret Scan Commits"),
+        ("static-checks", "Verify Branch Freshness Against origin/main"),
     }
 )
 
@@ -1075,7 +1218,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 15
+    assert len(_OFFLINE_CI_GATE_SPECS) == 16
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1134,7 +1277,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 15 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 16 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1150,7 +1293,11 @@ def test_offline_ci_gates_precommit_and_docs_parity():
     )
 
     # Fail closed if an offline hook is removed from .pre-commit-config.yaml
-    for missing_hook_id in ("verify-offline-lockfile", "audit-tui-catalog"):
+    for missing_hook_id in (
+        "validate-ruleset",
+        "verify-offline-lockfile",
+        "audit-tui-catalog",
+    ):
         mutated_pc = copy.deepcopy(precommit_cfg)
         mutated_pc["repos"][0]["hooks"] = [
             h for h in mutated_pc["repos"][0]["hooks"] if h["id"] != missing_hook_id
@@ -1172,6 +1319,7 @@ def test_offline_ci_gates_precommit_and_docs_parity():
 
     # Fail closed if AGENTS.md or CONTRIBUTING.md drops a documented gate command
     for token in (
+        "scripts/validate_ruleset.py --check",
         "scripts/prepare_offline.py --cpu --verify-lockfile",
         "python -m app.ui.catalog --audit-only",
         "scripts/check_ruff_exception_ceilings.py",
@@ -1310,10 +1458,14 @@ def test_ci_workflow_branch_concurrency_and_main_protection():
 
 
 def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path):
-    """Verify consolidated static-checks preserves audit/actionlint steps and scopes gitleaks on workflow_dispatch."""
+    """Verify consolidated static-checks preserves audit/actionlint steps and scopes gitleaks on workflow_dispatch and merge_group."""
     import json
 
     workflow = _load_ci_workflow()
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert "merge_group" in triggers, "ci.yml must include merge_group trigger"
+    assert (triggers.get("merge_group") or {}).get("branches") == ["main"]
+
     assert "security-and-audit" not in workflow["jobs"]
     steps = workflow["jobs"]["static-checks"]["steps"]
 
@@ -1335,7 +1487,10 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
         None,
     )
     assert scope_step is not None, "Missing 'scope-gitleaks' step in static-checks"
-    assert scope_step.get("if") == "github.event_name == 'workflow_dispatch'"
+    assert (
+        scope_step.get("if")
+        == "github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'"
+    )
     assert scope_step.get("shell") == "python"
 
     gitleaks_step = next(
@@ -1348,7 +1503,7 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     gitleaks_env = gitleaks_step.get("env") or {}
     assert (
         gitleaks_env.get("GITHUB_EVENT_NAME")
-        == "${{ github.event_name == 'workflow_dispatch' && 'push' || github.event_name }}"
+        == "${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && 'push' || github.event_name }}"
     )
     assert (
         gitleaks_env.get("GITHUB_EVENT_PATH")
@@ -1382,17 +1537,28 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     _run_git(repo_dir, "merge", "--no-edit", "--quiet", "refs/remotes/origin/main")
     merged_head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
 
-    def run_scope_script(git_ref: str) -> dict:
-        runner_temp = tmp_path / f"temp_{git_ref.replace('/', '_')}"
+    def run_scope_script(
+        git_ref: str,
+        *,
+        event_name: str = "workflow_dispatch",
+        event_payload: dict | None = None,
+    ) -> dict:
+        runner_temp = tmp_path / f"temp_{event_name}_{git_ref.replace('/', '_')}"
         runner_temp.mkdir(parents=True, exist_ok=True)
         in_event = runner_temp / "in_event.json"
-        in_event.write_text(json.dumps({"inputs": None}), encoding="utf-8")
+        in_event.write_text(
+            json.dumps(
+                event_payload if event_payload is not None else {"inputs": None}
+            ),
+            encoding="utf-8",
+        )
         gh_out = runner_temp / "gh_output.txt"
         gh_out.write_text("", encoding="utf-8")
 
         env = os.environ.copy()
         env.update(
             {
+                "GITHUB_EVENT_NAME": event_name,
                 "GITHUB_EVENT_PATH": str(in_event),
                 "GITHUB_REF": git_ref,
                 "RUNNER_TEMP": str(runner_temp),
@@ -1422,6 +1588,32 @@ def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path)
     _run_git(repo_dir, "checkout", "--quiet", "main")
     main_payload = run_scope_script("refs/heads/main")
     assert main_payload["commits"] == [{"id": main_shas[1]}]
+
+    # Simulate GitHub Merge Queue commit where first parent is main_shas[1] and second parent is feat_shas[1]
+    _run_git(
+        repo_dir,
+        "checkout",
+        "--quiet",
+        "-b",
+        "gh-readonly-queue/main/pr-42-sha",
+        main_shas[1],
+    )
+    _run_git(repo_dir, "merge", "--no-ff", "--no-edit", "--quiet", feat_shas[1])
+    mg_head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
+    mg_payload = run_scope_script(
+        "refs/heads/gh-readonly-queue/main/pr-42-sha",
+        event_name="merge_group",
+        event_payload={
+            "merge_group": {
+                "base_sha": main_shas[1],
+                "head_sha": mg_head_sha,
+            }
+        },
+    )
+    assert mg_payload["commits"] == [
+        {"id": feat_shas[0]},
+        {"id": mg_head_sha},
+    ]
 
 
 def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
@@ -1567,10 +1759,10 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     for expected_input in (
         "'pyproject.toml'",
         "'uv.lock'",
-        "'offline_bundle/requirements.txt'",
         "'scripts/prepare_offline.py'",
     ):
         assert expected_input in cache_key
+    assert "offline_bundle/requirements.txt" not in cache_key
     restore_keys = {
         line.strip()
         for line in str(offline_cache["with"].get("restore-keys", "")).splitlines()
@@ -1594,7 +1786,6 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     assert set(dep_glob_lines) == {
         "pyproject.toml",
         "uv.lock",
-        "offline_bundle/requirements.txt",
         "scripts/prepare_offline.py",
     }
 
@@ -1829,3 +2020,183 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
     )
     assert failed_fetch_sync == "sync --frozen --group dev --group docs"
     assert failed_fetch_doc.endswith("--check --local-only --build")
+
+
+def test_static_checks_enforces_origin_main_ancestor_freshness(tmp_path: Path):
+    """Verify Static Checks runs branch freshness check and fails when PR branch lacks origin/main."""
+    from scripts.validate_ruleset import check_branch_freshness
+
+    workflow = _load_ci_workflow()
+    static_steps = workflow["jobs"]["static-checks"]["steps"]
+    freshness_step = next(
+        (
+            s
+            for s in static_steps
+            if s.get("name") == "Verify Branch Freshness Against origin/main"
+        ),
+        None,
+    )
+    assert freshness_step is not None
+    assert (
+        "scripts/validate_ruleset.py --check-freshness --fetch"
+        in freshness_step.get("run", "")
+    )
+    env_cfg = freshness_step.get("env") or {}
+    assert env_cfg.get("PR_HEAD_SHA") == "${{ github.event.pull_request.head.sha }}"
+
+    ruleset_step = next(
+        (s for s in static_steps if s.get("name") == "Validate Main Branch Ruleset"),
+        None,
+    )
+    assert ruleset_step is not None
+    assert "scripts/validate_ruleset.py --check" in ruleset_step.get("run", "")
+
+    # Test check_branch_freshness against a real git repository
+    repo_dir = tmp_path / "fresh_repo"
+    repo_dir.mkdir()
+    _run_git(repo_dir, "init", "--quiet", "-b", "main")
+    _run_git(repo_dir, "config", "user.name", "Test User")
+    _run_git(repo_dir, "config", "user.email", "test@example.com")
+
+    (repo_dir / "a.txt").write_text("base\n", encoding="utf-8")
+    _run_git(repo_dir, "add", "a.txt")
+    _run_git(repo_dir, "commit", "--quiet", "-m", "main base")
+    main_v1 = _run_git(repo_dir, "rev-parse", "HEAD")
+    _run_git(repo_dir, "update-ref", "refs/remotes/origin/main", main_v1)
+
+    _run_git(repo_dir, "checkout", "--quiet", "-b", "feat/pr", main_v1)
+    (repo_dir / "b.txt").write_text("pr\n", encoding="utf-8")
+    _run_git(repo_dir, "add", "b.txt")
+    _run_git(repo_dir, "commit", "--quiet", "-m", "pr commit")
+    pr_sha_v1 = _run_git(repo_dir, "rev-parse", "HEAD")
+
+    # Up-to-date PR branch passes
+    assert (
+        check_branch_freshness(
+            repo_dir,
+            event_name="pull_request",
+            github_ref="refs/pull/1/merge",
+            pr_head_sha=pr_sha_v1,
+        )
+        == []
+    )
+
+    # Advance origin/main so PR branch becomes behind
+    _run_git(repo_dir, "checkout", "--quiet", "main")
+    (repo_dir / "a.txt").write_text("main v2\n", encoding="utf-8")
+    _run_git(repo_dir, "add", "a.txt")
+    _run_git(repo_dir, "commit", "--quiet", "-m", "main v2")
+    main_v2 = _run_git(repo_dir, "rev-parse", "HEAD")
+    _run_git(repo_dir, "update-ref", "refs/remotes/origin/main", main_v2)
+
+    # Synthetic refs/pull/1/merge commit contains main_v2, but pr_head_sha does NOT -> must fail!
+    _run_git(repo_dir, "checkout", "--quiet", "-b", "pr-merge-ref", main_v2)
+    _run_git(repo_dir, "merge", "--no-ff", "--no-edit", "--quiet", pr_sha_v1)
+    stale_errs = check_branch_freshness(
+        repo_dir,
+        event_name="pull_request",
+        github_ref="refs/pull/1/merge",
+        pr_head_sha=pr_sha_v1,
+    )
+    assert stale_errs and "behind" in stale_errs[0]
+
+    # Updating feat/pr onto origin/main restores green freshness
+    _run_git(repo_dir, "checkout", "--quiet", "feat/pr")
+    _run_git(repo_dir, "merge", "--no-ff", "--no-edit", "--quiet", main_v2)
+    pr_sha_v2 = _run_git(repo_dir, "rev-parse", "HEAD")
+    assert (
+        check_branch_freshness(
+            repo_dir,
+            event_name="pull_request",
+            github_ref="refs/pull/1/merge",
+            pr_head_sha=pr_sha_v2,
+        )
+        == []
+    )
+
+    # Pushes on refs/heads/main skip PR-branch freshness enforcement
+    assert (
+        check_branch_freshness(
+            repo_dir,
+            event_name="push",
+            github_ref="refs/heads/main",
+        )
+        == []
+    )
+
+
+def test_main_ruleset_schema_and_live_enforcement_audit():
+    """Verify .github/rulesets/main.json schema invariants and live GitHub API audit."""
+    import copy
+    import json
+    from unittest.mock import MagicMock
+
+    from scripts.validate_ruleset import (
+        audit_live_rulesets,
+        check_ruleset_file,
+        validate_ruleset_payload,
+    )
+    from scripts.validate_ruleset import (
+        main as ruleset_main,
+    )
+
+    ruleset_path = Path(".github/rulesets/main.json")
+    assert check_ruleset_file(ruleset_path) == []
+    assert ruleset_main(["--check"]) == 0
+
+    canonical = json.loads(ruleset_path.read_text(encoding="utf-8"))
+    assert canonical["bypass_actors"] == []
+    status_rule = next(
+        r for r in canonical["rules"] if r["type"] == "required_status_checks"
+    )
+    assert status_rule["parameters"]["do_not_enforce_on_create"] is False
+
+    # Mutating bypass_actors, do_not_enforce_on_create, enforcement, or required rules fails closed
+    with_bypass = copy.deepcopy(canonical)
+    with_bypass["bypass_actors"] = [{"actor_id": 1, "actor_type": "RepositoryRole"}]
+    assert any("bypass_actors" in e for e in validate_ruleset_payload(with_bypass))
+
+    without_bypass_key = copy.deepcopy(canonical)
+    without_bypass_key.pop("bypass_actors")
+    assert any(
+        "bypass_actors" in e for e in validate_ruleset_payload(without_bypass_key)
+    )
+
+    unenforced_create = copy.deepcopy(canonical)
+    for r in unenforced_create["rules"]:
+        if r["type"] == "required_status_checks":
+            r["parameters"]["do_not_enforce_on_create"] = True
+    assert any(
+        "do_not_enforce_on_create" in e
+        for e in validate_ruleset_payload(unenforced_create)
+    )
+
+    disabled_ruleset = copy.deepcopy(canonical)
+    disabled_ruleset["enforcement"] = "disabled"
+    assert any("enforcement" in e for e in validate_ruleset_payload(disabled_ruleset))
+
+    # Mocked live GitHub Rulesets API check
+    fake_session = MagicMock()
+    list_resp = MagicMock()
+    list_resp.json.return_value = [
+        {"id": 77, "name": "Protect Main Branch", "target": "branch"}
+    ]
+    detail_resp = MagicMock()
+    detail_resp.json.return_value = {**canonical, "id": 77}
+    fake_session.get.side_effect = [list_resp, detail_resp]
+    assert audit_live_rulesets("fderuiter/sortify", "tok", session=fake_session) == []
+
+    # Live ruleset with bypass_actors fails closed
+    bad_detail = MagicMock()
+    bad_detail.json.return_value = {**with_bypass, "id": 77}
+    fake_session.get.side_effect = [list_resp, bad_detail]
+    live_errs = audit_live_rulesets("fderuiter/sortify", "tok", session=fake_session)
+    assert live_errs and any("bypass_actors" in e for e in live_errs)
+
+    # Documentation commands stay documented in AGENTS.md and docs/branch_protection.md
+    assert "scripts/validate_ruleset.py" in Path("AGENTS.md").read_text(
+        encoding="utf-8"
+    )
+    assert "scripts/validate_ruleset.py" in Path("docs/branch_protection.md").read_text(
+        encoding="utf-8"
+    )

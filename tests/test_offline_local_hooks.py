@@ -31,15 +31,24 @@ from scripts.run_secret_scan import (
 )
 from tests.conftest import pytest_runtest_logreport
 from tests.synthetic_secrets import (
+    make_anthropic_key,
     make_aws_access_key,
+    make_bcrypt_hash,
     make_bearer_token,
     make_github_pat,
+    make_gitlab_pat,
     make_high_entropy_secret,
+    make_huggingface_token,
     make_jwt,
     make_key_value_secret,
     make_mailgun_key,
+    make_openai_key,
     make_private_key_pem,
+    make_pypi_token,
+    make_stopword_substring_secret,
     make_stripe_key,
+    make_symbol_password,
+    make_uri_credential,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -128,16 +137,15 @@ def test_precommit_config_uses_only_offline_local_hooks():
     assert hooks["no-commit-to-branch"].get("pass_filenames") is False
     assert hooks["no-commit-to-branch"].get("always_run") is True
 
-    for secret_hook_id, expected_mode in (
-        ("gitleaks", "--mode staged"),
-        ("gitleaks-dir", "--mode working-tree"),
-    ):
-        hook = hooks[secret_hook_id]
-        assert hook.get("language") == "system"
-        assert "scripts/run_secret_scan.py" in hook.get("entry", "")
-        assert expected_mode in hook.get("entry", "")
-        assert hook.get("args") == ["--config", ".gitleaks.toml"]
-        assert hook.get("pass_filenames") is False
+    assert "gitleaks" not in hooks, (
+        "Duplicate staged 'gitleaks' hook must be omitted in favor of unified 'gitleaks-dir'"
+    )
+    hook = hooks["gitleaks-dir"]
+    assert hook.get("language") == "system"
+    assert "scripts/run_secret_scan.py" in hook.get("entry", "")
+    assert "--mode working-tree" in hook.get("entry", "")
+    assert hook.get("args") == ["--config", ".gitleaks.toml"]
+    assert hook.get("pass_filenames") is False
 
     actionlint_hook = hooks["actionlint"]
     assert actionlint_hook.get("language") == "system"
@@ -146,8 +154,16 @@ def test_precommit_config_uses_only_offline_local_hooks():
     assert re.search(actionlint_hook["files"], ".github/actionlint.yaml")
 
     assert "ruff-exception-ceilings" in hooks
+    assert "validate-ruleset" in hooks
     assert "verify-offline-lockfile" in hooks
     assert "audit-tui-catalog" in hooks
+
+    ruleset_hook = hooks["validate-ruleset"]
+    assert ruleset_hook.get("language") == "system"
+    assert ruleset_hook.get("pass_filenames") is False
+    assert "uv run python scripts/validate_ruleset.py --check" == ruleset_hook.get(
+        "entry"
+    )
 
     lockfile_hook = hooks["verify-offline-lockfile"]
     assert lockfile_hook.get("language") == "system"
@@ -199,17 +215,13 @@ def test_precommit_config_uses_only_offline_local_hooks():
 
 
 def test_verify_offline_lockfile_detects_manifest_drift_offline(tmp_path: Path):
-    """Verify scripts/prepare_offline.py --cpu --verify-lockfile passes cleanly and catches drift offline."""
+    """Verify scripts/prepare_offline.py --cpu --verify-lockfile passes cleanly and catches uv.lock drift offline."""
     import sys
 
     work_dir = tmp_path / "offline_verify"
-    (work_dir / "offline_bundle").mkdir(parents=True)
+    work_dir.mkdir(parents=True)
     shutil.copy2(REPO_ROOT / "pyproject.toml", work_dir / "pyproject.toml")
     shutil.copy2(REPO_ROOT / "uv.lock", work_dir / "uv.lock")
-    shutil.copy2(
-        REPO_ROOT / "offline_bundle" / "requirements.txt",
-        work_dir / "offline_bundle" / "requirements.txt",
-    )
 
     env = os.environ.copy()
     env["UV_OFFLINE"] = "1"
@@ -224,15 +236,18 @@ def test_verify_offline_lockfile_detects_manifest_drift_offline(tmp_path: Path):
         check=False,
     )
     assert clean_res.returncode == 0, clean_res.stderr
+    assert not (work_dir / "offline_bundle").exists()
 
-    # Corrupting a pinned version in offline_bundle/requirements.txt fails offline
-    reqs_path = work_dir / "offline_bundle" / "requirements.txt"
-    original_reqs = reqs_path.read_text(encoding="utf-8")
-    drifted_reqs = re.sub(
-        r"==[0-9]+\.[0-9]+\.[0-9]+", "==999.0.0", original_reqs, count=1
+    # 1. Desynchronizing pyproject.toml from uv.lock fails uv export --frozen offline
+    pyproject_path = work_dir / "pyproject.toml"
+    original_pyproject = pyproject_path.read_text(encoding="utf-8")
+    drifted_pyproject = original_pyproject.replace(
+        "dependencies = [",
+        'dependencies = [\n    "nonexistent-unpinned-sortify-dep>=1.0.0",',
+        1,
     )
-    assert drifted_reqs != original_reqs
-    reqs_path.write_text(drifted_reqs, encoding="utf-8")
+    assert drifted_pyproject != original_pyproject
+    pyproject_path.write_text(drifted_pyproject, encoding="utf-8")
 
     drift_res = subprocess.run(
         [sys.executable, script_path, "--cpu", "--verify-lockfile"],
@@ -243,6 +258,26 @@ def test_verify_offline_lockfile_detects_manifest_drift_offline(tmp_path: Path):
         check=False,
     )
     assert drift_res.returncode != 0
+
+    # 2. Restoring pyproject.toml and stripping hashes in uv.lock fails _validate_manifest offline
+    pyproject_path.write_text(original_pyproject, encoding="utf-8")
+    lock_path = work_dir / "uv.lock"
+    original_lock = lock_path.read_text(encoding="utf-8")
+    hashless_lock = re.sub(
+        r',\s*hash\s*=\s*"sha256:[0-9a-f]{64}"', "", original_lock, count=5
+    )
+    assert hashless_lock != original_lock
+    lock_path.write_text(hashless_lock, encoding="utf-8")
+
+    hash_drift_res = subprocess.run(
+        [sys.executable, script_path, "--cpu", "--verify-lockfile"],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert hash_drift_res.returncode != 0
 
 
 def test_contributor_onboarding_diagram_spec_is_deduplicated_and_lazy():
@@ -828,3 +863,216 @@ def test_pr_adding_key_fixture_and_redaction_test_stays_low_risk_eligible():
     assert res.eligible is True
     assert res.risk_level == "low"
     assert "automerge:eligible" in res.labels_to_add
+
+
+@pytest.mark.parametrize(
+    ("variant_name", "line_factory"),
+    [
+        (
+            "unquoted-dotenv-assignment",
+            lambda: f"API_KEY={make_high_entropy_secret('DotenvUnquoted2026')}",
+        ),
+        (
+            "unquoted-yaml-colon-assignment",
+            lambda: f"api_key: {make_high_entropy_secret('YamlColon2026')}",
+        ),
+        (
+            "quoted-symbol-password",
+            lambda: f'password = "{make_symbol_password()}"',
+        ),
+        (
+            "unquoted-symbol-password",
+            lambda: f"DB_PASSWORD={make_symbol_password()}",
+        ),
+        (
+            "uri-user-password",
+            lambda: f'DATABASE_URL = "{make_uri_credential()}"',
+        ),
+        (
+            "uri-empty-user-password",
+            lambda: (
+                f"REDIS_URL={make_uri_credential(scheme='redis', user='', host='redis.prod.internal:6379', path='0')}"
+            ),
+        ),
+        (
+            "authorization-bearer-header",
+            lambda: (
+                f"Authorization: {make_bearer_token(make_high_entropy_secret('OpaqueBearerHeader'))}"
+            ),
+        ),
+        (
+            "standalone-bearer-opaque-token",
+            lambda: (
+                f'header = "{make_bearer_token(make_high_entropy_secret("OpaqueBearerStandalone"))}"'
+            ),
+        ),
+        (
+            "openai-proj-key",
+            lambda: f"OPENAI_KEY={make_openai_key()}",
+        ),
+        (
+            "openai-legacy-key",
+            lambda: f"OPENAI_LEGACY={make_openai_key(kind='legacy')}",
+        ),
+        (
+            "anthropic-api-key",
+            lambda: f"ANTHROPIC_KEY={make_anthropic_key()}",
+        ),
+        (
+            "huggingface-access-token",
+            lambda: f"HF_TOKEN={make_huggingface_token()}",
+        ),
+        (
+            "gitlab-pat",
+            lambda: f"GITLAB_TOKEN={make_gitlab_pat()}",
+        ),
+        (
+            "pypi-upload-token",
+            lambda: f"TWINE_PASSWORD={make_pypi_token()}",
+        ),
+        (
+            "bcrypt-password-hash",
+            lambda: f'password_hash = "{make_bcrypt_hash()}"',
+        ),
+        (
+            "stopword-substring-secret",
+            lambda: f'api_key = "{make_stopword_substring_secret("Secret")}"',
+        ),
+        (
+            "stopword-substring-token",
+            lambda: f'auth_token = "{make_stopword_substring_secret("Token")}"',
+        ),
+        (
+            "unquoted-credential-file-assignment",
+            lambda: "api_key=production_signing.pem",
+        ),
+    ],
+)
+def test_offline_scanner_detects_all_hardened_credential_variants(
+    tmp_path: Path,
+    variant_name: str,
+    line_factory,
+):
+    """Verify offline secret scanner detects all 14+ modern, unquoted, symbol, URI, Bearer, bcrypt, and stopword-substring variants."""
+    repo_dir = tmp_path / variant_name
+    _init_temp_repo(repo_dir)
+
+    probe_file = repo_dir / "app" / "leaked_probe.py"
+    probe_file.write_text(f"{line_factory()}\n", encoding="utf-8")
+    _git(repo_dir, "add", "app/leaked_probe.py")
+
+    for scan_mode in ("staged", "working-tree"):
+        assert (
+            run_secret_scan(
+                mode=scan_mode,
+                repo_root=repo_dir,
+                config_path=repo_dir / ".gitleaks.toml",
+                force_offline=True,
+            )
+            == 1
+        ), f"Expected offline {scan_mode} scan to fail closed on {variant_name}"
+
+
+def test_offline_scanner_allows_benign_expressions_placeholders_and_env_vars(
+    tmp_path: Path,
+):
+    """Verify os.getenv calls, indexing, $VAR/${VAR} syntax, and whole-word placeholders do not false-positive."""
+    repo_dir = tmp_path / "repo_benign"
+    _init_temp_repo(repo_dir)
+
+    benign_lines = "\n".join(
+        [
+            'api_key = os.getenv("SORTIFY_API_KEY_V2")',
+            'secret_key = settings_map["secret_key_2026"]',
+            'auth_token = build_token_v2(user_id="12345")',
+            'key = "Archive_[2026]"',
+            "API_KEY=$SORTIFY_API_KEY_2",
+            'SECRET_KEY="$OPENAI_API_KEY_2"',
+            'AUTH_TOKEN="${SORTIFY_AUTH_TOKEN_2}"',
+            'GH_SECRET="${{ secrets.GITHUB_TOKEN }}"',
+            'PASSWORD="<YOUR_PASSWORD_2026>"',
+            'SAMPLE_KEY="very_secret_value_987654"',
+            'DUMMY_TOKEN="example-token-9876543210"',
+            "PINNED_PUBLIC_KEY_HEX = MANIFEST_ED25519_PUB_HEX",
+            "",
+        ]
+    )
+    (repo_dir / "app" / "benign_exprs.py").write_text(benign_lines, encoding="utf-8")
+    _git(repo_dir, "add", "app/benign_exprs.py")
+
+    for scan_mode in ("staged", "working-tree"):
+        assert (
+            run_secret_scan(
+                mode=scan_mode,
+                repo_root=repo_dir,
+                config_path=repo_dir / ".gitleaks.toml",
+                force_offline=True,
+            )
+            == 0
+        )
+
+
+def test_working_tree_mode_skips_globally_ignored_and_reads_each_file_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify working-tree mode checks _is_globally_ignored upfront and reads each non-ignored file once."""
+    repo_dir = tmp_path / "repo_single_read"
+    _init_temp_repo(repo_dir)
+
+    # Globally ignored tracked file matching .gitleaks.toml [allowlist].paths
+    ignored_file = repo_dir / "app" / "core" / "hashes_registry.py"
+    ignored_file.parent.mkdir(parents=True, exist_ok=True)
+    ignored_file.write_text(
+        f'FAKE_HASH = "{make_stripe_key("ABCDEF1234567890abcdef1234")}"\n',
+        encoding="utf-8",
+    )
+    _git(repo_dir, "add", "app/core/hashes_registry.py")
+    _git(repo_dir, "commit", "--quiet", "-m", "add hashes registry")
+
+    # Clean staged file (identical on disk and in index)
+    staged_clean = repo_dir / "app" / "staged_clean.py"
+    staged_clean.write_text("STAGED_CLEAN = 42\n", encoding="utf-8")
+    _git(repo_dir, "add", "app/staged_clean.py")
+
+    # Partially staged file (index differs from working tree, both clean)
+    partial_clean = repo_dir / "app" / "partial_clean.py"
+    partial_clean.write_text("PARTIAL = 1\n", encoding="utf-8")
+    _git(repo_dir, "add", "app/partial_clean.py")
+    partial_clean.write_text("PARTIAL = 2\n", encoding="utf-8")
+
+    read_counts: dict[str, int] = {}
+    orig_read_bytes = Path.read_bytes
+    resolved_root = repo_dir.resolve()
+
+    def _counting_read_bytes(self: Path) -> bytes:
+        resolved = self.resolve()
+        try:
+            rel = resolved.relative_to(resolved_root).as_posix()
+        except ValueError:
+            rel = ""
+        if rel and rel != ".gitleaks.toml":
+            read_counts[rel] = read_counts.get(rel, 0) + 1
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _counting_read_bytes)
+
+    rc = run_secret_scan(
+        mode="working-tree",
+        repo_root=repo_dir,
+        config_path=repo_dir / ".gitleaks.toml",
+        force_offline=True,
+    )
+    assert rc == 0
+    assert "app/core/hashes_registry.py" not in read_counts, (
+        "Globally ignored files must be skipped before reading bytes from disk"
+    )
+    for expected_rel in (
+        ".gitignore",
+        "app/sample.py",
+        "app/staged_clean.py",
+        "app/partial_clean.py",
+    ):
+        assert read_counts.get(expected_rel) == 1, (
+            f"Expected {expected_rel!r} to be read exactly once, got {read_counts.get(expected_rel)!r}"
+        )

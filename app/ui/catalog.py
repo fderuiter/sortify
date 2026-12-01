@@ -26,6 +26,7 @@ from app.ui.modals.drop_zone import DropPlanConfirmModal, DropZoneModal
 from app.ui.modals.edit import (
     DirectorySelectModal,
     DuplicateReviewModal,
+    FilteredExecutionConfirmModal,
     InteractiveCollisionResolverModal,
     ManualPathFallbackModal,
     NewFolderModal,
@@ -186,6 +187,19 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
                     ],
                 }
             ]
+        ),
+    },
+    {
+        "id": "filtered_execution_confirm_modal",
+        "name": "Filtered Execution Confirmation Modal",
+        "category": "modal",
+        "description": "Confirmation modal when executing sorting plan while search filter hides included files.",
+        "factory": lambda settings=None: FilteredExecutionConfirmModal(
+            filter_query="route:fallback | status:collision",
+            visible_included_count=3,
+            hidden_included_count=4,
+            total_included_count=7,
+            hidden_folders=["Receipts", "Expenses-8000", "Images"],
         ),
     },
     {

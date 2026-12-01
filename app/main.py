@@ -386,6 +386,14 @@ def apply_config_overrides(settings: AppSettings, args: argparse.Namespace):
     if detect_original_by is not None:
         settings.override("DETECT_ORIGINAL_BY", detect_original_by)
 
+    max_depth = getattr(args, "max_depth", None)
+    if max_depth is not None:
+        settings.override("SCAN_MAX_DEPTH", max_depth)
+    elif _extract_bool_arg(args, "recursive"):
+        settings.override("SCAN_MAX_DEPTH", 20)
+    elif _extract_bool_arg(args, "no_recursive"):
+        settings.override("SCAN_MAX_DEPTH", 0)
+
     apply_global_cli_flags(settings, args)
 
 
@@ -1442,7 +1450,7 @@ class SortifyArgumentParser(argparse.ArgumentParser):
                 normalized.extend(raw_args[idx:])
                 break
             if (
-                token == "--detect-original-by"
+                token in ("--detect-original-by", "--max-depth")
                 and idx + 1 < len(raw_args)
                 and raw_args[idx + 1].startswith("-")
                 and not raw_args[idx + 1].startswith("--")
@@ -1837,15 +1845,43 @@ def _main_impl():
         run_smoke_test()
 
     added_handlers: list[logging.Handler] = []
-    settings = _configure_settings_and_logging(args, tracked_handlers=added_handlers)
+    added_filters: list[tuple[logging.Filterer, logging.Filter]] = []
+    settings = _configure_settings_and_logging(
+        args,
+        tracked_handlers=added_handlers,
+        tracked_filters=added_filters,
+    )
     try:
         _run_configured_main(args, parser, settings)
     finally:
-        _close_tracked_log_handlers(added_handlers)
+        _close_tracked_log_handlers(added_handlers, added_filters)
 
 
-def _close_tracked_log_handlers(handlers: list[logging.Handler]) -> None:
-    """Flush, detach, and close log handlers added for the current CLI run."""
+def _attach_scrubber_filter(
+    target: logging.Filterer,
+    scrubber: LogScrubbingFilter,
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
+) -> None:
+    """Attach ``scrubber`` to ``target`` if an equivalent scrubber is not already present."""
+    if any(
+        isinstance(existing, LogScrubbingFilter)
+        and getattr(existing, "home_dir", None) == scrubber.home_dir
+        for existing in target.filters
+    ):
+        return
+    target.addFilter(scrubber)
+    if tracked_filters is not None:
+        tracked_filters.append((target, scrubber))
+
+
+def _close_tracked_log_handlers(
+    handlers: list[logging.Handler],
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
+) -> None:
+    """Flush, detach, and close log handlers and filters added for the current CLI run."""
+    if tracked_filters:
+        for filter_target, flt in tracked_filters:
+            filter_target.removeFilter(flt)
     root_logger = logging.getLogger()
     for handler in handlers:
         try:
@@ -2018,6 +2054,8 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
 def _configure_settings_and_logging(
     args: Any,
     tracked_handlers: list[logging.Handler] | None = None,
+    *,
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
 ) -> AppSettings:
     """Load AppSettings while buffering early warnings into the configured log file."""
 
@@ -2099,10 +2137,10 @@ def _configure_settings_and_logging(
             pass
 
     scrubber = LogScrubbingFilter(str(Path.home()))
-    root_logger.addFilter(scrubber)
+    _attach_scrubber_filter(root_logger, scrubber, tracked_filters)
     new_handlers: list[logging.Handler] = []
     for handler in root_logger.handlers:
-        handler.addFilter(scrubber)
+        _attach_scrubber_filter(handler, scrubber, tracked_filters)
         if handler not in pre_existing_handlers:
             new_handlers.append(handler)
             if tracked_handlers is not None:

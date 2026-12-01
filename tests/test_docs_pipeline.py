@@ -1990,11 +1990,11 @@ def test_user_guide_command_palette_section():
     expected_unbound_titles = [
         cmd.title for cmd in DEFAULT_COMMAND_CATALOG if not cmd.shortcut
     ]
-    assert len(expected_unbound_titles) == 5
+    assert len(expected_unbound_titles) == 8
     bullet_lines = [
         line for line in unbound_section.splitlines() if line.strip().startswith("- ")
     ]
-    assert len(bullet_lines) == 5
+    assert len(bullet_lines) == 8
     for title in expected_unbound_titles:
         assert any(f"`{title}`" in line for line in bullet_lines)
     assert not any("Open Model Manager" in line for line in bullet_lines)

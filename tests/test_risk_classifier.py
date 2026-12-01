@@ -21,6 +21,7 @@ from scripts.classify_pr import (
     dependency_update_type_from_dependabot_metadata,
     dependency_update_type_from_diffs,
     dependency_update_type_from_title,
+    has_active_owner_approval,
     main,
     parse_dependabot_updated_dependencies,
     resolve_dependency_update_type,
@@ -914,14 +915,11 @@ def test_dependabot_grouped_and_unpinned_lockfile_pr_is_eligible(
                 "changed_files": [
                     "pyproject.toml",
                     "uv.lock",
-                    "offline_bundle/requirements.txt",
                 ],
                 "additions": 25,
                 "deletions": 25,
                 "base_uv_lock": base_lock,
                 "head_uv_lock": head_lock,
-                "base_requirements_txt": base_reqs,
-                "head_requirements_txt": head_reqs,
             }
         ),
         encoding="utf-8",
@@ -932,6 +930,31 @@ def test_dependabot_grouped_and_unpinned_lockfile_pr_is_eligible(
     assert result["eligible"] is True
     assert result["risk_level"] == "low"
     assert "automerge:eligible" in result["labels_to_add"]
+
+    # Accidental re-addition of offline_bundle/requirements.txt fails closed as sensitive even for dependabot[bot]
+    readded_res = classify_pr(
+        PRMetadata(
+            pr_number=3101,
+            title="Bump the python-minor-patch group with 2 updates",
+            author="dependabot[bot]",
+            is_dependabot=True,
+            labels=["dependencies"],
+            changed_files=[
+                "pyproject.toml",
+                "uv.lock",
+                "offline_bundle/requirements.txt",
+            ],
+            base_uv_lock=base_lock,
+            head_uv_lock=head_lock,
+            base_requirements_txt=base_reqs,
+            head_requirements_txt=head_reqs,
+            manifest_diffs_evaluated=True,
+        )
+    )
+    assert readded_res.eligible is False
+    assert readded_res.risk_level == "sensitive"
+    assert "risk:sensitive" in readded_res.labels_to_add
+    assert "automerge:blocked" in readded_res.labels_to_add
 
 
 def test_dependabot_grouped_pr_with_breaking_or_missing_manifest_is_blocked():
@@ -1026,18 +1049,21 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
     assert "author_permission" in script
     assert "author_is_bot" in script
     assert "is_fork" in script
+    assert "github.rest.repos.compareCommits" in script
+    assert "merge_base_commit" in script
     assert "github.rest.repos.getContent" in script
-    assert "offline_bundle/requirements.txt" in script
+    assert "uv.lock" in script
+    assert "offline_bundle/requirements.txt" not in script
 
 
-def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_patch():
+def test_offline_requirements_manifest_always_sensitive_while_uv_lock_security_patch_honors_automerge():
     blocked_meta = PRMetadata(
         pr_number=206,
         title="[Security] Patch certifi from 2026.7.22 to 2026.10.19",
         author="sortify-remediation[bot]",
         is_security_patch=True,
         labels=["security", "dependencies", "severity:high", "priority:urgent"],
-        changed_files=["uv.lock", "offline_bundle/requirements.txt"],
+        changed_files=["uv.lock"],
         additions=14,
         deletions=14,
         dependency_update_type="minor",
@@ -1047,9 +1073,7 @@ def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_pa
     assert blocked_res.eligible is False
     assert blocked_res.risk_level == "sensitive"
     assert "automerge:blocked" in blocked_res.labels_to_add
-    assert any(
-        "offline_bundle/requirements.txt" in r for r in blocked_res.blocking_reasons
-    )
+    assert any("uv.lock" in r for r in blocked_res.blocking_reasons)
 
     eligible_meta = PRMetadata(
         pr_number=207,
@@ -1057,7 +1081,7 @@ def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_pa
         author="sortify-remediation[bot]",
         is_security_patch=True,
         labels=["security", "dependencies", "severity:high", "automerge"],
-        changed_files=["uv.lock", "offline_bundle/requirements.txt"],
+        changed_files=["uv.lock"],
         additions=14,
         deletions=14,
         dependency_update_type="minor",
@@ -1067,6 +1091,29 @@ def test_offline_requirements_manifest_requires_automerge_opt_in_for_security_pa
     assert eligible_res.eligible is True
     assert eligible_res.risk_level == "low"
     assert "automerge:eligible" in eligible_res.labels_to_add
+
+    # Even with maintainer 'automerge', re-adding offline_bundle/requirements.txt fails closed as sensitive
+    readded_sec_res = classify_pr(
+        PRMetadata(
+            pr_number=208,
+            title="[Security] Patch certifi from 2026.7.22 to 2026.10.19",
+            author="sortify-remediation[bot]",
+            is_security_patch=True,
+            labels=["security", "dependencies", "severity:high", "automerge"],
+            changed_files=["uv.lock", "offline_bundle/requirements.txt"],
+            additions=14,
+            deletions=14,
+            dependency_update_type="minor",
+            all_commits_verified=True,
+        )
+    )
+    assert readded_sec_res.eligible is False
+    assert readded_sec_res.risk_level == "sensitive"
+    assert "risk:sensitive" in readded_sec_res.labels_to_add
+    assert "automerge:blocked" in readded_sec_res.labels_to_add
+    assert any(
+        "offline_bundle/requirements.txt" in r for r in readded_sec_res.blocking_reasons
+    )
 
 
 def test_main_cli_fails_closed_when_docs_author_permission_missing(
@@ -1254,6 +1301,13 @@ def test_parse_dependabot_updated_dependencies_handles_grouped_and_malformed_blo
         (
             "build(deps): bump the python-minor-patch group with 3 updates",
             _GROUPED_COMMIT_1152,
+            "",
+        ),
+        (
+            "build(deps): bump the python-zero-major-patch group with 2 updates",
+            _GROUPED_COMMIT_1134.replace(
+                "python-minor-patch", "python-zero-major-patch"
+            ),
             "",
         ),
     ],
@@ -1484,6 +1538,10 @@ const github = {
         maybeThrow('listCommits');
         return { data: state.commits || [] };
       },
+      listReviews: async () => {
+        maybeThrow('listReviews');
+        return { data: state.reviews || [] };
+      },
     },
     issues: {
       listLabelsOnIssue: async () => {
@@ -1510,6 +1568,22 @@ const github = {
         maybeThrow('getCollaboratorPermissionLevel');
         const perms = state.permissions || {};
         return { data: { permission: perms[username] || 'none' } };
+      },
+      compareCommits: async ({ base, head }) => {
+        maybeThrow('compareCommits');
+        calls.compareCalls = calls.compareCalls || [];
+        calls.compareCalls.push({ base, head });
+        if (state.compareNotFound) {
+          const err = new Error('Not Found');
+          err.status = 404;
+          throw err;
+        }
+        const sha = Object.prototype.hasOwnProperty.call(state, 'mergeBaseSha')
+          ? state.mergeBaseSha
+          : ((state.pr && state.pr.base && state.pr.base.sha) || '');
+        return {
+          data: sha === null ? {} : { merge_base_commit: { sha } },
+        };
       },
       getContent: async ({ path, ref }) => {
         maybeThrow('getContent');
@@ -1667,8 +1741,8 @@ def test_classify_workflow_extract_script_verifies_maintainer_on_all_prs_and_fai
     assert extracted_maint["base_uv_lock"] is None
     assert extracted_maint["head_uv_lock"] is None
 
-    # 3. Non-404 REST error on listLabelsOnIssue or getContent fails the step
-    for endpoint in ("listLabelsOnIssue", "getContent"):
+    # 3. Non-404 REST error on listLabelsOnIssue, compareCommits, or getContent fails the step
+    for endpoint in ("listLabelsOnIssue", "compareCommits", "getContent"):
         proc_err = _run_github_script_in_node(
             tmp_path,
             extract_script,
@@ -1681,6 +1755,103 @@ def test_classify_workflow_extract_script_verifies_maintainer_on_all_prs_and_fai
             },
         )
         assert proc_err.returncode != 0
+
+    # 4. Behind-main PR resolves merge_base_commit.sha instead of moving base.sha,
+    #    while 404/empty merge-base fails closed to major in classify_pr.py
+    merge_base_lock = (
+        'version = 1\n[[package]]\nname = "ty"\nversion = "0.0.104"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
+    )
+    advanced_main_lock = (
+        'version = 1\n[[package]]\nname = "ty"\nversion = "0.0.104"\n'
+        '[[package]]\nname = "pydantic"\nversion = "3.0.0"\n'
+    )
+    pr_head_lock = (
+        'version = 1\n[[package]]\nname = "ty"\nversion = "0.0.105"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
+    )
+    single_commit = [
+        {
+            "sha": "c_single",
+            "parents": [{"sha": "merge_base_0"}],
+            "commit": {
+                "message": "build(deps): bump ty from 0.0.104 to 0.0.105",
+                "verification": {"verified": True},
+            },
+        }
+    ]
+    behind_pr = {
+        **base_pr,
+        "title": "build(deps): bump ty from 0.0.104 to 0.0.105",
+        "body": "Updates `ty` from 0.0.104 to 0.0.105",
+        "base": {
+            "sha": "advanced_main_tip",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "head": {
+            "sha": "pr_head_tip",
+            "ref": "dependabot/uv/ty-0.0.105",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+    }
+    proc_behind = _run_github_script_in_node(
+        tmp_path,
+        extract_script,
+        {
+            "pr": behind_pr,
+            "files": [{"filename": "uv.lock", "additions": 1, "deletions": 1}],
+            "commits": single_commit,
+            "labels": ["dependencies"],
+            "mergeBaseSha": "merge_base_0",
+            "rawFiles": {
+                "merge_base_0:uv.lock": merge_base_lock,
+                "advanced_main_tip:uv.lock": advanced_main_lock,
+                "pr_head_tip:uv.lock": pr_head_lock,
+            },
+        },
+    )
+    assert proc_behind.returncode == 0, proc_behind.stderr
+    behind_meta_path = tmp_path / "pr_meta.json"
+    behind_meta = json.loads(behind_meta_path.read_text(encoding="utf-8"))
+    assert behind_meta["manifest_diffs_evaluated"] is True
+    assert behind_meta["base_uv_lock"] == merge_base_lock
+    assert behind_meta["head_uv_lock"] == pr_head_lock
+
+    # Compare 404 or missing merge_base_commit.sha sets base_uv_lock=None and fails closed to major
+    for compare_failure_state in ({"compareNotFound": True}, {"mergeBaseSha": None}):
+        proc_cmp_404 = _run_github_script_in_node(
+            tmp_path,
+            extract_script,
+            {
+                "pr": behind_pr,
+                "files": [{"filename": "uv.lock", "additions": 1, "deletions": 1}],
+                "commits": single_commit,
+                "labels": ["dependencies"],
+                "rawFiles": {
+                    "advanced_main_tip:uv.lock": merge_base_lock,
+                    "pr_head_tip:uv.lock": pr_head_lock,
+                },
+                **compare_failure_state,
+            },
+        )
+        assert proc_cmp_404.returncode == 0, proc_cmp_404.stderr
+        failed_meta = json.loads(behind_meta_path.read_text(encoding="utf-8"))
+        assert failed_meta["manifest_diffs_evaluated"] is True
+        assert failed_meta["base_uv_lock"] is None
+        assert (
+            resolve_dependency_update_type(
+                title=failed_meta["title"],
+                changed_files=failed_meta["changed_files"],
+                is_dependabot=failed_meta["is_dependabot"],
+                all_commits_verified=failed_meta["all_commits_verified"],
+                commit_messages=failed_meta["commit_messages"],
+                pr_body=failed_meta["pr_body"],
+                base_uv_lock=failed_meta["base_uv_lock"],
+                head_uv_lock=failed_meta["head_uv_lock"],
+                manifest_diffs_evaluated=failed_meta["manifest_diffs_evaluated"],
+            )
+            == "major"
+        )
 
 
 def test_classify_workflow_sync_script_posts_completed_status_and_propagates_non_404_errors(
@@ -1779,3 +1950,203 @@ def test_classify_workflow_sync_script_posts_completed_status_and_propagates_non
             },
         )
         assert proc_fail.returncode != 0
+
+
+def test_has_active_owner_approval_enforces_latest_head_and_verified_base_merge():
+    owner = {"login": "fderuiter", "type": "User"}
+    other = {"login": "maintainer", "type": "User"}
+
+    # Direct head SHA approval + trailing COMMENTED review stays approved
+    assert (
+        has_active_owner_approval(
+            [
+                {"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"},
+                {"id": 2, "user": owner, "state": "COMMENTED", "commit_id": "sha_v1"},
+            ],
+            "sha_v1",
+        )
+        is True
+    )
+
+    # Non-owner approval is rejected
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": other, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v1",
+        )
+        is False
+    )
+
+    # Subsequent CHANGES_REQUESTED or DISMISSED revokes approval
+    for revoking_state in ("CHANGES_REQUESTED", "DISMISSED"):
+        assert (
+            has_active_owner_approval(
+                [
+                    {
+                        "id": 1,
+                        "user": owner,
+                        "state": "APPROVED",
+                        "commit_id": "sha_v1",
+                    },
+                    {
+                        "id": 2,
+                        "user": owner,
+                        "state": revoking_state,
+                        "commit_id": "sha_v1",
+                    },
+                ],
+                "sha_v1",
+            )
+            is False
+        )
+
+    # Post-approval code commit (1 parent) invalidates prior approval
+    commits_with_code_push = [
+        {
+            "sha": "sha_v1",
+            "parents": [{"sha": "base_0"}],
+            "commit": {"message": "feat: initial", "verification": {"verified": True}},
+        },
+        {
+            "sha": "sha_v2_code",
+            "parents": [{"sha": "sha_v1"}],
+            "commit": {"message": "feat: sneaky", "verification": {"verified": True}},
+        },
+    ]
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v2_code",
+            commits=commits_with_code_push,
+        )
+        is False
+    )
+
+    # Verified GitHub web-flow base-branch merge commit preserves approval
+    commits_with_web_flow_update = [
+        commits_with_code_push[0],
+        {
+            "sha": "sha_v2_merged",
+            "parents": [{"sha": "sha_v1"}, {"sha": "main_tip"}],
+            "committer": {"login": "web-flow"},
+            "commit": {
+                "message": "Merge branch 'main' into feat/protected",
+                "verification": {"verified": True},
+            },
+        },
+    ]
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v2_merged",
+            commits=commits_with_web_flow_update,
+        )
+        is True
+    )
+
+    # Non-web-flow committer on merge commit is rejected
+    spoofed_merge = [
+        commits_with_code_push[0],
+        {
+            "sha": "sha_v2_spoof",
+            "parents": [{"sha": "sha_v1"}, {"sha": "main_tip"}],
+            "committer": {"login": "attacker"},
+            "commit": {
+                "message": "Merge branch 'main' into feat/protected",
+                "verification": {"verified": True},
+            },
+        },
+    ]
+    assert (
+        has_active_owner_approval(
+            [{"id": 1, "user": owner, "state": "APPROVED", "commit_id": "sha_v1"}],
+            "sha_v2_spoof",
+            commits=spoofed_merge,
+        )
+        is False
+    )
+
+
+def test_classify_pr_separates_unreviewed_eligibility_from_owner_approved_queue(
+    tmp_path: Path,
+):
+    # Protected PR with owner approval + automerge: eligible=False, queue_eligible=True
+    approved_protected = PRMetadata(
+        pr_number=1301,
+        title="fix: harden auto-merge controller",
+        author="stitch",
+        labels=["automerge"],
+        changed_files=["scripts/auto_merge_controller.py"],
+        additions=20,
+        deletions=5,
+        all_commits_verified=True,
+        owner_approved=True,
+    )
+    res_ok = classify_pr(approved_protected)
+    assert res_ok.eligible is False
+    assert res_ok.queue_eligible is True
+    assert res_ok.risk_level == "sensitive"
+    assert res_ok.labels_to_add == ["risk:sensitive", "automerge:approved"]
+
+    # Baseline PR with owner approval + automerge: eligible=False, queue_eligible=True
+    approved_baseline = PRMetadata(
+        pr_number=1302,
+        title="chore: sync ty baseline",
+        author="stitch",
+        labels=["automerge"],
+        changed_files=["tests/ty_baseline.json"],
+        additions=2,
+        deletions=4,
+        all_commits_verified=True,
+        owner_approved=True,
+    )
+    res_base = classify_pr(approved_baseline)
+    assert res_base.eligible is False
+    assert res_base.queue_eligible is True
+    assert res_base.labels_to_add == ["risk:baseline-change", "automerge:approved"]
+
+    # Hard blockers (unverified commit, disable-automerge, draft, missing automerge) still block queue_eligible
+    for labels, verified, unverified_shas, is_draft in (
+        (["automerge"], False, ["bad_sha"], False),
+        (["automerge", "disable-automerge"], True, [], False),
+        (["automerge"], True, [], True),
+        ([], True, [], False),
+    ):
+        blocked_meta = PRMetadata(
+            pr_number=1303,
+            title="fix: blocked protected pr",
+            author="stitch",
+            labels=labels,
+            changed_files=["scripts/classify_pr.py"],
+            all_commits_verified=verified,
+            unverified_commit_shas=unverified_shas,
+            is_draft=is_draft,
+            owner_approved=True,
+        )
+        res_blk = classify_pr(blocked_meta)
+        assert res_blk.eligible is False
+        assert res_blk.queue_eligible is False
+        assert "automerge:blocked" in res_blk.labels_to_add
+
+    # Verify classify-pr.yml sync script transitions automerge:blocked -> automerge:approved
+    sync_script = _load_classify_workflow_script("Sync PR Labels & Post Status Check")
+    (tmp_path / "classification_result.json").write_text(
+        json.dumps(res_ok.to_dict()),
+        encoding="utf-8",
+    )
+    proc = _run_github_script_in_node(
+        tmp_path,
+        sync_script,
+        {
+            "pr": {"number": 1301, "head": {"sha": "head_1301"}},
+            "labels": ["automerge", "automerge:blocked", "risk:low"],
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    calls = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert set(calls["removedLabels"]) == {"risk:low", "automerge:blocked"}
+    assert calls["addedLabels"] == ["risk:sensitive", "automerge:approved"]
+    assert (
+        calls["statuses"][0]["description"]
+        == "Approved for serialized merge (sensitive)"
+    )

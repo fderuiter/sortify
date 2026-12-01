@@ -42,12 +42,6 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-      - id: gitleaks
-        name: Detect hardcoded secrets (staged)
-        entry: uv run python scripts/run_secret_scan.py --mode staged
-        args: ['--config', '.gitleaks.toml']
-        language: system
-        pass_filenames: false
       - id: gitleaks-dir
         name: Detect hardcoded secrets (working tree)
         entry: uv run python scripts/run_secret_scan.py --mode working-tree
@@ -117,6 +111,12 @@ repos:
         language: system
         pass_filenames: false
         files: '^(\.github/AGENTS/.*|scripts/prompt_manifest\.py)$'
+      - id: validate-ruleset
+        name: Validate Main Branch Ruleset
+        entry: uv run python scripts/validate_ruleset.py --check
+        language: system
+        pass_filenames: false
+        files: '^(\.github/rulesets/.*\.json|scripts/validate_ruleset\.py)$'
       - id: validate-signatures
         name: Validate API and CLI Signatures
         entry: uv run python scripts/validate_signatures.py
@@ -140,7 +140,7 @@ repos:
         entry: uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile
         language: system
         pass_filenames: false
-        files: '^(pyproject\.toml|uv\.lock|offline_bundle/requirements\.txt|scripts/(prepare_offline|offline_bundle_utils)\.py)$'
+        files: '^(pyproject\.toml|uv\.lock|scripts/(prepare_offline|offline_bundle_utils)\.py)$'
       - id: audit-tui-catalog
         name: Audit TUI Component Catalog Accessibility
         entry: uv run python -m app.ui.catalog --audit-only

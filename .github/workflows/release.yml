@@ -20,7 +20,6 @@ on:
       - 'app/frozen_runtime.py'
       - 'docs/**/*.md'
       - 'docs/assets/diagrams/*.svg'
-      - 'offline_bundle/requirements.txt'
       - 'pyproject.toml'
       - 'scripts/build.py'
       - 'scripts/check_release_changes.py'

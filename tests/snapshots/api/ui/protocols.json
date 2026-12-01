@@ -1,12 +1,25 @@
 {
   "_metadata": {
-    "checksum": "6e16b9c1656fbf30ae38cc6abacfadfeff63e82f19bfc510f5521eaf3d19a763"
+    "checksum": "f403834268c769b43f9567ed2cd7d2b0224f91125a36379b31d9be51f6d39571"
   },
   "classes": [
     {
       "class_name": "TUIHostProtocol",
       "decorators": [],
       "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_collapse_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
         {
           "async": false,
           "decorators": [],
@@ -36,7 +49,33 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_expand_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_include_selected",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_invert_selection",
           "parameters": [
             {
               "annotation": null,
@@ -262,6 +301,29 @@
             }
           ],
           "returns": "_CallThreadReturnType"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "extend_shift_range_selection",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "TreeNode[Any] | None",
+              "default": null,
+              "name": "anchor_node"
+            },
+            {
+              "annotation": "TreeNode[Any] | None",
+              "default": null,
+              "name": "target_node"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,
@@ -502,6 +564,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "refresh_tree_selection_markers",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "register_visual_selected_node",
           "parameters": [
             {
@@ -557,6 +632,16 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            },
+            {
+              "annotation": "dict[str, Any] | None",
+              "default": "None",
+              "name": "exec_plan_override"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "clear_manual_edits"
             }
           ],
           "returns": "Any"
@@ -911,6 +996,11 @@
               "annotation": "str",
               "default": "''",
               "name": "_prefix"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "visible_only"
             }
           ],
           "returns": "dict[str, Any]"
@@ -1259,6 +1349,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_update_tree_summary_strip",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_update_validation_state",
           "parameters": [
             {
@@ -1270,6 +1373,19 @@
               "annotation": "dict[str, Any]",
               "default": null,
               "name": "result"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_collapse_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
             }
           ],
           "returns": "None"
@@ -1303,7 +1419,33 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_expand_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_include_selected",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_invert_selection",
           "parameters": [
             {
               "annotation": null,
@@ -1529,6 +1671,29 @@
             }
           ],
           "returns": "_CallThreadReturnType"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "extend_shift_range_selection",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "TreeNode[Any] | None",
+              "default": null,
+              "name": "anchor_node"
+            },
+            {
+              "annotation": "TreeNode[Any] | None",
+              "default": null,
+              "name": "target_node"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,
@@ -1769,6 +1934,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "refresh_tree_selection_markers",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "register_visual_selected_node",
           "parameters": [
             {
@@ -1824,6 +2002,16 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            },
+            {
+              "annotation": "dict[str, Any] | None",
+              "default": "None",
+              "name": "exec_plan_override"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "clear_manual_edits"
             }
           ],
           "returns": "Any"

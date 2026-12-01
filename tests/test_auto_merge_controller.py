@@ -1562,6 +1562,16 @@ def test_github_client_remove_label_and_get_file_content(monkeypatch, caplog):
             raise _http_error(404, "Not Found")
         if "ref=missing_sha" in req.full_url:
             raise _http_error(404, "Not Found")
+        if "/compare/" in req.full_url:
+            if "missing_base" in req.full_url:
+                raise _http_error(404, "Not Found")
+            if "unprocessable_base" in req.full_url:
+                raise _http_error(422, "Unprocessable Entity")
+            if "empty_sha" in req.full_url:
+                return _FakeHTTPResponse("{}")
+            return _FakeHTTPResponse(
+                '{"merge_base_commit": {"sha": "merge_base_deadbeef"}}'
+            )
         return _FakeHTTPResponse("version = 1\n")
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
@@ -1588,6 +1598,18 @@ def test_github_client_remove_label_and_get_file_content(monkeypatch, caplog):
         captured_requests[0].get_header("Accept") == "application/vnd.github.raw+json"
     )
     assert client.get_file_content("uv.lock", "missing_sha") is None
+
+    captured_requests.clear()
+    assert (
+        client.get_merge_base_sha("base_sha_1", "head_sha_2") == "merge_base_deadbeef"
+    )
+    assert captured_requests[0].full_url == (
+        "https://api.github.com/repos/fderuiter/sortify/compare/base_sha_1...head_sha_2"
+    )
+    assert client.get_merge_base_sha("missing_base", "head_sha_2") is None
+    assert client.get_merge_base_sha("unprocessable_base", "head_sha_2") is None
+    assert client.get_merge_base_sha("empty_sha", "head_sha_2") is None
+    assert client.get_merge_base_sha("", "head_sha_2") is None
 
 
 def test_github_client_urllib_204_dispatch_and_422_conflict_handling(monkeypatch):
@@ -1646,66 +1668,166 @@ def test_github_client_urllib_204_dispatch_and_422_conflict_handling(monkeypatch
 
 def test_build_pr_metadata_evaluates_grouped_dependabot_lockfile_diffs():
     client = MagicMock(spec=GitHubClient)
-    _stub_pr_contents(
-        client, ["pyproject.toml", "uv.lock", "offline_bundle/requirements.txt"]
-    )
+    _stub_pr_contents(client, ["pyproject.toml", "uv.lock"])
     pr = {
         "number": 730,
-        "title": "Bump the pip group across 1 directory with 2 updates",
+        "title": "Bump the python-minor-patch group across 1 directory with 2 updates",
         "draft": False,
         "state": "open",
-        "base": {"sha": "base_sha_730", "ref": "main"},
-        "head": {"sha": "head_sha_730", "ref": "dependabot/pip/group"},
+        "base": {"sha": "advanced_main_730", "ref": "main"},
+        "head": {"sha": "head_sha_730", "ref": "dependabot/uv/python-minor-patch"},
         "user": {"login": "dependabot[bot]"},
         "labels": [{"name": "dependencies"}],
     }
-    base_lock = (
+    merge_base_lock = (
         "version = 1\n"
         '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
         '[[package]]\nname = "certifi"\nversion = "2026.7.22"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
+    )
+    advanced_main_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
+        '[[package]]\nname = "certifi"\nversion = "2026.7.22"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.10.0"\n'
     )
     minor_head_lock = (
         "version = 1\n"
         '[[package]]\nname = "requests"\nversion = "2.32.3"\n'
         '[[package]]\nname = "certifi"\nversion = "2026.10.19"\n'
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
     )
     major_head_lock = (
         "version = 1\n"
         '[[package]]\nname = "requests"\nversion = "3.0.0"\n'
         '[[package]]\nname = "certifi"\nversion = "2026.10.19"\n'
-    )
-    base_reqs = (
-        "requests==2.31.0 --hash=sha256:aaa\ncertifi==2026.7.22 --hash=sha256:bbb\n"
-    )
-    minor_head_reqs = (
-        "requests==2.32.3 --hash=sha256:ccc\ncertifi==2026.10.19 --hash=sha256:ddd\n"
+        '[[package]]\nname = "pydantic"\nversion = "2.9.0"\n'
     )
 
     def fetch_minor(path: str, ref: str):
-        if path == "uv.lock":
-            return base_lock if ref == "base_sha_730" else minor_head_lock
-        return base_reqs if ref == "base_sha_730" else minor_head_reqs
+        assert path == "uv.lock"
+        if ref == "merge_base_730":
+            return merge_base_lock
+        if ref == "advanced_main_730":
+            return advanced_main_lock
+        return minor_head_lock
 
+    client.get_merge_base_sha.return_value = "merge_base_730"
     client.get_file_content.side_effect = fetch_minor
     meta_minor = build_pr_metadata(client, pr)
     assert meta_minor.dependency_update_type == "minor"
     assert classify_pr_from_controller(meta_minor).eligible is True
+    client.get_merge_base_sha.assert_called_with("advanced_main_730", "head_sha_730")
 
     def fetch_major(path: str, ref: str):
-        if path == "uv.lock":
-            return base_lock if ref == "base_sha_730" else major_head_lock
-        return base_reqs if ref == "base_sha_730" else minor_head_reqs
+        assert path == "uv.lock"
+        return merge_base_lock if ref == "merge_base_730" else major_head_lock
 
     client.get_file_content.side_effect = fetch_major
     meta_major = build_pr_metadata(client, pr)
     assert meta_major.dependency_update_type == "major"
     assert classify_pr_from_controller(meta_major).eligible is False
 
-    # Network/API error fetching manifest fails closed to "major"
+    # Compare API returning None or raising fails closed to "major"
+    client.get_file_content.side_effect = fetch_minor
+    client.get_merge_base_sha.return_value = None
+    meta_no_mb = build_pr_metadata(client, pr)
+    assert meta_no_mb.dependency_update_type == "major"
+    assert classify_pr_from_controller(meta_no_mb).eligible is False
+
+    client.get_merge_base_sha.side_effect = RuntimeError("Compare API down")
+    meta_cmp_err = build_pr_metadata(client, pr)
+    assert meta_cmp_err.dependency_update_type == "major"
+    assert classify_pr_from_controller(meta_cmp_err).eligible is False
+
+    # Network/API error fetching raw manifest fails closed to "major"
+    client.get_merge_base_sha.side_effect = None
+    client.get_merge_base_sha.return_value = "merge_base_730"
     client.get_file_content.side_effect = RuntimeError("API down")
     meta_err = build_pr_metadata(client, pr)
     assert meta_err.dependency_update_type == "major"
     assert classify_pr_from_controller(meta_err).eligible is False
+
+
+def test_process_queue_updates_behind_main_dependabot_pr_when_main_advanced_uv_lock():
+    """A behind-main Dependabot PR whose main advanced another uv.lock package retains automerge:eligible and invokes update_branch."""
+    merge_base_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
+        '[[package]]\nname = "scipy"\nversion = "1.17.0"\n'
+    )
+    advanced_main_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.31.0"\n'
+        '[[package]]\nname = "scipy"\nversion = "1.18.1"\n'
+    )
+    pr_head_lock = (
+        "version = 1\n"
+        '[[package]]\nname = "requests"\nversion = "2.32.3"\n'
+        '[[package]]\nname = "scipy"\nversion = "1.17.0"\n'
+    )
+
+    client = MagicMock(spec=GitHubClient)
+    client.list_open_pull_requests.return_value = [
+        {"number": 735, "labels": [{"name": "automerge:eligible"}], "draft": False}
+    ]
+    behind_pr = {
+        "number": 735,
+        "title": "build(deps): bump requests from 2.31.0 to 2.32.3",
+        "body": "Bumps [requests](repo) from 2.31.0 to 2.32.3.",
+        "draft": False,
+        "state": "open",
+        "mergeable": True,
+        "mergeable_state": "behind",
+        "base": {
+            "sha": "main_tip_735",
+            "ref": "main",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "head": {
+            "sha": "head_old_735",
+            "ref": "dependabot/uv/requests-2.32.3",
+            "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+        },
+        "user": {"login": "dependabot[bot]", "type": "Bot"},
+        "labels": [{"name": "dependencies"}, {"name": "automerge:eligible"}],
+    }
+    updated_pr = {
+        **behind_pr,
+        "head": {**behind_pr["head"], "sha": "head_rebased_735"},
+    }
+    client.get_pull_request.side_effect = [behind_pr, updated_pr]
+    client.get_commit_verification.return_value = {"verified": True}
+    client.list_pull_request_files.return_value = [
+        {"filename": "pyproject.toml", "additions": 1, "deletions": 1},
+        {"filename": "uv.lock", "additions": 4, "deletions": 4},
+    ]
+    client.list_pull_request_commits.return_value = [
+        {
+            "sha": "head_old_735",
+            "parents": [{"sha": "merge_base_735"}],
+            "commit": {
+                "message": "build(deps): bump requests from 2.31.0 to 2.32.3",
+                "verification": {"verified": True},
+            },
+        }
+    ]
+    client.get_merge_base_sha.return_value = "merge_base_735"
+    client.get_file_content.side_effect = lambda _p, ref: (
+        merge_base_lock
+        if ref == "merge_base_735"
+        else (advanced_main_lock if ref == "main_tip_735" else pr_head_lock)
+    )
+    client.update_branch.return_value = True
+
+    res = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (res.action, res.pr_id) == (AutoMergeAction.UPDATED, 735)
+    client.remove_label.assert_not_called()
+    client.add_labels.assert_not_called()
+    client.update_branch.assert_called_once_with(735, "head_old_735")
+    client.dispatch_workflow.assert_called_once_with(
+        "ci.yml", "dependabot/uv/requests-2.32.3"
+    )
 
 
 def classify_pr_from_controller(meta):
@@ -2084,3 +2206,386 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
 
     run_step = next(s for s in steps if s.get("name") == "Run Auto-Merge Controller")
     assert run_step.get("run", "").strip() == "python -m scripts.auto_merge_controller"
+
+
+def test_protected_pr_without_owner_approval_on_head_stays_blocked():
+    """Protected PRs without active @fderuiter approval on current head SHA never update or merge."""
+    for scenario_reviews, head_sha in (
+        ([], "sha_prot_1"),
+        (
+            [
+                {
+                    "id": 1,
+                    "user": {"login": "other-maintainer", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "sha_prot_1",
+                }
+            ],
+            "sha_prot_1",
+        ),
+        (
+            [
+                {
+                    "id": 1,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "sha_old_approved",
+                }
+            ],
+            "sha_new_unapproved",
+        ),
+        (
+            [
+                {
+                    "id": 1,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "sha_prot_1",
+                },
+                {
+                    "id": 2,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "CHANGES_REQUESTED",
+                    "commit_id": "sha_prot_1",
+                },
+            ],
+            "sha_prot_1",
+        ),
+    ):
+        client = MagicMock(spec=GitHubClient)
+        client.list_open_pull_requests.return_value = [
+            {
+                "number": 901,
+                "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+                "draft": False,
+            }
+        ]
+        client.get_pull_request.return_value = {
+            "number": 901,
+            "title": "fix: protected script change",
+            "draft": False,
+            "state": "open",
+            "head": {
+                "sha": head_sha,
+                "ref": "fix/protected",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "base": {
+                "sha": "main_sha_1",
+                "ref": "main",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "mergeable": True,
+            "mergeable_state": "behind",
+            "user": {"login": "stitch", "type": "User"},
+            "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+        }
+        client.get_commit_verification.return_value = {"verified": True}
+        client.list_pull_request_files.return_value = [
+            {"filename": "scripts/classify_pr.py", "additions": 8, "deletions": 2}
+        ]
+        client.list_pull_request_commits.return_value = [
+            {
+                "sha": head_sha,
+                "parents": [{"sha": "sha_old_approved"}],
+                "commit": {
+                    "message": "fix: change",
+                    "verification": {"verified": True},
+                },
+            }
+        ]
+        client.list_issue_events.return_value = [_label_event("fderuiter")]
+        client.get_collaborator_permission.return_value = "admin"
+        client.list_pull_request_reviews.return_value = scenario_reviews
+        client.get_required_ci_conclusion.return_value = "success"
+
+        res = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+        assert res.action == AutoMergeAction.NONE
+        client.update_branch.assert_not_called()
+        client.merge_pull_request.assert_not_called()
+
+
+def test_owner_approved_protected_prs_update_sequentially_and_pass_required_ci_before_merge():
+    """Owner-approved protected PRs behind main update sequentially, re-run CI, and squash-merge."""
+    client = MagicMock(spec=GitHubClient)
+    main_sha = "main_v0"
+    prs_state: dict[int, dict[str, Any]] = {
+        num: {
+            "number": num,
+            "title": f"fix: protected update {num}",
+            "draft": False,
+            "state": "open",
+            "head": {
+                "sha": f"sha_{num}_v1",
+                "ref": f"fix/protected-{num}",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "base": {
+                "sha": main_sha,
+                "ref": "main",
+                "repo": {"id": 1, "full_name": "fderuiter/sortify"},
+            },
+            "mergeable": True,
+            "mergeable_state": "clean",
+            "user": {"login": "stitch", "type": "User"},
+            "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+        }
+        for num in (910, 911)
+    }
+    commits_by_pr: dict[int, list[dict[str, Any]]] = {
+        num: [
+            {
+                "sha": f"sha_{num}_v1",
+                "parents": [{"sha": main_sha}],
+                "commit": {
+                    "message": f"fix: protected {num}",
+                    "verification": {"verified": True},
+                },
+            }
+        ]
+        for num in (910, 911)
+    }
+    reviews_by_pr: dict[int, list[dict[str, Any]]] = {
+        num: [
+            {
+                "id": num * 10,
+                "user": {"login": "fderuiter", "type": "User"},
+                "state": "APPROVED",
+                "commit_id": f"sha_{num}_v1",
+            }
+        ]
+        for num in (910, 911)
+    }
+    ci_state = {"sha_910_v1": "success", "sha_911_v1": "success"}
+    updates: list[int] = []
+    merges: list[tuple[int, str, str]] = []
+
+    def list_open():
+        return [
+            {
+                "number": p["number"],
+                "labels": list(p["labels"]),
+                "draft": p["draft"],
+                "head": dict(p["head"]),
+            }
+            for p in prs_state.values()
+            if p["state"] == "open"
+        ]
+
+    def remove_lbl(pr_num: int, name: str) -> None:
+        prs_state[pr_num]["labels"] = [
+            lbl for lbl in prs_state[pr_num]["labels"] if lbl["name"] != name
+        ]
+
+    def add_lbls(pr_num: int, names: list[str]) -> None:
+        existing = {lbl["name"] for lbl in prs_state[pr_num]["labels"]}
+        for name in names:
+            if name not in existing:
+                prs_state[pr_num]["labels"].append({"name": name})
+
+    def update_branch(pr_num: int, expected_sha: str) -> bool:
+        assert prs_state[pr_num]["head"]["sha"] == expected_sha
+        updates.append(pr_num)
+        new_sha = f"sha_{pr_num}_merged_{len(updates)}"
+        commits_by_pr[pr_num].append(
+            {
+                "sha": new_sha,
+                "parents": [
+                    {"sha": expected_sha},
+                    {"sha": prs_state[pr_num]["base"]["sha"]},
+                ],
+                "committer": {"login": "web-flow"},
+                "commit": {
+                    "message": f"Merge branch 'main' into fix/protected-{pr_num}",
+                    "verification": {"verified": True},
+                },
+            }
+        )
+        prs_state[pr_num]["head"] = {**prs_state[pr_num]["head"], "sha": new_sha}
+        prs_state[pr_num]["mergeable_state"] = "blocked"
+        ci_state[new_sha] = "in_progress"
+        return True
+
+    def merge_pr(pr_num: int, head_sha: str, title: str, msg: str) -> bool:
+        nonlocal main_sha
+        assert prs_state[pr_num]["head"]["sha"] == head_sha
+        merges.append((pr_num, head_sha, msg))
+        prs_state[pr_num]["state"] = "closed"
+        main_sha = f"main_after_{pr_num}"
+        for other in prs_state.values():
+            if other["state"] == "open":
+                other["base"] = {**other["base"], "sha": main_sha}
+                other["mergeable_state"] = "behind"
+        return True
+
+    client.list_open_pull_requests.side_effect = list_open
+    client.get_pull_request.side_effect = lambda num: dict(prs_state[num])
+    client.get_commit_verification.return_value = {"verified": True}
+    client.list_pull_request_files.return_value = [
+        {"filename": "app/core/db.py", "additions": 6, "deletions": 2}
+    ]
+    client.list_pull_request_commits.side_effect = lambda num: list(commits_by_pr[num])
+    client.list_pull_request_reviews.side_effect = lambda num: list(reviews_by_pr[num])
+    client.list_issue_events.return_value = [_label_event("fderuiter")]
+    client.get_collaborator_permission.return_value = "admin"
+    client.get_required_ci_conclusion.side_effect = lambda sha: ci_state.get(sha)
+    client.remove_label.side_effect = remove_lbl
+    client.add_labels.side_effect = add_lbls
+    client.update_branch.side_effect = update_branch
+    client.merge_pull_request.side_effect = merge_pr
+
+    # Cycle 1: PR #910 merges cleanly; PR #911 falls behind main
+    r1 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r1.action, r1.pr_id) == (AutoMergeAction.MERGED, 910)
+    assert "Approved-by: fderuiter" in merges[0][2]
+
+    # Cycle 2: PR #911 is behind main -> updated once and ci.yml dispatched on fix/protected-911
+    client.dispatch_workflow.reset_mock()
+    r2 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r2.action, r2.pr_id) == (AutoMergeAction.UPDATED, 911)
+    client.dispatch_workflow.assert_called_once_with("ci.yml", "fix/protected-911")
+
+    # Cycle 3: Required CI still in_progress on updated SHA -> controller waits without merging
+    r3 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r3.action, r3.pr_id) == (AutoMergeAction.NONE, None)
+
+    # Cycle 4: Required CI succeeds on updated SHA -> PR #911 merges cleanly
+    updated_911_sha = prs_state[911]["head"]["sha"]
+    ci_state[updated_911_sha] = "success"
+    prs_state[911]["mergeable_state"] = "clean"
+    r4 = process_auto_merge_queue(client, sleep_fn=lambda _: None)
+    assert (r4.action, r4.pr_id) == (AutoMergeAction.MERGED, 911)
+
+    assert updates == [911]
+    assert [m[0] for m in merges] == [910, 911]
+
+
+def test_auto_merge_controller_workflow_check_queue_script_in_node(tmp_path: Path):
+    """Execute auto-merge-controller.yml check-queue script across unreviewed and owner-approved PRs."""
+    import json
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not available in test environment")
+
+    workflow_path = (
+        Path(__file__).resolve().parents[1]
+        / ".github"
+        / "workflows"
+        / "auto-merge-controller.yml"
+    )
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    script_body = workflow["jobs"]["check-queue"]["steps"][0]["with"]["script"]
+
+    def run_check_queue(
+        pulls: list[dict[str, Any]], reviews_map: dict[str, Any]
+    ) -> str:
+        state_path = tmp_path / "queue_state.json"
+        out_path = tmp_path / "queue_out.json"
+        runner = tmp_path / "run_check_queue.cjs"
+        state_path.write_text(
+            json.dumps({"pulls": pulls, "reviews": reviews_map}), encoding="utf-8"
+        )
+        runner.write_text(
+            """
+const fs = require('fs');
+const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const outPath = process.argv[3];
+const outputs = {};
+const github = {
+  paginate: async (fn, params) => (await fn(params)).data,
+  rest: {
+    pulls: {
+      list: async () => ({ data: state.pulls || [] }),
+      listReviews: async ({ pull_number }) => ({ data: (state.reviews || {})[String(pull_number)] || [] }),
+    },
+  },
+};
+const context = { repo: { owner: 'fderuiter', repo: 'sortify' } };
+const core = {
+  info: () => {},
+  setOutput: (k, v) => { outputs[k] = v; },
+};
+(async () => {
+"""
+            + script_body
+            + """
+  fs.writeFileSync(outPath, JSON.stringify(outputs));
+})().catch((err) => { console.error(err); process.exit(1); });
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node_bin, str(runner), str(state_path), str(out_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(out_path.read_text(encoding="utf-8"))["has_eligible"]
+
+    # 1. Protected PR with automerge + automerge:blocked and NO owner approval -> false
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 10,
+                    "draft": False,
+                    "head": {"sha": "s1"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {},
+        )
+        == "false"
+    )
+
+    # 2. Protected PR with automerge + automerge:blocked and stale owner approval -> false
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 11,
+                    "draft": False,
+                    "head": {"sha": "s2_new"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {
+                "11": [
+                    {
+                        "user": {"login": "fderuiter", "type": "User"},
+                        "state": "APPROVED",
+                        "commit_id": "s1_old",
+                    }
+                ]
+            },
+        )
+        == "false"
+    )
+
+    # 3. Protected PR with automerge + active @fderuiter approval on current head -> true
+    assert (
+        run_check_queue(
+            [
+                {
+                    "number": 12,
+                    "draft": False,
+                    "head": {"sha": "s_head"},
+                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                }
+            ],
+            {
+                "12": [
+                    {
+                        "user": {"login": "fderuiter", "type": "User"},
+                        "state": "APPROVED",
+                        "commit_id": "s_head",
+                    }
+                ]
+            },
+        )
+        == "true"
+    )
