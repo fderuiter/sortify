@@ -68,6 +68,22 @@ DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = [
         action_name="action_open_dropzone",
     ),
     PaletteCommand(
+        id="open_in_os_viewer",
+        title="Open File in Default App",
+        category="Workspace",
+        shortcut="o",
+        description="Open selected file in the default OS viewer",
+        action_name="action_open_in_os_viewer",
+    ),
+    PaletteCommand(
+        id="reveal_in_file_manager",
+        title="Reveal in File Manager",
+        category="Workspace",
+        shortcut="Shift+O",
+        description="Reveal selected file or folder in the OS file manager",
+        action_name="action_reveal_in_file_manager",
+    ),
+    PaletteCommand(
         id="open_settings",
         title="Open Settings",
         category="Settings",

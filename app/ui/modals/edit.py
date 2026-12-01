@@ -2609,6 +2609,35 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
         color: $text;
         margin-left: 2;
     }
+    .candidate-source-row {
+        layout: horizontal;
+        width: 100%;
+        height: 1;
+        align: left middle;
+    }
+    .candidate-source-row .source-item {
+        width: 1fr;
+        height: 1;
+        text-overflow: ellipsis;
+        overflow-x: hidden;
+    }
+    .btn-candidate-open, .btn-candidate-reveal {
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin: 0 0 0 1;
+        background: $surface-lighten-1;
+        color: $text;
+    }
+    .btn-candidate-open {
+        width: 8;
+        min-width: 8;
+    }
+    .btn-candidate-reveal {
+        width: 10;
+        min-width: 10;
+    }
     .action-select {
         margin-top: 1;
         width: 100%;
@@ -2682,6 +2711,19 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
         &.narrow .button-row Button {
             min-width: 0;
             padding: 0 1;
+        }
+        &.narrow .candidate-source-row .source-item {
+            margin-left: 0;
+        }
+        &.narrow .btn-candidate-open {
+            width: 6;
+            min-width: 6;
+            padding: 0;
+        }
+        &.narrow .btn-candidate-reveal {
+            width: 8;
+            min-width: 8;
+            padding: 0;
         }
     }
     """
@@ -2759,6 +2801,70 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
         if self.CANCEL_ANNOUNCEMENT:
             self.announce(self.CANCEL_ANNOUNCEMENT)
         self.dismiss(None)
+
+    def _build_candidate_source_row(self, label_text: str, raw_path: str) -> Horizontal:
+        """Build a single-line candidate file row with inline Open and Reveal buttons."""
+        row_seq = getattr(self, "_candidate_row_seq", 0)
+        self._candidate_row_seq = row_seq + 1
+        disp_name = os.path.basename(str(raw_path or "").rstrip("/\\")) or str(
+            raw_path or "item"
+        )
+        lbl = Label(label_text, classes="source-item")
+        btn_open = Button(
+            "Open",
+            id=f"btn-candidate-open-{row_seq}",
+            classes="btn-candidate-open",
+            variant="default",
+        )
+        btn_open.tooltip = f"Open candidate file {disp_name} in default OS viewer"
+        setattr(
+            btn_open,
+            "aria_label",
+            f"Open candidate file {disp_name} in default OS viewer",
+        )
+        setattr(btn_open, "_candidate_path", str(raw_path or ""))
+
+        btn_reveal = Button(
+            "Reveal",
+            id=f"btn-candidate-reveal-{row_seq}",
+            classes="btn-candidate-reveal",
+            variant="default",
+        )
+        btn_reveal.tooltip = f"Reveal candidate file {disp_name} in OS file manager"
+        setattr(
+            btn_reveal,
+            "aria_label",
+            f"Reveal candidate file {disp_name} in OS file manager",
+        )
+        setattr(btn_reveal, "_candidate_path", str(raw_path or ""))
+
+        return Horizontal(lbl, btn_open, btn_reveal, classes="candidate-source-row")
+
+    def _resolve_candidate_path(self, raw_path: str | None) -> str | None:
+        """Resolve a candidate row path relative to the host workspace when needed."""
+        if not raw_path or not str(raw_path).strip():
+            return None
+        cleaned = str(raw_path).strip()
+        if os.path.isabs(cleaned):
+            return os.path.normpath(cleaned)
+        base_dir = str(getattr(getattr(self, "app", None), "base_dir", "") or "")
+        if base_dir:
+            return os.path.normpath(os.path.join(base_dir, cleaned))
+        return os.path.normpath(os.path.abspath(cleaned))
+
+    @on(Button.Pressed, ".btn-candidate-open")
+    def on_candidate_open_pressed(self, event: Button.Pressed) -> None:
+        """Open the clicked candidate source file in the default OS viewer."""
+        event.stop()
+        raw_path = getattr(event.button, "_candidate_path", None)
+        self._open_path_externally(self._resolve_candidate_path(raw_path))
+
+    @on(Button.Pressed, ".btn-candidate-reveal")
+    def on_candidate_reveal_pressed(self, event: Button.Pressed) -> None:
+        """Reveal the clicked candidate source file in the OS file manager."""
+        event.stop()
+        raw_path = getattr(event.button, "_candidate_path", None)
+        self._reveal_path_externally(self._resolve_candidate_path(raw_path))
 
 
 class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
@@ -2876,8 +2982,9 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                                         size_info = f" ({_format_file_size(sz)})"
                                     except OSError:
                                         pass
-                                yield Label(
-                                    f"• {rel_src}{size_info}", classes="source-item"
+                                yield self._build_candidate_source_row(
+                                    f"• {rel_src}{size_info}",
+                                    str(src_p or rel_src),
                                 )
 
                             sel = Select(
@@ -3063,13 +3170,12 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                             if group.get("existing_file_on_disk") and group.get(
                                 "primary_source_path"
                             ):
-                                disk_src_escaped = escape_markup(
-                                    str(group["primary_source_path"])
-                                )
+                                disk_src_raw = str(group["primary_source_path"])
+                                disk_src_escaped = escape_markup(disk_src_raw)
                                 orig_disk_tag = escape_markup("[Original on Disk]")
-                                yield Label(
+                                yield self._build_candidate_source_row(
                                     f"• {orig_disk_tag} {disk_src_escaped}",
-                                    classes="source-item",
+                                    disk_src_raw,
                                 )
                             for idx, item in enumerate(items):
                                 rel_src = str(
@@ -3096,9 +3202,9 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                                         size_info = f" ({_format_file_size(sz)})"
                                     except OSError:
                                         pass
-                                yield Label(
+                                yield self._build_candidate_source_row(
                                     f"• {role_tag} {escape_markup(rel_src)}{escape_markup(size_info)}",
-                                    classes="source-item",
+                                    str(src_p or rel_src),
                                 )
 
                             sel = Select(

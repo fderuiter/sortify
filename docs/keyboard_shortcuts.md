@@ -37,6 +37,8 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `Ctrl+F` | Search Tree |
 | `g` / `Shift+G` | Sample Dataset |
 | `d` / `Shift+D` | Scan Subfolders |
+| `o` | Open File |
+| `Shift+O` | Reveal Folder |
 | `?` | Help |
 | `F1` | Help (F1) |
 | `Ctrl+Alt+K` | Toggle Shortcuts |

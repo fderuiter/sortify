@@ -1,6 +1,7 @@
 """Accessibility mixin and audit helpers shared by every TUI screen."""
 
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -88,6 +89,55 @@ class A11yMixin:
         push_fn = getattr(app_obj, "push_screen", None)
         if callable(push_fn):
             push_fn(ShortcutCheatSheetModal())
+
+    def _open_path_externally(self, path: str | None) -> bool:
+        """Open ``path`` in the default OS viewer and announce outcome without crashing."""
+        from app.core.native_dialog import NativeDialogError, open_path_in_os_viewer
+
+        if not path or not str(path).strip():
+            self.announce("No target file path available to open.", priority="polite")
+            return False
+        try:
+            open_path_in_os_viewer(path)
+        except NativeDialogError as exc:
+            logger.warning("Failed to open path externally (%s): %s", path, exc)
+            msg = f"Unable to open in default app: {exc}"
+            self.announce(msg, priority="assertive")
+            notify_fn = getattr(self, "notify", None)
+            if callable(notify_fn):
+                notify_fn(msg, severity="warning")
+            return False
+        label_name = os.path.basename(os.path.normpath(str(path))) or str(path)
+        self.announce(
+            f"Opened '{label_name}' in default application.", priority="polite"
+        )
+        return True
+
+    def _reveal_path_externally(self, path: str | None) -> bool:
+        """Reveal ``path`` in the OS file manager and announce outcome without crashing."""
+        from app.core.native_dialog import (
+            NativeDialogError,
+            reveal_path_in_file_manager,
+        )
+
+        if not path or not str(path).strip():
+            self.announce(
+                "No target folder or file path available to reveal.", priority="polite"
+            )
+            return False
+        try:
+            reveal_path_in_file_manager(path)
+        except NativeDialogError as exc:
+            logger.warning("Failed to reveal path externally (%s): %s", path, exc)
+            msg = f"Unable to reveal in file manager: {exc}"
+            self.announce(msg, priority="assertive")
+            notify_fn = getattr(self, "notify", None)
+            if callable(notify_fn):
+                notify_fn(msg, severity="warning")
+            return False
+        label_name = os.path.basename(os.path.normpath(str(path))) or str(path)
+        self.announce(f"Revealed '{label_name}' in file manager.", priority="polite")
+        return True
 
     def update_status(self, text: str) -> None:
         """Update visual status region on self or parent application."""

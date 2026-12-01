@@ -1780,6 +1780,22 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 )
                 yield btn_export
 
+                btn_open_export = Button(
+                    "Open Export", id="btn-history-open-export", variant="default"
+                )
+                btn_open_export.tooltip = (
+                    "Open exported session audit log file in default OS viewer"
+                )
+                yield btn_open_export
+
+                btn_reveal_folder = Button(
+                    "Reveal Folder", id="btn-history-reveal-folder", variant="default"
+                )
+                btn_reveal_folder.tooltip = (
+                    "Reveal selected session workspace folder in OS file manager"
+                )
+                yield btn_reveal_folder
+
     def on_mount(self) -> None:
         """Focus session select widget on mount and emit accessibility announcement."""
         super().on_mount()
@@ -1890,6 +1906,44 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "format": str(format_val),
             }
         )
+
+    def _resolve_selected_history_folder(self) -> str | None:
+        """Resolve the workspace folder for the selected historical session."""
+        session_val = self.query_one("#select-history-session", Select).value
+        if session_val and session_val not in ("none", "all"):
+            for sess in self.sessions:
+                if sess.get("session_id") == session_val:
+                    raw_bdir = str(sess.get("base_dir") or "").strip()
+                    if raw_bdir and raw_bdir != "N/A":
+                        return os.path.normpath(os.path.abspath(raw_bdir))
+                    break
+        if self.base_dir:
+            return os.path.normpath(os.path.abspath(self.base_dir))
+        app_base = str(getattr(getattr(self, "app", None), "base_dir", "") or "")
+        if app_base:
+            return os.path.normpath(os.path.abspath(app_base))
+        if self._default_export_dir.exists():
+            return str(self._default_export_dir.resolve())
+        return None
+
+    @on(Button.Pressed, "#btn-history-open-export")
+    def action_open_export_file(self) -> None:
+        """Open the configured session audit export file in the default OS viewer."""
+        path_val = self.query_one("#input-history-path", Input).value.strip()
+        if not path_val:
+            self.announce("Output file path cannot be empty.")
+            return
+        norm_export = os.path.normpath(os.path.abspath(os.path.expanduser(path_val)))
+        self._open_path_externally(norm_export)
+
+    @on(Button.Pressed, "#btn-history-reveal-folder")
+    def action_reveal_session_folder(self) -> None:
+        """Reveal the selected historical session's workspace folder in the OS file manager."""
+        folder_path = self._resolve_selected_history_folder()
+        if not folder_path:
+            self.announce("No session workspace directory available to reveal.")
+            return
+        self._reveal_path_externally(folder_path)
 
     @on(Button.Pressed, "#btn-rollback-session")
     def action_rollback_session(self) -> None:

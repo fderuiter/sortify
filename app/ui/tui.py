@@ -165,6 +165,9 @@ class AutoSorterTUI(
         ),
         Binding("d", "scan_subfolders(True)", "Scan Subfolders", show=False),
         Binding("D", "scan_subfolders(True)", "Scan Subfolders", show=False),
+        Binding("o", "open_in_os_viewer(True)", "Open File", show=False),
+        Binding("O", "reveal_in_file_manager(True)", "Reveal Folder", show=False),
+        Binding("shift+o", "reveal_in_file_manager(True)", "Reveal Folder", show=False),
         Binding("question_mark", "open_cheat_sheet(True)", "Help", show=True),
         Binding("f1", "open_cheat_sheet(False)", "Help (F1)", show=False),
         Binding(
@@ -436,6 +439,35 @@ class AutoSorterTUI(
     #inspector-container {
         height: auto;
     }
+    #inspector-os-actions {
+        layout: horizontal;
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+    }
+    .compact #inspector-os-actions {
+        margin-top: 0;
+    }
+    .inspector-action-btn {
+        width: 1fr;
+        min-width: 0;
+        margin-right: 1;
+    }
+    #btn-inspector-reveal {
+        margin-right: 0;
+    }
+    .compact .inspector-action-btn {
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+    }
+    #main-dual-pane.narrow .inspector-action-btn {
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0;
+    }
     """
 
     def __init__(
@@ -631,6 +663,26 @@ class AutoSorterTUI(
                         )
                         meta_widget.tooltip = "Metadata inspector panel displaying attributes of selected file or folder"
                         yield meta_widget
+                        with Horizontal(id="inspector-os-actions"):
+                            btn_open_file = Button(
+                                "Open File \\[o]",
+                                id="btn-inspector-open",
+                                classes="inspector-action-btn",
+                                variant="default",
+                            )
+                            btn_open_file.tooltip = (
+                                "Open selected file in default OS viewer [Enter / o]"
+                            )
+                            yield btn_open_file
+
+                            btn_reveal_folder = Button(
+                                "Reveal Folder \\[Shift+O]",
+                                id="btn-inspector-reveal",
+                                classes="inspector-action-btn",
+                                variant="default",
+                            )
+                            btn_reveal_folder.tooltip = "Reveal selected item or folder in OS file manager [Shift+O]"
+                            yield btn_reveal_folder
                     yield Heading("Live Execution Log", level=2, classes="meta-header")
                     tui_log = Log(id="tui-log", classes="tui-log-area")
                     tui_log.tooltip = "Live operation execution log output feed"
@@ -1302,9 +1354,12 @@ class AutoSorterTUI(
             "rate_negative",
             "generate_sample_corpus",
         }
-        if action in {"toggle_daemon", "scan_subfolders"} and (
-            parameters and parameters[0] is True
-        ):
+        if action in {
+            "toggle_daemon",
+            "scan_subfolders",
+            "open_in_os_viewer",
+            "reveal_in_file_manager",
+        } and (parameters and parameters[0] is True):
             is_char_action = True
 
         if is_char_action:
@@ -1727,39 +1782,63 @@ class AutoSorterTUI(
 
         self.push_screen(SettingsModal(self.settings), on_saved)
 
-    def action_open_extraction_preview(self) -> None:
-        """Open document extraction preview modal for active or selected supported file [Ctrl+X]."""
-        if self._is_text_control_focused(allow_tree_search=True):
-            return
-
-        from app.core.extractor_strategies import registry
-
-        def _resolve_supported_path(
-            raw_fp: Any, src_root: str | None = None
-        ) -> str | None:
-            if not raw_fp:
-                return None
+    def _resolve_plan_file_path(
+        self,
+        raw_fp: Any,
+        *,
+        src_root: str | None = None,
+        target_folder: str = "",
+        info: dict[str, Any] | None = None,
+        key: str = "",
+    ) -> str | None:
+        """Resolve a plan node's filesystem path across multi-root, relative, and moved states."""
+        candidates: list[str] = []
+        if raw_fp:
             fp_str = str(raw_fp)
             if "::" in fp_str and not os.path.exists(fp_str):
                 s_root, rel_part = fp_str.split("::", 1)
                 fp_str = os.path.join(s_root, rel_part)
-            ext = os.path.splitext(fp_str)[1].lower()
-            if not ext or not registry.is_supported(ext):
-                return None
+            candidates.append(fp_str)
             if not os.path.isabs(fp_str):
                 eff_root = src_root or self.base_dir
                 if eff_root:
-                    cand = os.path.join(eff_root, fp_str)
-                    if os.path.exists(cand):
-                        return cand
-            return fp_str
+                    candidates.append(os.path.join(eff_root, fp_str))
 
-        preview_path: str | None = None
+        info_dict = info if isinstance(info, dict) else {}
+        eff_key = key or str(info_dict.get("key") or "")
+        eff_folder = target_folder or str(info_dict.get("folder") or "")
+        if eff_folder == "(Root)":
+            eff_folder = ""
+        if info_dict or eff_key:
+            resolved_src = TreeViewMixin._resolve_file_source_path(
+                self, info_dict, eff_key, eff_folder
+            )
+            if resolved_src:
+                candidates.append(resolved_src)
+            resolved_dst = TreeViewMixin._resolve_node_target_path(
+                self, info_dict, eff_folder, eff_key
+            )
+            if resolved_dst:
+                candidates.append(resolved_dst)
 
+        for cand in candidates:
+            if cand and os.path.exists(cand):
+                return os.path.normpath(os.path.abspath(cand))
+        for cand in candidates:
+            if cand:
+                if os.path.isabs(cand):
+                    return os.path.normpath(cand)
+                if self.base_dir:
+                    return os.path.normpath(os.path.join(self.base_dir, cand))
+                return cand
+        return None
+
+    def _resolve_active_open_file_path(self) -> str | None:
+        """Resolve the filesystem path of the focused or selected file node."""
         active_node = self._get_active_node()
-        if active_node and active_node.data:
+        if active_node and isinstance(active_node.data, dict):
             data = active_node.data
-            if data.get("is_file"):
+            if data.get("is_file") and not data.get("is_empty_state"):
                 info_dict = (
                     data.get("info") if isinstance(data.get("info"), dict) else {}
                 )
@@ -1770,11 +1849,15 @@ class AutoSorterTUI(
                     or info_dict.get("source_path")
                     or data.get("key")
                 )
-                preview_path = _resolve_supported_path(
-                    fp, src_root=info_dict.get("source_root")
+                return self._resolve_plan_file_path(
+                    fp,
+                    src_root=info_dict.get("source_root"),
+                    target_folder=str(data.get("folder") or ""),
+                    info=info_dict,
+                    key=str(data.get("key") or ""),
                 )
 
-        if not preview_path:
+        if self.selected_paths or getattr(self, "visual_select_active", False):
             target_files = self._get_target_file_infos()
             for tf in target_files:
                 fp = (
@@ -1783,14 +1866,175 @@ class AutoSorterTUI(
                     or tf.get("filepath")
                     or tf.get("source_path")
                 )
-                resolved = _resolve_supported_path(fp, src_root=tf.get("source_root"))
+                resolved = self._resolve_plan_file_path(
+                    fp,
+                    src_root=tf.get("source_root"),
+                    target_folder=str(tf.get("folder") or ""),
+                    info=tf,
+                    key=str(tf.get("key") or ""),
+                )
                 if resolved:
+                    return resolved
+        return None
+
+    def _resolve_active_reveal_path(self) -> str | None:
+        """Resolve the file or folder path to reveal in the OS file manager."""
+        active_node = self._get_active_node()
+        if active_node and isinstance(active_node.data, dict):
+            data = active_node.data
+            if not data.get("is_empty_state"):
+                if data.get("is_file"):
+                    info_dict = (
+                        data.get("info") if isinstance(data.get("info"), dict) else {}
+                    )
+                    fp = (
+                        data.get("filepath")
+                        or info_dict.get("src_path")
+                        or info_dict.get("path")
+                        or info_dict.get("source_path")
+                        or data.get("key")
+                    )
+                    return self._resolve_plan_file_path(
+                        fp,
+                        src_root=info_dict.get("source_root"),
+                        target_folder=str(data.get("folder") or ""),
+                        info=info_dict,
+                        key=str(data.get("key") or ""),
+                    )
+
+                folder_rel = str(data.get("folder") or "")
+                if self.base_dir and folder_rel and folder_rel != "(Root)":
+                    dest_folder = os.path.join(self.base_dir, folder_rel)
+                    if os.path.exists(dest_folder):
+                        return os.path.normpath(os.path.abspath(dest_folder))
+
+                folder_info = (
+                    data.get("info") if isinstance(data.get("info"), dict) else {}
+                )
+                child_files = TreeViewMixin._collect_file_nodes_from_dict(
+                    self, folder_info, current_folder=folder_rel
+                )
+                for cf in child_files:
+                    cf_fp = (
+                        cf.get("src_path")
+                        or cf.get("path")
+                        or cf.get("filepath")
+                        or cf.get("source_path")
+                    )
+                    resolved_cf = self._resolve_plan_file_path(
+                        cf_fp,
+                        src_root=cf.get("source_root"),
+                        target_folder=str(cf.get("folder") or folder_rel),
+                        info=cf,
+                        key=str(cf.get("key") or ""),
+                    )
+                    if resolved_cf and os.path.exists(resolved_cf):
+                        return os.path.dirname(resolved_cf) or resolved_cf
+
+        if self.base_dir:
+            return os.path.normpath(os.path.abspath(self.base_dir))
+        return None
+
+    def action_open_in_os_viewer(self, from_character: bool = False) -> None:
+        """Open the focused or selected file in the default OS viewer [Enter / o]."""
+        if from_character:
+            if (
+                self._is_character_input_focused()
+                or not self._character_shortcuts_enabled()
+            ):
+                return
+        elif self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        file_path = self._resolve_active_open_file_path()
+        if not file_path:
+            self.announce(
+                "Select a file in the plan tree to open in the default application."
+            )
+            return
+        self._open_path_externally(file_path)
+
+    def action_reveal_in_file_manager(self, from_character: bool = False) -> None:
+        """Reveal the focused file, folder, or workspace in the OS file manager [Shift+O]."""
+        if from_character:
+            if (
+                self._is_character_input_focused()
+                or not self._character_shortcuts_enabled()
+            ):
+                return
+        elif self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        reveal_path = self._resolve_active_reveal_path()
+        if not reveal_path:
+            self.announce(
+                "Select a workspace directory or tree item to reveal in the file manager."
+            )
+            return
+        self._reveal_path_externally(reveal_path)
+
+    def action_open_extraction_preview(self) -> None:
+        """Open document extraction preview modal for active or selected file [Ctrl+X]."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        from app.core.extractor_strategies import registry
+
+        preview_path: str | None = None
+
+        active_node = self._get_active_node()
+        if active_node and isinstance(active_node.data, dict):
+            data = active_node.data
+            if data.get("is_file") and not data.get("is_empty_state"):
+                info_dict = (
+                    data.get("info") if isinstance(data.get("info"), dict) else {}
+                )
+                fp = (
+                    data.get("filepath")
+                    or info_dict.get("src_path")
+                    or info_dict.get("path")
+                    or info_dict.get("source_path")
+                    or data.get("key")
+                )
+                preview_path = self._resolve_plan_file_path(
+                    fp,
+                    src_root=info_dict.get("source_root"),
+                    target_folder=str(data.get("folder") or ""),
+                    info=info_dict,
+                    key=str(data.get("key") or ""),
+                )
+
+        if not preview_path:
+            target_files = self._get_target_file_infos()
+            fallback_unsupported: str | None = None
+            for tf in target_files:
+                fp = (
+                    tf.get("src_path")
+                    or tf.get("path")
+                    or tf.get("filepath")
+                    or tf.get("source_path")
+                )
+                resolved = self._resolve_plan_file_path(
+                    fp,
+                    src_root=tf.get("source_root"),
+                    target_folder=str(tf.get("folder") or ""),
+                    info=tf,
+                    key=str(tf.get("key") or ""),
+                )
+                if not resolved:
+                    continue
+                ext = os.path.splitext(resolved)[1].lower()
+                if ext and registry.is_supported(ext):
                     preview_path = resolved
                     break
+                if fallback_unsupported is None:
+                    fallback_unsupported = resolved
+            if not preview_path:
+                preview_path = fallback_unsupported
 
         if not preview_path:
             self.announce(
-                "Please select a supported document to preview extracted text [Ctrl+X]."
+                "Please select a document in the plan tree to preview [Ctrl+X]."
             )
             return
 
@@ -2290,6 +2534,22 @@ class AutoSorterTUI(
     def on_btn_execute_pressed(self) -> None:
         """Handle Execute Plan button press."""
         self.action_execute_sort()
+
+    @on(Button.Pressed, "#btn-inspector-open")
+    def on_btn_inspector_open_pressed(self) -> None:
+        """Handle Open File inspector button press."""
+        self.action_open_in_os_viewer(False)
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree_matches.first(Tree).focus()
+
+    @on(Button.Pressed, "#btn-inspector-reveal")
+    def on_btn_inspector_reveal_pressed(self) -> None:
+        """Handle Reveal Folder inspector button press."""
+        self.action_reveal_in_file_manager(False)
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree_matches.first(Tree).focus()
 
     def action_open_audit_report(
         self, audit_report: dict[str, Any] | None = None

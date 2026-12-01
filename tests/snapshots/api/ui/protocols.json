@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a3ae436c0ac34d86a2ec290c3e63abcde6b2c4f288dbb524f17eedf595586d3f"
+    "checksum": "688c530c5ae545ec2965e212936f155f4e684243064ea00940d4d9cc8352e83e"
   },
   "classes": [
     {
@@ -119,6 +119,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_open_in_os_viewer",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_rate_negative",
           "parameters": [
             {
@@ -164,6 +182,24 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_reveal_in_file_manager",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"
@@ -1520,6 +1556,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_open_in_os_viewer",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_rate_negative",
           "parameters": [
             {
@@ -1565,6 +1619,24 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_reveal_in_file_manager",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "from_character"
             }
           ],
           "returns": "None"

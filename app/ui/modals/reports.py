@@ -85,6 +85,9 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         border: solid $accent;
         color: $text;
     }
+    .button-row Button {
+        margin-left: 1;
+    }
     ExtractionPreviewModal {
         &.compact .preview-modal-box, &.narrow .preview-modal-box {
             padding: 0 1;
@@ -121,6 +124,18 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             height: 1;
             min-height: 1;
             border: none;
+            margin: 0 0 0 1;
+        }
+        &.narrow .button-row {
+            layout: grid;
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+            grid-gutter: 0 1;
+        }
+        &.narrow .button-row Button {
+            width: 100%;
+            min-width: 0;
+            padding: 0 1;
             margin: 0;
         }
     }
@@ -218,6 +233,13 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 )
                 btn_cancel.tooltip = "Close preview dialog without saving settings"
                 yield btn_cancel
+                btn_open_ext = Button(
+                    "Open in Default App",
+                    id="btn-preview-open-external",
+                    variant="default",
+                )
+                btn_open_ext.tooltip = "Open file in the default OS desktop viewer"
+                yield btn_open_ext
                 if self.is_pdf:
                     btn_save = Button(
                         "Save & Apply", id="btn-preview-save", variant="primary"
@@ -228,8 +250,18 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
     def _load_sanitized_text(self) -> str:
         """Read and scrub extracted document text without network calls."""
         from app.core.extractor import _read_preview_text_offline
+        from app.core.extractor_strategies import registry
         from app.core.path_utils import scrub_user_home_paths
         from app.core.text_utils import sanitize_secret_patterns
+
+        ext = os.path.splitext(str(self.file_path))[1].lower()
+        if not ext or not registry.is_supported(ext):
+            self.text_source = "unsupported"
+            ext_label = ext or "binary"
+            return (
+                f"(Inline text extraction is not supported for '{ext_label}' files. "
+                "Use 'Open in Default App' below to inspect this file externally.)"
+            )
 
         eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
         eff_base = (
@@ -376,6 +408,11 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             self.settings._save()
         self.announce(f"Saved PDF text density threshold: {self.current_threshold}")
         self.dismiss(self.current_threshold)
+
+    @on(Button.Pressed, "#btn-preview-open-external")
+    def action_open_external(self) -> None:
+        """Open the previewed file in the default OS desktop viewer."""
+        self._open_path_externally(self.file_path)
 
     @on(Button.Pressed, "#btn-preview-cancel")
     def action_cancel(self) -> None:
@@ -634,6 +671,11 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         &.compact .filter-row {
             margin-bottom: 0;
         }
+        &.compact #audit-search-input, &.compact #audit-status-filter {
+            height: 1;
+            min-height: 1;
+            border: none;
+        }
         &.narrow #audit-status-filter {
             width: 20;
         }
@@ -781,6 +823,20 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 btn_csv.tooltip = "Export audit report to an external CSV file"
                 yield btn_csv
 
+                btn_open_file = Button(
+                    "Open File", id="btn-audit-open-file", variant="default"
+                )
+                btn_open_file.tooltip = (
+                    "Open selected verification file in default OS viewer"
+                )
+                yield btn_open_file
+
+                btn_reveal_dir = Button(
+                    "Reveal Folder", id="btn-audit-reveal-folder", variant="default"
+                )
+                btn_reveal_dir.tooltip = "Reveal selected verification file or target directory in OS file manager"
+                yield btn_reveal_dir
+
                 btn_close = Button("Close", id="btn-close", variant="default")
                 btn_close.tooltip = "Close verification audit report dialog"
                 yield btn_close
@@ -923,6 +979,73 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             QueryError,
         ):
             return None
+
+    def _resolve_selected_audit_record(self) -> dict[str, Any] | None:
+        """Return the record bound to the cursor row of the currently active audit tab."""
+        active_tab = "tab-all-records"
+        with contextlib.suppress(QueryError):
+            active_tab = str(
+                self.query_one("#audit-tabs", TabbedContent).active or "tab-all-records"
+            )
+        if active_tab == "tab-failed-queue":
+            failed_table = self.query_one("#failed-items-table", DataTable)
+            return self._resolve_active_row_record(
+                failed_table, getattr(self, "_failed_row_records", {})
+            )
+        audit_table = self.query_one("#audit-table", DataTable)
+        return self._resolve_active_row_record(
+            audit_table, getattr(self, "_audit_row_records", {})
+        )
+
+    def _resolve_audit_record_target_path(
+        self, rec: dict[str, Any] | None, *, fallback_to_base_dir: bool = False
+    ) -> str | None:
+        """Resolve an existing or canonical filesystem path for an audit record."""
+        base_dir = str(self.report_data.get("base_dir") or "").strip()
+        if rec:
+            raw_candidates = [
+                rec.get("destination_path"),
+                os.path.join(base_dir, str(rec["relative_destination"]))
+                if base_dir and rec.get("relative_destination")
+                else None,
+                rec.get("source_path"),
+                os.path.join(base_dir, str(rec["relative_source"]))
+                if base_dir and rec.get("relative_source")
+                else None,
+            ]
+            cleaned = [str(c).strip() for c in raw_candidates if c and str(c).strip()]
+            for cand in cleaned:
+                if os.path.exists(cand):
+                    return os.path.normpath(os.path.abspath(cand))
+            if cleaned:
+                return os.path.normpath(os.path.abspath(cleaned[0]))
+        if fallback_to_base_dir and base_dir:
+            return os.path.normpath(os.path.abspath(base_dir))
+        return None
+
+    @on(Button.Pressed, "#btn-audit-open-file")
+    def action_open_selected_file(self) -> None:
+        """Open the selected audit verification file in the default OS viewer."""
+        rec = self._resolve_selected_audit_record()
+        target_path = self._resolve_audit_record_target_path(
+            rec, fallback_to_base_dir=False
+        )
+        if not target_path:
+            self.announce("No verification record selected to open.")
+            return
+        self._open_path_externally(target_path)
+
+    @on(Button.Pressed, "#btn-audit-reveal-folder")
+    def action_reveal_selected_folder(self) -> None:
+        """Reveal the selected audit verification file or target directory in the OS file manager."""
+        rec = self._resolve_selected_audit_record()
+        target_path = self._resolve_audit_record_target_path(
+            rec, fallback_to_base_dir=True
+        )
+        if not target_path:
+            self.announce("No target directory or verification record available.")
+            return
+        self._reveal_path_externally(target_path)
 
     def action_retry_selected(self) -> None:
         """Retry move operation for selected failed item on the active tab."""

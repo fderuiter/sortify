@@ -6,7 +6,11 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Tree
 
-from app.ui.modals.edit import RenameModal, RenameResult
+from app.ui.modals.edit import (
+    RenameModal,
+    RenameResult,
+    UnsavedWorkspaceSwitchModal,
+)
 from app.ui.tui import AutoSorterTUI
 
 pytestmark = pytest.mark.xdist_group(name="tui")
@@ -785,7 +789,15 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                 monkeypatch.setattr(
                     app,
                     "push_screen",
-                    lambda _scr, cb=None: cb(str(ws_other)) if cb else None,
+                    lambda scr, cb=None: (
+                        cb(
+                            True
+                            if isinstance(scr, UnsavedWorkspaceSwitchModal)
+                            else str(ws_other)
+                        )
+                        if cb
+                        else None
+                    ),
                 )
                 monkeypatch.setattr(app, "action_scan_directory", lambda: None)
                 app.action_select_dir()

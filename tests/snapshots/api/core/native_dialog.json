@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e58ef71f4297dbc597ff1327a80459a1c09aab01dbdb65f5a6ab1b2e1a765f2f"
+    "checksum": "9f4144fdb8a05480ddddcd67393183641449a04f849f9b0f53be8591ee833893"
   },
   "classes": [
     {
@@ -35,6 +35,32 @@
         }
       ],
       "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "open_path_in_os_viewer",
+      "parameters": [
+        {
+          "annotation": "str | os.PathLike[str]",
+          "default": null,
+          "name": "path"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "reveal_path_in_file_manager",
+      "parameters": [
+        {
+          "annotation": "str | os.PathLike[str]",
+          "default": null,
+          "name": "path"
+        }
+      ],
+      "returns": "None"
     },
     {
       "async": false,

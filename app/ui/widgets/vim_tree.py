@@ -189,12 +189,42 @@ class VimTree(Tree):
                 action()
             event.stop()
             event.prevent_default()
+        elif event.key == "o":
+            action = getattr(self.app, "action_open_in_os_viewer", None)
+            if char_shortcuts_enabled and callable(action):
+                action(True)
+            event.stop()
+            event.prevent_default()
+        elif event.key in ("O", "shift+o"):
+            action = getattr(self.app, "action_reveal_in_file_manager", None)
+            if char_shortcuts_enabled and callable(action):
+                action(True)
+            event.stop()
+            event.prevent_default()
         elif event.key in ("enter", "return"):
             node = self.cursor_node
+            if node is not None and getattr(node, "data", None) is None:
+                active_node = getattr(self.app, "active_tree_node", None)
+                if (
+                    active_node is not None
+                    and getattr(active_node, "data", None) is not None
+                ):
+                    node = active_node
             if node:
                 if node.children or node.allow_expand:
                     node.toggle()
                 else:
                     self.select_node(node)
+                    if hasattr(self.app, "active_tree_node"):
+                        setattr(self.app, "active_tree_node", node)
+                    ndata = getattr(node, "data", None)
+                    open_fn = getattr(self.app, "action_open_in_os_viewer", None)
+                    if (
+                        isinstance(ndata, dict)
+                        and ndata.get("is_file")
+                        and not ndata.get("is_empty_state")
+                        and callable(open_fn)
+                    ):
+                        open_fn(False)
             event.stop()
             event.prevent_default()

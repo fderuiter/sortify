@@ -168,6 +168,14 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     classes="shortcut-row",
                 )
                 yield Label(
+                    "  Enter / o   - Open focused file in default OS viewer",
+                    classes="shortcut-row",
+                )
+                yield Label(
+                    "  Shift+O     - Reveal focused item or folder in file manager",
+                    classes="shortcut-row",
+                )
+                yield Label(
                     "  Ctrl+L      - Lock / unlock focused, folder, or selected files",
                     classes="shortcut-row",
                 )

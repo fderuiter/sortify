@@ -8,14 +8,17 @@ import base64
 import binascii
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from app.core.env_helper import (
     get_cleaned_env,
     get_subprocess_startupinfo,
     run_background_process,
+    spawn_background_process,
 )
 
 logger = logging.getLogger(__name__)
@@ -435,4 +438,265 @@ def select_native_file(
 
     raise NativeDialogError(
         f"Native file selection not supported on platform '{sys.platform}'"
+    )
+
+
+def _validate_existing_os_path(
+    path: str | os.PathLike[str] | None,
+    action_label: str,
+) -> str:
+    """Validate and normalize an existing local filesystem path for OS launch actions.
+
+    Parameters
+    ----------
+    path : str | os.PathLike[str] | None
+        Target file or directory path to validate.
+    action_label : str
+        Human-readable verb phrase for error messages (e.g., ``"open path"``).
+
+    Returns
+    -------
+    str
+        Normalized absolute filesystem path verified to exist on disk.
+
+    Raises
+    ------
+    NativeDialogError
+        If the path is empty, contains null bytes, or does not exist on disk.
+    """
+    if path is None:
+        raise NativeDialogError(f"Cannot {action_label}: target path is empty.")
+
+    try:
+        raw_str = os.fspath(path)
+    except TypeError as exc:
+        raise NativeDialogError(
+            f"Cannot {action_label}: invalid path value {path!r}."
+        ) from exc
+
+    if not isinstance(raw_str, str):
+        raise NativeDialogError(f"Cannot {action_label}: path must be a UTF-8 string.")
+
+    cleaned = raw_str.strip()
+    if not cleaned:
+        raise NativeDialogError(f"Cannot {action_label}: target path is empty.")
+    if "\x00" in cleaned:
+        raise NativeDialogError(
+            f"Cannot {action_label}: target path contains null byte."
+        )
+
+    norm_path = os.path.normpath(os.path.abspath(os.path.expanduser(cleaned)))
+    if not os.path.isabs(norm_path):
+        raise NativeDialogError(
+            f"Cannot {action_label}: path is not absolute: {norm_path}"
+        )
+    if not os.path.exists(norm_path):
+        raise NativeDialogError(
+            f"Cannot {action_label}: path does not exist: {norm_path}"
+        )
+    return norm_path
+
+
+def open_path_in_os_viewer(path: str | os.PathLike[str]) -> None:
+    """Open an existing file or folder in the platform's default desktop application.
+
+    Parameters
+    ----------
+    path : str | os.PathLike[str]
+        Existing file or directory path to launch externally.
+
+    Raises
+    ------
+    NativeDialogError
+        If the path is invalid or missing, or if the OS desktop launcher is unavailable
+        or fails to start.
+    """
+    norm_path = _validate_existing_os_path(path, "open path in OS viewer")
+
+    if sys.platform == "win32":
+        startfile_fn = getattr(os, "startfile", None)
+        if not callable(startfile_fn):
+            raise NativeDialogError(
+                "Windows default viewer unavailable: os.startfile is not supported."
+            )
+        try:
+            startfile_fn(norm_path)
+            return
+        except OSError as exc:
+            raise NativeDialogError(
+                f"Windows failed to open path '{norm_path}': {exc}"
+            ) from exc
+
+    env = get_cleaned_env()
+
+    if sys.platform == "darwin":
+        try:
+            spawn_background_process(
+                ["open", "--", norm_path],
+                sandbox=False,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise NativeDialogError(
+                f"macOS failed to open path '{norm_path}': {exc}"
+            ) from exc
+
+    if sys.platform == "linux":
+        if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+            raise NativeDialogError(
+                "Linux desktop viewer unavailable: headless session has no DISPLAY or WAYLAND_DISPLAY."
+            )
+        xdg_open = shutil.which("xdg-open", path=env.get("PATH"))
+        if not xdg_open:
+            raise NativeDialogError(
+                "Linux desktop viewer unavailable: 'xdg-open' was not found on PATH."
+            )
+        try:
+            spawn_background_process(
+                [xdg_open, norm_path],
+                sandbox=False,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise NativeDialogError(
+                f"Linux failed to open path '{norm_path}': {exc}"
+            ) from exc
+
+    raise NativeDialogError(
+        f"Opening files in OS viewer is not supported on platform '{sys.platform}'."
+    )
+
+
+def reveal_path_in_file_manager(path: str | os.PathLike[str]) -> None:
+    """Reveal an existing file or folder in the platform's native file manager.
+
+    Parameters
+    ----------
+    path : str | os.PathLike[str]
+        Existing file or directory path to reveal in Explorer, Finder, or Linux file manager.
+
+    Raises
+    ------
+    NativeDialogError
+        If the path is invalid or missing, or if no native file manager helper is available.
+    """
+    norm_path = _validate_existing_os_path(path, "reveal path in file manager")
+    env = get_cleaned_env()
+
+    if sys.platform == "win32":
+        try:
+            spawn_background_process(
+                ["explorer.exe", f"/select,{norm_path}"],
+                sandbox=False,
+                env=env,
+                startupinfo=get_subprocess_startupinfo(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise NativeDialogError(
+                f"Windows Explorer failed to reveal path '{norm_path}': {exc}"
+            ) from exc
+
+    if sys.platform == "darwin":
+        try:
+            spawn_background_process(
+                ["open", "-R", "--", norm_path],
+                sandbox=False,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise NativeDialogError(
+                f"macOS Finder failed to reveal path '{norm_path}': {exc}"
+            ) from exc
+
+    if sys.platform == "linux":
+        has_dbus = bool(env.get("DBUS_SESSION_BUS_ADDRESS"))
+        has_display = bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+        path_env = env.get("PATH")
+
+        if has_dbus:
+            file_uri = Path(norm_path).as_uri()
+            dbus_send = shutil.which("dbus-send", path=path_env)
+            gdbus = shutil.which("gdbus", path=path_env) if not dbus_send else None
+            dbus_cmd: list[str] | None = None
+            if dbus_send:
+                dbus_cmd = [
+                    dbus_send,
+                    "--session",
+                    "--dest=org.freedesktop.FileManager1",
+                    "--type=method_call",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    f"array:string:{file_uri}",
+                    "string:",
+                ]
+            elif gdbus:
+                dbus_cmd = [
+                    gdbus,
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.FileManager1",
+                    "--object-path",
+                    "/org/freedesktop/FileManager1",
+                    "--method",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    f"['{file_uri}']",
+                    "",
+                ]
+            if dbus_cmd is not None:
+                try:
+                    spawn_background_process(
+                        dbus_cmd,
+                        sandbox=False,
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return
+                except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                    if not has_display:
+                        raise NativeDialogError(
+                            f"Linux D-Bus FileManager1 failed to reveal '{norm_path}': {exc}"
+                        ) from exc
+
+        if has_display:
+            xdg_open = shutil.which("xdg-open", path=path_env)
+            if xdg_open:
+                folder_target = (
+                    norm_path
+                    if os.path.isdir(norm_path)
+                    else (os.path.dirname(norm_path) or "/")
+                )
+                try:
+                    spawn_background_process(
+                        [xdg_open, folder_target],
+                        sandbox=False,
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return
+                except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                    raise NativeDialogError(
+                        f"Linux failed to reveal folder '{folder_target}': {exc}"
+                    ) from exc
+
+        raise NativeDialogError(
+            "Linux file manager unavailable: headless environment lacks D-Bus FileManager1 and 'xdg-open'."
+        )
+
+    raise NativeDialogError(
+        f"Revealing paths in file manager is not supported on platform '{sys.platform}'."
     )

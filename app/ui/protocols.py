@@ -178,6 +178,14 @@ class TUIHostProtocol(Protocol):
         """Open the post-move audit report modal."""
         ...
 
+    def action_open_in_os_viewer(self, from_character: bool = False) -> None:
+        """Open the active or selected file in the default OS viewer."""
+        ...
+
+    def action_reveal_in_file_manager(self, from_character: bool = False) -> None:
+        """Reveal the active file, folder, or workspace in the OS file manager."""
+        ...
+
     # --- SortPipelineMixin methods ---
 
     def action_scan_directory(self) -> None:

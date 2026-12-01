@@ -10,6 +10,8 @@ from app.core.native_dialog import (
     NativeDialogError,
     decode_base64_to_path,
     encode_path_to_base64,
+    open_path_in_os_viewer,
+    reveal_path_in_file_manager,
     select_native_directory,
     select_native_directory_powershell,
     select_native_file,
@@ -223,3 +225,161 @@ def test_select_native_file_platform_dispatch():
     with patch("sys.platform", "freebsd14"):
         with pytest.raises(NativeDialogError, match="not supported on platform"):
             select_native_file()
+
+
+def test_open_and_reveal_win32_dispatch(tmp_path, monkeypatch):
+    """Verify win32 open_path_in_os_viewer uses os.startfile and reveal uses explorer.exe /select,."""
+    unicode_dir = tmp_path / "Données_日本語"
+    unicode_dir.mkdir()
+    dash_file = unicode_dir / "-rapport_café.pdf"
+    dash_file.write_text("pdf", encoding="utf-8")
+
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setenv("_MEIPASS", "C:\\Temp\\_MEI999")
+
+    mock_startfile = MagicMock()
+    monkeypatch.setattr("os.startfile", mock_startfile, raising=False)
+
+    open_path_in_os_viewer(dash_file)
+    mock_startfile.assert_called_once_with(str(dash_file))
+
+    mock_startfile.side_effect = OSError("No association")
+    with pytest.raises(NativeDialogError, match="Windows failed to open path"):
+        open_path_in_os_viewer(dash_file)
+
+    monkeypatch.delattr("os.startfile", raising=False)
+    with pytest.raises(NativeDialogError, match="os.startfile is not supported"):
+        open_path_in_os_viewer(dash_file)
+
+    with patch("app.core.native_dialog.spawn_background_process") as mock_spawn:
+        reveal_path_in_file_manager(dash_file)
+        mock_spawn.assert_called_once()
+        cmd, kwargs = mock_spawn.call_args[0][0], mock_spawn.call_args[1]
+        assert cmd == ["explorer.exe", f"/select,{dash_file}"]
+        assert kwargs["sandbox"] is False
+        assert "_MEIPASS" not in kwargs["env"]
+
+
+def test_open_and_reveal_darwin_dispatch(tmp_path, monkeypatch):
+    """Verify darwin open and open -R pass '--' before normalized paths with dashes and Unicode."""
+    sub = tmp_path / "München_資料"
+    sub.mkdir()
+    dash_file = sub / "-budget_2026.xlsx"
+    dash_file.write_text("sheet", encoding="utf-8")
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setenv("_MEIPASS", "/tmp/_MEI_mac")
+    monkeypatch.chdir(sub)
+
+    with patch("app.core.native_dialog.spawn_background_process") as mock_spawn:
+        # Relative dash-prefixed filename normalizes to absolute path after '--'
+        open_path_in_os_viewer("-budget_2026.xlsx")
+        mock_spawn.assert_called_once()
+        cmd, kwargs = mock_spawn.call_args[0][0], mock_spawn.call_args[1]
+        assert cmd == ["open", "--", str(dash_file)]
+        assert kwargs["sandbox"] is False
+        assert "_MEIPASS" not in kwargs["env"]
+
+    with patch("app.core.native_dialog.spawn_background_process") as mock_spawn:
+        reveal_path_in_file_manager(dash_file)
+        mock_spawn.assert_called_once()
+        cmd, kwargs = mock_spawn.call_args[0][0], mock_spawn.call_args[1]
+        assert cmd == ["open", "-R", "--", str(dash_file)]
+        assert kwargs["sandbox"] is False
+        assert "_MEIPASS" not in kwargs["env"]
+
+
+def test_open_and_reveal_linux_xdg_dbus_and_headless(tmp_path, monkeypatch):
+    """Verify Linux xdg-open, D-Bus FileManager1 (dbus-send/gdbus), folder fallback, and headless errors."""
+    sub = tmp_path / "español_café"
+    sub.mkdir()
+    dash_file = sub / "-invoice.pdf"
+    dash_file.write_text("pdf", encoding="utf-8")
+
+    monkeypatch.setattr("sys.platform", "linux")
+
+    # 1. Headless Linux (no DISPLAY, WAYLAND_DISPLAY, or DBUS_SESSION_BUS_ADDRESS) -> NativeDialogError
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+
+    with pytest.raises(NativeDialogError, match="headless session"):
+        open_path_in_os_viewer(dash_file)
+
+    with pytest.raises(NativeDialogError, match="headless environment"):
+        reveal_path_in_file_manager(dash_file)
+
+    # 2. Graphical session with xdg-open missing -> NativeDialogError
+    monkeypatch.setenv("DISPLAY", ":0")
+    with patch("app.core.native_dialog.shutil.which", return_value=None):
+        with pytest.raises(NativeDialogError, match="xdg-open"):
+            open_path_in_os_viewer(dash_file)
+        with pytest.raises(NativeDialogError, match="headless environment"):
+            reveal_path_in_file_manager(dash_file)
+
+    # 3. Graphical session with xdg-open -> opens file and falls back to parent folder for reveal
+    with (
+        patch("app.core.native_dialog.shutil.which", return_value="/usr/bin/xdg-open"),
+        patch("app.core.native_dialog.spawn_background_process") as mock_spawn,
+    ):
+        open_path_in_os_viewer(dash_file)
+        assert mock_spawn.call_args[0][0] == ["/usr/bin/xdg-open", str(dash_file)]
+        assert mock_spawn.call_args[1]["sandbox"] is False
+
+        mock_spawn.reset_mock()
+        reveal_path_in_file_manager(dash_file)
+        assert mock_spawn.call_args[0][0] == ["/usr/bin/xdg-open", str(sub)]
+        assert mock_spawn.call_args[1]["sandbox"] is False
+
+    # 4. D-Bus FileManager1 via dbus-send (percent-encoded file:// URI)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    expected_uri = dash_file.as_uri()
+    assert "%C3%A9" in expected_uri and "-invoice.pdf" in expected_uri
+
+    def _which_dbus_send(binary, path=None):
+        return "/usr/bin/dbus-send" if binary == "dbus-send" else None
+
+    with (
+        patch("app.core.native_dialog.shutil.which", side_effect=_which_dbus_send),
+        patch("app.core.native_dialog.spawn_background_process") as mock_spawn,
+    ):
+        reveal_path_in_file_manager(dash_file)
+        cmd = mock_spawn.call_args[0][0]
+        assert cmd[0] == "/usr/bin/dbus-send"
+        assert "org.freedesktop.FileManager1.ShowItems" in cmd
+        assert f"array:string:{expected_uri}" in cmd
+        assert mock_spawn.call_args[1]["sandbox"] is False
+
+    # 5. D-Bus FileManager1 via gdbus fallback
+    def _which_gdbus(binary, path=None):
+        return "/usr/bin/gdbus" if binary == "gdbus" else None
+
+    with (
+        patch("app.core.native_dialog.shutil.which", side_effect=_which_gdbus),
+        patch("app.core.native_dialog.spawn_background_process") as mock_spawn,
+    ):
+        reveal_path_in_file_manager(dash_file)
+        cmd = mock_spawn.call_args[0][0]
+        assert cmd[0] == "/usr/bin/gdbus"
+        assert "org.freedesktop.FileManager1.ShowItems" in cmd
+        assert f"['{expected_uri}']" in cmd
+
+
+def test_open_and_reveal_path_validation_errors(tmp_path, monkeypatch):
+    """Verify missing, empty, null-byte, and unsupported platform paths raise NativeDialogError."""
+    missing = tmp_path / "does_not_exist.pdf"
+    for fn in (open_path_in_os_viewer, reveal_path_in_file_manager):
+        with pytest.raises(NativeDialogError, match="does not exist"):
+            fn(missing)
+        with pytest.raises(NativeDialogError, match="empty"):
+            fn("   ")
+        with pytest.raises(NativeDialogError, match="null byte"):
+            fn("/tmp/bad\x00path.txt")
+
+    valid_file = tmp_path / "ok.txt"
+    valid_file.write_text("ok", encoding="utf-8")
+    monkeypatch.setattr("sys.platform", "freebsd14")
+    with pytest.raises(NativeDialogError, match="not supported on platform"):
+        open_path_in_os_viewer(valid_file)
+    with pytest.raises(NativeDialogError, match="not supported on platform"):
+        reveal_path_in_file_manager(valid_file)
