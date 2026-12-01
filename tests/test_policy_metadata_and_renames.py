@@ -1242,3 +1242,73 @@ def test_metadata_policy_rename_collision_and_post_unarchive_template(
         assert bundle_zip.is_file()
     finally:
         session.close()
+
+
+def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RuleEditModal and ActiveRuleManagerModal seed widgets in compose() before on_mount runs."""
+    ws_dir = tmp_path / "workspace_zero_pause"
+    ws_dir.mkdir()
+    old_sample = ws_dir / "old_statement.pdf"
+    old_sample.write_bytes(b"%PDF-1.4\n%sample")
+    old_ts = datetime.datetime(2020, 6, 15, 10, 0, 0).timestamp()
+    os.utime(old_sample, (old_ts, old_ts))
+    fresh_sample = ws_dir / "today_memo.txt"
+    fresh_sample.write_text("fresh workspace memo", encoding="utf-8")
+
+    settings = Settings()
+    settings.AI_CONSENT_GRANTED = True
+    settings.KEYWORD_RULES = {"memo": "Memos"}
+
+    orig_manager_on_mount = ActiveRuleManagerModal.on_mount
+    orig_edit_on_mount = RuleEditModal.on_mount
+    monkeypatch.setattr(ActiveRuleManagerModal, "on_mount", lambda self: None)
+    monkeypatch.setattr(RuleEditModal, "on_mount", lambda self: None)
+
+    async def _run_before_on_mount() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws_dir))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+
+            app.push_screen(ActiveRuleManagerModal(settings))
+            await pilot.pause()
+            assert isinstance(app.screen, ActiveRuleManagerModal)
+            assert app.screen.query_one("#rules-table", DataTable).row_count == 1
+
+            app.screen.query_one("#btn-add-rule", Button).press()
+            await pilot.pause()
+            assert isinstance(app.screen, RuleEditModal)
+            modal = app.screen
+            assert not modal._mounted_ready
+
+            modal.query_one("#select-rule-kind", Select).value = "policy"
+            assert not modal.query_one("#policy-fields-container").has_class("hidden")
+            modal.query_one("#select-policy-type", Select).value = "age"
+            modal.query_one("#select-sample-file", Select).value = "old_statement.pdf"
+            modal.query_one("#input-rule-pattern", Input).value = "> 30d"
+            modal.query_one(
+                "#input-rule-target", Input
+            ).value = "Archive/{year}/{month}"
+
+            preview_now = str(modal.query_one("#lbl-rule-preview", Label).render())
+            assert "✓ MATCH" in preview_now
+            assert "1 of 2" in preview_now
+
+            # Simulate delayed on_mount arriving after test/user already set Select.value
+            orig_edit_on_mount(modal)
+            assert modal._mounted_ready
+            assert (
+                modal.query_one("#select-sample-file", Select).value
+                == "old_statement.pdf"
+            )
+            assert "✓ MATCH" in str(
+                modal.query_one("#lbl-rule-preview", Label).render()
+            )
+
+            modal.dismiss(None)
+            await pilot.pause()
+            assert isinstance(app.screen, ActiveRuleManagerModal)
+            orig_manager_on_mount(app.screen)
+
+    asyncio.run(_run_before_on_mount())
