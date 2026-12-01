@@ -10,24 +10,35 @@ default and validates all configured source roots (``app``, ``scripts``,
 - ``tests/ty_baseline.json`` enforces per-``(file, rule)`` upper-bound ceilings
   across platforms without column-span fragility, while
   ``[tool.sortify.ty-warning-ceilings]`` enforces per-file warning ceilings.
-- Across a full-repository multi-platform run, any stale ceiling whose highest
-  diagnostic count across ``linux``, ``darwin``, and ``win32`` drops below its
-  configured limit fails immediately; ``--sync-baseline`` updates
-  ``tests/ty_baseline.json`` deterministically from any OS.
+- Across multi-platform runs, any stale ceiling whose highest diagnostic count
+  across ``linux``, ``darwin``, and ``win32`` drops below its configured limit
+  fails immediately (across the full repository or per checked file in scoped
+  runs, while single-OS ``--platform`` runs skip stale-ceiling ratchets);
+  ``--sync-baseline`` updates ``tests/ty_baseline.json`` deterministically from
+  any OS.
+- Scoped runs expand changed Python modules to transitive AST reverse-dependent
+  callers (including deferred function-local imports) and escalate to a
+  full-repository check when touching ``tests/conftest.py``,
+  ``app/ui/protocols.py``, configuration triggers, or over half of tracked
+  Python files. ``--from-pre-commit`` also inspects staged deletions and skips
+  non-Python commits.
 
 Usage:
   uv run python scripts/check_ty_warnings.py [ty_report.json | PATH ...]
-      [--platform PLATFORM] [--github-annotations] [--sync-baseline]
+      [--platform PLATFORM] [--from-pre-commit] [--github-annotations]
+      [--sync-baseline]
 """
 
 import argparse
+import ast
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tomllib
-from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections import Counter, defaultdict, deque
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -56,6 +67,13 @@ CONFIG_TRIGGER_PATHS = frozenset(
         "ty.toml",
     }
 )
+FULL_REPO_TRIGGER_PATHS = frozenset(
+    {
+        "tests/conftest.py",
+        "app/ui/protocols.py",
+    }
+)
+_SKIPPED_WALK_DIRS = frozenset({"__pycache__", ".git", ".venv", ".pytest_cache"})
 
 
 def load_ceilings(pyproject: Path) -> dict[str, int]:
@@ -235,9 +253,15 @@ def check(
     *,
     baseline_ceilings: Mapping[str, Mapping[str, int]] | None = None,
     enforce_ratchet: bool = True,
+    ratchet_paths: Iterable[str] | None = None,
 ) -> list[str]:
     """Return failure messages for errors, forbidden entries, ceiling breaches, or stale ceilings."""
     root = (repo_root or REPO_ROOT).resolve()
+    normalized_ratchet_paths: set[str] | None = (
+        {_normalize_path(path, root) for path in ratchet_paths}
+        if ratchet_paths is not None
+        else None
+    )
     normalized_ceilings = {
         _normalize_path(path, root): limit for path, limit in ceilings.items()
     }
@@ -401,6 +425,11 @@ def check(
             continue
         if not enforce_ratchet or not platform_reports:
             continue
+        if (
+            normalized_ratchet_paths is not None
+            and module not in normalized_ratchet_paths
+        ):
+            continue
 
         max_count = max(
             (counts.get(module, 0) for counts in counts_by_platform.values()),
@@ -426,6 +455,11 @@ def check(
                 "from tests/ty_baseline.json)"
             )
             continue
+        ratchet_module = (
+            enforce_ratchet
+            and bool(platform_reports)
+            and (normalized_ratchet_paths is None or module in normalized_ratchet_paths)
+        )
         for rule, rule_ceiling in sorted(rules_map.items()):
             if rule_ceiling <= 0:
                 failures.append(
@@ -433,7 +467,7 @@ def check(
                     "remove clean rules from tests/ty_baseline.json"
                 )
                 continue
-            if not enforce_ratchet or not platform_reports:
+            if not ratchet_module:
                 continue
 
             max_rule_count = max(
@@ -664,40 +698,262 @@ def _emit_github_annotations(failures: list[str]) -> None:
         print(f"::error file={target_file},title=ty warning ceiling::{clean_msg}")
 
 
+def _discover_check_python_files(root: Path) -> list[str]:
+    """Return sorted repo-relative Python files across DEFAULT_CHECK_PATHS."""
+    discovered: set[str] = set()
+    for rel_entry in DEFAULT_CHECK_PATHS:
+        entry_path = root / rel_entry
+        if entry_path.is_file() and rel_entry.endswith((".py", ".pyi")):
+            discovered.add(_normalize_path(rel_entry, root))
+        elif entry_path.is_dir():
+            for dirpath, dirnames, filenames in os.walk(entry_path):
+                dirnames[:] = [
+                    d for d in sorted(dirnames) if d not in _SKIPPED_WALK_DIRS
+                ]
+                for fname in sorted(filenames):
+                    if fname.endswith((".py", ".pyi")):
+                        full_path = Path(dirpath) / fname
+                        discovered.add(_normalize_path(str(full_path), root))
+    return sorted(discovered)
+
+
+def _module_name_for_path(norm_path: str) -> str | None:
+    """Convert a repo-relative Python file path into its dotted importable module name."""
+    pure = Path(norm_path)
+    if pure.suffix not in (".py", ".pyi"):
+        return None
+    parts = list(pure.with_suffix("").parts)
+    if not parts:
+        return None
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    if not parts:
+        return None
+    return ".".join(parts)
+
+
+def build_reverse_import_graph(
+    root: Path,
+    *,
+    extra_paths: Iterable[str] = (),
+) -> tuple[dict[str, set[str]], list[str]]:
+    """Build an AST reverse-import graph across DEFAULT_CHECK_PATHS.
+
+    Walks all AST nodes (including function-local deferred imports and
+    ``if TYPE_CHECKING:`` blocks) and maps each imported module path to the
+    set of repo-relative files that import it.
+    """
+    py_files = _discover_check_python_files(root)
+    module_to_paths: defaultdict[str, set[str]] = defaultdict(set)
+    for rel_path in py_files:
+        mod_name = _module_name_for_path(rel_path)
+        if mod_name:
+            module_to_paths[mod_name].add(rel_path)
+    for extra in extra_paths:
+        norm_extra = _normalize_path(extra, root)
+        mod_name = _module_name_for_path(norm_extra)
+        if mod_name:
+            module_to_paths[mod_name].add(norm_extra)
+
+    reverse_deps: defaultdict[str, set[str]] = defaultdict(set)
+    for caller_rel in py_files:
+        caller_file = root / caller_rel
+        try:
+            source = caller_file.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=caller_rel)
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+
+        pkg_parts = list(Path(caller_rel).parent.parts)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name = alias.name
+                    if name in module_to_paths:
+                        for target_rel in module_to_paths[name]:
+                            if target_rel != caller_rel:
+                                reverse_deps[target_rel].add(caller_rel)
+                    else:
+                        parent = name.rpartition(".")[0]
+                        while parent:
+                            if parent in module_to_paths:
+                                for target_rel in module_to_paths[parent]:
+                                    if target_rel != caller_rel:
+                                        reverse_deps[target_rel].add(caller_rel)
+                                break
+                            parent = parent.rpartition(".")[0]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    up = node.level - 1
+                    if up > len(pkg_parts):
+                        continue
+                    prefix = pkg_parts[: len(pkg_parts) - up]
+                    base = (
+                        ".".join([*prefix, node.module])
+                        if node.module
+                        else ".".join(prefix)
+                    )
+                else:
+                    base = node.module or ""
+
+                if base in module_to_paths:
+                    for target_rel in module_to_paths[base]:
+                        if target_rel != caller_rel:
+                            reverse_deps[target_rel].add(caller_rel)
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    sub_mod = f"{base}.{alias.name}" if base else alias.name
+                    if sub_mod in module_to_paths:
+                        for target_rel in module_to_paths[sub_mod]:
+                            if target_rel != caller_rel:
+                                reverse_deps[target_rel].add(caller_rel)
+
+    return dict(reverse_deps), py_files
+
+
+def expand_reverse_dependents(
+    seed_paths: Sequence[str],
+    reverse_deps: Mapping[str, Iterable[str]],
+) -> list[str]:
+    """Return seed_paths plus all transitive reverse-dependent callers in deterministic order."""
+    ordered_seeds: list[str] = []
+    seen: set[str] = set()
+    for path in seed_paths:
+        if path not in seen:
+            seen.add(path)
+            ordered_seeds.append(path)
+
+    queue: deque[str] = deque(ordered_seeds)
+    discovered_dependents: set[str] = set()
+    while queue:
+        current = queue.popleft()
+        for caller in sorted(reverse_deps.get(current, ())):
+            if caller not in seen:
+                seen.add(caller)
+                discovered_dependents.add(caller)
+                queue.append(caller)
+
+    return ordered_seeds + sorted(discovered_dependents)
+
+
+def _staged_deleted_paths(repo_root: Path) -> list[str]:
+    """Return normalized repo-relative paths staged for deletion in Git."""
+    if not (repo_root / ".git").exists():
+        return []
+    try:
+        res = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--staged",
+                "--no-renames",
+                "--name-only",
+                "--diff-filter=D",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+    if res.returncode != 0:
+        return []
+    return [
+        _normalize_path(line.strip(), repo_root)
+        for line in res.stdout.splitlines()
+        if line.strip()
+    ]
+
+
+def _count_tracked_python_files(repo_root: Path) -> int:
+    """Return the count of Git-tracked Python files (.py/.pyi) in repo_root."""
+    if not (repo_root / ".git").exists():
+        return 0
+    try:
+        res = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotepath=false",
+                "ls-files",
+                "--",
+                "*.py",
+                "*.pyi",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return 0
+    if res.returncode != 0:
+        return 0
+    return sum(1 for line in res.stdout.splitlines() if line.strip())
+
+
+def _is_relevant_deleted_path(norm_path: str, trigger_paths: set[str]) -> bool:
+    if norm_path in trigger_paths or norm_path in FULL_REPO_TRIGGER_PATHS:
+        return True
+    if not norm_path.endswith((".py", ".pyi")):
+        return False
+    return norm_path == "sandbox_cli.py" or norm_path.startswith(
+        ("app/", "scripts/", "tests/", ".agents/")
+    )
+
+
 def _resolve_cli_mode(
     targets: Sequence[str],
     explicit_paths: Sequence[str] | None,
     pyproject_path: Path,
     root: Path,
-) -> tuple[Path | None, list[str] | None]:
-    """Classify CLI positional/path arguments into (report_path, scoped_paths).
+    *,
+    from_pre_commit: bool = False,
+) -> tuple[Path | None, list[str] | None, bool]:
+    """Classify CLI positional/path arguments into (report_path, scoped_paths, skip_commit).
 
     Returns:
-      - ``(report_path, None)`` when evaluating a pre-generated GitLab JSON report.
-      - ``(None, None)`` when running a full-repository check (no paths or config edit).
-      - ``(None, scoped_paths)`` when running a scoped check on staged Python files.
+      - ``(report_path, None, False)`` when evaluating a pre-generated GitLab JSON report.
+      - ``(None, None, False)`` when running a full-repository check.
+      - ``(None, scoped_paths, False)`` when running a scoped check (expanded to callers).
+      - ``(None, [], True)`` when ``--from-pre-commit`` sees a non-Python commit.
     """
     configured_base = _configured_baseline_path(pyproject_path)
     trigger_paths = set(CONFIG_TRIGGER_PATHS)
     if configured_base is not None:
         trigger_paths.add(_normalize_path(str(configured_base), root))
 
-    if explicit_paths is None and len(targets) == 1:
+    if not from_pre_commit and explicit_paths is None and len(targets) == 1:
         single_raw = targets[0]
         single_norm = _normalize_path(single_raw, root)
         if (
             not single_raw.endswith((".py", ".pyi"))
             and single_norm not in trigger_paths
         ):
-            return Path(single_raw), None
+            return Path(single_raw), None, False
 
-    combined = list(targets) + list(explicit_paths or [])
+    deleted_paths: list[str] = []
+    if from_pre_commit:
+        deleted_paths = [
+            path
+            for path in _staged_deleted_paths(root)
+            if _is_relevant_deleted_path(path, trigger_paths)
+        ]
+
+    combined = list(targets) + list(explicit_paths or []) + deleted_paths
     if not combined:
-        return None, None
+        if from_pre_commit:
+            return None, [], True
+        return None, None, False
 
     normalized = [_normalize_path(item, root) for item in combined]
-    if any(norm in trigger_paths for norm in normalized):
-        return None, None
+    full_repo_triggers = trigger_paths | FULL_REPO_TRIGGER_PATHS
+    if any(norm in full_repo_triggers for norm in normalized):
+        return None, None, False
 
     py_paths: list[str] = []
     seen: set[str] = set()
@@ -705,7 +961,27 @@ def _resolve_cli_mode(
         if norm.endswith((".py", ".pyi")) and norm not in seen:
             seen.add(norm)
             py_paths.append(norm)
-    return None, py_paths
+
+    if not py_paths:
+        if from_pre_commit:
+            return None, [], True
+        return None, [], False
+
+    reverse_deps, discovered_py_files = build_reverse_import_graph(
+        root, extra_paths=py_paths
+    )
+    tracked_py_count = _count_tracked_python_files(root)
+    total_py_count = tracked_py_count or (
+        len(discovered_py_files) if len(discovered_py_files) >= 2 else 0
+    )
+    if total_py_count >= 2 and len(py_paths) * 2 > total_py_count:
+        return None, None, False
+
+    expanded_paths = expand_reverse_dependents(py_paths, reverse_deps)
+    if total_py_count >= 20 and len(expanded_paths) * 2 > total_py_count:
+        return None, None, False
+
+    return None, expanded_paths, False
 
 
 def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int:
@@ -736,6 +1012,14 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         help=(
             "Optional single target platform passed to ty check "
             "(defaults to checking linux, darwin, and win32 concurrently)"
+        ),
+    )
+    parser.add_argument(
+        "--from-pre-commit",
+        action="store_true",
+        help=(
+            "Run in pre-commit hook mode: inspect staged deletions, skip non-Python "
+            "commits, and expand staged modules to reverse dependents"
         ),
     )
     parser.add_argument(
@@ -773,10 +1057,16 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         return 1
 
     if args.sync_baseline:
-        if args.platform is not None or args.targets or args.paths is not None:
+        if (
+            args.platform is not None
+            or args.targets
+            or args.paths is not None
+            or args.from_pre_commit
+        ):
             print(
-                "Error: --sync-baseline cannot be combined with --platform or "
-                "scoped file paths; it always checks the full repository across "
+                "Error: --sync-baseline cannot be combined with --platform, "
+                "--from-pre-commit, or scoped file paths; it always checks the "
+                "full repository across "
                 f"{', '.join(PLATFORMS)}.",
                 file=sys.stderr,
             )
@@ -823,14 +1113,23 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         )
         return 0
 
-    report_path, scoped_paths = _resolve_cli_mode(
-        args.targets, args.paths, pyproject_path, root
+    report_path, scoped_paths, skip_commit = _resolve_cli_mode(
+        args.targets,
+        args.paths,
+        pyproject_path,
+        root,
+        from_pre_commit=args.from_pre_commit,
     )
+    if skip_commit:
+        return 0
 
+    ceilings = load_ceilings(pyproject_path)
+    baseline_ceilings = load_baseline_ceilings(pyproject_path, repo_root=root)
     baseline_failures = check_baseline(pyproject_path, repo_root=root)
 
     ty_exits: list[int] = []
     enforce_ratchet = True
+    ratchet_paths: list[str] | None = None
     report_data: list[dict[str, Any]] | dict[str, list[dict[str, Any]]]
 
     if report_path is not None:
@@ -857,20 +1156,35 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         report_data = loaded
         check_root: Path | None = repo_root
     elif scoped_paths is not None:
-        enforce_ratchet = False
         check_root = root
         missing_scoped = [
             rel_p for rel_p in scoped_paths if not (root / rel_p).is_file()
         ]
-        if missing_scoped and len(missing_scoped) == len(scoped_paths):
+        tracked_ceiling_paths = {_normalize_path(p, root) for p in ceilings} | {
+            _normalize_path(p, root) for p in baseline_ceilings
+        }
+        if (
+            not args.from_pre_commit
+            and missing_scoped
+            and len(missing_scoped) == len(scoped_paths)
+            and not any(rel_p in tracked_ceiling_paths for rel_p in missing_scoped)
+        ):
             print(
                 f"Error: target Python file does not exist: {missing_scoped[0]}",
                 file=sys.stderr,
             )
             return 1
         active_paths = [rel_p for rel_p in scoped_paths if (root / rel_p).is_file()]
+        if args.platform is not None:
+            enforce_ratchet = False
+            ratchet_paths = None
+        else:
+            enforce_ratchet = True
+            ratchet_paths = active_paths
         if not active_paths:
-            report_data = {plat: [] for plat in PLATFORMS}
+            report_data = (
+                [] if args.platform is not None else {plat: [] for plat in PLATFORMS}
+            )
         elif args.platform is not None:
             ty_exit, maybe_report, err_text = run_ty_report(
                 root, platform=args.platform, paths=active_paths
@@ -919,14 +1233,13 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         report_data = platform_reports
         check_root = root
 
-    ceilings = load_ceilings(pyproject_path)
-    baseline_ceilings = load_baseline_ceilings(pyproject_path, repo_root=root)
     failures = baseline_failures + check(
         report_data,
         ceilings,
         repo_root=check_root,
         baseline_ceilings=baseline_ceilings,
         enforce_ratchet=enforce_ratchet,
+        ratchet_paths=ratchet_paths,
     )
     nonzero_exits = [code for code in ty_exits if code != 0]
     if nonzero_exits and not failures and not baseline_ceilings:
