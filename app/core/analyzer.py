@@ -1255,12 +1255,26 @@ class IncrementalAnalyzer:
                 raw_ephemeral if isinstance(raw_ephemeral, dict) else {}
             )
             multi_root_plan = bool(source_dirs and len(source_dirs) > 1)
+
+            def _canon_doc_lookup_key(raw_key: str) -> str:
+                sr_k, rel_k = parse_item_identifier(raw_key, base_dir)
+                norm_rel_k = rel_k.replace("\\", "/")
+                if multi_root_plan and sr_k:
+                    norm_sr_k = os.path.normcase(os.path.normpath(sr_k)).replace(
+                        "\\", "/"
+                    )
+                    return f"{norm_sr_k}::{norm_rel_k}"
+                return norm_rel_k
+
+            ephemeral_by_canon: dict[str, str] = {
+                _canon_doc_lookup_key(k): v for k, v in ephemeral_map.items() if k
+            }
             raw_bypassed_iter: Iterable[str] = (
                 (str(x) for x in (bypassed_items or ()) if x)
                 if bypassed_items is not None
                 else ephemeral_map.keys()
             )
-            bypassed_keys_ordered: list[str] = []
+            bypassed_keys_ordered: list[tuple[str, str]] = []
             seen_bp_keys: set[str] = set()
             for raw_bp in raw_bypassed_iter:
                 s_root_bp, rel_bp = parse_item_identifier(raw_bp, base_dir)
@@ -1272,7 +1286,8 @@ class IncrementalAnalyzer:
                     if (multi_root_plan and s_root_bp)
                     else norm_rel_bp
                 )
-                if bp_key in seen_bp_keys:
+                canon_bp = _canon_doc_lookup_key(bp_key)
+                if canon_bp in seen_bp_keys:
                     continue
                 if norm_target_paths is not None and (
                     bp_key not in norm_target_paths
@@ -1283,15 +1298,16 @@ class IncrementalAnalyzer:
                     continue
                 if _is_quarantine_rel_path(bp_key):
                     continue
-                seen_bp_keys.add(bp_key)
-                bypassed_keys_ordered.append(bp_key)
+                seen_bp_keys.add(canon_bp)
+                bypassed_keys_ordered.append((bp_key, canon_bp))
 
             if fast_path_only and docs:
                 from app.core.extractor_strategies import registry as _ext_registry
 
                 filtered_docs = []
                 for d_row in docs:
-                    d_key = str(d_row[0]).replace("\\", "/")
+                    raw_d_key = str(d_row[0])
+                    canon_d_key = _canon_doc_lookup_key(raw_d_key)
                     d_txt = d_row[1] if len(d_row) > 1 else None
                     d_vt = d_row[3] if len(d_row) > 3 else None
                     if (
@@ -1302,9 +1318,9 @@ class IncrementalAnalyzer:
                                 and d_txt.strip().startswith("[STATUS:BYPASSED]")
                             )
                         )
-                        and d_key not in seen_bp_keys
+                        and canon_d_key not in seen_bp_keys
                         and not (isinstance(d_vt, str) and d_vt.strip())
-                        and _ext_registry.is_supported(os.path.splitext(d_key)[1])
+                        and _ext_registry.is_supported(os.path.splitext(raw_d_key)[1])
                     ):
                         continue
                     filtered_docs.append(d_row)
@@ -1316,12 +1332,12 @@ class IncrementalAnalyzer:
                 existing_idx_by_key: dict[str, int] = {}
                 for idx_d, d_row in enumerate(docs):
                     existing_idx_by_key.setdefault(
-                        str(d_row[0]).replace("\\", "/"), idx_d
+                        _canon_doc_lookup_key(str(d_row[0])), idx_d
                     )
 
                 docs = list(docs)
-                for bp_key in bypassed_keys_ordered:
-                    existing_idx = existing_idx_by_key.get(bp_key)
+                for bp_key, canon_bp in bypassed_keys_ordered:
+                    existing_idx = existing_idx_by_key.get(canon_bp)
                     if existing_idx is not None:
                         prev_row = docs[existing_idx]
                         prev_text = prev_row[1] if len(prev_row) > 1 else None
@@ -1344,8 +1360,10 @@ class IncrementalAnalyzer:
                     )
                     if not os.path.isfile(abs_bp):
                         continue
-                    bp_hash = ephemeral_map.get(bp_key) or ephemeral_map.get(
-                        rel_bp.replace("\\", "/")
+                    bp_hash = (
+                        ephemeral_by_canon.get(canon_bp)
+                        or ephemeral_map.get(bp_key)
+                        or ephemeral_map.get(rel_bp.replace("\\", "/"))
                     )
                     if not bp_hash:
                         with contextlib.suppress(OSError, ValueError):

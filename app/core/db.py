@@ -331,7 +331,11 @@ class Database:
     @staticmethod
     def _norm_ephemeral_root(root_dir: str | None) -> str:
         """Normalize a workspace root path for ephemeral bypass lookup."""
-        return os.path.normpath(str(root_dir)).replace("\\", "/") if root_dir else ""
+        return (
+            os.path.normcase(os.path.normpath(str(root_dir))).replace("\\", "/")
+            if root_dir
+            else ""
+        )
 
     def _record_ephemeral_bypass(
         self,
@@ -388,8 +392,9 @@ class Database:
                 )
                 if not bucket:
                     continue
+                norm_root = os.path.normpath(str(root_dir))
                 for rel_p, f_hash in bucket.items():
-                    key = f"{root_dir}::{rel_p}" if multi else rel_p
+                    key = f"{norm_root}::{rel_p}" if multi else rel_p
                     result[key] = f_hash
         return result
 

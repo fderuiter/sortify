@@ -296,6 +296,15 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         super().__init__(name=name, id=id, classes=classes)
         self.commands: list[PaletteCommand] = catalog or list(DEFAULT_COMMAND_CATALOG)
         self._filtered_commands: list[PaletteCommand] = list(self.commands)
+        self._last_applied_filter_state: tuple[str, int] | None = None
+
+    @staticmethod
+    def _build_option_for_command(cmd: PaletteCommand) -> Option:
+        """Build a literal-markup Option entry for a PaletteCommand."""
+        label = f"[{cmd.category}] {cmd.title}"
+        if cmd.shortcut:
+            label += f" ({cmd.shortcut})"
+        return Option(literal_content(label), id=cmd.id)
 
     def compose(self) -> ComposeResult:
         """Compose modal layout widgets."""
@@ -305,12 +314,24 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
                 level=1,
                 classes="palette-title modal-title",
             )
-            yield Input(
+            inp = Input(
                 placeholder="Type a command or search actions...",
                 id="palette-input",
                 classes="palette-input",
             )
-            yield OptionList(id="palette-list", classes="palette-list")
+            self.watch(inp, "value", self._on_watched_input_value, init=False)
+            yield inp
+            option_list = OptionList(
+                *(
+                    self._build_option_for_command(cmd)
+                    for cmd in self._filtered_commands
+                ),
+                id="palette-list",
+                classes="palette-list",
+            )
+            if self._filtered_commands:
+                option_list.highlighted = 0
+            yield option_list
             yield Label(
                 f"{len(self._filtered_commands)} commands available",
                 id="palette-status",
@@ -320,8 +341,9 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
     def on_mount(self) -> None:
         """Initialize palette list, focus search input, and emit screen reader announcement."""
         super().on_mount()
-        self._populate_option_list()
-        self.query_one("#palette-input", Input).focus()
+        inp = self.query_one("#palette-input", Input)
+        self._apply_filter_query(inp.value, announce=False, force=True)
+        inp.focus()
         self.announce(
             "Opened command palette overlay dialog. Type to search actions.",
             priority="polite",
@@ -332,10 +354,7 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         option_list = self.query_one("#palette-list", OptionList)
         option_list.clear_options()
         for cmd in self._filtered_commands:
-            label = f"[{cmd.category}] {cmd.title}"
-            if cmd.shortcut:
-                label += f" ({cmd.shortcut})"
-            option_list.add_option(Option(literal_content(label), id=cmd.id))
+            option_list.add_option(self._build_option_for_command(cmd))
 
         status_lbl = self.query_one("#palette-status", Label)
         if self._filtered_commands:
@@ -344,26 +363,45 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         else:
             status_lbl.update("No matching commands found")
 
+    def _apply_filter_query(
+        self,
+        raw_query: str,
+        *,
+        announce: bool = True,
+        force: bool = False,
+    ) -> None:
+        """Filter command list for raw_query if state changed or forced."""
+        query = raw_query.strip().lower()
+        state = (query, len(self.commands))
+        if force or self._last_applied_filter_state != state:
+            if not query:
+                self._filtered_commands = list(self.commands)
+            else:
+                self._filtered_commands = [
+                    cmd
+                    for cmd in self.commands
+                    if query in cmd.title.lower()
+                    or query in cmd.category.lower()
+                    or query in cmd.description.lower()
+                    or query in cmd.shortcut.lower()
+                ]
+            self._populate_option_list()
+            self._last_applied_filter_state = state
+        if announce:
+            self.announce(
+                f"{len(self._filtered_commands)} matching command(s) found.",
+                priority="polite",
+            )
+
+    def _on_watched_input_value(self, value: str) -> None:
+        """Update filtered options synchronously when #palette-input value mutates."""
+        if self.query("#palette-list") and self.query("#palette-status"):
+            self._apply_filter_query(value, announce=False)
+
     @on(Input.Changed, "#palette-input")
     def _on_input_changed(self, event: Input.Changed) -> None:
         """Filter command list in real time as query text changes."""
-        query = event.value.strip().lower()
-        if not query:
-            self._filtered_commands = list(self.commands)
-        else:
-            self._filtered_commands = [
-                cmd
-                for cmd in self.commands
-                if query in cmd.title.lower()
-                or query in cmd.category.lower()
-                or query in cmd.description.lower()
-                or query in cmd.shortcut.lower()
-            ]
-        self._populate_option_list()
-        self.announce(
-            f"{len(self._filtered_commands)} matching command(s) found.",
-            priority="polite",
-        )
+        self._apply_filter_query(event.value, announce=True)
 
     def action_cursor_up(self) -> None:
         """Move list selection up."""

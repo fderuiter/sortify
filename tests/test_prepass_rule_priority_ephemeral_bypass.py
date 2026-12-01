@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,13 +38,19 @@ def _isolated_app_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     )
 
 
-def _write_pdf(path: Path, text: str) -> Path:
+def _write_pdf(path: Path, text: str, *, pad_dense: bool = True) -> Path:
     """Write a valid single-page PDF with embedded text extractable via pypdf."""
     buf = io.BytesIO()
     pdf = canvas.Canvas(buf)
-    pdf.drawString(48, 720, text)
+    payload = (
+        f"{text} — reference document record body text for offline indexing."
+        if (pad_dense and len(text.strip()) < 60)
+        else text
+    )
+    pdf.drawString(48, 720, payload)
     pdf.showPage()
     pdf.save()
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(buf.getvalue())
     return path
 
@@ -148,6 +155,7 @@ def test_high_priority_content_policy_precedes_lower_priority_extension_fallback
     """AC 2 & Req 3: SortPipeline.plan(run_metadata_pass=True) routes scan_001.pdf to Clients/Acme at priority 95 over *.pdf at priority 10."""
     ws = tmp_path / "workspace"
     ws.mkdir()
+    ws_str = os.path.abspath(str(ws))
     _write_pdf(ws / "scan_001.pdf", "Quarterly retainer invoice for AcmeCorp Global")
     _write_pdf(ws / "scan_002.pdf", "General office supply receipt")
 
@@ -171,9 +179,9 @@ def test_high_priority_content_policy_precedes_lower_priority_extension_fallback
         },
     ]
 
-    session = AppSession(settings, base_dir=str(ws))
+    session = AppSession(settings, base_dir=ws_str)
     try:
-        pipeline = SortPipeline(session, base_dir=str(ws), settings=settings)
+        pipeline = SortPipeline(session, base_dir=ws_str, settings=settings)
         plan = pipeline.plan(run_metadata_pass=True)
         session.db_worker.execute_write(lambda: None)
 
@@ -181,7 +189,7 @@ def test_high_priority_content_policy_precedes_lower_priority_extension_fallback
         assert dests["scan_001.pdf"] == "Clients/Acme"
         assert dests["scan_002.pdf"] == "Documents/PDFs"
 
-        doc_row = session.db.get_document(str(ws), "scan_001.pdf")
+        doc_row = session.db.get_document(ws_str, "scan_001.pdf")
         assert doc_row is not None
         assert "AcmeCorp" in str(doc_row["extracted_text"])
         assert doc_row["extracted_text"] != "[STATUS:BYPASSED]"
@@ -214,7 +222,7 @@ async def test_keyword_and_learned_rules_across_batch_daemon_and_rule_edit_modal
     assert static_halted is True
 
     # Live preview in RuleEditModal (both plain keyword rule and promoted regex learned rule)
-    tui_app = AutoSorterTUI(settings=settings, base_dir=str(batch_ws))
+    tui_app = AutoSorterTUI(settings=settings, base_dir=str(batch_ws), skip_wizard=True)
     kw_modal = RuleEditModal(
         rule_kind="keyword",
         pattern="acmecorp",
@@ -231,34 +239,45 @@ async def test_keyword_and_learned_rules_across_batch_daemon_and_rule_edit_modal
         base_dir=str(batch_ws),
     )
     saved_promoted_rule: dict | None = None
-    async with tui_app.run_test(size=(100, 32)) as pilot:
-        await pilot.pause()
-        await tui_app.push_screen(kw_modal)
-        await pilot.pause()
-        kw_draft = kw_modal._read_draft_state()
-        assert kw_modal._matches_draft(kw_draft, str(batch_ws), "scan_001.pdf") is True
-        kw_modal.dismiss(None)
-        await pilot.pause()
+    try:
+        async with tui_app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            await tui_app.push_screen(kw_modal)
+            await pilot.pause()
+            kw_draft = kw_modal._read_draft_state()
+            assert (
+                kw_modal._matches_draft(kw_draft, str(batch_ws), "scan_001.pdf") is True
+            )
+            kw_modal.dismiss(None)
+            await pilot.pause()
 
-        holder: list[dict | None] = []
-        await tui_app.push_screen(learned_regex_modal, callback=holder.append)
-        await pilot.pause()
-        learned_regex_modal.query_one("#select-rule-kind", Select).value = "learned"
-        learned_regex_modal.query_one("#chk-rule-regex", Checkbox).value = True
-        learned_regex_modal.query_one("#input-rule-pattern", Input).value = r"AcmeCorp"
-        learned_regex_modal.query_one(
-            "#input-rule-target", Input
-        ).value = "Clients/Acme"
-        await pilot.pause()
-        lr_draft = learned_regex_modal._read_draft_state()
-        assert (
-            learned_regex_modal._matches_draft(lr_draft, str(batch_ws), "scan_001.pdf")
-            is True
-        )
-        learned_regex_modal.action_save()
-        await pilot.pause()
-        if holder:
-            saved_promoted_rule = holder[0]
+            holder: list[dict | None] = []
+            await tui_app.push_screen(learned_regex_modal, callback=holder.append)
+            await pilot.pause()
+            learned_regex_modal.query_one("#select-rule-kind", Select).value = "learned"
+            learned_regex_modal.query_one("#chk-rule-regex", Checkbox).value = True
+            learned_regex_modal.query_one(
+                "#input-rule-pattern", Input
+            ).value = r"AcmeCorp"
+            learned_regex_modal.query_one(
+                "#input-rule-target", Input
+            ).value = "Clients/Acme"
+            await pilot.pause()
+            lr_draft = learned_regex_modal._read_draft_state()
+            assert (
+                learned_regex_modal._matches_draft(
+                    lr_draft, str(batch_ws), "scan_001.pdf"
+                )
+                is True
+            )
+            learned_regex_modal.action_save()
+            await pilot.pause()
+            if holder:
+                saved_promoted_rule = holder[0]
+    finally:
+        tui_session = getattr(tui_app, "session", None)
+        if tui_session is not None:
+            tui_session.close()
 
     assert saved_promoted_rule is not None
     assert saved_promoted_rule["is_policy"] is True
@@ -426,6 +445,7 @@ def test_rescan_heals_legacy_status_bypassed_cache_and_populates_tfidf(
     """AC 5 & Req 7: Rescanning a file with a legacy [STATUS:BYPASSED] row extracts text and populates tfidf_doc_terms."""
     ws = tmp_path / "heal_ws"
     ws.mkdir()
+    ws_str = os.path.abspath(str(ws))
     pdf_path = _write_pdf(
         ws / "scan_legacy.pdf",
         "QuantumLedger Architecture Specification and Cryptographic Audit",
@@ -452,38 +472,38 @@ def test_rescan_heals_legacy_status_bypassed_cache_and_populates_tfidf(
         }
     ]
 
-    session = AppSession(settings, base_dir=str(ws))
+    session = AppSession(settings, base_dir=ws_str)
     try:
         # Simulate a poisoned legacy [STATUS:BYPASSED] cache row from an earlier static sort
         session.db.upsert_document(
-            str(ws), "scan_legacy.pdf", real_hash, "[STATUS:BYPASSED]"
+            ws_str, "scan_legacy.pdf", real_hash, "[STATUS:BYPASSED]"
         )
         session.db.set_user_verified_target_path(
-            str(ws), "scan_legacy.pdf", "OldStatic/PDFs"
+            ws_str, "scan_legacy.pdf", "OldStatic/PDFs"
         )
         session.db_worker.execute_write(lambda: None)
 
         conn = get_db_connection(session.db.db_path)
         pre_terms = conn.execute(
             "SELECT term FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ?",
-            (str(ws), "scan_legacy.pdf"),
+            (ws_str, "scan_legacy.pdf"),
         ).fetchall()
         assert pre_terms == []
 
         # Rescan via MetadataPass + SortPipeline.plan
         bypassed_now = MetadataPass.run(
-            str(ws), ["scan_legacy.pdf"], settings, session.db, None, None
+            ws_str, ["scan_legacy.pdf"], settings, session.db, None, None
         )
         assert bypassed_now == []
 
-        pipeline = SortPipeline(session, base_dir=str(ws), settings=settings)
+        pipeline = SortPipeline(session, base_dir=ws_str, settings=settings)
         plan = pipeline.plan(run_metadata_pass=True)
         session.db_worker.execute_write(lambda: None)
 
         dests = _flatten_plan_destinations(plan)
         assert dests["scan_legacy.pdf"] == "Engineering/QuantumLedger"
 
-        healed_doc = session.db.get_document(str(ws), "scan_legacy.pdf")
+        healed_doc = session.db.get_document(ws_str, "scan_legacy.pdf")
         assert healed_doc is not None
         assert "QuantumLedger" in str(healed_doc["extracted_text"])
         assert healed_doc["extracted_text"] != "[STATUS:BYPASSED]"
@@ -492,9 +512,106 @@ def test_rescan_heals_legacy_status_bypassed_cache_and_populates_tfidf(
             row[0]
             for row in conn.execute(
                 "SELECT term FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ?",
-                (str(ws), "scan_legacy.pdf"),
+                (ws_str, "scan_legacy.pdf"),
             ).fetchall()
         }
         assert "quantumledger" in post_terms
+    finally:
+        session.close()
+
+
+def test_sparse_pdf_preserves_embedded_text_when_ocr_unavailable(
+    tmp_path: Path,
+) -> None:
+    """Sparse (<50 chars) PDFs retain embedded pypdf text when EasyOCR model weights are missing."""
+    sparse_pdf = _write_pdf(
+        tmp_path / "sparse_scan.pdf",
+        "Short AcmeCorp note",
+        pad_dense=False,
+    )
+    with patch(
+        "app.core.extractor_strategies.extract_text_from_image",
+        side_effect=FileNotFoundError("EasyOCR weights missing"),
+    ):
+        extracted = extract_file_text(str(sparse_pdf))
+    assert "AcmeCorp" in extracted
+
+
+def test_multi_root_and_windows_backslash_ephemeral_bypass(tmp_path: Path) -> None:
+    """Multi-root workspaces and backslash identifiers match ephemeral bypass entries cleanly."""
+    root_a = tmp_path / "root_a"
+    root_b = tmp_path / "root_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    root_a_str = os.path.abspath(str(root_a))
+    root_b_str = os.path.abspath(str(root_b))
+    _write_pdf(root_a / "sub" / "top_fast.pdf", "Top static pattern document")
+    _write_pdf(root_b / "body_acme.pdf", "Agreement for AcmeCorp International")
+
+    settings = AppSettings(filepath=str(tmp_path / "multi_settings.json"))
+    settings.SCAN_MAX_DEPTH = 2
+    settings.KEYWORD_RULES = {}
+    settings.LEARNED_RULES = {}
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "top_*.pdf",
+            "target_path": "FastPath/MultiTop",
+            "priority": 98,
+            "enabled": True,
+        },
+        {
+            "type": "keyword",
+            "expression": "AcmeCorp",
+            "target_path": "Clients/Acme",
+            "priority": 80,
+            "enabled": True,
+        },
+    ]
+
+    session = AppSession(
+        settings,
+        base_dir=root_a_str,
+        source_dirs=[root_a_str, root_b_str],
+    )
+    try:
+        rel_top = os.path.join("sub", "top_fast.pdf")
+        top_item = f"{root_a_str}::{rel_top}"
+        content_item = f"{root_b_str}::body_acme.pdf"
+        bypassed = MetadataPass.run(
+            root_a_str,
+            [top_item, content_item],
+            settings,
+            session.db,
+            source_dirs=[root_a_str, root_b_str],
+        )
+        assert top_item in bypassed
+        assert content_item not in bypassed
+
+        # Also verify Windows-style backslash relative paths in bypassed_items and ephemeral cache
+        backslash_item = f"{root_a_str}::sub\\top_fast.pdf"
+        session.db._record_ephemeral_bypass(
+            {root_a_str: {"sub\\top_fast.pdf": "hash_win_top"}},
+            touched_roots={root_a_str, root_b_str},
+        )
+        fast_plan = session.generate_sorting_plan(
+            fast_path_only=True,
+            bypassed_items=[backslash_item],
+        )
+        expected_top_key = f"{root_a_str}::sub/top_fast.pdf"
+        expected_body_key = f"{root_b_str}::body_acme.pdf"
+        fast_dests = _flatten_plan_destinations(fast_plan)
+        assert fast_dests[expected_top_key] == "FastPath/MultiTop"
+        assert expected_body_key not in fast_dests
+
+        pipeline = SortPipeline(
+            session,
+            base_dir=root_a_str,
+            settings=settings,
+        )
+        full_plan = pipeline.plan(run_metadata_pass=True)
+        full_dests = _flatten_plan_destinations(full_plan)
+        assert full_dests[expected_top_key] == "FastPath/MultiTop"
+        assert full_dests[expected_body_key] == "Clients/Acme"
     finally:
         session.close()

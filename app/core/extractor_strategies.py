@@ -1056,12 +1056,24 @@ class PdfExtractor:
                             )
                         rendered_pil = self._rasterize_page_to_pil(file_path, idx)
                         if rendered_pil:
-                            ocr_text = extract_text_from_image(
-                                rendered_pil,
-                                settings=settings,
-                                file_path=file_path,
-                                progress_callback=progress_callback,
-                            )
+                            try:
+                                ocr_text = extract_text_from_image(
+                                    rendered_pil,
+                                    settings=settings,
+                                    file_path=file_path,
+                                    progress_callback=progress_callback,
+                                )
+                            except (
+                                OSError,
+                                RuntimeError,
+                                ValueError,
+                                ImportError,
+                                LookupError,
+                            ) as ocr_e:
+                                logging.warning(
+                                    f"OCR fallback failed on PDF page {page_num} of {file_path}: {ocr_e}"
+                                )
+                                ocr_text = ""
                             if ocr_text and not ocr_text.startswith("[STATUS:"):
                                 page_text = (embedded_text + " " + ocr_text).strip()
                             else:
@@ -1118,12 +1130,24 @@ class PdfExtractor:
                         else:
                             rendered_pil = self._rasterize_page_to_pil(file_path, idx)
                             if rendered_pil:
-                                ocr_text = extract_text_from_image(
-                                    rendered_pil,
-                                    settings=settings,
-                                    file_path=file_path,
-                                    progress_callback=progress_callback,
-                                )
+                                try:
+                                    ocr_text = extract_text_from_image(
+                                        rendered_pil,
+                                        settings=settings,
+                                        file_path=file_path,
+                                        progress_callback=progress_callback,
+                                    )
+                                except (
+                                    OSError,
+                                    RuntimeError,
+                                    ValueError,
+                                    ImportError,
+                                    LookupError,
+                                ) as ocr_e:
+                                    logging.warning(
+                                        f"OCR fallback failed on PDF page {page_num} of {file_path}: {ocr_e}"
+                                    )
+                                    ocr_text = ""
                                 if ocr_text and not ocr_text.startswith("[STATUS:"):
                                     page_text = (embedded_text + " " + ocr_text).strip()
                                 else:
