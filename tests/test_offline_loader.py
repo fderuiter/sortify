@@ -88,11 +88,6 @@ def test_dynamic_path_resolution_order(tmp_path, monkeypatch, trust_model_folder
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
 
-    # Mock paths inside offline_loader search logic to redirect to our tmp_path test folders
-    def mock_resolve(model_id):
-        # We'll mock resolve_model_path's inner paths list or we can patch the os.path.exists checks
-        pass
-
     # Let's mock os.path.exists to simulate fallback logic step-by-step
     original_exists = os.path.exists
     original_isdir = os.path.isdir
