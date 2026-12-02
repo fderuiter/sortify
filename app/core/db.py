@@ -1,5 +1,6 @@
 """Local database management for autosorter."""
 
+import contextlib
 import logging
 import os
 import weakref
@@ -239,6 +240,8 @@ class Database:
         self._cached_documents: Any = None
         self.corrupted_vectors = set()
         self._corrupted_vectors_lock = threading.Lock()
+        self._ephemeral_bypassed: dict[str, dict[str, str]] = {}
+        self._ephemeral_lock = threading.Lock()
         from app.core.cache import SparseMatrixLRUCache
 
         self.matrix_lru_cache = SparseMatrixLRUCache(max_documents=500)
@@ -324,6 +327,76 @@ class Database:
                 self.matrix_lru_cache.invalidate(base_dir)
             except Exception:
                 pass
+
+    @staticmethod
+    def _norm_ephemeral_root(root_dir: str | None) -> str:
+        """Normalize a workspace root path for ephemeral bypass lookup."""
+        return (
+            os.path.normcase(os.path.normpath(str(root_dir))).replace("\\", "/")
+            if root_dir
+            else ""
+        )
+
+    def _record_ephemeral_bypass(
+        self,
+        by_root: dict[str, dict[str, str]],
+        *,
+        touched_roots: set[str] | None = None,
+    ) -> None:
+        """Record ephemerally bypassed relative paths and hashes in memory without SQLite writes."""
+        with self._ephemeral_lock:
+            if touched_roots is not None:
+                for root_dir in touched_roots:
+                    nk = self._norm_ephemeral_root(root_dir)
+                    if nk:
+                        self._ephemeral_bypassed[nk] = {}
+            for root_dir, mapping in (by_root or {}).items():
+                nk = self._norm_ephemeral_root(root_dir)
+                if not nk:
+                    continue
+                bucket = self._ephemeral_bypassed.setdefault(nk, {})
+                for rel_p, f_hash in (mapping or {}).items():
+                    norm_rel = str(rel_p).replace("\\", "/")
+                    if norm_rel:
+                        bucket[norm_rel] = str(f_hash or "")
+
+    def _pop_ephemeral_bypass_hash(
+        self, base_dir: str | None, filepath: str | None
+    ) -> str:
+        """Remove and return any ephemerally recorded file hash for ``(base_dir, filepath)``."""
+        if not base_dir or not filepath:
+            return ""
+        norm_rel = str(filepath).replace("\\", "/")
+        with self._ephemeral_lock:
+            bucket = self._ephemeral_bypassed.get(self._norm_ephemeral_root(base_dir))
+            if bucket is None:
+                return ""
+            return str(bucket.pop(norm_rel, "") or "")
+
+    def _get_ephemeral_bypass(
+        self,
+        base_dir: str | None,
+        *,
+        source_dirs: list[str] | None = None,
+    ) -> dict[str, str]:
+        """Return ephemerally bypassed identifiers mapped to file hashes for active roots."""
+        roots = list(source_dirs) if source_dirs else ([base_dir] if base_dir else [])
+        multi = len(roots) > 1
+        result: dict[str, str] = {}
+        with self._ephemeral_lock:
+            for root_dir in roots:
+                if not root_dir:
+                    continue
+                bucket = self._ephemeral_bypassed.get(
+                    self._norm_ephemeral_root(root_dir)
+                )
+                if not bucket:
+                    continue
+                norm_root = os.path.normpath(str(root_dir))
+                for rel_p, f_hash in bucket.items():
+                    key = f"{norm_root}::{rel_p}" if multi else rel_p
+                    result[key] = f_hash
+        return result
 
     def _populate_cache_if_needed(self, base_dir):
         """Ensure the decrypted documents cache is populated for the base directory."""
@@ -641,6 +714,12 @@ class Database:
             filepath = filepath.replace("\\", "/")
             parsed_docs.append((base_dir, filepath, file_hash, extracted_text))
             paths_by_base.setdefault(base_dir, []).append(filepath)
+
+        with self._ephemeral_lock:
+            for b_dir, f_path, _, _ in parsed_docs:
+                bucket = self._ephemeral_bypassed.get(self._norm_ephemeral_root(b_dir))
+                if bucket is not None:
+                    bucket.pop(f_path, None)
 
         verified_keys: set[tuple[str, str]] = set()
         try:
@@ -1153,6 +1232,7 @@ class Database:
 
         old_filepath = old_filepath.replace("\\", "/")
         new_filepath = new_filepath.replace("\\", "/")
+        self._pop_ephemeral_bypass_hash(base_dir, old_filepath)
         new_dir = (
             None
             if clear_verified_target
@@ -1461,22 +1541,56 @@ class Database:
 
         def _write():
             conn = get_db_connection(self.db_path)
+            inserted_missing = False
             with conn:
                 if target_name is not None:
-                    conn.execute(
+                    upd_cur = conn.execute(
                         "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
                         (target_path, clean_target_name, base_dir, filepath, filepath),
                     )
                 elif raw_target_is_clear:
-                    conn.execute(
+                    upd_cur = conn.execute(
                         "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = NULL WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
                         (target_path, base_dir, filepath, filepath),
                     )
                 else:
-                    conn.execute(
+                    upd_cur = conn.execute(
                         "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
                         (target_path, base_dir, filepath, filepath),
                     )
+                if (
+                    upd_cur.rowcount == 0
+                    and not raw_target_is_clear
+                    and base_dir
+                    and filepath
+                ):
+                    f_hash = self._pop_ephemeral_bypass_hash(base_dir, filepath)
+                    if not f_hash:
+                        disk_fp = os.path.join(base_dir, filepath)
+                        if os.path.isfile(disk_fp):
+                            from app.core.resilient_file_ops import resilient_file_hash
+
+                            with contextlib.suppress(OSError, ValueError):
+                                f_hash = resilient_file_hash(
+                                    disk_fp, skip_media_tags=True
+                                )
+                    conn.execute(
+                        """
+                        INSERT INTO documents (
+                            base_dir, filepath, file_hash, extracted_text,
+                            user_verified_target_path, user_verified_target_name
+                        )
+                        VALUES (?, ?, ?, NULL, ?, ?)
+                        ON CONFLICT(base_dir, filepath) DO UPDATE SET
+                            user_verified_target_path = excluded.user_verified_target_path,
+                            user_verified_target_name = COALESCE(
+                                excluded.user_verified_target_name,
+                                documents.user_verified_target_name
+                            )
+                        """,
+                        (base_dir, filepath, f_hash, target_path, clean_target_name),
+                    )
+                    inserted_missing = True
                 self._update_tfidf_on_verified_target_change(
                     conn,
                     base_dir,
@@ -1484,6 +1598,8 @@ class Database:
                     target_path,
                     term_counts=precomputed_counts,
                 )
+            if inserted_missing:
+                self.invalidate_cache(base_dir)
 
         self.worker.execute_write(_write)
 
@@ -1714,8 +1830,7 @@ class Database:
                 clear_vt = bool(item.get("clear_verified_target", False))
                 old_filepath = old_filepath.replace("\\", "/")
                 new_filepath = new_filepath.replace("\\", "/")
-                import os
-
+                ephem_hash = self._pop_ephemeral_bypass_hash(base_dir, old_filepath)
                 new_dir = (
                     None
                     if clear_vt
@@ -1739,8 +1854,9 @@ class Database:
                     """,
                     (new_filepath, new_dir, base_dir, old_filepath),
                 )
-                if upd_cur.rowcount == 0:
-                    conn.execute(
+                updated_rows = upd_cur.rowcount
+                if updated_rows == 0:
+                    upd_cur2 = conn.execute(
                         """
                         UPDATE documents
                         SET filepath = ?,
@@ -1752,6 +1868,27 @@ class Database:
                         WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
                         """,
                         (new_filepath, new_dir, base_dir, old_filepath),
+                    )
+                    updated_rows = upd_cur2.rowcount
+                if updated_rows == 0 and new_dir and base_dir and new_filepath:
+                    f_hash = ephem_hash
+                    if not f_hash:
+                        disk_dst = os.path.join(base_dir, new_filepath)
+                        if os.path.isfile(disk_dst):
+                            from app.core.resilient_file_ops import resilient_file_hash
+
+                            with contextlib.suppress(OSError, ValueError):
+                                f_hash = resilient_file_hash(
+                                    disk_dst, skip_media_tags=True
+                                )
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO documents (
+                            base_dir, filepath, file_hash, extracted_text, user_verified_target_path
+                        )
+                        VALUES (?, ?, ?, NULL, ?)
+                        """,
+                        (base_dir, new_filepath, f_hash, new_dir),
                     )
                 vt_row = conn.execute(
                     "SELECT user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
@@ -1832,6 +1969,7 @@ class Database:
             elif item["type"] == "document_delete":
                 base_dir, del_filepath = item["args"]
                 del_filepath = del_filepath.replace("\\", "/")
+                self._pop_ephemeral_bypass_hash(base_dir, del_filepath)
                 self._update_tfidf_for_document_conn(
                     conn, base_dir, del_filepath, None, False
                 )
@@ -1944,6 +2082,11 @@ class Database:
 
     def clear(self, base_dir=None):
         """Clear documents from the database. If base_dir is provided, only clear those."""
+        with self._ephemeral_lock:
+            if base_dir:
+                self._ephemeral_bypassed.pop(self._norm_ephemeral_root(base_dir), None)
+            else:
+                self._ephemeral_bypassed.clear()
         self.invalidate_cache()
 
         def _write():

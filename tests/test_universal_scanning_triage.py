@@ -63,13 +63,14 @@ def test_metadata_pass_evaluates_rules_on_unsupported_files(tmp_path):
         assert "installer_v1.exe" in bypassed
         assert "my_archive_data.zip" in bypassed
 
-        # Verify DB received [STATUS:BYPASSED]
-        upsert_calls = db.upsert_documents.call_args_list
-        assert len(upsert_calls) == 1
-        upserted_docs = upsert_calls[0][0][0]
-        statuses = {doc[1]: doc[3] for doc in upserted_docs}
-        assert statuses["installer_v1.exe"] == "[STATUS:BYPASSED]"
-        assert statuses["my_archive_data.zip"] == "[STATUS:BYPASSED]"
+        # Verify [STATUS:BYPASSED] is recorded ephemerally in memory, not upserted into SQLite
+        db.upsert_documents.assert_not_called()
+        db._record_ephemeral_bypass.assert_called_once()
+        recorded_by_root = db._record_ephemeral_bypass.call_args[0][0]
+        assert recorded_by_root[str(tmp_path)] == {
+            "installer_v1.exe": "hash_test",
+            "my_archive_data.zip": "hash_test",
+        }
 
 
 def test_extension_category_and_mime_fallbacks(tmp_path):

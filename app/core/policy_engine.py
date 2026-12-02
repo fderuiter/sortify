@@ -1081,6 +1081,20 @@ class PolicyEngine:
                     return True
         return False
 
+    @staticmethod
+    def _is_static_filename_glob(expression: str) -> bool:
+        """Return True when ``expression`` is a filename wildcard or extension mask."""
+        return (
+            "*" in expression
+            or "?" in expression
+            or ("[" in expression and "]" in expression)
+            or (
+                expression.startswith(".")
+                and "/" not in expression
+                and "\\" not in expression
+            )
+        )
+
     @classmethod
     def rule_inspects_content(cls, rule: Any) -> bool:
         """Return True if an active policy rule inspects extracted text or enforces content compliance."""
@@ -1094,7 +1108,9 @@ class PolicyEngine:
 
         rule_type = str(_rule_attr(rule, "type", "") or "").strip().lower()
         action = str(_rule_attr(rule, "action", "") or "").strip().lower()
-        expr_lower = str(_rule_attr(rule, "expression", "") or "").strip().lower()
+        raw_expr = str(_rule_attr(rule, "expression", "") or "").strip()
+        expr_lower = raw_expr.lower()
+        is_regex = bool(_rule_attr(rule, "regex", False))
 
         if rule_type in METADATA_POLICY_TYPES:
             conditions = _rule_attr(rule, "conditions", None)
@@ -1126,9 +1142,28 @@ class PolicyEngine:
             "action",
             "compliance",
             "unarchive",
+            "duplicate",
             "",
         ):
             return True
+
+        if rule_type == "keyword":
+            return True
+
+        if rule_type in ("action", ""):
+            return is_regex or bool(raw_expr)
+
+        if rule_type == "unarchive":
+            return is_regex or (
+                bool(raw_expr) and not cls._is_static_filename_glob(raw_expr)
+            )
+
+        if rule_type == "duplicate":
+            return is_regex or (
+                bool(raw_expr)
+                and raw_expr != "*"
+                and not cls._is_static_filename_glob(raw_expr)
+            )
 
         return False
 
@@ -1700,7 +1735,8 @@ class PolicyEngine:
                 if is_static and cls.rule_inspects_content(rule):
                     # Do not allow lower-priority static rules to shadow a higher-priority
                     # content-inspecting rule before text extraction occurs.
-                    continue
+                    halt_evaluation = True
+                    break
 
         matched_result = None
         if matched_policy:

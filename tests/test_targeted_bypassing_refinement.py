@@ -59,15 +59,10 @@ def test_targeted_bypassing_refinement_acceptance_criteria(tmp_path):
         assert comp_file_name in bypassed
         assert normal_file_name not in bypassed
 
-        # Check what is written in the database
+        # Check that [STATUS:BYPASSED] is kept ephemeral in memory rather than persisted to SQLite
         docs = db.get_all_documents(str(base_dir))
-
-        comp_doc = next(d for d in docs if d[0] == comp_file_name)
-
-        # comp_doc should have extracted_text as '[STATUS:BYPASSED]'
-        assert comp_doc[1] == "[STATUS:BYPASSED]"
-        # comp_doc user_verified_target_path (4th element d[3]) must be null/None
-        assert comp_doc[3] is None or comp_doc[3] == ""
+        assert all(d[0] != comp_file_name for d in docs)
+        assert comp_file_name in db._get_ephemeral_bypass(str(base_dir))
 
         # Initialize Analyzer
         analyzer = IncrementalAnalyzer(

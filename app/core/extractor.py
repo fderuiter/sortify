@@ -500,8 +500,14 @@ def process_item_worker(
                 return item, "[STATUS:UNSUPPORTED]", file_hash
             doc = db.get_document(src_root, rel_p) if db else None
             if doc and doc["file_hash"] == file_hash:
-                # Skip extraction if unchanged
-                return item, doc["extracted_text"], file_hash
+                cached_text = doc.get("extracted_text")
+                if cached_text is not None:
+                    cached_str = str(cached_text)
+                    if cached_str.strip() and not cached_str.strip().startswith(
+                        "[STATUS:BYPASSED]"
+                    ):
+                        # Skip extraction if unchanged and cache row is not a legacy bypass sentinel
+                        return item, cached_str, file_hash
 
             res = extract_file_text(
                 item_path, settings=settings, progress_callback=progress_callback

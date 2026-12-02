@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import threading
+from collections.abc import Collection
 from typing import Any
 
 from app.config import get_app_dir
@@ -284,6 +285,7 @@ class AppSession:
         jev_results: dict[str, Any] | None = None,
         existing_folders: list[str] | None = None,
         dest_dir: str | None = None,
+        bypassed_items: Collection[str] | None = None,
     ):
         """Generate sorting plan from analyzer."""
         from app.core.pipeline import (
@@ -337,6 +339,7 @@ class AppSession:
             source_dirs=self.source_dirs,
             existing_folders=existing_folders,
             dest_dir=dest_dir,
+            bypassed_items=bypassed_items,
         )
         if manual_folders:
             from app.core.path_utils import (
