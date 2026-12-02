@@ -2,6 +2,7 @@
 
 import html
 import json
+import logging
 import os
 from typing import Any
 
@@ -16,6 +17,8 @@ from app.core.domain_contracts import DictCompatMixin
 from app.plugins.clinical_compliance.clinical_taxonomy import (
     ICH_GCP_ESSENTIAL_CHECKLIST,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class FoundEssentialDocument(DictCompatMixin, BaseModel):
@@ -293,3 +296,32 @@ class ClinicalComplianceEngine:
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(html_content)
         return output_path
+
+    def _write_audit_reports(
+        self,
+        data: ClinicalComplianceResult | dict[str, Any],
+        out_dir: str,
+        *,
+        html_first: bool = False,
+        suppress_errors: bool = False,
+        log: logging.Logger | None = None,
+    ) -> tuple[str, str]:
+        """Write HTML and JSON compliance audit reports in the requested order."""
+        html_path = os.path.join(out_dir, "compliance_audit_report.html")
+        json_path = os.path.join(out_dir, "compliance_audit_report.json")
+        writers = (
+            (self.export_json_report, json_path),
+            (self.generate_html_report, html_path),
+        )
+        try:
+            for write_fn, path in writers[::-1] if html_first else writers:
+                write_fn(data, path)
+            if suppress_errors:
+                (log or logger).info(f"Generated compliance audit reports in {out_dir}")
+        except Exception as e:
+            if not suppress_errors:
+                raise
+            (log or logger).warning(
+                f"Could not write audit reports to {out_dir}: {e}", exc_info=True
+            )
+        return html_path, json_path

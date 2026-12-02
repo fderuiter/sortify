@@ -60,16 +60,14 @@ class StudyDisambiguator:
         self.unassigned_docs.clear()
 
         # PASS 1: Seed study discovery and investigator/site network from explicit documents
+        extracted_entities: list[tuple[DiscoveredDocument, str | None, str | None]] = []
         for doc in documents:
             proto_id = ClinicalRenamer.extract_protocol_id(
                 doc.extracted_text, doc.file_name
-            )
-            if not proto_id:
-                # Check path tokens
-                proto_id = ClinicalRenamer.extract_protocol_id("", doc.relative_path)
-
+            ) or ClinicalRenamer.extract_protocol_id("", doc.relative_path)
             pi_name = ClinicalRenamer.extract_investigator_name(doc.extracted_text)
             site_num = self.extract_site_number(doc.extracted_text, doc.relative_path)
+            extracted_entities.append((doc, proto_id, pi_name))
 
             if proto_id:
                 if proto_id not in self.studies:
@@ -89,30 +87,24 @@ class StudyDisambiguator:
         # PASS 2: Assign documents based on direct match, PI co-occurrence, or path proximity
         partitioned: dict[str, list[DiscoveredDocument]] = defaultdict(list)
 
-        for doc in documents:
+        for doc, direct_proto, pi_name in extracted_entities:
             assigned_study = None
 
             # 1. Direct Protocol ID
-            direct_proto = ClinicalRenamer.extract_protocol_id(
-                doc.extracted_text, doc.file_name
-            )
-            if not direct_proto:
-                direct_proto = ClinicalRenamer.extract_protocol_id(
-                    "", doc.relative_path
-                )
-
             if direct_proto and direct_proto in self.studies:
                 assigned_study = direct_proto
 
             # 2. Investigator Co-occurrence Mapping (for CVs, medical licenses, GCP certs)
-            if not assigned_study:
-                pi_name = ClinicalRenamer.extract_investigator_name(doc.extracted_text)
-                if pi_name and pi_name in self.investigator_to_studies:
-                    matched_studies = self.investigator_to_studies[pi_name]
-                    if len(matched_studies) == 1:
-                        assigned_study = next(iter(matched_studies))
-                    elif len(matched_studies) > 1:
-                        assigned_study = "Cross_Study_Shared"
+            if (
+                not assigned_study
+                and pi_name
+                and pi_name in self.investigator_to_studies
+            ):
+                matched_studies = self.investigator_to_studies[pi_name]
+                if len(matched_studies) == 1:
+                    assigned_study = next(iter(matched_studies))
+                elif len(matched_studies) > 1:
+                    assigned_study = "Cross_Study_Shared"
 
             # 3. Path Proximity Heuristics
             if not assigned_study:
