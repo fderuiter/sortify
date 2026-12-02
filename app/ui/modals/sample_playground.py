@@ -1,5 +1,6 @@
 """Interactive Onboarding Sample Playground Modal with Live Rule Matrix."""
 
+import contextlib
 import logging
 import os
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, DataTable, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -150,6 +152,52 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             else ["financial_tax", "personal_admin"]
         )
         self._on_sync = on_sync
+        self._last_simulated_packs: tuple[str, ...] | None = None
+
+    @staticmethod
+    def _ensure_matrix_columns(matrix: DataTable) -> None:
+        """Configure prediction matrix columns idempotently."""
+        matrix.cursor_type = "row"
+        if not matrix.columns:
+            matrix.add_column("Document", key="doc")
+            matrix.add_column("Category", key="cat")
+            matrix.add_column("Target Path", key="target")
+            matrix.add_column("Confidence", key="conf")
+            matrix.add_column("Matched Rule", key="rule")
+
+    def _populate_matrix_for_packs(
+        self,
+        matrix: DataTable,
+        selected_packs: list[str],
+        *,
+        force: bool = False,
+    ) -> None:
+        """Compute simulation predictions for selected_packs and populate matrix rows."""
+        from app.config import resolve_scoped_settings
+
+        state = tuple(selected_packs)
+        self._ensure_matrix_columns(matrix)
+        if not force and self._last_simulated_packs == state and matrix.row_count > 0:
+            return
+        scoped_settings = resolve_scoped_settings(
+            self.settings, self.target_dir, fallback_to_global=True
+        )
+        self._predictions = simulate_corpus_classification(
+            selected_packs=selected_packs,
+            settings=scoped_settings,
+        )
+        matrix.clear()
+        for fn, pred in self._predictions.items():
+            conf_str = f"{int(pred.get('confidence', 0) * 100)}%"
+            matrix.add_row(
+                pred.get("filename", fn),
+                pred.get("category", "Uncategorized"),
+                pred.get("target_path", ""),
+                conf_str,
+                pred.get("matched_rule", "None"),
+                key=fn,
+            )
+        self._last_simulated_packs = state
 
     def compose(self) -> ComposeResult:
         """Compose playground modal dialog UI widgets."""
@@ -177,7 +225,13 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         yield doc_list
 
                         yield Label("Document Text Preview:", classes="field-label")
-                        yield Static("", id="playground-doc-preview")
+                        initial_content = self.sample_items.get(self.selected_file, "")
+                        initial_preview = (
+                            initial_content
+                            if initial_content
+                            else "[italic gray](Empty document)[/italic gray]"
+                        )
+                        yield Static(initial_preview, id="playground-doc-preview")
 
                     # Right Pane: Starter Template Packs & Live Prediction Matrix
                     with Vertical(classes="right-pane"):
@@ -192,14 +246,20 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         chk_stage_pg.tooltip = "Stage committed starter template rules disabled until reviewed in Active Rule Manager"
                         yield chk_stage_pg
                         initial_set = set(self._initial_selected_packs)
+                        ordered_initial_packs: list[str] = []
                         for pack in get_starter_templates():
                             is_default = pack.id in initial_set
+                            if is_default:
+                                ordered_initial_packs.append(pack.id)
                             chk = Checkbox(
                                 f"{pack.icon} {pack.title}",
                                 value=is_default,
                                 id=f"chk-playground-pack-{pack.id}",
                             )
                             chk.tooltip = pack.description
+                            self.watch(
+                                chk, "value", self._on_watched_pack_toggle, init=False
+                            )
                             yield chk
 
                         yield Label(
@@ -208,6 +268,9 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         )
                         matrix = DataTable(id="playground-prediction-matrix")
                         matrix.tooltip = "Live classification results for each sample document across selected starter packs"
+                        self._populate_matrix_for_packs(
+                            matrix, ordered_initial_packs, force=True
+                        )
                         yield matrix
 
             with Horizontal(classes="button-row"):
@@ -232,16 +295,9 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         """Set up prediction matrix columns, focus doc list, and evaluate predictions."""
         super().on_mount()
 
-        matrix = self.query_one("#playground-prediction-matrix", DataTable)
-        matrix.cursor_type = "row"
-        matrix.add_column("Document", key="doc")
-        matrix.add_column("Category", key="cat")
-        matrix.add_column("Target Path", key="target")
-        matrix.add_column("Confidence", key="conf")
-        matrix.add_column("Matched Rule", key="rule")
-
-        self._refresh_simulation()
-        self._update_doc_preview(self.selected_file)
+        with contextlib.suppress(NoMatches):
+            self._refresh_simulation()
+            self._update_doc_preview(self.selected_file)
 
         try:
             self.query_one("#playground-doc-list", OptionList).focus()
@@ -249,6 +305,11 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             pass
 
         self.announce("Opened interactive sample playground modal.")
+
+    def _on_watched_pack_toggle(self, _value: bool) -> None:
+        """Refresh simulation matrix synchronously when a pack checkbox value changes."""
+        with contextlib.suppress(NoMatches):
+            self._refresh_simulation()
 
     def _get_selected_pack_ids(self) -> list[str]:
         """Return list of pack IDs currently checked in the playground."""
@@ -262,32 +323,11 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                 pass
         return selected_packs
 
-    def _refresh_simulation(self) -> None:
+    def _refresh_simulation(self, *, force: bool = False) -> None:
         """Re-evaluate rule simulation and update prediction matrix table."""
-        from app.config import resolve_scoped_settings
-
         selected_packs = self._get_selected_pack_ids()
-        scoped_settings = resolve_scoped_settings(
-            self.settings, self.target_dir, fallback_to_global=True
-        )
-        self._predictions = simulate_corpus_classification(
-            selected_packs=selected_packs,
-            settings=scoped_settings,
-        )
-
         matrix = self.query_one("#playground-prediction-matrix", DataTable)
-        matrix.clear()
-
-        for fn, pred in self._predictions.items():
-            conf_str = f"{int(pred.get('confidence', 0) * 100)}%"
-            matrix.add_row(
-                pred.get("filename", fn),
-                pred.get("category", "Uncategorized"),
-                pred.get("target_path", ""),
-                conf_str,
-                pred.get("matched_rule", "None"),
-                key=fn,
-            )
+        self._populate_matrix_for_packs(matrix, selected_packs, force=force)
 
     def _update_doc_preview(self, filename: str) -> None:
         """Update text preview box for selected sample document."""

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 from collections import defaultdict
+from collections.abc import Collection, Iterable
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -1134,6 +1135,7 @@ class IncrementalAnalyzer:
         source_dirs: list[str] | None = None,
         existing_folders: list[str] | None = None,
         dest_dir: str | None = None,
+        bypassed_items: Collection[str] | None = None,
     ) -> SortingPlan:
         """Generate a sorting plan mapping file paths to destination paths based on current model state.
 
@@ -1148,6 +1150,7 @@ class IncrementalAnalyzer:
                 rules and policies only.
             target_paths: Optional list of specific relative or absolute file paths to restrict plan generation to.
             jev_results: Optional dictionary mapping file paths to Jev classification results.
+            bypassed_items: Optional collection of item paths ephemerally bypassed by static pre-pass routing.
 
         Returns
         -------
@@ -1242,6 +1245,131 @@ class IncrementalAnalyzer:
 
             if docs:
                 docs = [d for d in docs if not _is_quarantine_rel_path(d[0])]
+
+            raw_ephemeral = (
+                self.db._get_ephemeral_bypass(base_dir, source_dirs=source_dirs)
+                if self.db is not None and hasattr(self.db, "_get_ephemeral_bypass")
+                else None
+            )
+            ephemeral_map: dict[str, str] = (
+                raw_ephemeral if isinstance(raw_ephemeral, dict) else {}
+            )
+            multi_root_plan = bool(source_dirs and len(source_dirs) > 1)
+
+            def _canon_doc_lookup_key(raw_key: str) -> str:
+                sr_k, rel_k = parse_item_identifier(raw_key, base_dir)
+                norm_rel_k = rel_k.replace("\\", "/")
+                if multi_root_plan and sr_k:
+                    norm_sr_k = os.path.normcase(os.path.normpath(sr_k)).replace(
+                        "\\", "/"
+                    )
+                    return f"{norm_sr_k}::{norm_rel_k}"
+                return norm_rel_k
+
+            ephemeral_by_canon: dict[str, str] = {
+                _canon_doc_lookup_key(k): v for k, v in ephemeral_map.items() if k
+            }
+            raw_bypassed_iter: Iterable[str] = (
+                (str(x) for x in (bypassed_items or ()) if x)
+                if bypassed_items is not None
+                else ephemeral_map.keys()
+            )
+            bypassed_keys_ordered: list[tuple[str, str]] = []
+            seen_bp_keys: set[str] = set()
+            for raw_bp in raw_bypassed_iter:
+                s_root_bp, rel_bp = parse_item_identifier(raw_bp, base_dir)
+                norm_rel_bp = rel_bp.replace("\\", "/")
+                if not norm_rel_bp:
+                    continue
+                bp_key = (
+                    f"{s_root_bp}::{norm_rel_bp}"
+                    if (multi_root_plan and s_root_bp)
+                    else norm_rel_bp
+                )
+                canon_bp = _canon_doc_lookup_key(bp_key)
+                if canon_bp in seen_bp_keys:
+                    continue
+                if norm_target_paths is not None and (
+                    bp_key not in norm_target_paths
+                    and os.path.normpath(bp_key).replace("\\", "/")
+                    not in norm_target_paths
+                    and norm_rel_bp not in norm_target_paths
+                ):
+                    continue
+                if _is_quarantine_rel_path(bp_key):
+                    continue
+                seen_bp_keys.add(canon_bp)
+                bypassed_keys_ordered.append((bp_key, canon_bp))
+
+            if fast_path_only and docs:
+                from app.core.extractor_strategies import registry as _ext_registry
+
+                filtered_docs = []
+                for d_row in docs:
+                    raw_d_key = str(d_row[0])
+                    canon_d_key = _canon_doc_lookup_key(raw_d_key)
+                    d_txt = d_row[1] if len(d_row) > 1 else None
+                    d_vt = d_row[3] if len(d_row) > 3 else None
+                    if (
+                        (
+                            d_txt is None
+                            or (
+                                isinstance(d_txt, str)
+                                and d_txt.strip().startswith("[STATUS:BYPASSED]")
+                            )
+                        )
+                        and canon_d_key not in seen_bp_keys
+                        and not (isinstance(d_vt, str) and d_vt.strip())
+                        and _ext_registry.is_supported(os.path.splitext(raw_d_key)[1])
+                    ):
+                        continue
+                    filtered_docs.append(d_row)
+                docs = filtered_docs
+
+            if bypassed_keys_ordered:
+                from app.core.extractor import get_file_hash
+
+                existing_idx_by_key: dict[str, int] = {}
+                for idx_d, d_row in enumerate(docs):
+                    existing_idx_by_key.setdefault(
+                        _canon_doc_lookup_key(str(d_row[0])), idx_d
+                    )
+
+                docs = list(docs)
+                for bp_key, canon_bp in bypassed_keys_ordered:
+                    existing_idx = existing_idx_by_key.get(canon_bp)
+                    if existing_idx is not None:
+                        prev_row = docs[existing_idx]
+                        prev_text = prev_row[1] if len(prev_row) > 1 else None
+                        if not (isinstance(prev_text, str) and prev_text.strip()):
+                            docs[existing_idx] = (
+                                prev_row[0],
+                                "[STATUS:BYPASSED]",
+                                prev_row[2] if len(prev_row) > 2 else "",
+                                prev_row[3] if len(prev_row) > 3 else None,
+                                *prev_row[4:],
+                            )
+                        continue
+
+                    s_root_bp, rel_bp = parse_item_identifier(bp_key, base_dir)
+                    eff_root_bp = s_root_bp or base_dir or ""
+                    abs_bp = (
+                        os.path.join(eff_root_bp, rel_bp)
+                        if eff_root_bp and not os.path.isabs(rel_bp)
+                        else rel_bp
+                    )
+                    if not os.path.isfile(abs_bp):
+                        continue
+                    bp_hash = (
+                        ephemeral_by_canon.get(canon_bp)
+                        or ephemeral_map.get(bp_key)
+                        or ephemeral_map.get(rel_bp.replace("\\", "/"))
+                    )
+                    if not bp_hash:
+                        with contextlib.suppress(OSError, ValueError):
+                            bp_hash = get_file_hash(abs_bp)
+                    docs.append((bp_key, "[STATUS:BYPASSED]", bp_hash or "", None))
+
             if not docs and not jev_results:
                 return self._build_sorting_plan({}, invalid_locks=invalid_locks)
 
@@ -1569,6 +1697,8 @@ class IncrementalAnalyzer:
                 status_match = None
                 if doc and doc.startswith("[STATUS:"):
                     status_match = doc[8:-1]
+                elif doc is None:
+                    status_match = "BYPASSED"
 
                 ext = os.path.splitext(f)[1].lower()
                 if ext not in supported_exts and not status_match:
@@ -1786,7 +1916,7 @@ class IncrementalAnalyzer:
                         unsupported_files.append((f, status_match))
                     else:
                         ai_filenames.append(f)
-                        ai_documents.append(doc)
+                        ai_documents.append(doc or "")
                     continue
 
                 if locked_target is not None and target is not None:
@@ -1912,7 +2042,7 @@ class IncrementalAnalyzer:
                             unsupported_files.append((f, status_match))
                         else:
                             ai_filenames.append(f)
-                            ai_documents.append(doc)
+                            ai_documents.append(doc or "")
                         continue
 
                 if not matched and keyword_rules:
@@ -1952,7 +2082,7 @@ class IncrementalAnalyzer:
                         unsupported_files.append((f, status_match))
                     else:
                         ai_filenames.append(f)
-                        ai_documents.append(doc)
+                        ai_documents.append(doc or "")
 
             if jev_results:
                 processed_files = {

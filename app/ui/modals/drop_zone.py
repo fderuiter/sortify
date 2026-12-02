@@ -994,6 +994,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             abs_p,
             self.settings,
             check_extension_categories=True,
+            defer_content_inspection=False,
         )
         if halt_evaluation:
             return False

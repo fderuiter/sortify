@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7e011aab985952c82944aa363b5ddc1c0cbed28254438f81979e53545729865a"
+    "checksum": "a7c7922433bcb5db49316ac4391e77c5c6625d90af640e3b6623606648ee9dc2"
   },
   "classes": [
     {
@@ -140,6 +140,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "dest_dir"
+            },
+            {
+              "annotation": "Collection[str] | None",
+              "default": "None",
+              "name": "bypassed_items"
             }
           ],
           "returns": null
