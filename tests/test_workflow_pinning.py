@@ -156,11 +156,18 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     triggers = workflow.get("on") or workflow.get(True) or {}
     pr_target = triggers.get("pull_request_target") or {}
     assert pr_target.get("branches") == ["main"]
+    pr_review = triggers.get("pull_request_review") or {}
+    assert pr_review.get("types") == ["submitted", "dismissed"]
     assert workflow.get("permissions") == {"contents": "read"}
 
     jobs = workflow.get("jobs") or {}
     assert "classify" in jobs
     classify_job = jobs["classify"]
+    job_if = str(classify_job.get("if") or "")
+    assert "github.event.pull_request.base.ref == 'main'" in job_if
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in job_if
+    )
     assert classify_job.get("permissions") == {
         "contents": "read",
         "issues": "write",

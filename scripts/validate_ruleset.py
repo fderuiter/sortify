@@ -277,9 +277,11 @@ def check_branch_freshness(
     event_name: str = "",
     github_ref: str = "",
     pr_head_sha: str = "",
+    merge_group_base_sha: str = "",
 ) -> list[str]:
-    """Verify evaluated pull-request or feature-branch commits contain current origin/main."""
+    """Verify evaluated pull-request, merge-group, or feature-branch commits contain their required base."""
     clean_ref = github_ref.strip()
+    clean_event = event_name.strip()
     if clean_ref == MAIN_REF:
         return []
 
@@ -288,37 +290,52 @@ def check_branch_freshness(
         if sym_ref.returncode == 0 and sym_ref.stdout.strip() == MAIN_REF:
             return []
 
-    if fetch:
-        remote_check = _git_output(repo_dir, "remote", "get-url", "origin")
-        if remote_check.returncode == 0:
-            fetch_res = _git_output(
-                repo_dir,
-                "fetch",
-                "--no-tags",
-                "origin",
-                f"+{MAIN_REF}:{ORIGIN_MAIN_REF}",
-            )
-            if fetch_res.returncode != 0:
-                detail = (fetch_res.stderr or fetch_res.stdout).strip()
-                return [f"branch freshness: failed to fetch origin/main ({detail})"]
-
-    base_ref: str | None = None
-    for candidate_ref in (ORIGIN_MAIN_REF, MAIN_REF):
-        verify_res = _git_output(
-            repo_dir, "rev-parse", "--verify", f"{candidate_ref}^{{commit}}"
+    is_merge_group = clean_event == "merge_group" or clean_ref.startswith(
+        "refs/heads/gh-readonly-queue/"
+    )
+    clean_mg_base = merge_group_base_sha.strip()
+    if is_merge_group and clean_mg_base:
+        verify_mg = _git_output(
+            repo_dir, "rev-parse", "--verify", f"{clean_mg_base}^{{commit}}"
         )
-        if verify_res.returncode == 0:
-            base_ref = candidate_ref
-            base_sha = verify_res.stdout.strip()
-            break
+        if verify_mg.returncode != 0:
+            return [
+                f"branch freshness: unable to resolve merge_group.base_sha commit {clean_mg_base!r}"
+            ]
+        base_ref = "merge_group.base_sha"
+        base_sha = verify_mg.stdout.strip()
     else:
-        return [
-            f"branch freshness: neither {ORIGIN_MAIN_REF!r} nor {MAIN_REF!r} exists in {repo_dir}"
-        ]
+        if fetch:
+            remote_check = _git_output(repo_dir, "remote", "get-url", "origin")
+            if remote_check.returncode == 0:
+                fetch_res = _git_output(
+                    repo_dir,
+                    "fetch",
+                    "--no-tags",
+                    "origin",
+                    f"+{MAIN_REF}:{ORIGIN_MAIN_REF}",
+                )
+                if fetch_res.returncode != 0:
+                    detail = (fetch_res.stderr or fetch_res.stdout).strip()
+                    return [f"branch freshness: failed to fetch origin/main ({detail})"]
+
+        base_ref = None
+        for candidate_ref in (ORIGIN_MAIN_REF, MAIN_REF):
+            verify_res = _git_output(
+                repo_dir, "rev-parse", "--verify", f"{candidate_ref}^{{commit}}"
+            )
+            if verify_res.returncode == 0:
+                base_ref = candidate_ref
+                base_sha = verify_res.stdout.strip()
+                break
+        else:
+            return [
+                f"branch freshness: neither {ORIGIN_MAIN_REF!r} nor {MAIN_REF!r} exists in {repo_dir}"
+            ]
 
     targets: list[tuple[str, str]] = [("HEAD", "HEAD")]
     clean_pr_head = pr_head_sha.strip()
-    if event_name.strip() == "pull_request" and clean_pr_head:
+    if clean_event == "pull_request" and clean_pr_head:
         targets.insert(0, ("pull_request.head.sha", clean_pr_head))
 
     errors: list[str] = []
@@ -413,6 +430,7 @@ def main(argv: list[str] | None = None) -> int:
                     "GITHUB_REF_FULL", os.environ.get("GITHUB_REF", "")
                 ),
                 pr_head_sha=os.environ.get("PR_HEAD_SHA", ""),
+                merge_group_base_sha=os.environ.get("MERGE_GROUP_BASE_SHA", ""),
             )
         )
 

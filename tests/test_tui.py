@@ -2587,6 +2587,25 @@ def test_footer_renders_ctrl_k_palette_and_ignores_ctrl_p(temp_workspace):
     asyncio.run(_test())
 
 
+def test_footer_renders_ctrl_k_palette_without_pilot_pause(temp_workspace):
+    """Footer renders ^k Command Palette synchronously before deferred refresh timers fire."""
+
+    async def _test():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
+
+        async with app.run_test(size=(100, 30)):
+            svg_text = re.sub(r"<[^>]+>", "", app.export_screenshot()).replace(
+                "&#160;", " "
+            )
+            assert "^k" in svg_text
+            assert "Command Palette" in svg_text
+            assert "^p" not in svg_text
+
+    asyncio.run(_test())
+
+
 def test_empty_state_tells_user_how_to_start(temp_workspace):
     """With no plan, the inspector and status line point at Ctrl+S / Ctrl+B."""
 

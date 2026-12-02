@@ -1902,6 +1902,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         self.source_dirs = source_dirs
         self.db = db
         self._workspace_items: list[tuple[str, str, str]] = []
+        self._sample_options_seeded: bool = False
         self._text_cache: dict[str, str] = {}
         self._mounted_ready: bool = False
 
@@ -1959,6 +1960,12 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
     def compose(self) -> ComposeResult:
         """Compose rule editor inputs, compound clause builder, policy attributes, live sample preview, and action buttons."""
+        self._workspace_items = self._discover_workspace_files()
+        sample_options = [
+            (rel_p, item_id) for item_id, _s, rel_p in self._workspace_items
+        ]
+        self._sample_options_seeded = True
+
         kind_options: list[tuple[str, str]] = [
             ("Keyword Rule", "keyword"),
             ("Policy Rule", "policy"),
@@ -1993,6 +2000,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 sel_kind.tooltip = (
                     "Select whether to save a keyword rule or a prioritized policy"
                 )
+                self.watch(sel_kind, "value", self._on_watched_rule_kind, init=False)
                 yield sel_kind
 
                 yield Label("Match Mode:", classes="field-label")
@@ -2003,6 +2011,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     id="sel-rule-match-mode",
                 )
                 sel_mode.tooltip = "Choose simple single-pattern mode or compound boolean condition mode"
+                self.watch(sel_mode, "value", self._on_watched_match_mode, init=False)
                 yield sel_mode
 
                 with Horizontal(classes="rule-flags-row"):
@@ -2012,6 +2021,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="chk-rule-negate",
                     )
                     chk_negate.tooltip = "Negate the overall rule match result"
+                    self.watch(
+                        chk_negate, "value", self._on_watched_draft_field, init=False
+                    )
                     yield chk_negate
                     chk_regex = Checkbox(
                         "Regex",
@@ -2021,6 +2033,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     chk_regex.tooltip = (
                         "Evaluate expression as a bounded ReDoS-safe regular expression"
                     )
+                    self.watch(
+                        chk_regex, "value", self._on_watched_draft_field, init=False
+                    )
                     yield chk_regex
                     chk_case = Checkbox(
                         "Case-sensitive",
@@ -2028,6 +2043,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="chk-rule-case",
                     )
                     chk_case.tooltip = "Match character casing exactly"
+                    self.watch(
+                        chk_case, "value", self._on_watched_draft_field, init=False
+                    )
                     yield chk_case
 
                 yield Label(
@@ -2041,6 +2059,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     id="input-rule-pattern",
                 )
                 inp_pattern.tooltip = "Keyword substring or policy expression (regex, glob, age, date, or size)"
+                self.watch(
+                    inp_pattern, "value", self._on_watched_draft_field, init=False
+                )
                 yield inp_pattern
 
                 with Vertical(
@@ -2055,7 +2076,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                             id="lbl-nested-groups-note",
                         )
                     with Vertical(id="compound-clauses-list"):
-                        for clause in self._initial_leaf_clauses:
+                        initial_clauses: list[dict[str, Any] | None] = list(
+                            self._initial_leaf_clauses
+                        )
+                        if (
+                            self.initial_match_mode != "simple"
+                            and not initial_clauses
+                            and not self._nested_groups
+                        ):
+                            initial_clauses = [None]
+                        for clause in initial_clauses:
                             row = _PolicyClauseRow(self._next_clause_idx, clause=clause)
                             self._next_clause_idx += 1
                             yield row
@@ -2078,6 +2108,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     id="input-rule-target",
                 )
                 inp_target.tooltip = "Relative destination folder inside the active workspace (leave blank for trash or duplicate policies)"
+                self.watch(
+                    inp_target, "value", self._on_watched_draft_field, init=False
+                )
                 yield inp_target
 
                 yield Label("Rename Template (optional):", classes="field-label")
@@ -2100,6 +2133,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="select-policy-type",
                     )
                     sel_ptype.tooltip = "Select policy evaluation strategy"
+                    self.watch(
+                        sel_ptype, "value", self._on_watched_draft_field, init=False
+                    )
                     yield sel_ptype
 
                     yield Label("Priority (integer):", classes="field-label")
@@ -2111,6 +2147,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     inp_prio.tooltip = (
                         "Integer priority; higher-priority policies evaluate first"
                     )
+                    self.watch(
+                        inp_prio, "value", self._on_watched_draft_field, init=False
+                    )
                     yield inp_prio
 
                     yield Label("Policy Action (optional):", classes="field-label")
@@ -2120,6 +2159,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="input-policy-action",
                     )
                     inp_action.tooltip = "Optional policy action (archive, retain, quarantine, redact, unarchive, trash)"
+                    self.watch(
+                        inp_action, "value", self._on_watched_draft_field, init=False
+                    )
                     yield inp_action
 
                     chk_halt = Checkbox(
@@ -2130,20 +2172,32 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     chk_halt.tooltip = (
                         "Stop evaluating lower-priority policies when this rule matches"
                     )
+                    self.watch(
+                        chk_halt, "value", self._on_watched_draft_field, init=False
+                    )
                     yield chk_halt
 
                 with Vertical(id="rule-preview-box", classes="preview-box"):
                     yield Label("Sample File Preview:", classes="field-label")
                     sel_sample = Select(
-                        [],
+                        sample_options,
                         allow_blank=True,
                         prompt="Select workspace sample file...",
                         id="select-sample-file",
                     )
                     sel_sample.tooltip = "Choose a workspace file to live-test this rule without moving files"
+                    self.watch(
+                        sel_sample, "value", self._on_watched_draft_field, init=False
+                    )
                     yield sel_sample
+                    total_files = len(self._workspace_items)
+                    initial_preview_msg = (
+                        f"Select a sample file or enter a pattern ({total_files} workspace file(s))."
+                        if total_files > 0
+                        else "No active workspace folder loaded for sample preview."
+                    )
                     yield Label(
-                        "Enter a pattern to preview workspace matches.",
+                        initial_preview_msg,
                         classes="preview-status",
                         id="lbl-rule-preview",
                     )
@@ -2168,9 +2222,12 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             parse_item_identifier,
         )
 
-        eff_settings = self.settings or getattr(self.app, "settings", None)
-        eff_base = self.base_dir or getattr(self.app, "base_dir", None)
-        eff_sources = self.source_dirs or getattr(self.app, "source_dirs", None)
+        active_app: Any = None
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            active_app = self.app
+        eff_settings = self.settings or getattr(active_app, "settings", None)
+        eff_base = self.base_dir or getattr(active_app, "base_dir", None)
+        eff_sources = self.source_dirs or getattr(active_app, "source_dirs", None)
 
         raw_items: list[str] = []
         if eff_sources and isinstance(eff_sources, list) and len(eff_sources) > 0:
@@ -2202,13 +2259,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         if abs_p in self._text_cache:
             return self._text_cache[abs_p]
 
-        eff_settings = self.settings or getattr(self.app, "settings", None)
-        eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
+        active_app: Any = None
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            active_app = self.app
+        eff_settings = self.settings or getattr(active_app, "settings", None)
+        eff_db = self.db if self.db is not None else getattr(active_app, "db", None)
         raw_text, _src = _read_preview_text_offline(
             abs_p,
             settings=eff_settings,
             db=eff_db,
-            base_dir=src_root or self.base_dir or getattr(self.app, "base_dir", None),
+            base_dir=src_root or self.base_dir or getattr(active_app, "base_dir", None),
         )
         self._text_cache[abs_p] = raw_text or ""
         return self._text_cache[abs_p]
@@ -2571,29 +2631,85 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         """Focus initial input on mount, seed compound clause if needed, and load workspace sample file options."""
         super().on_mount()
         try:
+            clauses_list = self.query_one("#compound-clauses-list", Vertical)
             if (
                 self.initial_match_mode != "simple"
-                and not self._initial_leaf_clauses
+                and not list(clauses_list.query(_PolicyClauseRow))
                 and not self._nested_groups
             ):
                 self.add_clause_row()
-        except Exception:
+        except NoMatches:
             return
 
-        self._workspace_items = self._discover_workspace_files()
-        try:
-            sel_sample = self.query_one("#select-sample-file", Select)
-            options = [(rel_p, item_id) for item_id, _s, rel_p in self._workspace_items]
-            sel_sample.set_options(options)
-        except Exception:
-            pass
+        if not self._sample_options_seeded:
+            self._workspace_items = self._discover_workspace_files()
+            with contextlib.suppress(NoMatches):
+                sel_sample = self.query_one("#select-sample-file", Select)
+                options = [
+                    (rel_p, item_id) for item_id, _s, rel_p in self._workspace_items
+                ]
+                sel_sample.set_options(options)
+                self._sample_options_seeded = True
 
         self._mounted_ready = True
         self._refresh_preview(announce_change=False)
+        if self.focused is None:
+            with contextlib.suppress(NoMatches):
+                self.query_one("#input-rule-pattern", Input).focus()
+
+    def _sync_rule_kind_visibility(self, raw_value: object) -> None:
+        """Show or hide policy-specific fields based on rule category value."""
+        kind_str = (
+            str(raw_value) if raw_value and raw_value != Select.BLANK else "keyword"
+        )
+        with contextlib.suppress(NoMatches):
+            pol_box = self.query_one("#policy-fields-container", Vertical)
+            if kind_str == "policy":
+                pol_box.remove_class("hidden")
+            else:
+                pol_box.add_class("hidden")
+
+    def _sync_match_mode_visibility(self, raw_value: object) -> None:
+        """Show or hide the compound clause builder based on match mode value."""
+        mode = str(raw_value) if raw_value and raw_value != Select.BLANK else "simple"
         try:
-            self.query_one("#input-rule-pattern", Input).focus()
-        except Exception:
-            pass
+            section = self.query_one("#compound-clauses-section", Vertical)
+            clauses_list = self.query_one("#compound-clauses-list", Vertical)
+        except NoMatches:
+            return
+        if mode == "simple":
+            section.add_class("hidden")
+        else:
+            section.remove_class("hidden")
+            if (
+                not list(clauses_list.query(_PolicyClauseRow))
+                and not self._nested_groups
+            ):
+                seed_val = ""
+                with contextlib.suppress(NoMatches):
+                    seed_val = self.query_one(
+                        "#input-rule-pattern", Input
+                    ).value.strip()
+                seed_clause = (
+                    {"field": "name", "operator": "contains", "value": seed_val}
+                    if seed_val
+                    else None
+                )
+                self.add_clause_row(clause=seed_clause)
+
+    def _on_watched_rule_kind(self, value: object) -> None:
+        """Update policy field visibility and preview synchronously when rule kind mutates."""
+        self._sync_rule_kind_visibility(value)
+        self._refresh_preview(announce_change=False)
+
+    def _on_watched_match_mode(self, value: object) -> None:
+        """Update compound clause visibility and preview synchronously when match mode mutates."""
+        self._sync_match_mode_visibility(value)
+        self._refresh_preview(announce_change=False)
+
+    def _on_watched_draft_field(self, _value: object) -> None:
+        """Refresh live sample preview synchronously when a draft control value mutates."""
+        self._refresh_preview(announce_change=False)
 
     def add_clause_row(self, clause: dict[str, Any] | None = None) -> _PolicyClauseRow:
         """Mount a new condition clause row inside the compound clauses list."""
@@ -2648,50 +2764,14 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     @on(Select.Changed, "#sel-rule-match-mode")
     def _on_match_mode_changed(self, event: Select.Changed) -> None:
         """Show or hide the compound clause builder when match mode changes."""
-        mode = (
-            str(event.value)
-            if event.value and event.value != Select.BLANK
-            else "simple"
-        )
-        section = self.query_one("#compound-clauses-section", Vertical)
-        clauses_list = self.query_one("#compound-clauses-list", Vertical)
-        if mode == "simple":
-            section.add_class("hidden")
-        else:
-            section.remove_class("hidden")
-            if (
-                not list(clauses_list.query(_PolicyClauseRow))
-                and not self._nested_groups
-            ):
-                seed_val = self.query_one("#input-rule-pattern", Input).value.strip()
-                seed_clause = (
-                    {"field": "name", "operator": "contains", "value": seed_val}
-                    if seed_val
-                    else None
-                )
-                self.add_clause_row(clause=seed_clause)
-        if self._mounted_ready:
-            self._refresh_preview(announce_change=True)
+        self._sync_match_mode_visibility(event.value)
+        self._refresh_preview(announce_change=self._mounted_ready)
 
     @on(Select.Changed, "#select-rule-kind")
     def _on_rule_kind_changed(self, event: Select.Changed) -> None:
         """Show or hide policy-specific fields when switching rule category."""
-        if not self._mounted_ready:
-            return
-        kind_str = (
-            str(event.value)
-            if event.value and event.value != Select.BLANK
-            else "keyword"
-        )
-        try:
-            pol_box = self.query_one("#policy-fields-container", Vertical)
-            if kind_str == "policy":
-                pol_box.remove_class("hidden")
-            else:
-                pol_box.add_class("hidden")
-        except Exception:
-            pass
-        self._refresh_preview(announce_change=True)
+        self._sync_rule_kind_visibility(event.value)
+        self._refresh_preview(announce_change=self._mounted_ready)
 
     @on(Select.Changed, "#select-policy-type")
     @on(Select.Changed, "#select-sample-file")
@@ -2699,9 +2779,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     @on(Select.Changed, ".clause-op-select")
     def _on_preview_select_changed(self, event: Select.Changed) -> None:
         """Re-evaluate sample preview when policy type, clause dropdown, or sample file selection changes."""
-        if not self._mounted_ready:
-            return
-        self._refresh_preview(announce_change=True)
+        self._refresh_preview(announce_change=self._mounted_ready)
 
     @on(Input.Changed, "#input-rule-pattern")
     @on(Input.Changed, "#input-rule-target")
@@ -2710,15 +2788,11 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     @on(Input.Changed, ".clause-val-input")
     def _on_preview_input_changed(self, event: Input.Changed) -> None:
         """Re-evaluate sample preview immediately as draft rule inputs change."""
-        if not self._mounted_ready:
-            return
-        self._refresh_preview(announce_change=True)
+        self._refresh_preview(announce_change=self._mounted_ready)
 
     @on(Checkbox.Changed)
     def _on_preview_checkbox_changed(self, event: Checkbox.Changed) -> None:
         """Re-evaluate preview when rule or clause checkboxes toggle."""
-        if not self._mounted_ready:
-            return
         self._refresh_preview(announce_change=False)
 
     @on(Button.Pressed, "#btn-save-rule")
@@ -3263,6 +3337,34 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._rules_data: list[dict] = []
         self._mutated: bool = False
 
+    @staticmethod
+    def _ensure_rules_table_columns(table: DataTable) -> None:
+        """Configure ActiveRuleManagerModal table columns idempotently."""
+        table.cursor_type = "row"
+        if not table.columns:
+            table.add_columns(
+                "Status", "Type", "Action", "Pattern", "Target Folder", "Priority"
+            )
+
+    def _populate_rules_table(self, table: DataTable, prev_cursor: int = 0) -> None:
+        """Populate rules table rows from current settings."""
+        self._ensure_rules_table_columns(table)
+        self._rules_data = self._load_rules_data()
+        table.clear()
+        for idx, r in enumerate(self._rules_data):
+            table.add_row(
+                r["status"],
+                r["type"],
+                r.get("action", "move"),
+                r["pattern"],
+                r["target_folder"],
+                str(r["priority"]),
+                key=f"rule_row_{idx}",
+            )
+        if self._rules_data:
+            target_row = max(0, min(prev_cursor, len(self._rules_data) - 1))
+            table.move_cursor(row=target_row)
+
     def compose(self) -> ComposeResult:
         """Compose active rule manager children."""
         with ModalBox(classes="rule-manager-box modal-box"):
@@ -3277,7 +3379,9 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     "Manage keyword rules and policies. Select a rule to edit, toggle, or delete:",
                     id="lbl-rules-desc",
                 )
-                yield DataTable(id="rules-table")
+                table = DataTable(id="rules-table")
+                self._populate_rules_table(table)
+                yield table
             with Vertical(classes="modal-footer"):
                 with Horizontal(classes="button-row"):
                     btn_toggle = Button(
@@ -3330,13 +3434,14 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     def on_mount(self) -> None:
         """Set up columns and load rules on mount."""
         super().on_mount()
-        table = self.query_one("#rules-table", DataTable)
-        table.cursor_type = "row"
-        table.add_columns(
-            "Status", "Type", "Action", "Pattern", "Target Folder", "Priority"
-        )
-        self._refresh_table()
-        table.focus()
+        try:
+            table = self.query_one("#rules-table", DataTable)
+        except NoMatches:
+            return
+        if not table.columns:
+            self._populate_rules_table(table)
+        if self.focused is None:
+            table.focus()
         masked_rows = [r for r in self._rules_data if r.get("masked_by")]
         if masked_rows:
             self.announce(
@@ -3472,22 +3577,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         had_table_focus = focused is table
         prev_cursor = table.cursor_row if table.row_count > 0 else 0
 
-        self._rules_data = self._load_rules_data()
-        table.clear()
-        for idx, r in enumerate(self._rules_data):
-            table.add_row(
-                r["status"],
-                r["type"],
-                r.get("action", "move"),
-                r["pattern"],
-                r["target_folder"],
-                str(r["priority"]),
-                key=f"rule_row_{idx}",
-            )
-
-        if self._rules_data:
-            target_row = max(0, min(prev_cursor, len(self._rules_data) - 1))
-            table.move_cursor(row=target_row)
+        self._populate_rules_table(table, prev_cursor=prev_cursor)
 
         if preserve_focus:
             if had_table_focus:

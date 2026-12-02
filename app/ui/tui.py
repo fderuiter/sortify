@@ -660,7 +660,9 @@ class AutoSorterTUI(
         )
         sb.tooltip = "Application status and screen reader announcement bar"
         yield sb
-        yield Footer()
+        footer = Footer()
+        footer.set_reactive(Footer._bindings_ready, True)
+        yield footer
 
     def announce(
         self,
