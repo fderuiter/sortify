@@ -5,14 +5,7 @@ from pathlib import Path
 
 from app.core.accessible_html import (
     COLOR_AMBER_ACCESSIBLE,
-    COLOR_AMBER_HIGH_CONTRAST,
-    COLOR_DANGER_ACCESSIBLE,
-    COLOR_SUCCESS_ACCESSIBLE,
-    AccessibleColorTokens,
     AccessibleHtmlBuilder,
-    build_accessible_document,
-    calculate_contrast_ratio,
-    calculate_relative_luminance,
     render_accessible_input,
     render_accessible_select,
     render_table,
@@ -23,45 +16,6 @@ from app.core.simulation_exporter import SimulationExporter
 from app.plugins.clinical_compliance.clinical_compliance import (
     ClinicalComplianceEngine,
 )
-
-
-def test_contrast_ratio_formula_and_wcag_thresholds():
-    """Verify WCAG 2.2 SC 1.4.3 relative luminance and contrast ratio calculations."""
-    assert calculate_relative_luminance("#ffffff") == 1.0
-    assert calculate_relative_luminance("#000000") == 0.0
-    assert calculate_contrast_ratio(COLOR_SUCCESS_ACCESSIBLE, "#ffffff") >= 3.0
-    # Black vs White is 21.0
-    bw_contrast = calculate_contrast_ratio("#000000", "#ffffff")
-    assert round(bw_contrast, 1) == 21.0
-
-    # Same color is 1.0
-    same_contrast = calculate_contrast_ratio("#ffffff", "#ffffff")
-    assert round(same_contrast, 1) == 1.0
-
-    # 3-char shorthand hex support
-    assert calculate_contrast_ratio("#000", "#fff") == bw_contrast
-
-    # Defect verification: old amber #d97706 fails WCAG AA minimum contrast (< 4.5:1)
-    old_amber_contrast = calculate_contrast_ratio("#d97706", "#ffffff")
-    assert old_amber_contrast < 4.5, f"Expected < 4.5:1, got {old_amber_contrast}"
-
-    # Resolved amber #b45309 meets WCAG AA (>= 4.5:1)
-    new_amber_contrast = calculate_contrast_ratio(COLOR_AMBER_ACCESSIBLE, "#ffffff")
-    assert new_amber_contrast >= 4.5, f"Expected >= 4.5:1, got {new_amber_contrast}"
-    assert round(new_amber_contrast, 2) == 5.02
-
-    # High contrast amber #92400e meets WCAG AAA (>= 7.0:1)
-    high_amber_contrast = calculate_contrast_ratio(COLOR_AMBER_HIGH_CONTRAST, "#ffffff")
-    assert high_amber_contrast >= 7.0, f"Expected >= 7.0:1, got {high_amber_contrast}"
-    assert round(high_amber_contrast, 2) == 7.09
-
-    # Danger color meets WCAG AA against white
-    danger_contrast = calculate_contrast_ratio(COLOR_DANGER_ACCESSIBLE, "#ffffff")
-    assert danger_contrast >= 4.5
-
-    # AccessibleColorTokens namespace
-    assert AccessibleColorTokens.AMBER == COLOR_AMBER_ACCESSIBLE
-    assert AccessibleColorTokens.AMBER_HIGH_CONTRAST == COLOR_AMBER_HIGH_CONTRAST
 
 
 def test_accessible_html_builder_document_landmarks_and_lang():
@@ -89,13 +43,11 @@ def test_accessible_html_builder_document_landmarks_and_lang():
 
 def test_accessible_html_builder_with_container():
     """Verify builder wrapping landmarks within a semantic container."""
-    doc = build_accessible_document(
-        title="Contained Report",
-        header_content="<h1>Header</h1>",
-        main_content="<p>Content</p>",
-        container_class="container",
-        header_class="page-header",
-    )
+    builder = AccessibleHtmlBuilder(title="Contained Report")
+    builder.set_header("<h1>Header</h1>", header_class="page-header")
+    builder.set_main("<p>Content</p>")
+    builder.set_body_container("container")
+    doc = builder.render()
     assert '<div class="container">' in doc
     assert '<header class="page-header">' in doc
     assert "<main>" in doc
@@ -272,6 +224,5 @@ def test_clinical_compliance_exporter_accessibility_and_contrast(tmp_path):
 
     # 3. Amber color token replaces #d97706 with contrast >= 4.5:1
     assert "#d97706" not in html_text
-    assert COLOR_AMBER_ACCESSIBLE in html_text  # #b45309
-    contrast = calculate_contrast_ratio(COLOR_AMBER_ACCESSIBLE, "#ffffff")
-    assert contrast >= 4.5
+    assert COLOR_AMBER_ACCESSIBLE == "#b45309"
+    assert COLOR_AMBER_ACCESSIBLE in html_text

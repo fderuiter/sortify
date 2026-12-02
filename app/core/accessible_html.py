@@ -16,22 +16,6 @@ import html
 # Contrast-safe color tokens complying with WCAG 2.2 SC 1.4.3 (>= 4.5:1 against light backgrounds)
 # #b45309 delivers 5.02:1 contrast against white (#ffffff)
 COLOR_AMBER_ACCESSIBLE: str = "#b45309"
-# #92400e delivers 7.09:1 contrast against white (#ffffff) (AAA compliant)
-COLOR_AMBER_HIGH_CONTRAST: str = "#92400e"
-# Success green with >= 4.5:1 contrast against light grey/white
-COLOR_SUCCESS_ACCESSIBLE: str = "#16a34a"
-# Danger red with 4.83:1 contrast against white
-COLOR_DANGER_ACCESSIBLE: str = "#dc2626"
-
-
-class AccessibleColorTokens:
-    """Namespace for WCAG 2.2 Level AA contrast-safe color tokens."""
-
-    AMBER: str = COLOR_AMBER_ACCESSIBLE
-    AMBER_HIGH_CONTRAST: str = COLOR_AMBER_HIGH_CONTRAST
-    SUCCESS: str = COLOR_SUCCESS_ACCESSIBLE
-    DANGER: str = COLOR_DANGER_ACCESSIBLE
-
 
 # Screen reader only CSS utility styling
 SR_ONLY_CSS: str = """
@@ -47,41 +31,6 @@ SR_ONLY_CSS: str = """
             border-width: 0;
         }
 """
-
-
-def _parse_hex_color(hex_str: str) -> tuple[float, float, float]:
-    """Parse a hex color string to normalized RGB float components."""
-    clean_hex = hex_str.strip().lstrip("#")
-    if len(clean_hex) == 3:
-        clean_hex = "".join(ch + ch for ch in clean_hex)
-    if len(clean_hex) != 6:
-        raise ValueError(f"Invalid hex color: {hex_str}")
-    r = int(clean_hex[0:2], 16) / 255.0
-    g = int(clean_hex[2:4], 16) / 255.0
-    b = int(clean_hex[4:6], 16) / 255.0
-    return r, g, b
-
-
-def calculate_relative_luminance(hex_color: str) -> float:
-    """Calculate the relative luminance of a hex color according to WCAG 2.2 specifications."""
-    r, g, b = _parse_hex_color(hex_color)
-
-    def _channel_lum(c: float) -> float:
-        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-    r_lum = _channel_lum(r)
-    g_lum = _channel_lum(g)
-    b_lum = _channel_lum(b)
-    return 0.2126 * r_lum + 0.7152 * g_lum + 0.0722 * b_lum
-
-
-def calculate_contrast_ratio(color1: str, color2: str) -> float:
-    """Calculate the contrast ratio between two hex colors according to WCAG 2.2 SC 1.4.3."""
-    lum1 = calculate_relative_luminance(color1)
-    lum2 = calculate_relative_luminance(color2)
-    lighter = max(lum1, lum2)
-    darker = min(lum1, lum2)
-    return (lighter + 0.05) / (darker + 0.05)
 
 
 def render_accessible_input(
@@ -295,16 +244,6 @@ class AccessibleHtmlBuilder:
         self._body_container_class = container_class
         return self
 
-    def add_styles(self, css: str) -> "AccessibleHtmlBuilder":
-        """Append CSS styling to the document <head>."""
-        self.styles += "\n" + css
-        return self
-
-    def set_scripts(self, scripts: str) -> "AccessibleHtmlBuilder":
-        """Set JavaScript content to be included in the document."""
-        self.scripts = scripts
-        return self
-
     def render(self) -> str:
         """Render the complete accessible HTML document string."""
         escaped_title = html.escape(self.title)
@@ -364,25 +303,3 @@ class AccessibleHtmlBuilder:
             f"</body>\n"
             f"</html>"
         )
-
-
-def build_accessible_document(
-    title: str,
-    header_content: str,
-    main_content: str,
-    styles: str = "",
-    scripts: str = "",
-    lang: str = "en",
-    container_class: str | None = None,
-    header_class: str | None = None,
-    main_class: str | None = None,
-) -> str:
-    """Assemble and render an accessible HTML document."""
-    builder = AccessibleHtmlBuilder(
-        title=title, lang=lang, styles=styles, scripts=scripts
-    )
-    builder.set_header(header_content, header_class=header_class)
-    builder.set_main(main_content, main_class=main_class)
-    if container_class:
-        builder.set_body_container(container_class)
-    return builder.render()
