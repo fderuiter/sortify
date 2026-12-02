@@ -16,6 +16,11 @@ from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 
 
+def _is_select_blank(value: object) -> bool:
+    """Return True when a Textual Select value is unset or blank."""
+    return not value or value == Select.BLANK or value == Select.NULL
+
+
 class _CancelToCloseMixin:
     """Mixin delegating Escape `action_cancel` to `action_close`."""
 
@@ -777,7 +782,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
     @on(Select.Changed, "#select-export-format")
     def on_format_changed(self, event: Select.Changed) -> None:
         """Update destination filename placeholder and value when format changes."""
-        if not event.value or event.value == Select.BLANK:
+        if _is_select_blank(event.value):
             return
         fmt = str(event.value)
         ext_map = {
@@ -831,7 +836,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         fmt = "sortify_json"
         try:
             sel_val = self.query_one("#select-export-format", Select).value
-            if sel_val and sel_val != Select.BLANK:
+            if not _is_select_blank(sel_val):
                 fmt = str(sel_val)
         except Exception:
             pass
@@ -1288,7 +1293,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         bulk_strategy = "keep_existing"
         try:
             val = self.query_one("#select-bulk-conflict-strategy", Select).value
-            if val and val != Select.BLANK:
+            if not _is_select_blank(val):
                 bulk_strategy = str(val)
         except Exception:
             pass
@@ -1327,7 +1332,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
     @on(Select.Changed, "#select-bulk-conflict-strategy")
     def _on_bulk_strategy_changed(self, event: Select.Changed) -> None:
         """Apply bulk conflict resolution strategy across all detected conflicts."""
-        if not event.value or event.value == Select.BLANK:
+        if _is_select_blank(event.value):
             return
         new_strategy = str(event.value)
         self._rebuild_conflict_table(bulk_strategy=new_strategy)
@@ -1393,7 +1398,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         bulk_strategy = "keep_existing"
         try:
             val = self.query_one("#select-bulk-conflict-strategy", Select).value
-            if val and val != Select.BLANK:
+            if not _is_select_blank(val):
                 bulk_strategy = str(val)
         except Exception:
             pass
@@ -1592,14 +1597,14 @@ class _PolicyClauseRow(Vertical):
         case_chk = self.query_one(f"#chk-clause-case-{idx}", Checkbox)
 
         field_str = (
-            str(field_sel.value)
-            if field_sel.value and field_sel.value != Select.BLANK
-            else "name"
+            self.initial_field
+            if _is_select_blank(field_sel.value)
+            else str(field_sel.value)
         )
         op_str = (
-            str(op_sel.value)
-            if op_sel.value and op_sel.value != Select.BLANK
-            else "contains"
+            self.initial_operator
+            if _is_select_blank(op_sel.value)
+            else str(op_sel.value)
         )
         cond: dict[str, Any] = {
             "field": field_str,
@@ -2278,7 +2283,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         kind_val = self.initial_kind
         try:
             sel_k = self.query_one("#select-rule-kind", Select).value
-            if sel_k and sel_k != Select.BLANK:
+            if not _is_select_blank(sel_k):
                 kind_val = str(sel_k)
         except Exception:
             pass
@@ -2286,7 +2291,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         match_mode = self.initial_match_mode
         try:
             sel_m = self.query_one("#sel-rule-match-mode", Select).value
-            if sel_m and sel_m != Select.BLANK:
+            if not _is_select_blank(sel_m):
                 match_mode = str(sel_m)
         except Exception:
             pass
@@ -2323,7 +2328,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         pol_type = self.initial_policy_type
         try:
             sel_pt = self.query_one("#select-policy-type", Select).value
-            if sel_pt and sel_pt != Select.BLANK:
+            if not _is_select_blank(sel_pt):
                 pol_type = str(sel_pt)
         except Exception:
             pass
@@ -2561,7 +2566,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         selected_item: str | None = None
         try:
             sel_val = self.query_one("#select-sample-file", Select).value
-            if sel_val and sel_val != Select.BLANK:
+            if not _is_select_blank(sel_val):
                 selected_item = str(sel_val)
         except Exception:
             selected_item = None
@@ -2659,9 +2664,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
     def _sync_rule_kind_visibility(self, raw_value: object) -> None:
         """Show or hide policy-specific fields based on rule category value."""
-        kind_str = (
-            str(raw_value) if raw_value and raw_value != Select.BLANK else "keyword"
-        )
+        kind_str = self.initial_kind if _is_select_blank(raw_value) else str(raw_value)
         with contextlib.suppress(NoMatches):
             pol_box = self.query_one("#policy-fields-container", Vertical)
             if kind_str == "policy":
@@ -2671,7 +2674,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
     def _sync_match_mode_visibility(self, raw_value: object) -> None:
         """Show or hide the compound clause builder based on match mode value."""
-        mode = str(raw_value) if raw_value and raw_value != Select.BLANK else "simple"
+        mode = (
+            self.initial_match_mode if _is_select_blank(raw_value) else str(raw_value)
+        )
         try:
             section = self.query_one("#compound-clauses-section", Vertical)
             clauses_list = self.query_one("#compound-clauses-list", Vertical)

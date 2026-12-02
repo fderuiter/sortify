@@ -8,6 +8,7 @@ import os
 import plistlib
 import threading
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -15,6 +16,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 from pypdf import PdfWriter
+from textual import events
 from textual.widgets import Button, DataTable, Input, Label, Select, Tree
 
 from app.config import AppSettings, Settings
@@ -1263,8 +1265,16 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
 
     orig_manager_on_mount = ActiveRuleManagerModal.on_mount
     orig_edit_on_mount = RuleEditModal.on_mount
+    orig_select_on_mount = Select._on_mount
+
+    def _defer_rule_edit_select_mount(self: Select[Any], event: events.Mount) -> None:
+        if any(isinstance(anc, RuleEditModal) for anc in self.ancestors):
+            return
+        orig_select_on_mount(self, event)
+
     monkeypatch.setattr(ActiveRuleManagerModal, "on_mount", lambda self: None)
     monkeypatch.setattr(RuleEditModal, "on_mount", lambda self: None)
+    monkeypatch.setattr(Select, "_on_mount", _defer_rule_edit_select_mount)
 
     async def _run_before_on_mount() -> None:
         app = AutoSorterTUI(settings=settings, base_dir=str(ws_dir))
@@ -1278,9 +1288,14 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
 
             app.screen.query_one("#btn-add-rule", Button).press()
             await pilot.pause()
+            await pilot.pause()
             assert isinstance(app.screen, RuleEditModal)
             modal = app.screen
             assert not modal._mounted_ready
+            assert modal.query_one("#sel-rule-match-mode", Select).value == Select.NULL
+            assert "Select.NULL" not in str(
+                modal.query_one("#lbl-rule-preview", Label).render()
+            )
 
             modal.query_one("#select-rule-kind", Select).value = "policy"
             assert not modal.query_one("#policy-fields-container").has_class("hidden")
@@ -1295,9 +1310,13 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
             assert "✓ MATCH" in preview_now
             assert "1 of 2" in preview_now
 
-            # Simulate delayed on_mount arriving after test/user already set Select.value
+            # Simulate delayed Select._on_mount and RuleEditModal.on_mount arriving
+            # after test/user already mutated Select.value.
+            for sel in modal.query(Select):
+                orig_select_on_mount(sel, events.Mount())
             orig_edit_on_mount(modal)
             assert modal._mounted_ready
+            assert modal.query_one("#sel-rule-match-mode", Select).value == "simple"
             assert (
                 modal.query_one("#select-sample-file", Select).value
                 == "old_statement.pdf"
