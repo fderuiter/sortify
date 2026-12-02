@@ -171,3 +171,39 @@ def test_single_study_unassigned_fallback():
     assert "receipt.pdf" in unassigned_files
     assert "deploy_script.sh" in unassigned_files
     assert "1572.pdf" not in unassigned_files
+
+
+def test_discover_and_partition_studies_does_not_repeat_regex_in_pass2(mocker):
+    """Verify Pass 1 protocol and investigator extractions are cached and reused in Pass 2."""
+    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+
+    proto_spy = mocker.spy(ClinicalRenamer, "extract_protocol_id")
+    pi_spy = mocker.spy(ClinicalRenamer, "extract_investigator_name")
+
+    docs = [
+        DiscoveredDocument(
+            source_path="/raw/study1/1572.pdf",
+            relative_path="study1/1572.pdf",
+            file_name="1572.pdf",
+            file_size_bytes=1000,
+            sha256_hash="h1",
+            extracted_text="Form FDA 1572 Protocol ID: PROTO-101 Principal Investigator: Dr. John Smith",
+        ),
+        DiscoveredDocument(
+            source_path="/raw/misc/cv_smith.pdf",
+            relative_path="misc/cv_smith.pdf",
+            file_name="cv_smith.pdf",
+            file_size_bytes=500,
+            sha256_hash="h2",
+            extracted_text="Curriculum Vitae of Investigator Dr. John Smith, MD",
+        ),
+    ]
+
+    disambiguator = StudyDisambiguator()
+    partitioned = disambiguator.discover_and_partition_studies(docs)
+
+    assert len(partitioned["PROTO_101"]) == 2
+    # Investigator extracted once per document in Pass 1, 0 times in Pass 2
+    assert pi_spy.call_count == 2
+    # Doc 1 matches on 1st call; Doc 2 checks text/filename + relative_path in Pass 1 only (1 + 2 = 3, vs 6 before)
+    assert proto_spy.call_count == 3

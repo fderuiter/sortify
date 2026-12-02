@@ -288,3 +288,39 @@ def test_master_pipeline_result_dict_compat():
     assert isinstance(d, dict)
     assert d["source_root"] == "/raw/drive"
     assert len(d["studies_summary"]) == 1
+
+
+def test_write_audit_reports_order_and_error_handling(mocker):
+    """Verify _write_audit_reports parameterizes write order and exception suppression."""
+    engine = ClinicalComplianceEngine()
+    res = engine.evaluate_compliance({"protocol.pdf": "02.01.01"}, ["protocol.pdf"])
+
+    call_order: list[str] = []
+    mocker.patch.object(
+        engine,
+        "export_json_report",
+        side_effect=lambda _d, p: call_order.append("json") or p,
+    )
+    mocker.patch.object(
+        engine,
+        "generate_html_report",
+        side_effect=lambda _d, p: call_order.append("html") or p,
+    )
+
+    engine._write_audit_reports(res, "/tmp/out", html_first=False, suppress_errors=True)
+    assert call_order == ["json", "html"]
+
+    call_order.clear()
+    engine._write_audit_reports(res, "/tmp/out", html_first=True, suppress_errors=False)
+    assert call_order == ["html", "json"]
+
+    mocker.patch.object(
+        engine, "generate_html_report", side_effect=OSError("disk full")
+    )
+    # Strategy mode suppresses errors
+    engine._write_audit_reports(res, "/tmp/out", html_first=False, suppress_errors=True)
+    # Pipeline mode propagates errors uncaught
+    with pytest.raises(OSError, match="disk full"):
+        engine._write_audit_reports(
+            res, "/tmp/out", html_first=True, suppress_errors=False
+        )

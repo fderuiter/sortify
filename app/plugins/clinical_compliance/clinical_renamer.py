@@ -75,12 +75,17 @@ class ClinicalRenamer:
         return None
 
     @staticmethod
+    def _extract_compact_date(source: str, pattern: str) -> str | None:
+        """Match a date pattern and strip separators into YYYYMMDD format."""
+        match = re.search(pattern, source)
+        return re.sub(r"[-_/]", "", match.group(1)) if match else None
+
+    @staticmethod
     def extract_date_or_version(text: str, filename: str) -> str | None:
         """Extract date (YYYYMMDD or YYYY-MM-DD) or version string from text or filename."""
         from app.core.text_utils import sanitize_secret_patterns
 
         clean_fn = sanitize_secret_patterns(filename)
-        clean_text = sanitize_secret_patterns(str(text or ""))
 
         # Version pattern
         v_match = re.search(
@@ -97,19 +102,12 @@ class ClinicalRenamer:
                 .replace("-", "")
             )
 
-        # Date in filename
-        d_match = re.search(
-            r"(?:^|[^0-9])(20\d{2}[-_]?[0-1]\d[-_]?[0-3]\d)(?:[^0-9]|$)", clean_fn
+        return ClinicalRenamer._extract_compact_date(
+            clean_fn, r"(?:^|[^0-9])(20\d{2}[-_]?[0-1]\d[-_]?[0-3]\d)(?:[^0-9]|$)"
+        ) or ClinicalRenamer._extract_compact_date(
+            sanitize_secret_patterns(str(text or "")),
+            r"\b(202[0-9][-/][0-1][0-9][-/][0-3][0-9])\b",
         )
-        if d_match:
-            return d_match.group(1).replace("-", "").replace("_", "")
-
-        # Date in text (e.g. 2024-05-12 or 2024/05/12)
-        iso_match = re.search(r"\b(202[0-9][-/][0-1][0-9][-/][0-3][0-9])\b", clean_text)
-        if iso_match:
-            return iso_match.group(1).replace("-", "").replace("/", "")
-
-        return None
 
     @classmethod
     def generate_standard_filename(

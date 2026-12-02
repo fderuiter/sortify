@@ -9,7 +9,8 @@ import logging
 import os
 import shutil
 import threading
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -26,10 +27,37 @@ from app.core.progress import ProgressUpdate, emit_progress
 from app.core.resilient_file_ops import same_file_content
 from app.plugins.clinical_compliance.clinical_compliance import ClinicalComplianceEngine
 from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
-from app.plugins.clinical_compliance.clinical_strategy import ClinicalTMFStrategy
+from app.plugins.clinical_compliance.clinical_strategy import (
+    ClinicalTMFStrategy,
+    _resolve_clinical_folder_parts,
+)
 from app.plugins.clinical_compliance.study_disambiguator import StudyDisambiguator
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_planned_routes(
+    node: Mapping[str, Any], prefix: str = ""
+) -> dict[str, tuple[str, str | None]]:
+    """Flatten a SortingPlan tree into filename -> (relative_folder, target_filename)."""
+    routes: dict[str, tuple[str, str | None]] = {}
+    for key, val in node.items():
+        if not isinstance(val, Mapping):
+            continue
+        if (
+            val.get("__type__") == "file"
+            or "relative_source" in val
+            or "routed_by" in val
+        ):
+            t_fn = val.get("target_filename")
+            routes[key] = (prefix, t_fn if isinstance(t_fn, str) else None)
+        else:
+            routes.update(
+                _extract_planned_routes(
+                    val, os.path.join(prefix, key) if prefix else key
+                )
+            )
+    return routes
 
 
 class CROPipelineState(StrEnum):
@@ -110,6 +138,33 @@ class MasterPipelineResult(DictCompatMixin, BaseModel):
     error_message: str | None = None
     studies_summary: list[StudyIngestSummary] = Field(default_factory=list)
     chain_of_custody_manifest_path: str = ""
+
+
+def _build_pipeline_result(
+    source_root: str,
+    target_root: str,
+    docs: Sequence[Any] = (),
+    studies_count: int = 0,
+    summaries: list[StudyIngestSummary] | None = None,
+    *,
+    scanned: int | None = None,
+    status: CROPipelineState = CROPipelineState.CANCELLED,
+    manifest_path: str = "",
+) -> MasterPipelineResult:
+    """Construct a MasterPipelineResult with deduplication counts."""
+    dups = sum(1 for d in docs if d.is_duplicate)
+    return MasterPipelineResult(
+        source_root=source_root,
+        target_root=target_root,
+        timestamp_utc=datetime.now(UTC).isoformat(),
+        total_scanned_files=len(docs) if scanned is None else scanned,
+        total_unique_documents=len(docs) - dups,
+        total_duplicates_detected=dups,
+        discovered_studies_count=studies_count,
+        status=status,
+        studies_summary=summaries or [],
+        chain_of_custody_manifest_path=manifest_path,
+    )
 
 
 class CROMultiStudyPipeline(LifecycleTelemetryMixin):
@@ -206,16 +261,7 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
             if cancel_check and cancel_check():
                 self._transition_to(CROPipelineState.CANCELLED)
                 logger.info("Pipeline cancelled before scanning.")
-                return MasterPipelineResult(
-                    source_root=source_root,
-                    target_root=target_root,
-                    timestamp_utc=datetime.now(UTC).isoformat(),
-                    total_scanned_files=0,
-                    total_unique_documents=0,
-                    total_duplicates_detected=0,
-                    discovered_studies_count=0,
-                    status=CROPipelineState.CANCELLED,
-                )
+                return _build_pipeline_result(source_root, target_root)
 
             # 1. Forensic Scan & Archive Extraction
             self._transition_to(CROPipelineState.SCANNING)
@@ -245,15 +291,8 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
             if cancel_check and cancel_check():
                 self._transition_to(CROPipelineState.CANCELLED)
                 logger.info("Pipeline cancelled during scanning.")
-                return MasterPipelineResult(
-                    source_root=source_root,
-                    target_root=target_root,
-                    timestamp_utc=datetime.now(UTC).isoformat(),
-                    total_scanned_files=len(discovered_docs),
-                    total_unique_documents=0,
-                    total_duplicates_detected=0,
-                    discovered_studies_count=0,
-                    status=CROPipelineState.CANCELLED,
+                return _build_pipeline_result(
+                    source_root, target_root, scanned=len(discovered_docs)
                 )
 
             # 2. Study Disambiguation & Entity Resolution
@@ -274,19 +313,8 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
             if cancel_check and cancel_check():
                 self._transition_to(CROPipelineState.CANCELLED)
                 logger.info("Pipeline cancelled after study disambiguation.")
-                return MasterPipelineResult(
-                    source_root=source_root,
-                    target_root=target_root,
-                    timestamp_utc=datetime.now(UTC).isoformat(),
-                    total_scanned_files=len(discovered_docs),
-                    total_unique_documents=len(
-                        [d for d in discovered_docs if not d.is_duplicate]
-                    ),
-                    total_duplicates_detected=len(
-                        [d for d in discovered_docs if d.is_duplicate]
-                    ),
-                    discovered_studies_count=len(study_partitions),
-                    status=CROPipelineState.CANCELLED,
+                return _build_pipeline_result(
+                    source_root, target_root, discovered_docs, len(study_partitions)
                 )
 
             # 3. Process each Study Partition
@@ -324,6 +352,38 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
                 ):
                     return True
                 return False
+
+            def _append_manifest_record(
+                doc_item: Any,
+                study: str,
+                art: Any,
+                status: str,
+                dest_path: str | None = None,
+            ) -> None:
+                primary_dest = (
+                    primary_dest_by_source.get(doc_item.duplicate_of)
+                    if doc_item.duplicate_of
+                    else None
+                )
+                rec: dict[str, Any] = {
+                    "source_path": doc_item.source_path,
+                    "archive_origin": doc_item.archive_origin,
+                    "sha256_hash": doc_item.sha256_hash,
+                    "file_size_bytes": doc_item.file_size_bytes,
+                    "assigned_study": study,
+                    "classified_artifact_id": art.artifact_id
+                    if art
+                    else "unclassified",
+                    "classified_artifact_name": art.name if art else "Unclassified",
+                    "destination_path": dest_path,
+                    "duplicate_status": status,
+                    "is_duplicate": doc_item.is_duplicate,
+                    "duplicate_of": doc_item.duplicate_of,
+                    "ingest_timestamp": datetime.now(UTC).isoformat(),
+                }
+                if status != "copied" or primary_dest is not None:
+                    rec["primary_destination_path"] = primary_dest
+                manifest_records.append(rec)
 
             # Pre-order partitions only within each study so primaries materialize first
             total_partitions = len(study_partitions)
@@ -366,8 +426,15 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
 
                 filenames = [d.file_name for d in active_plan_docs]
                 doc_texts = [d.extracted_text for d in active_plan_docs]
+                filename_counts = Counter(filenames)
 
-                _plan, _ = strategy.generate_plan(filenames, doc_texts)
+                sorting_plan, _ = strategy.generate_plan(filenames, doc_texts)
+                planned_routes = (
+                    _extract_planned_routes(sorting_plan)
+                    if isinstance(sorting_plan, Mapping)
+                    else {}
+                )
+                cached_artifacts = getattr(strategy, "last_classified_artifacts", {})
 
                 # Copy files non-destructively to target directory
                 classified_map = {}
@@ -377,55 +444,45 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
                         is_cancelled = True
                         break
 
-                    if (
-                        hasattr(strategy, "last_classified_artifacts")
-                        and doc.file_name in strategy.last_classified_artifacts
-                    ):
-                        artifact = strategy.last_classified_artifacts[doc.file_name]
-                    else:
-                        artifact, _ = strategy._classify_document(
-                            doc.file_name, doc.extracted_text
-                        )
-                    art_id = artifact.artifact_id if artifact else "unclassified"
-                    art_name = artifact.name if artifact else "Unclassified"
-
-                    if self.smart_renaming and artifact:
-                        target_fn = ClinicalRenamer.generate_standard_filename(
-                            doc.file_name, art_name, doc.extracted_text
-                        )
-                    else:
-                        target_fn = sanitize_name(doc.file_name)
-
                     src_to_copy = doc.staging_file_path or doc.source_path
                     verified_dup = self.suppress_duplicates and _is_verified_duplicate(
                         doc
                     )
-                    primary_rel_dest = (
-                        primary_dest_by_source.get(doc.duplicate_of)
-                        if doc.duplicate_of
-                        else None
+                    use_cached = (
+                        not verified_dup
+                        and filename_counts[doc.file_name] == 1
+                        and doc.file_name in cached_artifacts
+                    )
+                    artifact = (
+                        cached_artifacts[doc.file_name]
+                        if use_cached
+                        else strategy._classify_document(
+                            doc.file_name, doc.extracted_text
+                        )[0]
                     )
 
                     if verified_dup and self.duplicate_action == "skip":
                         suppressed_duplicates_count += 1
-                        manifest_records.append(
-                            {
-                                "source_path": doc.source_path,
-                                "archive_origin": doc.archive_origin,
-                                "sha256_hash": doc.sha256_hash,
-                                "file_size_bytes": doc.file_size_bytes,
-                                "assigned_study": study_id,
-                                "classified_artifact_id": art_id,
-                                "classified_artifact_name": art_name,
-                                "destination_path": None,
-                                "primary_destination_path": primary_rel_dest,
-                                "duplicate_status": "skipped",
-                                "is_duplicate": doc.is_duplicate,
-                                "duplicate_of": doc.duplicate_of,
-                                "ingest_timestamp": datetime.now(UTC).isoformat(),
-                            }
-                        )
+                        _append_manifest_record(doc, study_id, artifact, "skipped")
                         continue
+
+                    planned = planned_routes.get(doc.file_name) if use_cached else None
+                    if planned and (
+                        planned[1] or not (self.smart_renaming and artifact)
+                    ):
+                        subfolder_rel, planned_fn = planned
+                        target_fn = planned_fn or sanitize_name(doc.file_name)
+                    else:
+                        subfolder_rel = os.path.join(
+                            *_resolve_clinical_folder_parts(artifact, self.mode)
+                        )
+                        target_fn = (
+                            ClinicalRenamer.generate_standard_filename(
+                                doc.file_name, artifact.name, doc.extracted_text
+                            )
+                            if self.smart_renaming and artifact
+                            else sanitize_name(doc.file_name)
+                        )
 
                     if verified_dup and self.duplicate_action == "archive":
                         archived_duplicates_count += 1
@@ -445,42 +502,19 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
                                 logger.warning(
                                     f"Failed to archive duplicate {src_to_copy} to {archive_dest_path}: {e}"
                                 )
-                        manifest_records.append(
-                            {
-                                "source_path": doc.source_path,
-                                "archive_origin": doc.archive_origin,
-                                "sha256_hash": doc.sha256_hash,
-                                "file_size_bytes": doc.file_size_bytes,
-                                "assigned_study": study_id,
-                                "classified_artifact_id": art_id,
-                                "classified_artifact_name": art_name,
-                                "destination_path": safe_relpath(
-                                    archive_dest_path, target_root
-                                ),
-                                "primary_destination_path": primary_rel_dest,
-                                "duplicate_status": "archived",
-                                "is_duplicate": doc.is_duplicate,
-                                "duplicate_of": doc.duplicate_of,
-                                "ingest_timestamp": datetime.now(UTC).isoformat(),
-                            }
+                        _append_manifest_record(
+                            doc,
+                            study_id,
+                            artifact,
+                            "archived",
+                            safe_relpath(archive_dest_path, target_root),
                         )
                         continue
 
-                    classified_map[doc.file_name] = art_id
+                    classified_map[doc.file_name] = (
+                        artifact.artifact_id if artifact else "unclassified"
+                    )
                     copied_binder_filenames.append(doc.file_name)
-
-                    # Compute destination subfolder
-                    if art_id == "99.01.01":
-                        subfolder_rel = "Ancillary_Non_TMF"
-                    elif artifact is None or art_id == "unclassified":
-                        subfolder_rel = "Unclassified_Review"
-                    elif self.mode == "isf":
-                        subfolder_rel = sanitize_name(artifact.isf_section)
-                    else:
-                        subfolder_rel = os.path.join(
-                            sanitize_name(artifact.tmf_zone),
-                            sanitize_name(artifact.tmf_section),
-                        )
 
                     dest_dir = os.path.join(study_target_dir, subfolder_rel)
                     os.makedirs(dest_dir, exist_ok=True)
@@ -513,24 +547,7 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
                     rel_dest = safe_relpath(dest_file_path, target_root)
                     if not doc.is_duplicate:
                         primary_dest_by_source[doc.source_path] = rel_dest
-
-                    record_entry: dict[str, Any] = {
-                        "source_path": doc.source_path,
-                        "archive_origin": doc.archive_origin,
-                        "sha256_hash": doc.sha256_hash,
-                        "file_size_bytes": doc.file_size_bytes,
-                        "assigned_study": study_id,
-                        "classified_artifact_id": art_id,
-                        "classified_artifact_name": art_name,
-                        "destination_path": rel_dest,
-                        "duplicate_status": "copied",
-                        "is_duplicate": doc.is_duplicate,
-                        "duplicate_of": doc.duplicate_of,
-                        "ingest_timestamp": datetime.now(UTC).isoformat(),
-                    }
-                    if primary_rel_dest is not None:
-                        record_entry["primary_destination_path"] = primary_rel_dest
-                    manifest_records.append(record_entry)
+                    _append_manifest_record(doc, study_id, artifact, "copied", rel_dest)
 
                 if is_cancelled:
                     break
@@ -544,14 +561,9 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
                         copied_binder_filenames,
                         base_dir=study_target_dir,
                     )
-                html_report_path = os.path.join(
-                    study_target_dir, "compliance_audit_report.html"
+                html_report_path, _ = self.compliance_engine._write_audit_reports(
+                    comp_eval, study_target_dir, html_first=True
                 )
-                json_report_path = os.path.join(
-                    study_target_dir, "compliance_audit_report.json"
-                )
-                self.compliance_engine.generate_html_report(comp_eval, html_report_path)
-                self.compliance_engine.export_json_report(comp_eval, json_report_path)
 
                 studies_summary.append(
                     StudyIngestSummary(
@@ -572,20 +584,12 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
             if is_cancelled or (cancel_check and cancel_check()):
                 self._transition_to(CROPipelineState.CANCELLED)
                 logger.info("Pipeline cancelled during partitioning.")
-                return MasterPipelineResult(
-                    source_root=source_root,
-                    target_root=target_root,
-                    timestamp_utc=datetime.now(UTC).isoformat(),
-                    total_scanned_files=len(discovered_docs),
-                    total_unique_documents=len(
-                        [d for d in discovered_docs if not d.is_duplicate]
-                    ),
-                    total_duplicates_detected=len(
-                        [d for d in discovered_docs if d.is_duplicate]
-                    ),
-                    discovered_studies_count=len(study_partitions),
-                    studies_summary=studies_summary,
-                    status=CROPipelineState.CANCELLED,
+                return _build_pipeline_result(
+                    source_root,
+                    target_root,
+                    discovered_docs,
+                    len(study_partitions),
+                    studies_summary,
                 )
 
             # 4. Generate Master Chain of Custody Manifest
@@ -594,20 +598,12 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
             if cancel_check and cancel_check():
                 self._transition_to(CROPipelineState.CANCELLED)
                 logger.info("Pipeline cancelled during finalizing.")
-                return MasterPipelineResult(
-                    source_root=source_root,
-                    target_root=target_root,
-                    timestamp_utc=datetime.now(UTC).isoformat(),
-                    total_scanned_files=len(discovered_docs),
-                    total_unique_documents=len(
-                        [d for d in discovered_docs if not d.is_duplicate]
-                    ),
-                    total_duplicates_detected=len(
-                        [d for d in discovered_docs if d.is_duplicate]
-                    ),
-                    discovered_studies_count=len(study_partitions),
-                    studies_summary=studies_summary,
-                    status=CROPipelineState.CANCELLED,
+                return _build_pipeline_result(
+                    source_root,
+                    target_root,
+                    discovered_docs,
+                    len(study_partitions),
+                    studies_summary,
                 )
 
             for rec in manifest_records:
@@ -618,22 +614,29 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
                         rec["primary_destination_path"] = resolved_primary
 
             manifest_path = os.path.join(target_root, "chain_of_custody_manifest.json")
-            unique_docs_count = len([d for d in discovered_docs if not d.is_duplicate])
-            dups_count = len([d for d in discovered_docs if d.is_duplicate])
+            result = _build_pipeline_result(
+                source_root,
+                target_root,
+                discovered_docs,
+                len(self.disambiguator.studies),
+                studies_summary,
+                status=CROPipelineState.COMPLETED,
+                manifest_path=manifest_path,
+            )
 
             master_manifest = {
                 "title": "CRO Multi-Study Ingestion Chain-of-Custody Manifest",
                 "regulatory_standard": "ICH-GCP E6(R2), 21 CFR Part 11, DIA TMF Reference Model",
                 "source_storage_root": source_root,
                 "target_destination_root": target_root,
-                "timestamp_utc": datetime.now(UTC).isoformat(),
+                "timestamp_utc": result.timestamp_utc,
                 "summary_metrics": {
-                    "total_documents_scanned": len(discovered_docs),
-                    "total_unique_documents": unique_docs_count,
-                    "total_duplicates_detected": dups_count,
+                    "total_documents_scanned": result.total_scanned_files,
+                    "total_unique_documents": result.total_unique_documents,
+                    "total_duplicates_detected": result.total_duplicates_detected,
                     "total_duplicates_suppressed": suppressed_duplicates_count,
                     "total_duplicates_archived": archived_duplicates_count,
-                    "total_studies_discovered": len(self.disambiguator.studies),
+                    "total_studies_discovered": result.discovered_studies_count,
                 },
                 "discovered_studies": [s.model_dump() for s in studies_summary],
                 "document_manifest": manifest_records,
@@ -646,18 +649,7 @@ class CROMultiStudyPipeline(LifecycleTelemetryMixin):
 
             emit_progress(progress_callback, 1.0, "CRO Multi-Study Ingestion complete!")
 
-            return MasterPipelineResult(
-                source_root=source_root,
-                target_root=target_root,
-                timestamp_utc=datetime.now(UTC).isoformat(),
-                total_scanned_files=len(discovered_docs),
-                total_unique_documents=unique_docs_count,
-                total_duplicates_detected=dups_count,
-                discovered_studies_count=len(self.disambiguator.studies),
-                studies_summary=studies_summary,
-                chain_of_custody_manifest_path=manifest_path,
-                status=CROPipelineState.COMPLETED,
-            )
+            return result
         except Exception as e:
             with self._state_lock:
                 if self._state not in (

@@ -639,3 +639,90 @@ def test_clinical_strategy_partial_cache_on_cancel():
     # Subsequent documents were not processed due to cancellation
     assert "doc2.txt" not in strategy.last_classified_artifacts
     assert "doc3.txt" not in strategy.last_classified_artifacts
+
+
+def test_cro_pipeline_generates_standard_filename_once_per_unique_active_doc(mocker):
+    """Verify run_pipeline reuses planned target_filename and calls generate_standard_filename once per unique active classified file."""
+    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+
+    with (
+        tempfile.TemporaryDirectory() as source_dir,
+        tempfile.TemporaryDirectory() as target_dir,
+    ):
+        with open(os.path.join(source_dir, "form1572.txt"), "w") as f:
+            f.write(
+                "STATEMENT OF INVESTIGATOR Form FDA 1572 Protocol ID: PROTO-101 Principal Investigator: Dr. Jane Doe Date: 2024-03-20"
+            )
+        with open(os.path.join(source_dir, "protocol.txt"), "w") as f:
+            f.write(
+                "Clinical Study Protocol Version 1.0 Protocol ID: PROTO-101 Inclusion and exclusion criteria Date: 2024-04-01"
+            )
+        with open(os.path.join(source_dir, "notes.txt"), "w") as f:
+            f.write("Unclassified operational notes for Protocol ID: PROTO-101")
+
+        rename_spy = mocker.spy(ClinicalRenamer, "generate_standard_filename")
+
+        pipeline = CROMultiStudyPipeline(mode="tmf", smart_renaming=True)
+        result = pipeline.run_pipeline(source_root=source_dir, target_root=target_dir)
+
+        assert result.status == CROPipelineState.COMPLETED
+        assert result.total_scanned_files == 3
+        # 2 classified active documents -> called once each inside strategy.generate_plan, 0 times in copy loop
+        assert rename_spy.call_count == 2
+
+
+def test_cro_pipeline_fallback_for_colliding_filenames_and_archived_duplicates(mocker):
+    """Verify colliding active filenames and archived duplicates fall back to per-document classification and renaming."""
+    from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
+
+    with (
+        tempfile.TemporaryDirectory() as source_dir,
+        tempfile.TemporaryDirectory() as target_dir,
+    ):
+        dir_a = os.path.join(source_dir, "site_a")
+        dir_b = os.path.join(source_dir, "site_b")
+        dir_dup = os.path.join(source_dir, "dup_copy")
+        os.makedirs(dir_a, exist_ok=True)
+        os.makedirs(dir_b, exist_ok=True)
+        os.makedirs(dir_dup, exist_ok=True)
+
+        text_a = "STATEMENT OF INVESTIGATOR Form FDA 1572 Protocol ID: PROTO-777 Principal Investigator: Dr. Jane Doe Date: 2024-01-15"
+        text_b = "STATEMENT OF INVESTIGATOR Form FDA 1572 Protocol ID: PROTO-777 Principal Investigator: Dr. Jane Doe Date: 2024-08-25"
+        unique_proto = "Clinical Study Protocol Version 1.0 Protocol ID: PROTO-777 Inclusion and exclusion criteria"
+
+        with open(os.path.join(dir_a, "1572.txt"), "w") as f:
+            f.write(text_a)
+        with open(os.path.join(dir_b, "1572.txt"), "w") as f:
+            f.write(text_b)
+        with open(os.path.join(dir_a, "protocol.txt"), "w") as f:
+            f.write(unique_proto)
+        # Byte-identical duplicate of protocol.txt -> archived duplicate
+        with open(os.path.join(dir_dup, "protocol_copy.txt"), "w") as f:
+            f.write(unique_proto)
+
+        rename_spy = mocker.spy(ClinicalRenamer, "generate_standard_filename")
+        classify_spy = mocker.spy(ClinicalTMFStrategy, "_classify_document")
+
+        pipeline = CROMultiStudyPipeline(
+            mode="isf", smart_renaming=True, duplicate_action="archive"
+        )
+        result = pipeline.run_pipeline(source_root=source_dir, target_root=target_dir)
+
+        assert result.status == CROPipelineState.COMPLETED
+        with open(result.chain_of_custody_manifest_path) as f:
+            manifest = json.load(f)
+
+        records = manifest["document_manifest"]
+        copied_dests = [
+            r["destination_path"] for r in records if r["duplicate_status"] == "copied"
+        ]
+        archived = [r for r in records if r["duplicate_status"] == "archived"]
+
+        assert any("20240115" in d for d in copied_dests)
+        assert any("20240825" in d for d in copied_dests)
+        assert len(archived) == 1
+        assert "_Duplicate_Archive" in archived[0]["destination_path"]
+        assert archived[0]["primary_destination_path"] is not None
+        # 3 active docs in generate_plan + 2 colliding 1572.txt + 1 archived duplicate = 6
+        assert classify_spy.call_count == 6
+        assert rename_spy.call_count == 6

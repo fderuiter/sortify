@@ -46,3 +46,17 @@ def test_generate_standard_filename():
         doc_text,
     )
     assert standard_name == "PROTO_101_Form_FDA_1572_PI_Jane_Doe_20240320.pdf"
+
+
+def test_extract_date_or_version_filename_and_text_separators():
+    assert (
+        ClinicalRenamer.extract_date_or_version("", "irb_2023_11_05_signed.pdf")
+        == "20231105"
+    )
+    assert (
+        ClinicalRenamer.extract_date_or_version("", "irb_2019-04-22.pdf") == "20190422"
+    )
+    assert (
+        ClinicalRenamer.extract_date_or_version("Effective: 2025/07/19", "letter.pdf")
+        == "20250719"
+    )
