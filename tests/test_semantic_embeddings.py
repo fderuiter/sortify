@@ -14,12 +14,6 @@ from app.core.semantic_embeddings import SemanticEmbeddingManager
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
 
-class MockSettings:
-    MAX_FOLDERS = 5
-    STOP_WORDS = {"the", "and"}
-    AI_CONSENT_GRANTED = True
-
-
 @pytest.fixture
 def temp_dir():
     dir_path = tempfile.mkdtemp()

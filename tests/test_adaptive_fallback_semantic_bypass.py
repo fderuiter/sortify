@@ -11,12 +11,6 @@ from app.core.db_worker import DBWorker
 from app.core.semantic_embeddings import ModelProperties, SemanticEmbeddingManager
 
 
-class MockSettings:
-    MAX_FOLDERS = 5
-    STOP_WORDS = {"the", "and"}
-    AI_CONSENT_GRANTED = True
-
-
 @pytest.fixture
 def temp_dir():
     dir_path = tempfile.mkdtemp()

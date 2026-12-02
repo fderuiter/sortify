@@ -7,12 +7,6 @@ from app.core.analyzer_strategies import GenerativeNamingStrategy
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
 
-class MockSettings:
-    MAX_FOLDERS = 5
-    STOP_WORDS = {"the", "and"}
-    AI_CONSENT_GRANTED = True
-
-
 def test_coherence_routing_low_coherence():
     """
     File clusters with a cohesion score below 0.3 are automatically routed to 'Review Required'

@@ -40,17 +40,9 @@ class MemoryKeyring(KeyringBackend):
         if service in self.passwords and username in self.passwords[service]:
             del self.passwords[service][username]
 
-    def clear(self):
-        self.passwords.clear()
-
 
 _memory_keyring = MemoryKeyring()
 keyring.set_keyring(_memory_keyring)
-
-
-@pytest.fixture(autouse=True)
-def reset_memory_keyring():
-    pass  # _memory_keyring.clear() removed to preserve session scoped keys in tests
 
 
 @pytest.fixture(autouse=True)

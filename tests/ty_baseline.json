@@ -4,12 +4,6 @@
     "tests/conftest.py": {
       "missing-union-attribute": 2
     },
-    "tests/mock_ui.py": {
-      "invalid-argument-type": 12,
-      "missing-union-attribute": 6,
-      "not-iterable": 1,
-      "unsupported-operator": 2
-    },
     "tests/test_active_rule_manager.py": {
       "invalid-argument-type": 2,
       "missing-union-attribute": 4,

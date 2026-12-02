@@ -151,10 +151,6 @@ def test_cancelled_result_says_so():
     assert result.describe() == "Cancelled: 0 moved."
 
 
-def _files_in(folder) -> list[str]:
-    return sorted(p.name for p in Path(folder).rglob("*") if p.is_file())
-
-
 def test_execute_reports_the_session_it_recorded(session):
     _plan, result = SortPipeline(session).run()
 
