@@ -1,70 +1,32 @@
 import os
 import tempfile
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from app.core.analyzer import IncrementalAnalyzer, SortingPlan, SortingPlanNode
-from app.core.cache import CacheManager
 from app.core.db import Database
-from app.core.db_worker import DBWorker
 from app.core.extractor import build_corpus_generator
-from app.core.history import HistoryManager
 from tests.generate_corpus import CORPUS_DIR, create_corpus
 
 pytestmark = [pytest.mark.slow, pytest.mark.integration]
-
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
-
-
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(scope="function", autouse=True)
-def clean_db():
-    db.clear()
-    yield
 
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_corpus():
     create_corpus()
-    yield
 
 
-def test_full_workflow_simulation():
+def test_full_workflow_simulation(session_db: Database):
     # Requirement: execute a complete simulation from file text extraction to sorting plan
     # Requirement: multiple document types including PDF, Word, plain text
 
     files = [f for f in os.listdir(CORPUS_DIR) if f != "empty.txt" and f != "dummy.pdf"]
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, model_path="all-MiniLM-L6-v2", db=db
+        max_folders=3,
+        stop_words={"the", "and"},
+        model_path="all-MiniLM-L6-v2",
+        db=session_db,
     )
     progress_callback = MagicMock()
 
@@ -74,7 +36,7 @@ def test_full_workflow_simulation():
         files,
         progress_callback,
         max_workers=4,
-        db=db,
+        db=session_db,
         chunk_size=50,
     )
 
@@ -128,10 +90,13 @@ def test_full_workflow_simulation():
     assert progress_callback.call_count >= len(files)
 
 
-def test_small_dataset_fallback():
+def test_small_dataset_fallback(session_db: Database):
     # Requirement: Edge cases, small datasets produce fallback plans without errors
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, model_path="all-MiniLM-L6-v2", db=db
+        max_folders=3,
+        stop_words={"the", "and"},
+        model_path="all-MiniLM-L6-v2",
+        db=session_db,
     )
 
     # Only 2 files
@@ -147,10 +112,13 @@ def test_small_dataset_fallback():
     assert "file2.txt" in plan_dict["Miscellaneous"]
 
 
-def test_empty_files_handling():
+def test_empty_files_handling(session_db: Database):
     # Requirement: Edge cases, empty files produce expected fallback
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, model_path="all-MiniLM-L6-v2", db=db
+        max_folders=3,
+        stop_words={"the", "and"},
+        model_path="all-MiniLM-L6-v2",
+        db=session_db,
     )
 
     corpus = {"empty1.txt": "", "empty2.txt": "", "empty3.txt": ""}
@@ -163,10 +131,13 @@ def test_empty_files_handling():
     # Check if empty files are handled without crash
 
 
-def test_concurrent_large_volume():
+def test_concurrent_large_volume(session_db: Database):
     # Requirement: accurately simulates the asynchronous processing of at least 20 files simultaneously
     analyzer = IncrementalAnalyzer(
-        max_folders=5, stop_words={"the", "and"}, model_path="all-MiniLM-L6-v2", db=db
+        max_folders=5,
+        stop_words={"the", "and"},
+        model_path="all-MiniLM-L6-v2",
+        db=session_db,
     )
     progress_callback = MagicMock()
 
@@ -184,7 +155,7 @@ def test_concurrent_large_volume():
             files_to_sort,
             progress_callback,
             max_workers=4,
-            db=db,
+            db=session_db,
             chunk_size=10,
         )
 

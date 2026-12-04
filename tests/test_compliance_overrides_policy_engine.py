@@ -1,50 +1,8 @@
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.cache import CacheManager
 from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
 from app.core.policy_engine import PolicyEngine
-
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
-
-
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    db.clear()
-    yield
 
 
 def test_policy_engine_standalone_evaluation():
@@ -124,13 +82,13 @@ def test_policy_engine_lock_path_validation():
         PolicyEngine.validate_lock_path("Valid/Folder./Path")
 
 
-def test_compliance_overrides_manual_lock():
+def test_compliance_overrides_manual_lock(session_db: Database):
     """Test that a matching high-priority policy overrides manual folder locks and flags it as corrected in the plan."""
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, model_path=None
     )
 
-    db.upsert_documents(
+    session_db.upsert_documents(
         [
             (
                 "dummy",
@@ -214,13 +172,15 @@ def test_compliance_overrides_manual_lock():
     ) == "Secure Finance"
 
 
-def test_invalid_lock_path_recorded_in_invalid_locks_during_plan_generation():
+def test_invalid_lock_path_recorded_in_invalid_locks_during_plan_generation(
+    session_db: Database,
+):
     """Test that invalid folder lock paths are recorded in plan.invalid_locks without raising exceptions."""
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, model_path=None
     )
 
-    db.upsert_documents([("dummy", "file.txt", "h1", "Some doc")])
+    session_db.upsert_documents([("dummy", "file.txt", "h1", "Some doc")])
 
     class MockSettings:
         MAX_DEPTH = 5

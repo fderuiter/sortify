@@ -1,7 +1,5 @@
 import os
 import sys
-import tempfile
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from app.core.cache import CacheManager
@@ -14,35 +12,7 @@ from app.core.path_utils import is_junction_entry, is_junction_path
 from app.core.resilient_file_ops import resilient_remove, resilient_rmtree
 from app.core.scanner import get_files_recursively
 
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
-
-
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
 
 def test_is_junction_utilities(tmp_path):
@@ -104,8 +74,8 @@ def test_scanner_detects_junction_without_recursing(tmp_path):
         assert os.path.normpath(info["target"]) == os.path.normpath(target_dir)
 
 
-def test_relocate_target_directory_updates_junction(tmp_path):
-    base_dir = str(tmp_path)
+def test_relocate_target_directory_updates_junction(test_history_env: HistoryEnv):
+    base_dir, db, _, history_manager, _ = test_history_env
     target_dir = os.path.join(base_dir, "target_dir")
     os.makedirs(target_dir, exist_ok=True)
 
@@ -268,8 +238,10 @@ def test_resolve_new_target_logic():
     )
 
 
-def test_relocate_target_directory_handles_osreplace_error(tmp_path):
-    base_dir = str(tmp_path)
+def test_relocate_target_directory_handles_osreplace_error(
+    test_history_env: HistoryEnv,
+):
+    base_dir, db, _, history_manager, _ = test_history_env
     target_dir = os.path.join(base_dir, "target_dir")
     os.makedirs(target_dir, exist_ok=True)
 

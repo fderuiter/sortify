@@ -1,6 +1,4 @@
 import os
-import tempfile
-from pathlib import Path
 
 import pytest
 
@@ -11,23 +9,16 @@ from app.core.history import HistoryManager
 from app.core.mover import execute_moves
 from app.core.verifier import VerificationEngine
 
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
+
 
 @pytest.fixture
-def test_environment():
+def test_environment(
+    test_history_env: HistoryEnv,
+) -> tuple[str, Database, HistoryManager]:
     """Create a temporary environment with database, cache, and history manager."""
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        db_worker = DBWorker()
-        db_path = Path(tmp_dir) / "test.db"
-        db = Database(db_path, db_worker)
-        cache_manager = CacheManager(str(Path(tmp_dir) / "cache.db"), db_worker)
-        history_manager = HistoryManager(
-            db, cache_manager, str(Path(tmp_dir) / "history.db")
-        )
-        yield tmp_dir, db, history_manager
-        db_worker.stop()
-        from app.core.db_conn import clear_connection_cache
-
-        clear_connection_cache(only_current_and_inactive=False)
+    base_dir, db, _cache, history_manager, _db_worker = test_history_env
+    return base_dir, db, history_manager
 
 
 def test_nested_three_levels_verifier_resolves_correct_source_path():

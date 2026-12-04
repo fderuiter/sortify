@@ -1,63 +1,27 @@
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from app.core.analyzer import IncrementalAnalyzer
-from app.core.cache import CacheManager
 from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
 
 
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    db.clear()
-    yield
-
-
-def test_incremental_analyzer_init():
+def test_incremental_analyzer_init(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=5, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=5,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     assert analyzer.max_folders == 5
     assert analyzer.corpus == {}
 
 
-def test_partial_fit():
+def test_partial_fit(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     corpus = {
         "file1.txt": "This is a document about finance and money.",
@@ -69,25 +33,34 @@ def test_partial_fit():
     assert "file1.txt" in analyzer.corpus
 
 
-def test_partial_fit_empty():
+def test_partial_fit_empty(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     analyzer.partial_fit("dummy_base", {})
     assert len(analyzer.corpus) == 0
 
 
-def test_generate_sorting_plan_empty():
+def test_generate_sorting_plan_empty(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     plan = analyzer.generate_sorting_plan("dummy_base")
     assert (plan.plan if hasattr(plan, "plan") else plan) == {}
 
 
-def test_generate_sorting_plan():
+def test_generate_sorting_plan(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=2, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=2,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     corpus = {
         "finance1.txt": "money bank finance investment",
@@ -106,11 +79,16 @@ def test_generate_sorting_plan():
     assert len(plan_dict) > 0
 
 
-def test_partial_fit_exception(mocker):
+def test_partial_fit_exception(mocker, session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=2, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=2,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
-    mocker.patch.object(db, "upsert_documents", side_effect=Exception("Test error"))
+    mocker.patch.object(
+        session_db, "upsert_documents", side_effect=Exception("Test error")
+    )
     mock_logger = mocker.patch("app.core.analyzer.logging.error")
 
     corpus = {"unique_file_exception.txt": "unique test content exception"}
@@ -122,14 +100,19 @@ def test_partial_fit_exception(mocker):
     )  # Update still happened before exception
 
 
-def test_generate_sorting_plan_exception(mocker):
+def test_generate_sorting_plan_exception(mocker, session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=2, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=2,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     corpus = {"file.txt": "test content"}
     analyzer.partial_fit("dummy_base", corpus)
 
-    mocker.patch.object(db, "get_all_documents", side_effect=Exception("Test error"))
+    mocker.patch.object(
+        session_db, "get_all_documents", side_effect=Exception("Test error")
+    )
     mock_logger = mocker.patch("app.core.analyzer.logging.error")
 
     plan = analyzer.generate_sorting_plan("dummy_base")
@@ -138,9 +121,12 @@ def test_generate_sorting_plan_exception(mocker):
     assert (plan.plan if hasattr(plan, "plan") else plan) == {}
 
 
-def test_naming_collision_resolution():
+def test_naming_collision_resolution(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     # We want two topics to have the same primary keywords, but different term frequencies
     corpus = {
@@ -157,21 +143,23 @@ def test_naming_collision_resolution():
     assert "Miscellaneous" not in folder_names or len(folder_names) > 1
 
 
-def test_conflict_detection():
-    db.clear("test_conflict_base")
+def test_conflict_detection(session_db: Database):
+    session_db.clear("test_conflict_base")
     # File matches both a keyword rule and has an unlocked historical assignment
     # keyword rule: "invoice" -> "Accounting"
     # unlocked historical assignment: "Archive"
     # Per CONTEXT.md precedence, keyword rules beat unlocked history while flagging the conflict.
 
-    analyzer = IncrementalAnalyzer(max_folders=2, stop_words={"the", "and"}, db=db)
+    analyzer = IncrementalAnalyzer(
+        max_folders=2, stop_words={"the", "and"}, db=session_db
+    )
     corpus = {"invoice_2025.txt": "Some invoice text"}
 
     # Put document in DB with an assigned folder (unlocked historical target)
-    db.upsert_document(
+    session_db.upsert_document(
         "test_conflict_base", "invoice_2025.txt", "hash123", "Some invoice text"
     )
-    db.set_user_verified_target("test_conflict_base", "hash123", "Archive")
+    session_db.set_user_verified_target("test_conflict_base", "hash123", "Archive")
 
     analyzer.partial_fit("test_conflict_base", corpus)
 
@@ -207,16 +195,18 @@ def test_conflict_detection():
     assert "Accounting" not in locked_dict
 
 
-def test_conflict_resolution():
-    db.clear("test_conflict_res_base")
+def test_conflict_resolution(session_db: Database):
+    session_db.clear("test_conflict_res_base")
 
-    analyzer = IncrementalAnalyzer(max_folders=2, stop_words={"the", "and"}, db=db)
+    analyzer = IncrementalAnalyzer(
+        max_folders=2, stop_words={"the", "and"}, db=session_db
+    )
     corpus = {"invoice_2025.txt": "Some invoice text"}
 
-    db.upsert_document(
+    session_db.upsert_document(
         "test_conflict_res_base", "invoice_2025.txt", "hash123", "Some invoice text"
     )
-    db.set_user_verified_target("test_conflict_res_base", "hash123", "Archive")
+    session_db.set_user_verified_target("test_conflict_res_base", "hash123", "Archive")
 
     analyzer.partial_fit("test_conflict_res_base", corpus)
 
@@ -236,21 +226,23 @@ def test_conflict_resolution():
     assert (getattr(file_info, "is_conflicted", False) or False) is False
 
 
-def test_document_to_document_similarity_matching():
+def test_document_to_document_similarity_matching(session_db: Database):
     # Setup base directory
     base_dir = "test_similarity_matching_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     # Initialize analyzer with strategy_name=None to bypass heavy clustering
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, strategy_name=None
     )
 
     # Historical document (manually verified/sorted to "Receipts")
     # Using more structured text to ensure strong cosine similarity
     hist_text = "This is an invoice for laptop purchase from TechStore. Total amount due is $1200. Please pay by bank transfer."
-    db.upsert_document(base_dir, "historical_receipt.txt", "hash_hist_1", hist_text)
-    db.set_user_verified_target(base_dir, "hash_hist_1", "Receipts")
+    session_db.upsert_document(
+        base_dir, "historical_receipt.txt", "hash_hist_1", hist_text
+    )
+    session_db.set_user_verified_target(base_dir, "hash_hist_1", "Receipts")
 
     # Slightly modified unclassified document (no target path initially)
     # The wording is slightly edited, but semantic similarity remains high
@@ -278,14 +270,14 @@ def test_document_to_document_similarity_matching():
     assert "similarity >= 0.8" in match_str
 
 
-def test_document_similarity_no_dilution():
+def test_document_similarity_no_dilution(session_db: Database):
     # Verify that diverse files in the same folder do not dilute or interfere
     # with individual matching.
     base_dir = "test_no_dilution_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, strategy_name=None
     )
 
     # Diverse historical documents sorted to the same folder "SharedFolder"
@@ -293,11 +285,11 @@ def test_document_similarity_no_dilution():
     finance_text = "corporate financial document. quarterly earnings report and stock dividend distribution portfolios. asset balance sheet."
     cooking_text = "cooking and dessert instructions. bake chocolate frosting cake and delicious muffins in the oven with sweet ingredients."
 
-    db.upsert_document(base_dir, "hist_finance.txt", "hash_f", finance_text)
-    db.set_user_verified_target(base_dir, "hash_f", "SharedFolder")
+    session_db.upsert_document(base_dir, "hist_finance.txt", "hash_f", finance_text)
+    session_db.set_user_verified_target(base_dir, "hash_f", "SharedFolder")
 
-    db.upsert_document(base_dir, "hist_cooking.txt", "hash_c", cooking_text)
-    db.set_user_verified_target(base_dir, "hash_c", "SharedFolder")
+    session_db.upsert_document(base_dir, "hist_cooking.txt", "hash_c", cooking_text)
+    session_db.set_user_verified_target(base_dir, "hash_c", "SharedFolder")
 
     # New file slightly matching cooking_text only
     new_cooking = "cooking and dessert instructions. bake chocolate frosting cake and delicious muffins in the oven with sweet ingredients. extra: cookie."
@@ -317,19 +309,21 @@ def test_document_similarity_no_dilution():
     ) == "similarity"
 
 
-def test_document_similarity_guardrail_unverified():
+def test_document_similarity_guardrail_unverified(session_db: Database):
     # Verify Guardrail 2: only match against documents with a user-verified target path.
     # Unverified documents in the DB (user_verified_target_path is None) must not be matched against.
     base_dir = "test_guardrail_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, strategy_name=None
     )
 
     # Document in DB with NO verified target path (unverified)
     unverified_text = "extremely unique text about space and rockets and Mars landing"
-    db.upsert_document(base_dir, "unverified_space.txt", "hash_s", unverified_text)
+    session_db.upsert_document(
+        base_dir, "unverified_space.txt", "hash_s", unverified_text
+    )
 
     # New file with high similarity
     new_space = "unique text about space rockets and Mars landing mission"
@@ -343,18 +337,23 @@ def test_document_similarity_guardrail_unverified():
     assert (plan.plan if hasattr(plan, "plan") else plan) == {}
 
 
-def test_empty_files_bypassed_from_ai_clustering(mocker):
+def test_empty_files_bypassed_from_ai_clustering(mocker, session_db: Database):
     # Setup base directory
     base_dir = "test_empty_bypassed_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name="default"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        strategy_name="default",
     )
 
     # Insert an empty-tagged file and a normal file
-    db.upsert_document(base_dir, "empty_file.txt", "hash_empty", "[STATUS:EMPTY]")
-    db.upsert_document(
+    session_db.upsert_document(
+        base_dir, "empty_file.txt", "hash_empty", "[STATUS:EMPTY]"
+    )
+    session_db.upsert_document(
         base_dir,
         "normal_file.txt",
         "hash_normal",
@@ -394,22 +393,25 @@ def test_empty_files_bypassed_from_ai_clustering(mocker):
     assert called_args[1] == ["This is some normal text for clustering."]
 
 
-def test_analyzer_no_n_plus_one_queries(mocker):
+def test_analyzer_no_n_plus_one_queries(mocker, session_db: Database):
     """Verify that during generate_sorting_plan, no sequential single-item database queries
     occur. Instead, they are batched using get_vectors_batch.
     """
     base_dir = "test_n_plus_one_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name="default"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        strategy_name="default",
     )
 
     # 1. Historical document (manually verified/sorted to "Receipts")
-    db.upsert_document(
+    session_db.upsert_document(
         base_dir, "historical_1.txt", "hash_hist_1", "Some invoice context"
     )
-    db.set_user_verified_target(base_dir, "hash_hist_1", "Receipts")
+    session_db.set_user_verified_target(base_dir, "hash_hist_1", "Receipts")
 
     # 2. Active unclassified files
     corpus = {
@@ -420,7 +422,7 @@ def test_analyzer_no_n_plus_one_queries(mocker):
     analyzer.partial_fit(base_dir, corpus)
 
     # Spies on single retrieval get_document_vector vs batch retrieval get_vectors_batch
-    spy_get_doc_vector = mocker.spy(db, "get_document_vector")
+    spy_get_doc_vector = mocker.spy(session_db, "get_document_vector")
     spy_get_vectors_batch = mocker.spy(analyzer.embedding_manager, "get_vectors_batch")
 
     # Force the semantic path by mocking is_mock and is_model_valid
@@ -442,12 +444,12 @@ def test_analyzer_no_n_plus_one_queries(mocker):
     assert spy_get_vectors_batch.call_count > 0
 
 
-def test_prefetch_deferred_decryption_count(mocker):
+def test_prefetch_deferred_decryption_count(mocker, session_db: Database):
     """Verify pre_fetch_historical_corpus defers decryption and only decrypts text for selected top max_examples (O(min(N, 50)))."""
     from app.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_deferred_prefetch_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     # Insert 60 historical documents
     vector_dim = 384
@@ -455,16 +457,18 @@ def test_prefetch_deferred_decryption_count(mocker):
         fp = f"hist_{i}.txt"
         h = f"hash_{i}"
         txt = f"Historical text payload {i}"
-        db.upsert_document(base_dir, fp, h, txt)
-        db.set_user_verified_target(base_dir, h, f"TargetFolder_{i % 3}")
-        db.upsert_document_vectors(base_dir, [(fp, [0.1 * (i % 5)] * vector_dim)])
+        session_db.upsert_document(base_dir, fp, h, txt)
+        session_db.set_user_verified_target(base_dir, h, f"TargetFolder_{i % 3}")
+        session_db.upsert_document_vectors(
+            base_dir, [(fp, [0.1 * (i % 5)] * vector_dim)]
+        )
 
-    spy_decrypt_text = mocker.spy(db.crypto, "decrypt_text")
-    spy_decrypt_vector_parse = mocker.spy(db.crypto, "decrypt_and_parse_vector")
+    spy_decrypt_text = mocker.spy(session_db.crypto, "decrypt_text")
+    spy_decrypt_vector_parse = mocker.spy(session_db.crypto, "decrypt_and_parse_vector")
 
     pre_fetched_vectors = [[0.1] * vector_dim]
     batch = pre_fetch_historical_corpus(
-        db,
+        session_db,
         base_dir=base_dir,
         documents=[],
         pre_fetched_vectors=pre_fetched_vectors,
@@ -480,24 +484,24 @@ def test_prefetch_deferred_decryption_count(mocker):
     assert spy_decrypt_vector_parse.call_count > 0
 
 
-def test_prefetch_small_batch_shortcut(mocker):
+def test_prefetch_small_batch_shortcut(mocker, session_db: Database):
     """Verify pre_fetch_historical_corpus short-circuits when total records <= max_examples."""
     from app.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_small_prefetch_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     for i in range(5):
         fp = f"small_{i}.txt"
         h = f"hash_s_{i}"
         txt = f"Small batch text {i}"
-        db.upsert_document(base_dir, fp, h, txt)
-        db.set_user_verified_target(base_dir, h, "FolderA")
+        session_db.upsert_document(base_dir, fp, h, txt)
+        session_db.set_user_verified_target(base_dir, h, "FolderA")
 
-    spy_decrypt_text = mocker.spy(db.crypto, "decrypt_text")
+    spy_decrypt_text = mocker.spy(session_db.crypto, "decrypt_text")
 
     batch = pre_fetch_historical_corpus(
-        db,
+        session_db,
         base_dir=base_dir,
         documents=[],
         pre_fetched_vectors=None,
@@ -509,30 +513,32 @@ def test_prefetch_small_batch_shortcut(mocker):
     assert spy_decrypt_text.call_count == 5
 
 
-def test_prefetch_corrupt_payload_handling(mocker):
+def test_prefetch_corrupt_payload_handling(mocker, session_db: Database):
     """Verify corrupt encrypted text or vector strings are handled gracefully without raising exceptions."""
     from app.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_corrupt_prefetch_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
-    db.upsert_document(base_dir, "corrupt.txt", "hash_c", "Corrupt payload test")
-    db.set_user_verified_target(base_dir, "hash_c", "FolderCorrupt")
+    session_db.upsert_document(
+        base_dir, "corrupt.txt", "hash_c", "Corrupt payload test"
+    )
+    session_db.set_user_verified_target(base_dir, "hash_c", "FolderCorrupt")
 
     # Mock decrypt_text to raise CryptoError on corrupt input
     mocker.patch.object(
-        db.crypto,
+        session_db.crypto,
         "decrypt_text",
         side_effect=Exception("Corrupt text decryption failed"),
     )
     mocker.patch.object(
-        db.crypto,
+        session_db.crypto,
         "decrypt_and_parse_vector",
         side_effect=Exception("Corrupt vector parse failed"),
     )
 
     batch = pre_fetch_historical_corpus(
-        db,
+        session_db,
         base_dir=base_dir,
         documents=[],
         pre_fetched_vectors=None,
@@ -549,12 +555,12 @@ def test_prefetch_corrupt_payload_handling(mocker):
     assert ex_vec is None
 
 
-def test_prefetch_semantic_ranking_order(mocker):
+def test_prefetch_semantic_ranking_order(mocker, session_db: Database):
     """Verify pre_fetch_historical_corpus maintains descending cosine similarity score order."""
     from app.core.analyzer import pre_fetch_historical_corpus
 
     base_dir = "test_ranking_order_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     # Insert 60 documents with varying directional cosine similarity to centroid [1.0, 0.0, ...]
     # Document 55 has vector aligned with centroid [1.0, 0.0] -> sim 1.0
@@ -565,8 +571,8 @@ def test_prefetch_semantic_ranking_order(mocker):
         fp = f"file_{i}.txt"
         h = f"hash_{i}"
         txt = f"Content {i}"
-        db.upsert_document(base_dir, fp, h, txt)
-        db.set_user_verified_target(base_dir, h, "FolderRank")
+        session_db.upsert_document(base_dir, fp, h, txt)
+        session_db.set_user_verified_target(base_dir, h, "FolderRank")
 
         if i == 55:
             v = [1.0, 0.0] + [0.0] * (vector_dim - 2)
@@ -574,11 +580,11 @@ def test_prefetch_semantic_ranking_order(mocker):
             v = [0.8, 0.6] + [0.0] * (vector_dim - 2)
         else:
             v = [0.0, 1.0] + [0.0] * (vector_dim - 2)
-        db.upsert_document_vectors(base_dir, [(fp, v)])
+        session_db.upsert_document_vectors(base_dir, [(fp, v)])
 
     active_centroid = [[1.0] + [0.0] * (vector_dim - 1)]
     batch = pre_fetch_historical_corpus(
-        db,
+        session_db,
         base_dir=base_dir,
         documents=[],
         pre_fetched_vectors=active_centroid,
@@ -636,13 +642,16 @@ def test_jev_classifier_get_supported_extensions():
         assert ext in exts
 
 
-def test_generate_sorting_plan_jev_rule_extensions():
+def test_generate_sorting_plan_jev_rule_extensions(session_db: Database):
     """Verify that .py, .js, .json, .yaml, and .log files receive Jev classification in generate_sorting_plan."""
     base_dir = "test_jev_extensions_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name="default"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        strategy_name="default",
     )
 
     corpus = {
@@ -673,13 +682,18 @@ def test_generate_sorting_plan_jev_rule_extensions():
         )
 
 
-def test_unclassified_non_extractor_files_route_to_unsupported(mocker):
+def test_unclassified_non_extractor_files_route_to_unsupported(
+    mocker, session_db: Database
+):
     """Verify that unclassified files without extractor strategies route to unsupported_files and bypass generative AI."""
     base_dir = "test_non_extractor_unsupported_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, strategy_name="default"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        strategy_name="default",
     )
 
     corpus = {
@@ -758,10 +772,10 @@ def test_partial_fit_fallback_when_db_lacks_get_document_hashes(mocker):
     mock_db.upsert_documents.assert_not_called()
 
 
-def test_get_document_hashes_chunking_beyond_500_documents():
+def test_get_document_hashes_chunking_beyond_500_documents(session_db: Database):
     """Verify get_document_hashes correctly queries in chunks of 500 when querying >500 items."""
     base_dir = "test_chunking_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     total_docs = 1200
     filepaths = [f"bulk_{i}.txt" for i in range(total_docs)]
@@ -769,11 +783,11 @@ def test_get_document_hashes_chunking_beyond_500_documents():
         (base_dir, fp, f"hash_{i}", f"Text payload for document {i}")
         for i, fp in enumerate(filepaths)
     ]
-    db.upsert_documents(doc_tuples)
+    session_db.upsert_documents(doc_tuples)
 
     from app.core.db_conn import get_db_connection
 
-    conn = get_db_connection(db.db_path)
+    conn = get_db_connection(session_db.db_path)
     traced_queries = []
 
     def trace_callback(query):
@@ -782,7 +796,7 @@ def test_get_document_hashes_chunking_beyond_500_documents():
 
     conn.set_trace_callback(trace_callback)
     try:
-        results = db.get_document_hashes(base_dir, filepaths)
+        results = session_db.get_document_hashes(base_dir, filepaths)
     finally:
         conn.set_trace_callback(None)
 
@@ -794,26 +808,26 @@ def test_get_document_hashes_chunking_beyond_500_documents():
     assert len(traced_queries) == 3
 
 
-def test_get_document_hashes_zero_text_decryption(mocker):
+def test_get_document_hashes_zero_text_decryption(mocker, session_db: Database):
     """Verify zero text decryption calls during get_document_hashes and cached partial_fit."""
     base_dir = "test_zero_decrypt_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     doc_tuples = [
         (base_dir, f"file_{i}.txt", f"hash_val_{i}", f"Encrypted text payload {i}")
         for i in range(10)
     ]
-    db.upsert_documents(doc_tuples)
+    session_db.upsert_documents(doc_tuples)
 
-    spy_decrypt = mocker.spy(db.crypto, "decrypt_text")
+    spy_decrypt = mocker.spy(session_db.crypto, "decrypt_text")
 
     filepaths = [f"file_{i}.txt" for i in range(10)]
-    hashes = db.get_document_hashes(base_dir, filepaths)
+    hashes = session_db.get_document_hashes(base_dir, filepaths)
     assert len(hashes) == 10
     assert spy_decrypt.call_count == 0
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the"}, db=db, strategy_name="default"
+        max_folders=3, stop_words={"the"}, db=session_db, strategy_name="default"
     )
     chunk = {
         f"file_{i}.txt": {
@@ -823,7 +837,7 @@ def test_get_document_hashes_zero_text_decryption(mocker):
         for i in range(10)
     }
 
-    spy_upsert = mocker.spy(db, "upsert_documents")
+    spy_upsert = mocker.spy(session_db, "upsert_documents")
     analyzer.partial_fit(base_dir, chunk)
 
     assert spy_decrypt.call_count == 0
@@ -831,14 +845,14 @@ def test_get_document_hashes_zero_text_decryption(mocker):
     assert len(analyzer.corpus) == 10
 
 
-def test_get_document_hashes_empty_edge_cases():
+def test_get_document_hashes_empty_edge_cases(session_db: Database):
     """Verify get_document_hashes returns empty dict immediately for empty inputs."""
-    assert db.get_document_hashes("", ["doc.txt"]) == {}
-    assert db.get_document_hashes("base_dir", []) == {}
+    assert session_db.get_document_hashes("", ["doc.txt"]) == {}
+    assert session_db.get_document_hashes("base_dir", []) == {}
 
 
 def test_incremental_analyzer_unspecified_sentinel_vs_explicit_none(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch, session_db: Database
 ):
     """Verify omitted model_path resolves bundled models while explicit None skips lookup."""
     from app.core.analyzer import _UNSPECIFIED, _Unspecified
@@ -871,19 +885,21 @@ def test_incremental_analyzer_unspecified_sentinel_vs_explicit_none(
     )
 
     # 1. Omitted model_path uses _UNSPECIFIED and discovers local bundle
-    omitted_analyzer = IncrementalAnalyzer(max_folders=3, stop_words=set(), db=db)
+    omitted_analyzer = IncrementalAnalyzer(
+        max_folders=3, stop_words=set(), db=session_db
+    )
     assert omitted_analyzer.model_path == str(bundle_model_dir)
 
     # 2. Explicit model_path=None bypasses bundle lookup (mock/TF-IDF mode)
     explicit_none_analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words=set(), db=db, model_path=None
+        max_folders=3, stop_words=set(), db=session_db, model_path=None
     )
     assert explicit_none_analyzer.model_path is None
 
     # 3. Explicit str model_path is preserved without bundle lookup
     custom_path = str(tmp_path / "custom_model")
     explicit_str_analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words=set(), db=db, model_path=custom_path
+        max_folders=3, stop_words=set(), db=session_db, model_path=custom_path
     )
     assert explicit_str_analyzer.model_path == custom_path
 

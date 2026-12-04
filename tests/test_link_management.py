@@ -1,7 +1,8 @@
 import os
-import tempfile
-from pathlib import Path
+import sys
 from unittest.mock import ANY, MagicMock, patch
+
+import pytest
 
 from app.core.cache import CacheManager
 from app.core.db import Database
@@ -11,35 +12,7 @@ from app.core.link_manager import LinkManager
 from app.core.mover import execute_moves
 from app.core.scanner import get_files_recursively
 
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
-
-
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
 
 try:
@@ -56,13 +29,11 @@ def is_same_path(p1: str, p2: str) -> bool:
     )
 
 
-def test_relative_symlink_update(tmp_path):
-    if __import__("sys").platform == "win32":
-        __import__("pytest").skip(
-            "Windows requires admin privileges to create symlinks"
-        )
+def test_relative_symlink_update(test_history_env: HistoryEnv):
+    if sys.platform == "win32":
+        pytest.skip("Windows requires admin privileges to create symlinks")
     # Setup
-    base_dir = str(tmp_path)
+    base_dir, db, _, history_manager, _ = test_history_env
 
     # Create target file
     target_dir = os.path.join(base_dir, "target_dir")
@@ -110,9 +81,9 @@ def test_relative_symlink_update(tmp_path):
     assert new_target == os.path.join("..", "target_dir", "data.txt")
 
 
-def test_windows_shortcut_update_mocked(tmp_path):
+def test_windows_shortcut_update_mocked(test_history_env: HistoryEnv):
     # Setup
-    base_dir = str(tmp_path)
+    base_dir, db, _, history_manager, _ = test_history_env
 
     # Create target file
     target_dir = os.path.join(base_dir, "target_dir")
@@ -225,9 +196,9 @@ def test_windows_shortcut_update_mocked(tmp_path):
         mock_remove.assert_any_call(shortcut_path)
 
 
-def test_windows_shortcut_update_in_place_mocked(tmp_path):
+def test_windows_shortcut_update_in_place_mocked(test_history_env: HistoryEnv):
     # Setup
-    base_dir = str(tmp_path)
+    base_dir, db, _, history_manager, _ = test_history_env
 
     # Create target file and move it
     target_dir = os.path.join(base_dir, "target_dir")
@@ -334,9 +305,9 @@ def test_windows_shortcut_update_in_place_mocked(tmp_path):
         )
 
 
-def test_windows_shortcut_update_exception(tmp_path, caplog):
+def test_windows_shortcut_update_exception(test_history_env: HistoryEnv, caplog):
     # Setup
-    base_dir = str(tmp_path)
+    base_dir, db, _, history_manager, _ = test_history_env
     target_dir = os.path.join(base_dir, "target_dir")
     os.makedirs(target_dir)
     target_file = os.path.join(target_dir, "app.exe")
@@ -407,8 +378,6 @@ def test_windows_shortcut_update_exception(tmp_path, caplog):
                 }
             }
         }
-
-        import pytest
 
         with pytest.raises(Exception):
             execute_moves(base_dir, plan, db, history_manager)

@@ -1,8 +1,9 @@
 import os
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import keyring
@@ -10,6 +11,12 @@ import pytest
 from keyring.backend import KeyringBackend
 
 from app.core.db_conn import _connection_cache, clear_connection_cache
+
+if TYPE_CHECKING:
+    from app.core.cache import CacheManager
+    from app.core.db import Database
+    from app.core.db_worker import DBWorker
+    from app.core.history import HistoryManager
 
 os.environ.setdefault("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
 
@@ -69,14 +76,21 @@ def sync_db_worker(request):
 
 
 @pytest.fixture
-def session_db(tmp_path):
-    """A real Database for a stand-in AppSession, so quarantine staging hits real tables."""
-    from app.core.db import Database
+def session_db(tmp_path: Path) -> Iterator["Database"]:
+    """A real Database on a unified Store, so quarantine staging hits real tables."""
     from app.core.db_worker import DBWorker
+    from app.core.store import open_store
 
     worker = DBWorker()
+
+    def _build():
+        store = open_store(
+            tmp_path / "session_store", legacy_session_root=tmp_path / "none"
+        )
+        return store.database(worker)
+
     try:
-        yield Database(tmp_path / "session.db", worker)
+        yield worker.execute_write(_build)
     finally:
         worker.stop(stop_embeddings=False)
 
@@ -297,7 +311,9 @@ def monkeypatch_session():
 
 
 @pytest.fixture
-def test_history_env(tmp_path):
+def test_history_env(
+    tmp_path: Path,
+) -> Iterator[tuple[str, "Database", "CacheManager", "HistoryManager", "DBWorker"]]:
     """Consolidated test environment helper for history, database, and cache sharing one Store."""
     import os
 

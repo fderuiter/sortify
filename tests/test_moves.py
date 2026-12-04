@@ -4,6 +4,7 @@ import hashlib
 import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -23,17 +24,13 @@ from app.core.moves import MoveLedger, decode_move_failure, import_step_ledger
 from app.core.session_catalog import list_sessions
 from app.core.store import STORE_MIGRATIONS, open_store
 
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
+
 
 @pytest.fixture
-def env(tmp_path):
-    base_dir = tmp_path / "Downloads"
-    base_dir.mkdir()
-    worker = DBWorker()
-    db = Database(tmp_path / "autosorter.db", worker)
-    cache = CacheManager(str(tmp_path / "cache.db"), worker)
-    history = HistoryManager(db, cache, str(tmp_path / "history.db"))
-    yield base_dir, db, history
-    worker.stop()
+def env(test_history_env: HistoryEnv) -> tuple[Path, Database, HistoryManager]:
+    base_dir, db, _cache, history, _worker = test_history_env
+    return Path(base_dir), db, history
 
 
 def _sha256(data: bytes) -> str:
