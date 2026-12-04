@@ -24,6 +24,7 @@ from app.core.moves import (
     INTENT,
     Move,
     MoveLedger,
+    _migrate_session_summary_meta,
     _read_legacy_moves_for_session,
     migrate_add_moves,
     migrate_import_legacy_moves,
@@ -511,6 +512,10 @@ def _history_db_baseline(conn) -> None:
             status TEXT
         )
     """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_summary "
+        "ON sessions(timestamp DESC, session_id, base_dir, status)"
+    )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS snapshot_files (
             session_id TEXT,
@@ -597,6 +602,7 @@ HISTORY_DB_MIGRATIONS = (
     Migration(2, "moves", migrate_add_moves),
     Migration(3, "legacy_moves", migrate_import_legacy_moves),
     Migration(4, "moves_exported_to_trash", migrate_moves_exported_to_trash),
+    Migration(5, "session_summary_meta", _migrate_session_summary_meta),
 )
 
 

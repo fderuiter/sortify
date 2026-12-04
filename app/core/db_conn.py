@@ -496,6 +496,7 @@ def _open_connection_unlocked(db_path: str, abs_path: str, cache_key):
                 )  # 64MB limit for WAL/rollback logs
                 # Set synchronous mode to NORMAL for WAL
                 cursor.execute("PRAGMA synchronous = NORMAL")
+                cursor.execute("PRAGMA temp_store = MEMORY")
 
     except Exception as e:
         if conn:

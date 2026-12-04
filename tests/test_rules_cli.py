@@ -395,3 +395,490 @@ def test_rules_templates_list_and_apply_cli(tmp_path):
     )
     assert code_unknown == 2
     assert json.loads(stdout_unknown)["status"] == "error"
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_staging_subparser_flags_and_help_parity():
+    """Verify `build_parser()` registers identical staging flags and subcommand-specific help text."""
+    import argparse
+
+    from app.main import build_parser
+
+    def _subparser_choices(
+        parent: argparse.ArgumentParser, dest: str
+    ) -> dict[str, argparse.ArgumentParser]:
+        action = next(
+            a
+            for a in parent._actions
+            if isinstance(a, argparse._SubParsersAction) and a.dest == dest
+        )
+        return dict(action.choices)
+
+    parser = build_parser()
+    rules_parser = _subparser_choices(parser, "subcommand")["rules"]
+    rules_choices = _subparser_choices(rules_parser, "rules_command")
+
+    p_import = rules_choices["import"]
+    p_templates = rules_choices["templates"]
+    p_tpl_apply = _subparser_choices(p_templates, "templates_command")["apply"]
+
+    staging_dests = {
+        "dry_run",
+        "conflict_strategy",
+        "resolve",
+        "force_disabled",
+        "force_enabled",
+    }
+    imp_actions = {a.dest: a for a in p_import._actions if a.dest in staging_dests}
+    tpl_actions = {a.dest: a for a in p_tpl_apply._actions if a.dest in staging_dests}
+    assert set(imp_actions) == staging_dests
+    assert set(tpl_actions) == staging_dests
+
+    for dest in staging_dests:
+        assert imp_actions[dest].option_strings == tpl_actions[dest].option_strings
+        assert imp_actions[dest].default == tpl_actions[dest].default
+        assert imp_actions[dest].choices == tpl_actions[dest].choices
+
+    assert imp_actions["force_enabled"].option_strings == ["--enable", "--enabled"]
+    assert imp_actions["conflict_strategy"].choices == [
+        "keep_existing",
+        "overwrite",
+        "skip_conflicting",
+    ]
+
+    import_help = " ".join(p_import.format_help().split())
+    tpl_help = " ".join(p_tpl_apply.format_help().split())
+    assert (
+        imp_actions["dry_run"].help
+        == "Preview extracted rules, path conversions, warnings, and conflicts without saving"
+    )
+    assert imp_actions["dry_run"].help in import_help
+    assert (
+        imp_actions["force_disabled"].help
+        == "Import new rules disabled for review (default)"
+    )
+    assert imp_actions["force_disabled"].help in import_help
+    assert (
+        imp_actions["force_enabled"].help
+        == "Activate newly imported rules immediately instead of staging disabled"
+    )
+    assert imp_actions["force_enabled"].help in import_help
+    assert (
+        tpl_actions["dry_run"].help
+        == "Preview extracted rules, notes, and conflicts without modifying settings"
+    )
+    assert tpl_actions["dry_run"].help in tpl_help
+    assert (
+        tpl_actions["force_disabled"].help
+        == "Stage new template rules disabled for review (default)"
+    )
+    assert tpl_actions["force_disabled"].help in tpl_help
+    assert (
+        tpl_actions["force_enabled"].help
+        == "Activate newly applied template rules immediately instead of staging disabled"
+    )
+    assert tpl_actions["force_enabled"].help in tpl_help
+
+    code_imp_mutex, _, _ = run_cli(
+        ["rules", "import", "rules.json", "--disabled", "--enable"]
+    )
+    code_tpl_mutex, _, _ = run_cli(
+        ["rules", "templates", "apply", "media_downloads", "--disabled", "--enable"]
+    )
+    assert code_imp_mutex == 2
+    assert code_tpl_mutex == 2
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_staging_preserve_states_flags_and_case_insensitive_resolve(tmp_path):
+    """Verify `--disabled`, `--enable`/`--enabled`, `preserve_states`, and case-insensitive `--resolve`."""
+    backup_file = tmp_path / "backup.json"
+    backup_file.write_text(
+        json.dumps(
+            {
+                "format": "sortify",
+                "version": 2,
+                "KEYWORD_RULES": {"active_kw": "Docs/Active"},
+                "DISABLED_KEYWORD_RULES": {"paused_kw": "Docs/Paused"},
+                "POLICIES": [
+                    {
+                        "type": "keyword",
+                        "expression": "paused_pol",
+                        "target_path": "Docs/PausedPol",
+                        "priority": 75,
+                        "enabled": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Default import of Sortify JSON preserves native active/disabled states
+    s_preserve = tmp_path / "preserve.json"
+    code_p, out_p, err_p = run_cli(
+        [
+            "rules",
+            "import",
+            str(backup_file),
+            "--settings-file",
+            str(s_preserve),
+            "--json",
+        ]
+    )
+    assert code_p == 0, err_p
+    data_p = json.loads(out_p)
+    assert data_p["preserve_states"] is True
+    assert data_p["import_disabled"] is False
+    cfg_p = AppSettings(filepath=str(s_preserve))
+    assert cfg_p.KEYWORD_RULES == {"active_kw": "Docs/Active"}
+    assert cfg_p.DISABLED_KEYWORD_RULES == {"paused_kw": "Docs/Paused"}
+    assert cfg_p.POLICIES[0]["enabled"] is False
+
+    # 2. Explicit --disabled overrides preserve_states and stages everything disabled
+    s_dis = tmp_path / "forced_dis.json"
+    code_d, out_d, err_d = run_cli(
+        [
+            "rules",
+            "import",
+            str(backup_file),
+            "--settings-file",
+            str(s_dis),
+            "--disabled",
+            "--json",
+        ]
+    )
+    assert code_d == 0, err_d
+    assert json.loads(out_d)["import_disabled"] is True
+    cfg_d = AppSettings(filepath=str(s_dis))
+    assert cfg_d.KEYWORD_RULES == {}
+    assert cfg_d.DISABLED_KEYWORD_RULES == {
+        "active_kw": "Docs/Active",
+        "paused_kw": "Docs/Paused",
+    }
+
+    # 3. Explicit --enabled alias activates even disabled backup entries
+    s_en = tmp_path / "forced_en.json"
+    code_e, out_e, err_e = run_cli(
+        [
+            "rules",
+            "import",
+            str(backup_file),
+            "--settings-file",
+            str(s_en),
+            "--enabled",
+            "--json",
+        ]
+    )
+    assert code_e == 0, err_e
+    assert json.loads(out_e)["import_disabled"] is False
+    cfg_e = AppSettings(filepath=str(s_en))
+    assert cfg_e.KEYWORD_RULES == {
+        "active_kw": "Docs/Active",
+        "paused_kw": "Docs/Paused",
+    }
+    assert cfg_e.DISABLED_KEYWORD_RULES == {}
+    assert cfg_e.POLICIES[0]["enabled"] is True
+
+    # 4. Case-insensitive --resolve works across both `rules import` and `rules templates apply`
+    s_ci = tmp_path / "case_resolve.json"
+    seed_ci = AppSettings(filepath=str(s_ci))
+    seed_ci.KEYWORD_RULES = {
+        "Active_KW": "Old/Active",
+        "Ebook": "Old/Books",
+    }
+    seed_ci._save()
+    seed_ci.flush()
+
+    code_ci_imp, out_ci_imp, err_ci_imp = run_cli(
+        [
+            "rules",
+            "import",
+            str(backup_file),
+            "--settings-file",
+            str(s_ci),
+            "--resolve",
+            "active_kw=overwrite",
+            "--json",
+        ]
+    )
+    assert code_ci_imp == 0, err_ci_imp
+    imp_conflicts = json.loads(out_ci_imp)["conflicts"]
+    assert any(
+        c["identifier"] == "Active_KW" and c["resolution"] == "overwrite"
+        for c in imp_conflicts
+    )
+
+    code_ci_tpl, out_ci_tpl, err_ci_tpl = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "media_downloads",
+            "--settings-file",
+            str(s_ci),
+            "--disabled",
+            "--resolve",
+            "ebook=overwrite",
+            "--json",
+        ]
+    )
+    assert code_ci_tpl == 0, err_ci_tpl
+    tpl_conflicts = json.loads(out_ci_tpl)["conflicts"]
+    assert any(
+        c["identifier"] == "Ebook" and c["resolution"] == "overwrite"
+        for c in tpl_conflicts
+    )
+    reloaded_ci = AppSettings(filepath=str(s_ci))
+    assert reloaded_ci.KEYWORD_RULES["Active_KW"] == "Docs/Active"
+    assert reloaded_ci.KEYWORD_RULES["Ebook"] != "Old/Books"
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_staging_schemas_extension_order_scope_fallback_and_errors(
+    tmp_path, monkeypatch
+):
+    """Verify JSON schemas, Extension Categories ordering, folder fallback parity, and merge error prefixes."""
+    pkg_file = tmp_path / "ext_pkg.json"
+    pkg_file.write_text(
+        json.dumps(
+            {
+                "format": "sortify",
+                "version": 2,
+                "KEYWORD_RULES": {"ebook": "Imported/Books"},
+                "EXTENSION_CATEGORIES": {"CustomBins": [".bin"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. JSON schema parity (dry-run vs live merge) for `rules import` and `rules templates apply`
+    s_schema = tmp_path / "schema_settings.json"
+    _, out_imp_dry, _ = run_cli(
+        [
+            "rules",
+            "import",
+            str(pkg_file),
+            "--settings-file",
+            str(s_schema),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    _, out_imp_live, _ = run_cli(
+        ["rules", "import", str(pkg_file), "--settings-file", str(s_schema), "--json"]
+    )
+    imp_dry = json.loads(out_imp_dry)
+    imp_live = json.loads(out_imp_live)
+    expected_imp_keys = [
+        "status",
+        "dry_run",
+        "scope",
+        "import_disabled",
+        "preserve_states",
+        "source_format",
+        "keyword_rules",
+        "disabled_keyword_rules",
+        "learned_rules",
+        "disabled_learned_rules",
+        "extension_categories",
+        "policies",
+        "folder_rule_scopes",
+        "conflicts",
+        "warnings",
+        "unsupported",
+        "summary",
+    ]
+    assert list(imp_dry.keys()) == expected_imp_keys
+    assert list(imp_live.keys()) == expected_imp_keys
+    assert list(imp_dry["summary"].keys()) == [
+        "extracted_keywords",
+        "extracted_disabled_keywords",
+        "extracted_learned_rules",
+        "extracted_disabled_learned_rules",
+        "extracted_extension_categories",
+        "extracted_policies",
+        "extracted_folder_scopes",
+        "conflicts",
+        "warnings",
+        "unsupported",
+    ]
+    assert list(imp_live["summary"].keys()) == [
+        *imp_dry["summary"].keys(),
+        "active_keyword_count",
+        "disabled_keyword_count",
+        "learned_rule_count",
+        "disabled_learned_count",
+        "extension_category_count",
+        "policy_count",
+        "folder_scope_count",
+    ]
+
+    s_tpl_schema = tmp_path / "tpl_schema_settings.json"
+    _, out_tpl_dry, _ = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "installers_packages",
+            "--settings-file",
+            str(s_tpl_schema),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    _, out_tpl_live, _ = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "installers_packages",
+            "--settings-file",
+            str(s_tpl_schema),
+            "--json",
+        ]
+    )
+    tpl_dry = json.loads(out_tpl_dry)
+    tpl_live = json.loads(out_tpl_live)
+    expected_tpl_keys = [
+        "status",
+        "dry_run",
+        "scope",
+        "import_disabled",
+        "conflict_strategy",
+        "selected_packs",
+        "source_format",
+        "keyword_rules",
+        "extension_categories",
+        "policies",
+        "rules",
+        "conflicts",
+        "warnings",
+        "summary",
+    ]
+    assert list(tpl_dry.keys()) == expected_tpl_keys
+    assert list(tpl_live.keys()) == expected_tpl_keys
+    assert list(tpl_dry["summary"].keys()) == [
+        "selected_packs",
+        "extracted_keywords",
+        "extracted_extension_categories",
+        "extracted_policies",
+        "conflicts",
+        "warnings",
+    ]
+    assert list(tpl_live["summary"].keys()) == [
+        *tpl_dry["summary"].keys(),
+        "active_keyword_count",
+        "disabled_keyword_count",
+        "extension_category_count",
+        "policy_count",
+    ]
+
+    # 2. Human output renders `Extension Categories:` after summary footer on templates apply only
+    code_h_tpl, out_h_tpl, _ = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "installers_packages",
+            "--settings-file",
+            str(s_tpl_schema),
+            "--dry-run",
+        ]
+    )
+    assert code_h_tpl == 0
+    footer_idx = out_h_tpl.index("Dry-run complete: no settings were modified.")
+    ext_idx = out_h_tpl.index("Extension Categories:")
+    assert ext_idx > footer_idx
+
+    code_h_imp, out_h_imp, _ = run_cli(
+        [
+            "rules",
+            "import",
+            str(pkg_file),
+            "--settings-file",
+            str(s_schema),
+            "--dry-run",
+        ]
+    )
+    assert code_h_imp == 0
+    assert "Dry-run complete: no settings were modified." in out_h_imp
+    assert "Extension Categories:" not in out_h_imp
+
+    # 3. Folder-scope fallback difference: templates apply uses fallback_to_global=True, import uses False
+    s_scope = tmp_path / "scope_fallback.json"
+    scoped_folder = tmp_path / "ScopedTarget"
+    scoped_folder.mkdir()
+    seed_global = AppSettings(filepath=str(s_scope))
+    seed_global.KEYWORD_RULES = {"ebook": "Global/Books"}
+    seed_global._save()
+    seed_global.flush()
+
+    _, out_tpl_scoped, _ = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "media_downloads",
+            "--folder",
+            str(scoped_folder),
+            "--settings-file",
+            str(s_scope),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    _, out_imp_scoped, _ = run_cli(
+        [
+            "rules",
+            "import",
+            str(pkg_file),
+            "--folder",
+            str(scoped_folder),
+            "--settings-file",
+            str(s_scope),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    assert any(
+        c["identifier"] == "ebook" for c in json.loads(out_tpl_scoped)["conflicts"]
+    )
+    assert json.loads(out_imp_scoped)["conflicts"] == []
+
+    # 4. Distinct merge error prefixes and exit code 1
+    def _boom_flush(_self: AppSettings) -> None:
+        raise OSError("simulated disk write error")
+
+    monkeypatch.setattr(AppSettings, "flush", _boom_flush)
+    code_err_tpl, out_err_tpl, _ = run_cli(
+        [
+            "rules",
+            "templates",
+            "apply",
+            "media_downloads",
+            "--settings-file",
+            str(s_scope),
+            "--json",
+        ]
+    )
+    code_err_imp, out_err_imp, _ = run_cli(
+        [
+            "rules",
+            "import",
+            str(pkg_file),
+            "--settings-file",
+            str(s_scope),
+            "--json",
+        ]
+    )
+    assert code_err_tpl == 1
+    assert (
+        "Error applying starter templates: simulated disk write error"
+        in json.loads(out_err_tpl)["message"]
+    )
+    assert code_err_imp == 1
+    assert (
+        "Error saving imported rules: simulated disk write error"
+        in json.loads(out_err_imp)["message"]
+    )

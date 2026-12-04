@@ -2650,6 +2650,29 @@ def test_footer_skips_redundant_startup_recomposes_and_updates_when_bindings_cha
     asyncio.run(_test())
 
 
+def test_footer_retains_ctrl_k_palette_under_coarse_process_time(
+    temp_workspace: str,
+) -> None:
+    """Footer keeps ^k Command Palette mounted when pilot.pause wakes on a coarse Windows process_time tick."""
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
+
+        with patch("textual._wait.process_time", return_value=1.0):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                svg_text = re.sub(r"<[^>]+>", "", app.export_screenshot()).replace(
+                    "&#160;", " "
+                )
+                assert "^k" in svg_text
+                assert "Command Palette" in svg_text
+                assert "^p" not in svg_text
+
+    asyncio.run(_test())
+
+
 def test_empty_state_tells_user_how_to_start(temp_workspace):
     """With no plan, the inspector and status line point at Ctrl+S / Ctrl+B."""
 

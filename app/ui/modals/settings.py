@@ -32,6 +32,26 @@ from app.ui.widgets.labeled_switch import LabeledSwitch
 logger = logging.getLogger(__name__)
 
 
+def _is_select_blank(value: object) -> bool:
+    """Return True when a Textual Select value is unset or blank."""
+    return value is None or value == Select.BLANK or value == Select.NULL
+
+
+def _read_select_value(sel: Select[Any], default: str) -> str:
+    """Read string value from Select, falling back to pre-mount initial value or default."""
+    from textual.widgets._select import SelectOverlay
+
+    raw_val: Any = sel.value
+    if not _is_select_blank(raw_val):
+        return str(raw_val)
+    with contextlib.suppress(NoMatches, LookupError, AttributeError):
+        if sel.query_one(SelectOverlay).option_count == 0:
+            init_val: Any = getattr(sel, "_value", Select.NULL)
+            if not _is_select_blank(init_val):
+                return str(init_val)
+    return default
+
+
 def _get_vector_count(db=None) -> int:
     """Return stored document vector count from database."""
     try:
@@ -305,6 +325,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._syncing_ai_switches: bool = False
         self._preserve_hierarchy_promoted_depth: bool = False
         self._syncing_scan_depth_promotion: bool = False
+        self._pending_programmatic_scan_depths: list[str] = []
         self._scan_depth_edited_by_user: bool = False
         self._syncing_strategy_select: bool = False
         self._remembered_ai_assisted_val: bool = bool(
@@ -521,8 +542,14 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         "Max Scan Depth (0 = top-level only):",
                         classes="field-label",
                     )
+                    initial_scan_depth = str(
+                        getattr(self.settings, "SCAN_MAX_DEPTH", 0)
+                    )
+                    self._pending_programmatic_scan_depths = (
+                        [initial_scan_depth] if initial_scan_depth else []
+                    )
                     inp_scan_depth = Input(
-                        value=str(getattr(self.settings, "SCAN_MAX_DEPTH", 0)),
+                        value=initial_scan_depth,
                         id="input-scan-max-depth",
                     )
                     inp_scan_depth.tooltip = (
@@ -1057,6 +1084,17 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         finally:
             self._syncing_ai_switches = False
 
+    def _set_programmatic_scan_depth(self, inp_depth: Input, new_value: str) -> None:
+        """Assign Max Scan Depth programmatically without marking it as a user edit."""
+        if inp_depth.value == new_value:
+            return
+        self._pending_programmatic_scan_depths.append(new_value)
+        self._syncing_scan_depth_promotion = True
+        try:
+            inp_depth.value = new_value
+        finally:
+            self._syncing_scan_depth_promotion = False
+
     @on(Switch.Changed, "#switch-preserve-hierarchy")
     def _on_preserve_hierarchy_changed(self, event: Switch.Changed) -> None:
         """Promote Max Scan Depth from 0 to 5 when Preserve Folder Hierarchy is toggled on."""
@@ -1068,11 +1106,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         except (NoMatches, LookupError, AttributeError):
             return
         if inp_depth.value.strip() == "0":
-            self._syncing_scan_depth_promotion = True
-            try:
-                inp_depth.value = "5"
-            finally:
-                self._syncing_scan_depth_promotion = False
+            self._set_programmatic_scan_depth(inp_depth, "5")
             self._preserve_hierarchy_promoted_depth = True
             self.announce(
                 "Max Scan Depth promoted from 0 to 5 for Preserve Folder Hierarchy."
@@ -1082,8 +1116,15 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def _on_scan_max_depth_changed(self, event: Input.Changed) -> None:
         """Track explicit user edits to Max Scan Depth."""
         self._clear_settings_error()
-        if not self._syncing_scan_depth_promotion:
-            self._scan_depth_edited_by_user = True
+        if self._syncing_scan_depth_promotion:
+            return
+        if (
+            self._pending_programmatic_scan_depths
+            and event.value == self._pending_programmatic_scan_depths[0]
+        ):
+            self._pending_programmatic_scan_depths.pop(0)
+            return
+        self._scan_depth_edited_by_user = True
 
     @on(Switch.Changed, "#switch-ai-assisted-naming")
     def on_ai_assisted_naming_changed(self, event: Switch.Changed) -> None:
@@ -1101,11 +1142,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Enforce local GGUF readiness gate on Generative AI without mutating AI Assisted Naming."""
         if self._syncing_strategy_select:
             return
-        selected_val = (
-            "default"
-            if event.value is None or event.value == Select.BLANK
-            else str(event.value)
-        )
+        selected_val = "default" if _is_select_blank(event.value) else str(event.value)
         if selected_val == "generative" and not self._generative_ready:
             self._syncing_strategy_select = True
             try:
@@ -1308,9 +1345,9 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._report_settings_error(str(e))
             return
 
-        strat = self.query_one("#select-strategy", Select).value
-        if strat == Select.BLANK:
-            strat = "default"
+        strat = _read_select_value(
+            self.query_one("#select-strategy", Select), "default"
+        )
         if strat == "generative" and not self._generative_ready:
             self._report_settings_error(
                 "Generative AI requires valid local GGUF weights via GENERATIVE_NAMING_PATH "
@@ -1346,18 +1383,16 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             ai_consent = bool(getattr(self.settings, "AI_CONSENT_GRANTED", False))
 
         try:
-            conflict_pol = self.query_one("#select-conflict-policy", Select).value
-            if conflict_pol == Select.BLANK:
-                conflict_pol = "rename"
+            conflict_pol = _read_select_value(
+                self.query_one("#select-conflict-policy", Select), "rename"
+            )
         except Exception:
             conflict_pol = getattr(self.settings, "CONFLICT_POLICY", "rename")
 
         try:
-            dup_sel_val = self.query_one("#select-duplicate-action", Select).value
-            duplicate_action = (
-                str(dup_sel_val)
-                if dup_sel_val is not None and dup_sel_val != Select.BLANK
-                else str(getattr(self.settings, "DUPLICATE_ACTION", "off") or "off")
+            duplicate_action = _read_select_value(
+                self.query_one("#select-duplicate-action", Select),
+                str(getattr(self.settings, "DUPLICATE_ACTION", "off") or "off"),
             )
         except Exception:
             duplicate_action = str(
@@ -1365,14 +1400,12 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
 
         try:
-            det_sel_val = self.query_one("#select-detect-original-by", Select).value
-            detect_original_by = (
-                str(det_sel_val)
-                if det_sel_val is not None and det_sel_val != Select.BLANK
-                else str(
+            detect_original_by = _read_select_value(
+                self.query_one("#select-detect-original-by", Select),
+                str(
                     getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen")
                     or "first_seen"
-                )
+                ),
             )
         except Exception:
             detect_original_by = str(
@@ -1467,11 +1500,9 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 scan_max_depth = 5
                 self._preserve_hierarchy_promoted_depth = True
                 with contextlib.suppress(NoMatches, LookupError, AttributeError):
-                    self._syncing_scan_depth_promotion = True
-                    try:
-                        self.query_one("#input-scan-max-depth", Input).value = "5"
-                    finally:
-                        self._syncing_scan_depth_promotion = False
+                    self._set_programmatic_scan_depth(
+                        self.query_one("#input-scan-max-depth", Input), "5"
+                    )
             else:
                 self._report_settings_error(
                     "Max Scan Depth must be at least 1 when Preserve Folder Hierarchy is enabled."

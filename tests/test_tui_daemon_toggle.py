@@ -329,3 +329,37 @@ def test_scan_pipeline_aborts_when_daemon_is_moving(temp_workspace):
             assert conflict_announcements[-1]["priority"] == "assertive"
 
     asyncio.run(_test())
+
+
+def test_daemon_idle_poll_executes_zero_stat_calls(temp_workspace):
+    """Background 1.0s daemon status polling and missing PID lookup execute zero stat/lexists/samefile calls."""
+    from app.core.ipc import read_pid_file
+
+    async def _test():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
+
+            with (
+                patch("os.path.lexists") as mock_lexists,
+                patch("os.path.samefile") as mock_samefile,
+                patch("os.stat") as mock_stat,
+                patch("os.lstat") as mock_lstat,
+            ):
+                assert read_pid_file(temp_workspace) is None
+                await app._poll_daemon_status()
+                await app._poll_daemon_status()
+
+                assert mock_lexists.call_count == 0
+                assert mock_samefile.call_count == 0
+                assert mock_stat.call_count == 0
+                assert mock_lstat.call_count == 0
+                assert app._get_daemon_status_badge() == "[Daemon: Idle]"
+
+    asyncio.run(_test())

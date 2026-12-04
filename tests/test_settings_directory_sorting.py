@@ -4,7 +4,7 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
-from textual.widgets import Switch
+from textual.widgets import Select, Switch
 
 from app.config import AppSettings
 from app.core.analyzer import IncrementalAnalyzer
@@ -148,6 +148,71 @@ def test_tui_persists_directory_sorting_switches(tmp_path):
             assert reloaded.PRESERVE_HIERARCHY is True
 
     asyncio.run(_test())
+
+
+def test_tui_persists_directory_sorting_switches_when_save_precedes_deferred_events(
+    tmp_path,
+):
+    """Test saving switches succeeds both before Switch.Changed runs and before Select._on_mount finishes."""
+    # 1. Mounted modal where action_save() runs before Switch.Changed promotes SCAN_MAX_DEPTH
+    settings_a = AppSettings(filepath=str(tmp_path / "settings_a.json"))
+    app_a = AutoSorterTUI(settings=settings_a, base_dir=tmp_path, skip_wizard=True)
+
+    async def _test_delayed_switch_changed():
+        async with app_a.run_test(size=(100, 50)) as pilot:
+            app_a.action_open_settings()
+            await pilot.pause(0.1)
+
+            modal = app_a.screen
+            assert isinstance(modal, SettingsModal)
+            assert modal._scan_depth_edited_by_user is False
+
+            modal.query_one("#switch-cleanup-empty-folders", Switch).value = False
+            modal.query_one("#switch-preserve-hierarchy", Switch).value = True
+            # Save synchronously before deferred Switch.Changed promotes depth 0 -> 5
+            modal.action_save()
+            await pilot.pause(0.05)
+
+            assert app_a.settings.CLEANUP_EMPTY_FOLDERS is False
+            assert app_a.settings.PRESERVE_HIERARCHY is True
+            assert app_a.settings.SCAN_MAX_DEPTH == 5
+
+    asyncio.run(_test_delayed_switch_changed())
+
+    # 2. Composed modal where action_save() runs while Select controls are still Select.NULL
+    settings_b = AppSettings(filepath=str(tmp_path / "settings_b.json"))
+    settings_b.CONFLICT_POLICY = "overwrite"
+    settings_b.DUPLICATE_ACTION = "skip"
+    settings_b.DETECT_ORIGINAL_BY = "name"
+    app_b = AutoSorterTUI(settings=settings_b, base_dir=tmp_path, skip_wizard=True)
+
+    async def _test_pre_mount_selects():
+        async with app_b.run_test(size=(100, 50)) as pilot:
+            app_b.action_open_settings()
+            for _ in range(30):
+                await asyncio.sleep(0)
+                if isinstance(app_b.screen, SettingsModal) and app_b.screen.query(
+                    "#switch-cleanup-empty-folders"
+                ):
+                    break
+
+            modal = app_b.screen
+            assert isinstance(modal, SettingsModal)
+            assert modal.query_one("#select-strategy", Select).value == Select.NULL
+
+            modal.query_one("#switch-cleanup-empty-folders", Switch).value = False
+            modal.query_one("#switch-preserve-hierarchy", Switch).value = True
+            modal.action_save()
+            await pilot.pause(0.1)
+
+            assert app_b.settings.CLEANUP_EMPTY_FOLDERS is False
+            assert app_b.settings.PRESERVE_HIERARCHY is True
+            assert app_b.settings.SCAN_MAX_DEPTH == 5
+            assert app_b.settings.CONFLICT_POLICY == "overwrite"
+            assert app_b.settings.DUPLICATE_ACTION == "skip"
+            assert app_b.settings.DETECT_ORIGINAL_BY == "name"
+
+    asyncio.run(_test_pre_mount_selects())
 
 
 def test_mover_respects_cleanup_switch_setting(tmp_path):

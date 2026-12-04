@@ -1178,7 +1178,7 @@ class AutoSorterTUI(
         base_dir = getattr(self, "base_dir", None)
         new_state = "idle"
         is_moving = False
-        if base_dir and os.path.exists(base_dir):
+        if base_dir:
             try:
                 import asyncio
 
