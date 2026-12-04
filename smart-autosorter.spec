@@ -10,8 +10,6 @@ import sys
 # Removed customtkinter
 from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metadata
 
-block_cipher = None
-
 # Core machine learning and NLP dependencies required for offline processing
 is_lite = os.environ.get("LITE_BUILD") == "1"
 is_cpu = os.environ.get("CPU_BUILD") == "1"
@@ -352,7 +350,7 @@ def normalize_collection(items):
 
 
 def normalize_toc(toc_list):
-    """Normalize destination paths in Analysis outputs (a.binaries, a.datas, a.zipfiles)."""
+    """Normalize destination paths in Analysis outputs (a.binaries, a.datas)."""
     new_toc = []
     for item in toc_list:
         if isinstance(item, (tuple, list)) and len(item) >= 2:
@@ -396,9 +394,6 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=excludes,
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
     noarchive=False,
 )
 
@@ -584,13 +579,11 @@ for x in a.binaries:
 
 a.binaries = normalize_toc(new_binaries)
 a.datas = normalize_toc([x for x in a.datas if not is_tcl_tk_asset(x[0]) and not is_prunable_asset(x[0]) and not is_web_asset(x[0])])
-a.zipfiles = normalize_toc(a.zipfiles)
 
 assert_no_backslashes_in_dest_paths(a.binaries, "a.binaries")
 assert_no_backslashes_in_dest_paths(a.datas, "a.datas")
-assert_no_backslashes_in_dest_paths(a.zipfiles, "a.zipfiles")
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe_cli = EXE(
     pyz,
@@ -613,7 +606,6 @@ exe_cli = EXE(
 coll = COLLECT(
     exe_cli,
     a.binaries,
-    a.zipfiles,
     a.datas,
     strip=False,
     upx=False,

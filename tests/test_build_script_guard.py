@@ -400,6 +400,122 @@ def test_spec_cpu_build_excludes_nvidia_and_triton():
         assert "triton-3.2.0.dist-info" not in datas_dests
 
 
+@pytest.mark.parametrize(
+    ("lite_build", "cpu_build"),
+    [
+        ("0", "0"),
+        ("0", "1"),
+        ("1", "0"),
+    ],
+)
+def test_spec_pyinstaller_v6_api_contract(tmp_path, lite_build, cpu_build):
+    """Verify smart-autosorter.spec uses PyInstaller 6 signatures without legacy cipher, WinSxS, or zipped-egg args."""
+    import ast
+    import os
+    from types import SimpleNamespace
+
+    spec_path = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "smart-autosorter.spec"
+    )
+    with open(spec_path, encoding="utf-8") as f:
+        spec_content = f.read()
+
+    tree = ast.parse(spec_content, filename=spec_path)
+    identifiers = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    keyword_args = {
+        node.arg
+        for node in ast.walk(tree)
+        if isinstance(node, ast.keyword) and node.arg is not None
+    }
+    attributes = {
+        node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+    }
+
+    assert "block_cipher" not in identifiers
+    assert not (
+        {"cipher", "win_no_prefer_redirects", "win_private_assemblies"} & keyword_args
+    )
+    assert not ({"zipfiles", "zipped_data"} & attributes)
+    assert "a.zipfiles" not in spec_content
+
+    pure_entries = [("app.main", "/src/app/main.py", "PYMODULE")]
+    scripts_entries = [("main", "/src/app/main.py", "PYSOURCE")]
+    raw_binaries = [("pkg\\bin\\helper.so", "/src/pkg/bin/helper.so", "BINARY")]
+    raw_datas = [("pkg\\data\\config.json", "/src/pkg/data/config.json", "DATA")]
+
+    # SimpleNamespace intentionally omits zipfiles and zipped_data so any legacy
+    # attribute lookup raises AttributeError instead of returning a MagicMock.
+    analysis_output = SimpleNamespace(
+        pure=pure_entries,
+        scripts=scripts_entries,
+        binaries=raw_binaries,
+        datas=raw_datas,
+    )
+    pyz_sentinel = object()
+    exe_sentinel = object()
+
+    mock_analysis = MagicMock(return_value=analysis_output)
+    mock_pyz = MagicMock(return_value=pyz_sentinel)
+    mock_exe = MagicMock(return_value=exe_sentinel)
+    mock_collect = MagicMock()
+
+    mock_globals: dict[str, object] = {
+        "Analysis": mock_analysis,
+        "PYZ": mock_pyz,
+        "EXE": mock_exe,
+        "COLLECT": mock_collect,
+        "workpath": str(tmp_path / "work"),
+        "__file__": spec_path,
+    }
+    mock_hooks = MagicMock()
+    mock_hooks.collect_all.return_value = ([], [], [])
+    mock_hooks.collect_data_files.return_value = []
+    mock_hooks.copy_metadata.return_value = []
+
+    with (
+        patch.dict(
+            "os.environ",
+            {"LITE_BUILD": lite_build, "CPU_BUILD": cpu_build},
+        ),
+        patch.dict(
+            sys.modules,
+            {
+                "PyInstaller": MagicMock(),
+                "PyInstaller.utils": MagicMock(),
+                "PyInstaller.utils.hooks": mock_hooks,
+            },
+        ),
+    ):
+        exec(spec_content, mock_globals)
+
+    assert "block_cipher" not in mock_globals
+
+    assert mock_analysis.call_args is not None
+    analysis_kwargs = mock_analysis.call_args.kwargs
+    for retired_kw in ("cipher", "win_no_prefer_redirects", "win_private_assemblies"):
+        assert retired_kw not in analysis_kwargs
+
+    assert mock_pyz.call_args is not None
+    assert mock_pyz.call_args.args == (pure_entries,)
+    assert mock_pyz.call_args.kwargs == {}
+
+    assert mock_exe.call_args is not None
+    assert mock_exe.call_args.args == (pyz_sentinel, scripts_entries, [])
+
+    expected_binaries = [("pkg/bin/helper.so", "/src/pkg/bin/helper.so", "BINARY")]
+    expected_datas = [("pkg/data/config.json", "/src/pkg/data/config.json", "DATA")]
+    assert analysis_output.binaries == expected_binaries
+    assert analysis_output.datas == expected_datas
+
+    assert mock_collect.call_args is not None
+    assert mock_collect.call_args.args == (
+        exe_sentinel,
+        expected_binaries,
+        expected_datas,
+    )
+    assert mock_globals["exe_cli"] is exe_sentinel
+
+
 def test_build_script_target_verification_missing_executable(tmp_path):
     """Verify that build fails if dist directory exists but is missing target executable."""
     import os
