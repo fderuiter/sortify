@@ -2606,6 +2606,50 @@ def test_footer_renders_ctrl_k_palette_without_pilot_pause(temp_workspace):
     asyncio.run(_test())
 
 
+def test_footer_skips_redundant_startup_recomposes_and_updates_when_bindings_change(
+    temp_workspace,
+):
+    """_StableFooter avoids async startup recompose teardowns and recomposes only on real binding changes."""
+
+    async def _test():
+        from textual.widgets import Footer
+
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
+
+        super_recompose_calls = 0
+        orig_footer_recompose = Footer.recompose
+
+        async def _spy_recompose(self):
+            nonlocal super_recompose_calls
+            super_recompose_calls += 1
+            return await orig_footer_recompose(self)
+
+        with patch.object(Footer, "recompose", _spy_recompose):
+            async with app.run_test(size=(140, 30)) as pilot:
+                await pilot.pause()
+                footer = app.query_one(Footer)
+                assert len(footer.children) > 0
+                assert super_recompose_calls == 0
+
+                app.bind(
+                    "f9",
+                    "open_active_rules",
+                    description="Active Rules",
+                    show=True,
+                )
+                app.refresh_bindings()
+                await pilot.pause()
+                assert super_recompose_calls == 1
+                svg_text = re.sub(r"<[^>]+>", "", app.export_screenshot()).replace(
+                    "&#160;", " "
+                )
+                assert "Active Rules" in svg_text
+
+    asyncio.run(_test())
+
+
 def test_empty_state_tells_user_how_to_start(temp_workspace):
     """With no plan, the inspector and status line point at Ctrl+S / Ctrl+B."""
 

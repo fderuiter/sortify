@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import zipfile
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Protocol, cast
 
@@ -195,17 +196,38 @@ def _emit_progress(
     emit_progress(progress_callback, progress_or_update=pct, stage=stage)
 
 
+def _load_app_settings(
+    settings: Any = None,
+    *,
+    logger: logging.Logger | None = None,
+    level: int = logging.DEBUG,
+    message: str = "Could not load AppSettings, using defaults",
+) -> Any:
+    """Return ``settings`` if provided, else lazily instantiate ``AppSettings``."""
+    if settings is not None:
+        return settings
+    from app.config import AppSettings
+
+    try:
+        return AppSettings()
+    except Exception:
+        if logger is not None:
+            if level == logging.WARNING:
+                logger.warning(message, exc_info=True)
+            else:
+                logger.log(level, message, exc_info=True)
+        elif level == logging.DEBUG:
+            logging.debug(message, exc_info=True)
+        else:
+            logging.log(level, message, exc_info=True)
+        return None
+
+
 def extract_text_from_image(
     image, settings=None, file_path=None, progress_callback=None
 ) -> str:
     """Extract character-level text from an image using configured vision engine with dynamic OCR fallback."""
-    if settings is None:
-        from app.config import AppSettings
-
-        try:
-            settings = AppSettings()
-        except Exception:
-            logging.debug("Could not load AppSettings, using defaults", exc_info=True)
+    settings = _load_app_settings(settings)
 
     try:
         from PIL import Image
@@ -312,15 +334,12 @@ class TxtExtractor:
             return f.read()
 
 
-def _resolve_text_budgets(settings: Any = None) -> tuple[int, int]:
+def _resolve_text_budgets(
+    settings: Any = None, *, _loaded: bool = False
+) -> tuple[int, int]:
     """Resolve row and character extraction budgets from Settings."""
-    if settings is None:
-        from app.config import AppSettings
-
-        try:
-            settings = AppSettings()
-        except Exception:
-            logging.debug("Could not load AppSettings, using defaults", exc_info=True)
+    if settings is None and not _loaded:
+        settings = _load_app_settings()
 
     max_rows = int(
         getattr(
@@ -342,11 +361,18 @@ def _resolve_text_budgets(settings: Any = None) -> tuple[int, int]:
 class _BoundedTextAccumulator:
     """Accumulate extracted text lines up to row and character budgets."""
 
-    def __init__(self, max_rows: int, max_chars: int, separator: str = "\n") -> None:
+    def __init__(
+        self,
+        max_rows: int | None,
+        max_chars: int,
+        separator: str = "\n",
+        extra_bounds: dict[str, Any] | None = None,
+    ) -> None:
         """Initialize the bounded accumulator."""
         self.max_rows = max_rows
         self.max_chars = max_chars
         self.separator = separator
+        self.extra_bounds = dict(extra_bounds) if extra_bounds else None
         self.lines: list[str] = []
         self.total_chars = 0
         self.row_count = 0
@@ -354,19 +380,29 @@ class _BoundedTextAccumulator:
         self.truncation_reason: str | None = None
         self.truncated_bounds: dict[str, Any] | None = None
 
+    def reset_rows(self) -> None:
+        """Reset the accumulated row count for per-sheet streaming."""
+        self.row_count = 0
+
     def _mark_truncated(self, reason: str) -> None:
         self.truncated = True
         if self.truncation_reason is None:
             self.truncation_reason = reason
-            self.truncated_bounds = {
-                "max_rows": self.max_rows,
-                "max_characters": self.max_chars,
-                "max_chars": self.max_chars,
-            }
+            bounds: dict[str, Any] = {}
+            if self.extra_bounds:
+                bounds.update(self.extra_bounds)
+            bounds.update(
+                {
+                    "max_rows": self.max_rows,
+                    "max_characters": self.max_chars,
+                    "max_chars": self.max_chars,
+                }
+            )
+            self.truncated_bounds = bounds
 
-    def add_line(self, line: str) -> bool:
+    def add_line(self, line: str, *, check_rows: bool = True) -> bool:
         """Append a line if within row and character budgets."""
-        if self.row_count >= self.max_rows:
+        if check_rows and self.max_rows is not None and self.row_count >= self.max_rows:
             self._mark_truncated("MAX_ROWS_EXCEEDED")
             return False
 
@@ -376,13 +412,14 @@ class _BoundedTextAccumulator:
             remaining = self.max_chars - self.total_chars - sep_len
             if remaining > 0:
                 self.lines.append(line[:remaining])
-                self.total_chars = self.max_chars
+            self.total_chars = self.max_chars
             self._mark_truncated("MAX_CHARACTERS_EXCEEDED")
             return False
 
         self.lines.append(line)
         self.total_chars += added_len
-        self.row_count += 1
+        if check_rows:
+            self.row_count += 1
         return True
 
     def apply_to(self, target: Any) -> None:
@@ -465,37 +502,25 @@ def _extract_docx_text(source: Any, max_chars: int | None = None) -> str:
         diff_first = (
             getattr(section, "different_first_page_header_footer", False) is True
         )
-        header_attrs = (
-            ("header", "first_page_header", "even_page_header")
-            if diff_first
-            else ("header", "even_page_header")
-        )
-        for attr in header_attrs:
-            hf = getattr(section, attr, None)
-            if hf is None:
-                continue
-            if sec_idx > 0 and getattr(hf, "is_linked_to_previous", False) is True:
-                continue
-            block = _extract_docx_hf_block(hf)
-            if block and block not in seen_headers:
-                seen_headers.add(block)
-                header_blocks.append(block)
-
-        footer_attrs = (
-            ("footer", "first_page_footer", "even_page_footer")
-            if diff_first
-            else ("footer", "even_page_footer")
-        )
-        for attr in footer_attrs:
-            hf = getattr(section, attr, None)
-            if hf is None:
-                continue
-            if sec_idx > 0 and getattr(hf, "is_linked_to_previous", False) is True:
-                continue
-            block = _extract_docx_hf_block(hf)
-            if block and block not in seen_footers:
-                seen_footers.add(block)
-                footer_blocks.append(block)
+        for kind, blocks, seen in (
+            ("header", header_blocks, seen_headers),
+            ("footer", footer_blocks, seen_footers),
+        ):
+            attrs = (
+                (kind, f"first_page_{kind}", f"even_page_{kind}")
+                if diff_first
+                else (kind, f"even_page_{kind}")
+            )
+            for attr in attrs:
+                hf = getattr(section, attr, None)
+                if hf is None or (
+                    sec_idx > 0 and getattr(hf, "is_linked_to_previous", False) is True
+                ):
+                    continue
+                block = _extract_docx_hf_block(hf)
+                if block and block not in seen:
+                    seen.add(block)
+                    blocks.append(block)
 
     raw_paragraphs = [
         p.text
@@ -661,6 +686,49 @@ class TsvExtractor:
         return _extract_delimited_file(self, file_path, "\t", settings=settings)
 
 
+def _stream_openpyxl_workbook(
+    file_path: str,
+    *,
+    max_sheets: int = 1,
+    max_rows: int | None = None,
+    max_chars: int = 50000,
+    skip_empty_rows: bool = False,
+    separator: str = "\n",
+) -> tuple[str, _BoundedTextAccumulator]:
+    """Stream openpyxl worksheet rows in binary read-only mode within sheet, row, and character budgets."""
+    import openpyxl
+
+    acc = _BoundedTextAccumulator(
+        max_rows=max_rows,
+        max_chars=max_chars,
+        separator=separator,
+        extra_bounds={"max_sheets": max_sheets},
+    )
+    with open(file_path, "rb") as f:
+        wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
+        try:
+            all_sheets = wb.sheetnames
+            if len(all_sheets) > max_sheets:
+                acc._mark_truncated("MAX_SHEETS_EXCEEDED")
+            for sheet_name in all_sheets[:max_sheets]:
+                if acc.total_chars >= acc.max_chars:
+                    acc._mark_truncated("MAX_CHARACTERS_EXCEEDED")
+                    break
+                sheet = wb[sheet_name]
+                acc.reset_rows()
+                for row in sheet.iter_rows(values_only=True):
+                    row_str = " ".join(
+                        str(cell) for cell in row if cell is not None
+                    ).strip()
+                    if skip_empty_rows and not row_str:
+                        continue
+                    if not acc.add_line(row_str):
+                        break
+        finally:
+            wb.close()
+    return acc.render(), acc
+
+
 class XlsxExtractor:
     """Extractor for Excel spreadsheets."""
 
@@ -674,109 +742,28 @@ class XlsxExtractor:
         self.truncation_reason = None
         self.truncated_bounds = None
 
-        if settings is None:
-            from app.config import AppSettings
-
-            try:
-                settings = AppSettings()
-            except Exception:
-                logging.debug(
-                    "Could not load AppSettings, using defaults", exc_info=True
-                )
-
-        max_sheets = getattr(
-            settings,
-            "TABULAR_MAX_SHEETS",
-            getattr(settings, "MAX_SPREADSHEET_SHEETS", 10),
+        settings = _load_app_settings(settings)
+        max_sheets = int(
+            getattr(
+                settings,
+                "TABULAR_MAX_SHEETS",
+                getattr(settings, "MAX_SPREADSHEET_SHEETS", 10),
+            )
         )
-        max_rows = getattr(
-            settings,
-            "TABULAR_MAX_ROWS",
-            getattr(settings, "MAX_SPREADSHEET_ROWS", 10000),
-        )
-        max_chars = getattr(
-            settings,
-            "TABULAR_MAX_CHARACTERS",
-            getattr(settings, "MAX_SPREADSHEET_CHARACTERS", 50000),
-        )
-
-        extracted_lines = []
-        total_chars = 0
+        max_rows, max_chars = _resolve_text_budgets(settings, _loaded=True)
 
         # Primary method: openpyxl in read_only streaming mode
         try:
-            import openpyxl
-
-            wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
-            try:
-                all_sheets = wb.sheetnames
-                if len(all_sheets) > max_sheets:
-                    self.truncated = True
-                    self.truncation_reason = "MAX_SHEETS_EXCEEDED"
-                    self.truncated_bounds = {
-                        "max_sheets": max_sheets,
-                        "max_rows": max_rows,
-                        "max_characters": max_chars,
-                        "max_chars": max_chars,
-                    }
-                sheet_names = all_sheets[:max_sheets]
-                for sheet_name in sheet_names:
-                    if total_chars >= max_chars:
-                        self.truncated = True
-                        if not self.truncation_reason:
-                            self.truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                            self.truncated_bounds = {
-                                "max_sheets": max_sheets,
-                                "max_rows": max_rows,
-                                "max_characters": max_chars,
-                                "max_chars": max_chars,
-                            }
-                        break
-                    sheet = wb[sheet_name]
-                    row_count = 0
-                    for row in sheet.iter_rows(values_only=True):
-                        if row_count >= max_rows:
-                            self.truncated = True
-                            if not self.truncation_reason:
-                                self.truncation_reason = "MAX_ROWS_EXCEEDED"
-                                self.truncated_bounds = {
-                                    "max_sheets": max_sheets,
-                                    "max_rows": max_rows,
-                                    "max_characters": max_chars,
-                                    "max_chars": max_chars,
-                                }
-                            break
-                        row_str = " ".join(
-                            str(cell) for cell in row if cell is not None
-                        ).strip()
-
-                        added_len = len(row_str) + (1 if extracted_lines else 0)
-                        if total_chars + added_len > max_chars:
-                            remaining = (
-                                max_chars - total_chars - (1 if extracted_lines else 0)
-                            )
-                            if remaining > 0:
-                                extracted_lines.append(row_str[:remaining])
-                            total_chars = max_chars
-                            self.truncated = True
-                            if not self.truncation_reason:
-                                self.truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                                self.truncated_bounds = {
-                                    "max_sheets": max_sheets,
-                                    "max_rows": max_rows,
-                                    "max_characters": max_chars,
-                                    "max_chars": max_chars,
-                                }
-                            break
-
-                        extracted_lines.append(row_str)
-                        total_chars += added_len
-                        row_count += 1
-            finally:
-                wb.close()
-
-            return "\n".join(extracted_lines) if extracted_lines else ""
-
+            text, acc = _stream_openpyxl_workbook(
+                file_path,
+                max_sheets=max_sheets,
+                max_rows=max_rows,
+                max_chars=max_chars,
+                skip_empty_rows=False,
+                separator="\n",
+            )
+            acc.apply_to(self)
+            return text
         except Exception as e:
             logging.debug(
                 f"openpyxl read-only streaming extraction failed or non-xlsx format for {file_path}: {e}. Falling back to pandas.",
@@ -798,54 +785,27 @@ class XlsxExtractor:
                 )
                 all_sheet_names = [0]
 
-            if len(all_sheet_names) > max_sheets:
-                self.truncated = True
-                self.truncation_reason = "MAX_SHEETS_EXCEEDED"
-                self.truncated_bounds = {
-                    "max_sheets": max_sheets,
-                    "max_rows": max_rows,
-                    "max_characters": max_chars,
-                    "max_chars": max_chars,
-                }
-            sheet_names = all_sheet_names[:max_sheets]
-
-            for sheet_name in sheet_names:
-                if total_chars >= max_chars:
-                    self.truncated = True
-                    if not self.truncation_reason:
-                        self.truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                        self.truncated_bounds = {
-                            "max_sheets": max_sheets,
-                            "max_rows": max_rows,
-                            "max_characters": max_chars,
-                            "max_chars": max_chars,
-                        }
-                    break
-                df = pd.read_excel(file_path, sheet_name=sheet_name, nrows=max_rows)
-                df_str = df.to_string()
-                if not df_str.strip():
-                    continue
-
-                added_len = len(df_str) + (1 if extracted_lines else 0)
-                if total_chars + added_len > max_chars:
-                    remaining = max_chars - total_chars - (1 if extracted_lines else 0)
-                    if remaining > 0:
-                        extracted_lines.append(df_str[:remaining])
-                    self.truncated = True
-                    if not self.truncation_reason:
-                        self.truncation_reason = "MAX_CHARACTERS_EXCEEDED"
-                        self.truncated_bounds = {
-                            "max_sheets": max_sheets,
-                            "max_rows": max_rows,
-                            "max_characters": max_chars,
-                            "max_chars": max_chars,
-                        }
-                    break
-
-                extracted_lines.append(df_str)
-                total_chars += added_len
-
-            return "\n".join(extracted_lines) if extracted_lines else ""
+            acc = _BoundedTextAccumulator(
+                max_rows=max_rows,
+                max_chars=max_chars,
+                extra_bounds={"max_sheets": max_sheets},
+            )
+            try:
+                if len(all_sheet_names) > max_sheets:
+                    acc._mark_truncated("MAX_SHEETS_EXCEEDED")
+                for sheet_name in all_sheet_names[:max_sheets]:
+                    if acc.total_chars >= acc.max_chars:
+                        acc._mark_truncated("MAX_CHARACTERS_EXCEEDED")
+                        break
+                    df = pd.read_excel(file_path, sheet_name=sheet_name, nrows=max_rows)
+                    df_str = df.to_string()
+                    if not df_str.strip():
+                        continue
+                    if not acc.add_line(df_str, check_rows=False):
+                        break
+                return acc.render()
+            finally:
+                acc.apply_to(self)
 
         except Exception as e:
             logging.error(
@@ -940,6 +900,55 @@ class PdfExtractor:
             )
         return None
 
+    @staticmethod
+    def _extract_page_embedded_text(page: Any, file_path: str, page_num: int) -> str:
+        """Extract embedded text from a PDF page with structured warning logging on failure."""
+        try:
+            return page.extract_text() or ""
+        except Exception as text_e:
+            logging.warning(
+                f"Error extracting embedded text on PDF page {page_num} of {file_path}: {text_e}",
+                exc_info=True,
+            )
+            return ""
+
+    def _ocr_rasterized_page(
+        self,
+        file_path: str,
+        page_idx: int,
+        page_num: int,
+        embedded_text: str,
+        settings: Any,
+        progress_callback: Any,
+    ) -> tuple[str, str]:
+        """Rasterize a PDF page and run OCR fallback, returning ``(page_text, status_flag)``."""
+        rendered_pil = self._rasterize_page_to_pil(file_path, page_idx)
+        if not rendered_pil:
+            return embedded_text.strip(), "STANDARD"
+        try:
+            ocr_text = extract_text_from_image(
+                rendered_pil,
+                settings=settings,
+                file_path=file_path,
+                progress_callback=progress_callback,
+            )
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            ImportError,
+            LookupError,
+        ) as ocr_e:
+            logging.warning(
+                f"OCR fallback failed on PDF page {page_num} of {file_path}: {ocr_e}"
+            )
+            ocr_text = ""
+        if ocr_text and not ocr_text.startswith("[STATUS:"):
+            page_text = (embedded_text + " " + ocr_text).strip()
+        else:
+            page_text = embedded_text.strip()
+        return page_text, "RASTERIZED"
+
     def preview_pdf_density(
         self,
         file_path: str,
@@ -951,24 +960,17 @@ class PdfExtractor:
             with open(file_path, "rb") as f:
                 reader = pypdf.PdfReader(f)
                 for idx, page in enumerate(reader.pages):
-                    embedded_text = ""
-                    try:
-                        embedded_text = page.extract_text() or ""
-                    except Exception as text_e:
-                        logging.warning(
-                            f"Error extracting embedded text on PDF page {idx + 1} of {file_path}: {text_e}",
-                            exc_info=True,
-                        )
-
+                    embedded_text = self._extract_page_embedded_text(
+                        page, file_path, idx + 1
+                    )
                     char_count = len(embedded_text.strip())
                     has_vector_paths = self._has_vector_graphics(page)
                     is_dense_text = char_count >= density_threshold
-
-                    if is_dense_text and not has_vector_paths:
-                        predicted_status = "STANDARD"
-                    else:
-                        predicted_status = "RASTERIZED"
-
+                    predicted_status = (
+                        "STANDARD"
+                        if is_dense_text and not has_vector_paths
+                        else "RASTERIZED"
+                    )
                     pages_analysis.append(
                         {
                             "page_index": idx + 1,
@@ -992,16 +994,7 @@ class PdfExtractor:
         cancel_check=None,
     ) -> str:
         """Extract text from a .pdf file using per-page hybrid rasterization."""
-        if settings is None:
-            from app.config import AppSettings
-
-            try:
-                settings = AppSettings()
-            except Exception:
-                logging.debug(
-                    "Could not load AppSettings, using defaults", exc_info=True
-                )
-
+        settings = _load_app_settings(settings)
         density_threshold = (
             getattr(settings, "PDF_TEXT_DENSITY_THRESHOLD", 50) if settings else 50
         )
@@ -1021,141 +1014,84 @@ class PdfExtractor:
 
                     page_num = idx + 1
                     if progress_callback and total_pages > 0:
-                        pct = (idx + 1) / total_pages
                         _emit_progress(
                             progress_callback,
-                            pct,
+                            (idx + 1) / total_pages,
                             f"Analyzing PDF page {page_num} of {total_pages}",
                         )
 
-                    embedded_text = ""
-                    try:
-                        embedded_text = page.extract_text() or ""
-                    except Exception as text_e:
-                        logging.warning(
-                            f"Error extracting embedded text on PDF page {page_num} of {file_path}: {text_e}",
-                            exc_info=True,
-                        )
-
+                    embedded_text = self._extract_page_embedded_text(
+                        page, file_path, page_num
+                    )
                     has_vector_paths = self._has_vector_graphics(page)
                     is_dense_text = len(embedded_text.strip()) >= density_threshold
-
-                    page_text = ""
-                    status_flag = "STANDARD"
 
                     if is_dense_text and not has_vector_paths:
                         page_text = embedded_text.strip()
                         status_flag = "STANDARD"
-                    elif has_vector_paths:
-                        if progress_callback and total_pages > 0:
-                            pct = (idx + 0.5) / total_pages
-                            _emit_progress(
-                                progress_callback,
-                                pct,
-                                f"OCR Fallback: Running EasyOCR on page {page_num} of {total_pages}",
-                            )
-                        rendered_pil = self._rasterize_page_to_pil(file_path, idx)
-                        if rendered_pil:
-                            try:
-                                ocr_text = extract_text_from_image(
-                                    rendered_pil,
-                                    settings=settings,
-                                    file_path=file_path,
-                                    progress_callback=progress_callback,
-                                )
-                            except (
-                                OSError,
-                                RuntimeError,
-                                ValueError,
-                                ImportError,
-                                LookupError,
-                            ) as ocr_e:
-                                logging.warning(
-                                    f"OCR fallback failed on PDF page {page_num} of {file_path}: {ocr_e}"
-                                )
-                                ocr_text = ""
-                            if ocr_text and not ocr_text.startswith("[STATUS:"):
-                                page_text = (embedded_text + " " + ocr_text).strip()
-                            else:
-                                page_text = embedded_text.strip()
-                            status_flag = "RASTERIZED"
-                        else:
-                            page_text = embedded_text.strip()
-                            status_flag = "STANDARD"
                     else:
                         if progress_callback and total_pages > 0:
-                            pct = (idx + 0.5) / total_pages
                             _emit_progress(
                                 progress_callback,
-                                pct,
+                                (idx + 0.5) / total_pages,
                                 f"OCR Fallback: Running EasyOCR on page {page_num} of {total_pages}",
                             )
-                        embedded_ocr_text = ""
-                        decoding_error = False
-
-                        try:
-                            from PIL import Image
-
-                            for img in page.images:
-                                try:
-                                    pil_image = Image.open(io.BytesIO(img.data))
-                                    extracted = extract_text_from_image(
-                                        pil_image,
-                                        settings=settings,
-                                        file_path=file_path,
-                                        progress_callback=progress_callback,
-                                    )
-                                    if extracted and not extracted.startswith(
-                                        "[STATUS:"
-                                    ):
-                                        embedded_ocr_text += extracted + " "
-                                except Exception as img_e:
-                                    logging.warning(
-                                        f"Image decoding exception on page {page_num} of {file_path}: {img_e}",
-                                        exc_info=True,
-                                    )
-                                    decoding_error = True
-                        except Exception as e:
-                            logging.warning(
-                                f"Failed accessing page images on page {page_num} of {file_path}: {e}",
-                                exc_info=True,
+                        if has_vector_paths:
+                            page_text, status_flag = self._ocr_rasterized_page(
+                                file_path,
+                                idx,
+                                page_num,
+                                embedded_text,
+                                settings,
+                                progress_callback,
                             )
-                            decoding_error = True
-
-                        if embedded_ocr_text.strip() and not decoding_error:
-                            page_text = (
-                                embedded_text + " " + embedded_ocr_text
-                            ).strip()
-                            status_flag = "EMBEDDED_OCR"
                         else:
-                            rendered_pil = self._rasterize_page_to_pil(file_path, idx)
-                            if rendered_pil:
-                                try:
-                                    ocr_text = extract_text_from_image(
-                                        rendered_pil,
-                                        settings=settings,
-                                        file_path=file_path,
-                                        progress_callback=progress_callback,
-                                    )
-                                except (
-                                    OSError,
-                                    RuntimeError,
-                                    ValueError,
-                                    ImportError,
-                                    LookupError,
-                                ) as ocr_e:
-                                    logging.warning(
-                                        f"OCR fallback failed on PDF page {page_num} of {file_path}: {ocr_e}"
-                                    )
-                                    ocr_text = ""
-                                if ocr_text and not ocr_text.startswith("[STATUS:"):
-                                    page_text = (embedded_text + " " + ocr_text).strip()
-                                else:
-                                    page_text = embedded_text.strip()
-                                status_flag = "RASTERIZED"
+                            embedded_ocr_text = ""
+                            decoding_error = False
+
+                            try:
+                                from PIL import Image
+
+                                for img in page.images:
+                                    try:
+                                        pil_image = Image.open(io.BytesIO(img.data))
+                                        extracted = extract_text_from_image(
+                                            pil_image,
+                                            settings=settings,
+                                            file_path=file_path,
+                                            progress_callback=progress_callback,
+                                        )
+                                        if extracted and not extracted.startswith(
+                                            "[STATUS:"
+                                        ):
+                                            embedded_ocr_text += extracted + " "
+                                    except Exception as img_e:
+                                        logging.warning(
+                                            f"Image decoding exception on page {page_num} of {file_path}: {img_e}",
+                                            exc_info=True,
+                                        )
+                                        decoding_error = True
+                            except Exception as e:
+                                logging.warning(
+                                    f"Failed accessing page images on page {page_num} of {file_path}: {e}",
+                                    exc_info=True,
+                                )
+                                decoding_error = True
+
+                            if embedded_ocr_text.strip() and not decoding_error:
+                                page_text = (
+                                    embedded_text + " " + embedded_ocr_text
+                                ).strip()
+                                status_flag = "EMBEDDED_OCR"
                             else:
-                                page_text = embedded_text.strip()
-                                status_flag = "STANDARD"
+                                page_text, status_flag = self._ocr_rasterized_page(
+                                    file_path,
+                                    idx,
+                                    page_num,
+                                    embedded_text,
+                                    settings,
+                                    progress_callback,
+                                )
 
                     logging.info(
                         f"PDF {file_path} Page {page_num}/{total_pages}: status={status_flag}, text_length={len(page_text)}"
@@ -1972,12 +1908,8 @@ def _collect_odf_inline_text(elem: Any) -> str:
     return "".join(chunks)
 
 
-def _read_safe_zip_member(
-    zf: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    running_total: int,
-) -> tuple[bytes, int]:
-    """Read a ZIP member safely while enforcing ForensicScanner zip-bomb limits."""
+def _check_odt_member_header(info: zipfile.ZipInfo) -> int:
+    """Validate declared ZIP member size and compression ratio against ODT zip-bomb limits."""
     comp_size = max(info.compress_size, 1)
     if info.file_size > _ODT_MAX_MEMBER_BYTES:
         raise ArchiveSafetyError(
@@ -1987,6 +1919,16 @@ def _read_safe_zip_member(
         raise ArchiveSafetyError(
             f"Zip bomb ratio detected in {info.filename} ({info.file_size / comp_size:.1f}:1)"
         )
+    return comp_size
+
+
+def _read_safe_zip_member(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    running_total: int,
+) -> tuple[bytes, int]:
+    """Read a ZIP member safely while enforcing ForensicScanner zip-bomb limits."""
+    comp_size = _check_odt_member_header(info)
 
     buf = bytearray()
     with zf.open(info, "r") as member_stream:
@@ -2030,18 +1972,7 @@ def _extract_odt_text(
                 f"ODT archive declared uncompressed size {declared_total} exceeds limit"
             )
         for item in infolist:
-            comp_sz = max(item.compress_size, 1)
-            if item.file_size > _ODT_MAX_MEMBER_BYTES:
-                raise ArchiveSafetyError(
-                    f"ODT entry {item.filename} exceeds maximum file size"
-                )
-            if (
-                item.file_size > 1024 * 1024
-                and (item.file_size / comp_sz) > _ODT_MAX_RATIO
-            ):
-                raise ArchiveSafetyError(
-                    f"ODT entry {item.filename} exceeds maximum compression ratio"
-                )
+            _check_odt_member_header(item)
 
         info_by_name = {item.filename: item for item in infolist}
         running_total = 0
@@ -2283,6 +2214,40 @@ class YamlExtractor:
         return acc.render()
 
 
+def _read_bounded_text_prefix(
+    file_path: str, read_cap: int, *, encoding: str = "utf-8"
+) -> tuple[str, bool]:
+    """Read up to ``read_cap`` decoded characters from ``file_path`` and flag overflow."""
+    with open(file_path, encoding=encoding, errors="ignore") as f:
+        raw = f.read(read_cap + 1)
+    over_cap = len(raw) > read_cap
+    if over_cap:
+        raw = raw[:read_cap]
+    return raw, over_cap
+
+
+def _extract_bounded_markup_file(
+    strategy: Any,
+    file_path: str,
+    parser_fn: Callable[..., tuple[str, _BoundedTextAccumulator]],
+    *,
+    cap_mult: int,
+    min_cap: int,
+    encoding: str = "utf-8",
+    settings: Any = None,
+) -> str:
+    """Read a bounded prefix from ``file_path``, parse markup text, and propagate truncation metadata."""
+    max_rows, max_chars = _resolve_text_budgets(settings)
+    raw, over_cap = _read_bounded_text_prefix(
+        file_path, max(max_chars * cap_mult, min_cap), encoding=encoding
+    )
+    text, acc = parser_fn(raw, max_rows=max_rows, max_chars=max_chars)
+    if over_cap and not acc.truncated:
+        acc._mark_truncated("MAX_CHARACTERS_EXCEEDED")
+    acc.apply_to(strategy)
+    return text
+
+
 class JsonExtractor:
     """Extractor for JSON and JSON Lines data files."""
 
@@ -2317,13 +2282,9 @@ class JsonExtractor:
         max_rows, max_chars = _resolve_text_budgets(settings)
         acc = _BoundedTextAccumulator(max_rows=max_rows, max_chars=max_chars)
 
-        read_cap = max(max_chars * 8, 1024 * 1024)
-        with open(file_path, encoding="utf-8", errors="ignore") as f:
-            raw = f.read(read_cap + 1)
-
-        over_read_cap = len(raw) > read_cap
-        if over_read_cap:
-            raw = raw[:read_cap]
+        raw, over_read_cap = _read_bounded_text_prefix(
+            file_path, max(max_chars * 8, 1024 * 1024)
+        )
 
         parsed_ok = False
         if not over_read_cap:
@@ -2363,22 +2324,14 @@ class HtmlExtractor:
 
     def extract(self, file_path: str, settings=None) -> str:
         """Extract visible text and metadata from .html and .htm files."""
-        max_rows, max_chars = _resolve_text_budgets(settings)
-        read_cap = max(max_chars * 10, 2 * 1024 * 1024)
-        with open(file_path, encoding="utf-8", errors="ignore") as f:
-            raw_html = f.read(read_cap + 1)
-
-        over_cap = len(raw_html) > read_cap
-        if over_cap:
-            raw_html = raw_html[:read_cap]
-
-        text, acc = _strip_html_to_text(
-            raw_html, max_rows=max_rows, max_chars=max_chars
+        return _extract_bounded_markup_file(
+            self,
+            file_path,
+            _strip_html_to_text,
+            cap_mult=10,
+            min_cap=2 * 1024 * 1024,
+            settings=settings,
         )
-        if over_cap and not acc.truncated:
-            acc._mark_truncated("MAX_CHARACTERS_EXCEEDED")
-        acc.apply_to(self)
-        return text
 
 
 class XmlExtractor:
@@ -2439,20 +2392,15 @@ class RtfExtractor:
 
     def extract(self, file_path: str, settings=None) -> str:
         """Strip RTF control markup and return readable plain text."""
-        max_rows, max_chars = _resolve_text_budgets(settings)
-        read_cap = max(max_chars * 12, 4 * 1024 * 1024)
-        with open(file_path, encoding="latin-1", errors="ignore") as f:
-            raw_rtf = f.read(read_cap + 1)
-
-        over_cap = len(raw_rtf) > read_cap
-        if over_cap:
-            raw_rtf = raw_rtf[:read_cap]
-
-        text, acc = _extract_rtf_text(raw_rtf, max_rows=max_rows, max_chars=max_chars)
-        if over_cap and not acc.truncated:
-            acc._mark_truncated("MAX_CHARACTERS_EXCEEDED")
-        acc.apply_to(self)
-        return text
+        return _extract_bounded_markup_file(
+            self,
+            file_path,
+            _extract_rtf_text,
+            cap_mult=12,
+            min_cap=4 * 1024 * 1024,
+            encoding="latin-1",
+            settings=settings,
+        )
 
 
 class OdtExtractor:

@@ -244,6 +244,73 @@ def test_template_gallery_modal_checkbox_announcements(tmp_path):
     asyncio.run(_test())
 
 
+def test_modal_rapid_back_to_back_toggles_emit_synchronous_deduplicated_announcements(
+    tmp_path,
+):
+    """Rapid toggles emit announcements synchronously and deduplicate async Changed bubbling."""
+
+    async def _test():
+        from textual.widgets import Checkbox, Switch
+
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+        async with app.run_test() as pilot:
+            await pilot.pause(0.1)
+            gallery_modal = TemplateGalleryModal(settings)
+            app.push_screen(gallery_modal)
+            await pilot.pause(0.1)
+
+            chk_legal = gallery_modal.query_one(
+                "#chk-gallery-legal_contracts", Checkbox
+            )
+            chk_legal.value = True
+            chk_legal.value = False
+
+            immediate_messages = [a["message"] for a in gallery_modal.announcements]
+            assert (
+                immediate_messages.count("Legal & Contracts template pack selected.")
+                == 1
+            )
+            assert (
+                immediate_messages.count("Legal & Contracts template pack deselected.")
+                == 1
+            )
+
+            await pilot.pause(0.1)
+            drained_messages = [a["message"] for a in gallery_modal.announcements]
+            assert (
+                drained_messages.count("Legal & Contracts template pack selected.") == 1
+            )
+            assert (
+                drained_messages.count("Legal & Contracts template pack deselected.")
+                == 1
+            )
+
+            gallery_modal.dismiss()
+            await pilot.pause(0.1)
+
+            wizard_modal = WizardModal(settings)
+            app.push_screen(wizard_modal)
+            await pilot.pause(0.1)
+
+            sw_consent = wizard_modal.query_one("#switch-consent", Switch)
+            sw_consent.value = False
+            sw_consent.value = True
+
+            wizard_immediate = [a["message"] for a in wizard_modal.announcements]
+            assert wizard_immediate.count("AI consent disabled.") == 1
+            assert wizard_immediate.count("AI consent enabled.") == 1
+
+            await pilot.pause(0.1)
+            wizard_drained = [a["message"] for a in wizard_modal.announcements]
+            assert wizard_drained.count("AI consent disabled.") == 1
+            assert wizard_drained.count("AI consent enabled.") == 1
+
+    asyncio.run(_test())
+
+
 def test_modal_unrecognized_controls_handled_gracefully(tmp_path):
     """Verify unrecognized switch or checkbox IDs do not emit empty announcements or crash."""
 

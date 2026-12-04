@@ -1,5 +1,7 @@
 """Responsive layout behaviour and shared modal base screen for TUI dialogs."""
 
+from collections import deque
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from textual import events
@@ -311,6 +313,9 @@ class ResponsiveModalScreen(
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
+    _watched_toggle_values: dict[str, bool] | None = None
+    _pending_watched_toggle_events: dict[str, deque[bool]] | None = None
+    _in_watched_toggle_dispatch: bool = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Compose ``BASE_MODAL_CSS`` and subclass ``MODAL_CSS`` into ``Screen.CSS``.
@@ -357,3 +362,89 @@ class ResponsiveModalScreen(
     def on_mount(self) -> None:
         """Apply responsive layout breakpoint classes when the modal mounts."""
         self._update_layout(self.size.width, self.size.height)
+
+    def _watch_toggle_control(
+        self,
+        control: Any,
+        event_handler: Callable[[Any], None],
+    ) -> None:
+        """Watch a ``Checkbox``, ``Switch``, or ``LabeledSwitch`` value synchronously."""
+        target = getattr(control, "switch", control)
+        control_id = getattr(target, "id", None) or getattr(control, "id", None)
+        changed_cls = getattr(type(target), "Changed", None)
+        if not isinstance(control_id, str) or not control_id or changed_cls is None:
+            return
+
+        values: dict[str, bool] | None = getattr(self, "_watched_toggle_values", None)
+        if values is None:
+            values = {}
+            self._watched_toggle_values = values
+        pending: dict[str, deque[bool]] | None = getattr(
+            self, "_pending_watched_toggle_events", None
+        )
+        if pending is None:
+            pending = {}
+            self._pending_watched_toggle_events = pending
+
+        values[control_id] = bool(getattr(target, "value", False))
+
+        def _on_watched_value(new_value: object) -> None:
+            val = bool(new_value)
+            cur_values: dict[str, bool] | None = getattr(
+                self, "_watched_toggle_values", None
+            )
+            if cur_values is None:
+                return
+            if not self.is_mounted:
+                cur_values[control_id] = val
+                return
+            prevented = getattr(target, "_prevent_message_types", ())
+            if changed_cls in prevented:
+                cur_values[control_id] = val
+                return
+            if cur_values.get(control_id) == val:
+                return
+            cur_values[control_id] = val
+            cur_pending: dict[str, deque[bool]] | None = getattr(
+                self, "_pending_watched_toggle_events", None
+            )
+            if cur_pending is not None:
+                cur_pending.setdefault(control_id, deque()).append(val)
+            prev_flag = bool(getattr(self, "_in_watched_toggle_dispatch", False))
+            self._in_watched_toggle_dispatch = True
+            try:
+                event_handler(changed_cls(target, val))
+            finally:
+                self._in_watched_toggle_dispatch = prev_flag
+
+        self.watch(target, "value", _on_watched_value, init=False)
+
+    def _should_skip_bubbled_toggle_event(self, event: Any) -> bool:
+        """Return True if a bubbled ``Changed`` event was already dispatched synchronously."""
+        if getattr(self, "_in_watched_toggle_dispatch", False):
+            return False
+        widget = (
+            getattr(event, "checkbox", None)
+            or getattr(event, "switch", None)
+            or getattr(event, "control", None)
+        )
+        control_id = getattr(widget, "id", None) or getattr(
+            getattr(event, "control", None), "id", None
+        )
+        if not isinstance(control_id, str) or not control_id:
+            return False
+        val = bool(getattr(event, "value", False))
+        pending: dict[str, deque[bool]] | None = getattr(
+            self, "_pending_watched_toggle_events", None
+        )
+        if pending is not None:
+            queue = pending.get(control_id)
+            if queue:
+                if queue[0] == val:
+                    queue.popleft()
+                    return True
+                queue.clear()
+        values: dict[str, bool] | None = getattr(self, "_watched_toggle_values", None)
+        if values is not None:
+            values[control_id] = val
+        return False

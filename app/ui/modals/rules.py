@@ -235,6 +235,8 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
         self.settings = settings
         self.defer_rescan = defer_rescan
         self._focused_pack_id: str | None = None
+        self._last_badge_state: dict[str, tuple[str, str]] = {}
+        self._last_preview_rows_sig: tuple[tuple[str, ...], ...] | None = None
 
     def _resolve_target_scope(self) -> tuple[Any, str]:
         """Resolve folder-scoped settings view (anchored to ``self.app.base_dir``) and display label."""
@@ -354,6 +356,7 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
                     id="chk-gallery-stage-disabled",
                 )
                 chk_stage.tooltip = "Stage newly applied template rules disabled until reviewed and enabled"
+                self._watch_toggle_control(chk_stage, self.on_checkbox_changed)
                 yield chk_stage
 
                 with Horizontal(classes="gallery-split-panes"):
@@ -374,9 +377,17 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
                                         id=f"chk-gallery-{pack.id}",
                                     )
                                     chk.tooltip = pack.description
+                                    self._watch_toggle_control(
+                                        chk, self.on_checkbox_changed
+                                    )
                                     yield chk
+                                    badge_text = self._format_pack_badge(status, False)
+                                    self._last_badge_state[pack.id] = (
+                                        badge_text,
+                                        status,
+                                    )
                                     yield Label(
-                                        self._format_pack_badge(status, False),
+                                        badge_text,
                                         id=f"lbl-gallery-status-{pack.id}",
                                         classes=f"pack-badge badge-{status}",
                                         markup=False,
@@ -465,17 +476,24 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
 
         for pack in get_starter_templates():
             status = get_starter_template_status(pack, target_settings)
+            badge_text = self._format_pack_badge(status, pack.id in checked_set)
+            prev_badge = self._last_badge_state.get(pack.id)
+            if prev_badge == (badge_text, status):
+                continue
             with contextlib.suppress(NoMatches):
                 badge = self.query_one(f"#lbl-gallery-status-{pack.id}", Label)
-                badge.update(self._format_pack_badge(status, pack.id in checked_set))
-                for cls_name in (
-                    "badge-active",
-                    "badge-staged",
-                    "badge-partial",
-                    "badge-none",
-                ):
-                    badge.remove_class(cls_name)
-                badge.add_class(f"badge-{status}")
+                if prev_badge is None or prev_badge[0] != badge_text:
+                    badge.update(badge_text)
+                if prev_badge is None or prev_badge[1] != status:
+                    for cls_name in (
+                        "badge-active",
+                        "badge-staged",
+                        "badge-partial",
+                        "badge-none",
+                    ):
+                        badge.remove_class(cls_name)
+                    badge.add_class(f"badge-{status}")
+                self._last_badge_state[pack.id] = (badge_text, status)
 
         preview_ids, from_checked = self._get_preview_pack_ids()
         rows = build_starter_template_preview_rows(
@@ -501,18 +519,31 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
             else:
                 title_lbl.update("RULE & CONFLICT PREVIEW")
 
+        rows_sig = tuple(
+            (
+                row["pack_id"],
+                row["pattern"],
+                row["kind"],
+                row["target_folder"],
+                row["note"],
+                row["status"],
+            )
+            for row in rows
+        )
         with contextlib.suppress(NoMatches):
             dt = self.query_one("#dt-template-preview", DataTable)
-            dt.clear()
-            for idx, row in enumerate(rows):
-                dt.add_row(
-                    row["pattern"],
-                    row["kind"],
-                    row["target_folder"],
-                    row["note"],
-                    f"[{row['status']}]",
-                    key=f"{row['pack_id']}:{idx}",
-                )
+            if dt.columns and rows_sig != self._last_preview_rows_sig:
+                dt.clear()
+                for idx, row in enumerate(rows):
+                    dt.add_row(
+                        row["pattern"],
+                        row["kind"],
+                        row["target_folder"],
+                        row["note"],
+                        f"[{row['status']}]",
+                        key=f"{row['pack_id']}:{idx}",
+                    )
+                self._last_preview_rows_sig = rows_sig
 
         with contextlib.suppress(NoMatches):
             summary_lbl = self.query_one("#lbl-gallery-pack-summary", Label)
@@ -573,15 +604,17 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
     @on(Checkbox.Changed)
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         """Refresh rule preview and announce starter template gallery checkbox changes."""
-        chk_id = getattr(event.checkbox, "id", None) or getattr(
-            event.control, "id", None
-        )
-        if not chk_id:
+        if self._should_skip_bubbled_toggle_event(event):
             return
-
+        chk_id = (
+            getattr(event.checkbox, "id", None)
+            or getattr(event.control, "id", None)
+            or ""
+        )
+        value = bool(event.value)
         if chk_id == "chk-gallery-stage-disabled":
             self._refresh_gallery_state()
-            mode = "disabled for review" if event.value else "enabled immediately"
+            mode = "disabled for review" if value else "enabled immediately"
             self.announce(f"Starter rule staging mode set to {mode}.")
             return
 
@@ -601,7 +634,7 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
 
         for pack in get_starter_templates():
             if pack.id == pack_id:
-                state = "selected" if event.value else "deselected"
+                state = "selected" if value else "deselected"
                 self.announce(f"{pack.title} template pack {state}.")
                 break
 
