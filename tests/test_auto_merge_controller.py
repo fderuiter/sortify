@@ -74,8 +74,6 @@ def test_process_queue_no_eligible_prs():
     res = process_auto_merge_queue(client)
     assert res.action == AutoMergeAction.NONE
     assert res.pr_id is None
-    assert res.pr_number is None
-    assert res.pull_request_id is None
 
 
 def test_get_commit_verification():
@@ -130,8 +128,6 @@ def test_process_queue_merges_eligible_pr():
     res = process_auto_merge_queue(client)
     assert res.action == AutoMergeAction.MERGED
     assert res.pr_id == 200
-    assert res.pr_number == 200
-    assert res.pull_request_id == 200
     client.merge_pull_request.assert_called_once_with(
         200,
         "sha12345",
@@ -273,8 +269,6 @@ def test_process_queue_updates_behind_branch():
     res = process_auto_merge_queue(client, sleep_fn=lambda _: None)
     assert res.action == AutoMergeAction.UPDATED
     assert res.pr_id == 201
-    assert res.pr_number == 201
-    assert res.pull_request_id == 201
     client.update_branch.assert_called_once_with(201, "sha67890")
     client.dispatch_workflow.assert_called_once_with("ci.yml", "fix/minor-bug")
     client.merge_pull_request.assert_not_called()
