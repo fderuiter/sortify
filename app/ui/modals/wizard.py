@@ -240,7 +240,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                 consent_val = getattr(self.settings, "AI_CONSENT_GRANTED", None)
                 if consent_val is None:
                     consent_val = False
-                yield LabeledSwitch(
+                sw_consent = LabeledSwitch(
                     label="AI Consent Granted",
                     value=bool(consent_val),
                     switch_id="switch-consent",
@@ -250,6 +250,8 @@ class WizardModal(ResponsiveModalScreen[None]):
                         "zero document cloud telemetry, and encrypted local SQLCipher storage)"
                     ),
                 )
+                self._watch_toggle_control(sw_consent, self.on_switch_changed)
+                yield sw_consent
 
                 yield Label(
                     self._format_model_status_text(
@@ -266,6 +268,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                     id="chk-defer-download",
                 )
                 chk_defer.tooltip = "Skip automatic background model download and sort immediately with local keyword/TF-IDF rules"
+                self._watch_toggle_control(chk_defer, self.on_checkbox_changed)
                 yield chk_defer
 
                 proxy_val = (
@@ -331,6 +334,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                 chk_sample.tooltip = (
                     "Generate sample document corpus in active workspace directory"
                 )
+                self._watch_toggle_control(chk_sample, self.on_checkbox_changed)
                 yield chk_sample
 
                 yield Heading(
@@ -345,6 +349,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                     id="chk-wizard-stage-disabled",
                 )
                 chk_stage_wizard.tooltip = "Stage newly applied starter template rules in disabled state until reviewed in Active Rule Manager"
+                self._watch_toggle_control(chk_stage_wizard, self.on_checkbox_changed)
                 yield chk_stage_wizard
 
                 from app.core.rule_templates import get_starter_templates
@@ -356,6 +361,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                         id=f"chk-template-{pack.id}",
                     )
                     chk.tooltip = pack.description
+                    self._watch_toggle_control(chk, self.on_checkbox_changed)
                     yield chk
 
                 yield Heading(
@@ -373,18 +379,24 @@ class WizardModal(ResponsiveModalScreen[None]):
                     )
                     if r
                 }
-                yield LabeledSwitch(
+                sw_quarantine_critical = LabeledSwitch(
                     label="Auto-Quarantine CRITICAL Sensitivity",
                     value="CRITICAL" in current_auto_ratings,
                     switch_id="switch-wizard-quarantine-critical",
                     tooltip="Automatically hold CRITICAL sensitivity documents (e.g. clinical/medical records) in compliance quarantine",
                 )
-                yield LabeledSwitch(
+                self._watch_toggle_control(
+                    sw_quarantine_critical, self.on_switch_changed
+                )
+                yield sw_quarantine_critical
+                sw_quarantine_high = LabeledSwitch(
                     label="Auto-Quarantine HIGH Sensitivity",
                     value="HIGH" in current_auto_ratings,
                     switch_id="switch-wizard-quarantine-high",
                     tooltip="Automatically hold HIGH sensitivity documents (e.g. financial, tax, legal, resume records) in compliance quarantine",
                 )
+                self._watch_toggle_control(sw_quarantine_high, self.on_switch_changed)
+                yield sw_quarantine_high
 
             with Vertical(classes="button-row"):
                 yield Label(
@@ -715,49 +727,53 @@ class WizardModal(ResponsiveModalScreen[None]):
     @on(Switch.Changed)
     def on_switch_changed(self, event: Switch.Changed) -> None:
         """Announce switch state changes for screen reader accessibility."""
-        switch_id = getattr(event.switch, "id", None) or getattr(
-            event.control, "id", None
-        )
-        if not switch_id:
+        if self._should_skip_bubbled_toggle_event(event):
             return
-
+        switch_id = (
+            getattr(event.switch, "id", None)
+            or getattr(event.control, "id", None)
+            or ""
+        )
+        value = bool(event.value)
         if switch_id == "switch-consent":
-            state = "enabled" if event.value else "disabled"
+            state = "enabled" if value else "disabled"
             self._refresh_model_status_label()
             self.announce(f"AI consent {state}.")
             self.announce(f"AI consent {state}. {PRIVACY_GUARANTEE_ANNOUNCEMENT}")
         elif switch_id == "switch-sample-corpus":
-            state = "enabled" if event.value else "disabled"
+            state = "enabled" if value else "disabled"
             self.announce(f"Sample document corpus generation {state}.")
         elif switch_id == "switch-wizard-quarantine-critical":
-            state = "enabled" if event.value else "disabled"
+            state = "enabled" if value else "disabled"
             self.announce(f"Automatic CRITICAL sensitivity quarantine {state}.")
         elif switch_id == "switch-wizard-quarantine-high":
-            state = "enabled" if event.value else "disabled"
+            state = "enabled" if value else "disabled"
             self.announce(f"Automatic HIGH sensitivity quarantine {state}.")
 
     @on(Checkbox.Changed)
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         """Announce starter template and provisioning checkbox selection state changes."""
-        chk_id = getattr(event.checkbox, "id", None) or getattr(
-            event.control, "id", None
-        )
-        if not chk_id:
+        if self._should_skip_bubbled_toggle_event(event):
             return
-
+        chk_id = (
+            getattr(event.checkbox, "id", None)
+            or getattr(event.control, "id", None)
+            or ""
+        )
+        value = bool(event.value)
         if chk_id == "chk-defer-download":
             self._refresh_model_status_label()
-            state = "deferred" if event.value else "automatic"
+            state = "deferred" if value else "automatic"
             self.announce(f"Model download mode set to {state}.")
             return
 
         if chk_id == "chk-sample-corpus":
-            state = "enabled" if event.value else "disabled"
+            state = "enabled" if value else "disabled"
             self.announce(f"Sample document corpus generation {state}.")
             return
 
         if chk_id == "chk-wizard-stage-disabled":
-            mode = "disabled for review" if event.value else "enabled immediately"
+            mode = "disabled for review" if value else "enabled immediately"
             self.announce(f"Starter rule staging mode set to {mode}.")
             return
 
@@ -770,14 +786,14 @@ class WizardModal(ResponsiveModalScreen[None]):
             return
 
         pack_id = chk_id[len(prefix) :]
-        if not self._updating_preset_packs and not event.value:
+        if not self._updating_preset_packs and not value:
             self._packs_auto_suggested_by_preset.discard(pack_id)
         self._refresh_rule_summary_label()
         from app.core.rule_templates import get_starter_templates
 
         for pack in get_starter_templates():
             if pack.id == pack_id:
-                state = "selected" if event.value else "deselected"
+                state = "selected" if value else "deselected"
                 self.announce(f"{pack.title} template pack {state}.")
                 break
 

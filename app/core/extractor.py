@@ -15,7 +15,7 @@ from typing import Any
 import pypdf.errors
 from pydantic import BaseModel, ConfigDict
 
-from app.core.extractor_strategies import registry
+from app.core.extractor_strategies import _load_app_settings, registry
 from app.core.path_utils import safe_relpath
 from app.core.progress import emit_progress
 from app.core.text_utils import sanitize_text
@@ -206,6 +206,23 @@ def evaluate_text_confidence(text: str, ext: str) -> float:
     return 0.4
 
 
+def _submit_bg_job(
+    db: Any, file_path: str, base_dir: str | None, load_text: Callable[[], Any]
+) -> None:
+    """Submit asynchronous text extraction and document persistence on ``db.worker``."""
+    if not (db and hasattr(db, "worker") and db.worker):
+        return
+
+    def _bg_job() -> None:
+        full_text = str(load_text())
+        if base_dir:
+            rel_path = safe_relpath(file_path, base_dir).replace("\\", "/")
+            db.upsert_document(base_dir, rel_path, get_file_hash(file_path), full_text)
+            db.update_tfidf_matrix_cache(base_dir)
+
+    db.worker.submit_background_job(_bg_job)
+
+
 def extract_file_text(
     file_path: str,
     settings=None,
@@ -219,19 +236,12 @@ def extract_file_text(
     ext = os.path.splitext(file_path)[1].lower()
 
     if fast_triage and ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp"):
-        if db and hasattr(db, "worker") and db.worker:
-
-            def _bg_visual_job():
-                full_text = str(
-                    extract_file_text(file_path, settings=settings, fast_triage=False)
-                )
-                if base_dir:
-                    rel_path = safe_relpath(file_path, base_dir).replace("\\", "/")
-                    f_hash = get_file_hash(file_path)
-                    db.upsert_document(base_dir, rel_path, f_hash, full_text)
-                    db.update_tfidf_matrix_cache(base_dir)
-
-            db.worker.submit_background_job(_bg_visual_job)
+        _submit_bg_job(
+            db,
+            file_path,
+            base_dir,
+            lambda: extract_file_text(file_path, settings=settings, fast_triage=False),
+        )
         return ExtractionResult(text="", status=ExtractionStatus.PROVISIONAL)
 
     try:
@@ -288,21 +298,12 @@ def extract_file_text(
             if fast_triage:
                 confidence = evaluate_text_confidence(text, ext)
                 if confidence < 0.8:
-                    if db and hasattr(db, "worker") and db.worker:
-
-                        def _bg_escalation_job():
-                            full_text = str(extractor.extract(file_path, **kwargs))
-                            if base_dir:
-                                rel_path = safe_relpath(file_path, base_dir).replace(
-                                    "\\", "/"
-                                )
-                                f_hash = get_file_hash(file_path)
-                                db.upsert_document(
-                                    base_dir, rel_path, f_hash, full_text
-                                )
-                                db.update_tfidf_matrix_cache(base_dir)
-
-                        db.worker.submit_background_job(_bg_escalation_job)
+                    _submit_bg_job(
+                        db,
+                        file_path,
+                        base_dir,
+                        lambda: extractor.extract(file_path, **kwargs),
+                    )
                     return ExtractionResult(
                         text="",
                         status=ExtractionStatus.PROVISIONAL,
@@ -622,6 +623,13 @@ class _ChunkExtractionBatch:
                 self._db.upsert_document(*row)
 
 
+def _add_chunk_item(chunk: dict, name: str, text: Any, f_hash: str) -> None:
+    """Format and store an extracted item's corpus text and hash in ``chunk``."""
+    text_str = str(text)
+    prefix = "" if text_str.startswith(("[STATUS:", f"{name} ")) else f"{name} "
+    chunk[name] = {"text": f"{prefix}{text_str}", "hash": f_hash}
+
+
 def build_corpus_generator(
     base_dir: str,
     items_to_sort: list,
@@ -661,16 +669,12 @@ def build_corpus_generator(
     dict
         A mapping of item names to their text payloads for a chunk of items.
     """
-    if settings is None:
-        from app.config import AppSettings
-
-        try:
-            settings = AppSettings()
-        except Exception:
-            logger.warning(
-                "Could not load AppSettings; extracting without settings",
-                exc_info=True,
-            )
+    settings = _load_app_settings(
+        settings,
+        logger=logger,
+        level=logging.WARNING,
+        message="Could not load AppSettings; extracting without settings",
+    )
 
     items_to_sort = sorted(items_to_sort)
     try:
@@ -697,14 +701,7 @@ def build_corpus_generator(
                             effective_db,
                             settings=settings,
                         )
-
-                        item_text_str = str(item_text)
-                        chunk[item_name] = {
-                            "text": item_text_str
-                            if item_text_str.startswith(("[STATUS:", item_name + " "))
-                            else item_name + " " + item_text_str,
-                            "hash": file_hash,
-                        }
+                        _add_chunk_item(chunk, item_name, item_text, file_hash)
                 else:
                     from app.core.shared_registry import SharedWorkerPool
 
@@ -743,13 +740,7 @@ def build_corpus_generator(
                             file_hash = ""
                             future.cancel()
 
-                        item_text_str = str(item_text)
-                        chunk[item_name] = {
-                            "text": item_text_str
-                            if item_text_str.startswith(("[STATUS:", item_name + " "))
-                            else item_name + " " + item_text_str,
-                            "hash": file_hash,
-                        }
+                        _add_chunk_item(chunk, item_name, item_text, file_hash)
 
                     item_to_future.clear()
                     del item_to_future

@@ -244,6 +244,9 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                             id="chk-playground-stage-disabled",
                         )
                         chk_stage_pg.tooltip = "Stage committed starter template rules disabled until reviewed in Active Rule Manager"
+                        self._watch_toggle_control(
+                            chk_stage_pg, self.on_pack_checkbox_changed
+                        )
                         yield chk_stage_pg
                         initial_set = set(self._initial_selected_packs)
                         ordered_initial_packs: list[str] = []
@@ -257,8 +260,8 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                                 id=f"chk-playground-pack-{pack.id}",
                             )
                             chk.tooltip = pack.description
-                            self.watch(
-                                chk, "value", self._on_watched_pack_toggle, init=False
+                            self._watch_toggle_control(
+                                chk, self.on_pack_checkbox_changed
                             )
                             yield chk
 
@@ -305,11 +308,6 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             pass
 
         self.announce("Opened interactive sample playground modal.")
-
-    def _on_watched_pack_toggle(self, _value: bool) -> None:
-        """Refresh simulation matrix synchronously when a pack checkbox value changes."""
-        with contextlib.suppress(NoMatches):
-            self._refresh_simulation()
 
     def _get_selected_pack_ids(self) -> list[str]:
         """Return list of pack IDs currently checked in the playground."""
@@ -379,19 +377,25 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
     @on(Checkbox.Changed)
     def on_pack_checkbox_changed(self, event: Checkbox.Changed) -> None:
         """Refresh predictions live when starter rule template pack checkbox is toggled."""
-        chk_id = getattr(event.checkbox, "id", None) or getattr(
-            event.control, "id", None
+        if self._should_skip_bubbled_toggle_event(event):
+            return
+        chk_id = (
+            getattr(event.checkbox, "id", None)
+            or getattr(event.control, "id", None)
+            or ""
         )
+        value = bool(event.value)
         if chk_id == "chk-playground-stage-disabled":
             self._notify_sync(committed=False)
-            mode = "disabled for review" if event.value else "enabled immediately"
+            mode = "disabled for review" if value else "enabled immediately"
             self.announce(f"Starter rule staging mode set to {mode}.")
             return
-        if chk_id and chk_id.startswith("chk-playground-pack-"):
+        if chk_id.startswith("chk-playground-pack-"):
             pack_id = chk_id[len("chk-playground-pack-") :]
-            self._refresh_simulation()
+            with contextlib.suppress(NoMatches):
+                self._refresh_simulation()
             self._notify_sync(committed=False)
-            state = "enabled" if event.value else "disabled"
+            state = "enabled" if value else "disabled"
             self.announce(f"Starter template pack {pack_id} {state}.")
 
     @on(Button.Pressed, "#btn-commit-playground")

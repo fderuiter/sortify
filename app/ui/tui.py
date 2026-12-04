@@ -1,6 +1,7 @@
 """Textual full-screen terminal interface with interactive tree and modal dialogs."""
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import os
@@ -12,7 +13,8 @@ from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.screen import ModalScreen
+from textual.dom import NoScreen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
     Footer,
@@ -106,61 +108,146 @@ from app.ui.widgets.path_diff import (
 )
 from app.ui.widgets.vim_tree import VimTree
 
+logger = logging.getLogger(__name__)
+
 
 class _StableFooter(Footer):
-    """Footer widget that skips redundant async recomposes when active bindings are unchanged."""
+    """Footer that composes bindings synchronously and skips no-op async recomposes."""
 
-    _rendered_binding_signature: tuple[Any, ...] | None = None
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.set_reactive(Footer._bindings_ready, True)
+        self._rendered_bindings_sig: tuple[Any, ...] | None = None
+        self._recompose_pending: bool = False
+        self._tracked_active_screen: Screen[Any] | None = None
 
-    def _current_binding_signature(self) -> tuple[Any, ...]:
+    def _compute_bindings_sig(self) -> tuple[Any, ...] | None:
         if not self._bindings_ready:
-            return ()
-        active_bindings = self.screen.active_bindings
+            return None
+        try:
+            screen = self.screen
+            app = self.app
+        except (NoScreen, LookupError, RuntimeError):
+            return None
+        active_bindings = screen.active_bindings
         shown = tuple(
             (
                 binding.key,
-                self.app.get_key_display(binding),
+                app.get_key_display(binding),
                 binding.description,
                 binding.action,
-                enabled,
-                tooltip,
+                bool(enabled),
+                tooltip or "",
                 binding.group,
             )
             for (_, binding, enabled, tooltip) in active_bindings.values()
             if binding.show
         )
-        palette_entry = None
-        if self.show_command_palette and self.app.ENABLE_COMMAND_PALETTE:
-            palette_map = active_bindings.get(self.app.COMMAND_PALETTE_BINDING)
-            if palette_map is not None:
-                _, binding, enabled, tooltip = palette_map
+        palette_entry: tuple[Any, ...] | None = None
+        if self.show_command_palette and app.ENABLE_COMMAND_PALETTE:
+            raw_palette = active_bindings.get(app.COMMAND_PALETTE_BINDING)
+            if raw_palette is not None:
+                _, p_binding, p_enabled, _p_tooltip = raw_palette
                 palette_entry = (
-                    binding.key,
-                    self.app.get_key_display(binding),
-                    binding.description,
-                    binding.action,
-                    enabled,
-                    tooltip,
+                    p_binding.key,
+                    app.get_key_display(p_binding),
+                    p_binding.description,
+                    p_binding.action,
+                    bool(p_enabled),
+                    p_binding.tooltip or p_binding.description or "",
                 )
-        return (shown, palette_entry, self.compact, self.combine_groups)
+        return (
+            self.compact,
+            self.combine_groups,
+            self.show_command_palette,
+            bool(app.ENABLE_COMMAND_PALETTE),
+            shown,
+            palette_entry,
+        )
 
     def compose(self) -> ComposeResult:
-        self._rendered_binding_signature = self._current_binding_signature()
+        if self._bindings_ready:
+            self._rendered_bindings_sig = self._compute_bindings_sig()
         yield from super().compose()
 
-    async def recompose(self) -> None:
-        if not self.is_attached or self._pruning:
+    def _request_recompose_if_changed(self) -> None:
+        self._bindings_ready = True
+        try:
+            app = self.app
+            _ = self.screen
+        except (NoScreen, LookupError, RuntimeError):
             return
+        if not app.app_focus or not self.is_attached:
+            return
+        new_sig = self._compute_bindings_sig()
         if (
             self.children
-            and self._rendered_binding_signature is not None
-            and self._current_binding_signature() == self._rendered_binding_signature
+            and new_sig is not None
+            and new_sig == self._rendered_bindings_sig
+        ):
+            return
+        if not self._recompose_pending:
+            self._recompose_pending = True
+            self.call_after_refresh(self.recompose)
+
+    def _sync_active_screen_subscription(
+        self, active_screen: Screen[Any] | None
+    ) -> None:
+        try:
+            own_screen = self.screen
+        except (NoScreen, RuntimeError):
+            own_screen = None
+        if (
+            self._tracked_active_screen is not None
+            and self._tracked_active_screen is not own_screen
+        ):
+            self._tracked_active_screen.bindings_updated_signal.unsubscribe(self)
+        self._tracked_active_screen = active_screen
+        if active_screen is not None and active_screen is not own_screen:
+            active_screen.bindings_updated_signal.subscribe(
+                self, self._on_external_bindings_changed
+            )
+
+    def _on_active_screen_changed(self, active_screen: Screen[Any]) -> None:
+        self._sync_active_screen_subscription(active_screen)
+        self._request_recompose_if_changed()
+
+    def _on_external_bindings_changed(self, _screen: Screen[Any]) -> None:
+        self._request_recompose_if_changed()
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.app.screen_change_signal.subscribe(self, self._on_active_screen_changed)
+        with contextlib.suppress(NoScreen, LookupError, RuntimeError):
+            self._sync_active_screen_subscription(self.app.screen)
+
+    def on_unmount(self) -> None:
+        self._sync_active_screen_subscription(None)
+        with contextlib.suppress(LookupError, RuntimeError):
+            self.app.screen_change_signal.unsubscribe(self)
+        super().on_unmount()
+
+    def bindings_changed(self, screen: Screen[Any]) -> None:
+        try:
+            current_screen = self.screen
+        except (NoScreen, RuntimeError):
+            return
+        if screen is not current_screen:
+            return
+        self._request_recompose_if_changed()
+
+    async def recompose(self) -> None:
+        self._recompose_pending = False
+        if not self.is_attached or self._pruning:
+            return
+        new_sig = self._compute_bindings_sig()
+        if (
+            self.children
+            and new_sig is not None
+            and new_sig == self._rendered_bindings_sig
         ):
             return
         await super().recompose()
-
-
-logger = logging.getLogger(__name__)
 
 
 class AutoSorterTUI(
@@ -714,9 +801,7 @@ class AutoSorterTUI(
         )
         sb.tooltip = "Application status and screen reader announcement bar"
         yield sb
-        footer = _StableFooter()
-        footer.set_reactive(Footer._bindings_ready, True)
-        yield footer
+        yield _StableFooter()
 
     def announce(
         self,

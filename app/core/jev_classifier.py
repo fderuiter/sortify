@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -92,47 +93,60 @@ def _extract_pdf_snippet(file_path: str) -> str:
     return ""
 
 
-def _extract_docx_snippet(file_path: str) -> str:
-    """Extract paragraphs, tables, headers, and footers snippet from a DOCX file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _extract_docx_text
+_STRATEGY_SNIPPET_SPECS: dict[str, tuple[str, str, str, str | None]] = {
+    "docx": ("DOCX", "_extract_docx_text", "binary_stream", None),
+    "pptx": ("PPTX", "_extract_pptx_text", "binary_stream", None),
+    "eml": ("EML", "_extract_eml_parts", "path_bounded", None),
+    "odt": ("ODT", "_extract_odt_text", "path_bounded", None),
+    "rtf": ("RTF", "_extract_rtf_text", "prefix", "latin-1"),
+    "html": ("HTML", "_strip_html_to_text", "prefix", "utf-8"),
+}
 
-        with open(file_path, "rb") as f:
-            raw_text = _extract_docx_text(f, max_chars=4096)
+
+def _run_strategy_snippet(kind: str, file_path: str) -> str:
+    """Extract a normalized 4096-character lowercase snippet via a shared strategy spec."""
+    label, fn_name, mode, encoding = _STRATEGY_SNIPPET_SPECS[kind]
+    try:
+        from app.core import extractor_strategies as strategies
+
+        extractor_fn = getattr(strategies, fn_name)
+        if mode == "binary_stream":
+            with open(file_path, "rb") as f:
+                raw_text = extractor_fn(f, max_chars=4096)
+        elif mode == "prefix":
+            raw_prefix, _ = strategies._read_bounded_text_prefix(
+                file_path, 65536, encoding=encoding or "utf-8"
+            )
+            raw_text, _ = extractor_fn(raw_prefix, max_rows=200, max_chars=4096)
+        else:
+            raw_text = extractor_fn(file_path, max_rows=200, max_chars=4096)[0]
         return " ".join(raw_text.split())[:4096].lower()
     except Exception as e:
         logger.debug(
-            f"Fast DOCX snippet extraction failed for {file_path}: {e}",
+            f"Fast {label} snippet extraction failed for {file_path}: {e}",
             exc_info=True,
         )
     return ""
 
 
+_extract_docx_snippet = functools.partial(_run_strategy_snippet, "docx")
+_extract_pptx_snippet = functools.partial(_run_strategy_snippet, "pptx")
+
+
 def _extract_xlsx_snippet(file_path: str) -> str:
     """Extract first sheet text snippet from an XLSX file up to 4096 characters."""
     try:
-        import openpyxl  # type: ignore[import-untyped]
+        from app.core.extractor_strategies import _stream_openpyxl_workbook
 
-        with open(file_path, "rb") as f:
-            wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
-            try:
-                if wb.sheetnames:
-                    sheet = wb[wb.sheetnames[0]]
-                    text_parts = []
-                    curr_len = 0
-                    for row in sheet.iter_rows(values_only=True):
-                        row_str = " ".join(
-                            str(cell) for cell in row if cell is not None
-                        ).strip()
-                        if not row_str:
-                            continue
-                        text_parts.append(row_str)
-                        curr_len += len(row_str) + 1
-                        if curr_len >= 4096:
-                            break
-                    return " ".join(text_parts)[:4096].lower()
-            finally:
-                wb.close()
+        text, _ = _stream_openpyxl_workbook(
+            file_path,
+            max_sheets=1,
+            max_rows=None,
+            max_chars=4096,
+            skip_empty_rows=True,
+            separator=" ",
+        )
+        return text.lower()
     except Exception as e:
         logger.debug(
             f"Fast XLSX snippet extraction failed for {file_path}: {e}",
@@ -174,86 +188,35 @@ def _extract_xls_snippet(file_path: str) -> str:
     return ""
 
 
-def _extract_pptx_snippet(file_path: str) -> str:
-    """Extract multi-slide text, tables, group shapes, and notes snippet from a PPTX file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _extract_pptx_text
+_PLAIN_SNIPPET_EXTENSIONS = frozenset(
+    {
+        ".txt",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".xml",
+        ".yaml",
+        ".yml",
+        ".log",
+        ".md",
+        ".rst",
+        ".py",
+        ".js",
+    }
+)
 
-        with open(file_path, "rb") as f:
-            raw_text = _extract_pptx_text(f, max_chars=4096)
-        return " ".join(raw_text.split())[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast PPTX snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-def _extract_eml_snippet(file_path: str) -> str:
-    """Extract headers and body text snippet from an EML file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _extract_eml_parts
-
-        raw_text, _, _ = _extract_eml_parts(
-            file_path, max_rows=200, max_chars=4096, collect_attachments=False
-        )
-        return " ".join(raw_text.split())[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast EML snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-def _extract_rtf_snippet(file_path: str) -> str:
-    """Extract stripped plain-text snippet from an RTF file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _extract_rtf_text
-
-        with open(file_path, encoding="latin-1", errors="ignore") as f:
-            raw_rtf = f.read(65536)
-        raw_text, _ = _extract_rtf_text(raw_rtf, max_rows=200, max_chars=4096)
-        return " ".join(raw_text.split())[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast RTF snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-def _extract_odt_snippet(file_path: str) -> str:
-    """Extract body and header text snippet from an ODT file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _extract_odt_text
-
-        raw_text, _ = _extract_odt_text(file_path, max_rows=200, max_chars=4096)
-        return " ".join(raw_text.split())[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast ODT snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
-
-
-def _extract_html_snippet(file_path: str) -> str:
-    """Extract visible plain-text snippet from an HTML file up to 4096 characters."""
-    try:
-        from app.core.extractor_strategies import _strip_html_to_text
-
-        with open(file_path, encoding="utf-8", errors="ignore") as f:
-            raw_html = f.read(65536)
-        raw_text, _ = _strip_html_to_text(raw_html, max_rows=200, max_chars=4096)
-        return " ".join(raw_text.split())[:4096].lower()
-    except Exception as e:
-        logger.debug(
-            f"Fast HTML snippet extraction failed for {file_path}: {e}",
-            exc_info=True,
-        )
-    return ""
+_SNIPPET_EXTRACTORS: dict[str, Callable[[str], str]] = {
+    ".html": functools.partial(_run_strategy_snippet, "html"),
+    ".htm": functools.partial(_run_strategy_snippet, "html"),
+    ".pdf": _extract_pdf_snippet,
+    ".docx": _extract_docx_snippet,
+    ".xlsx": _extract_xlsx_snippet,
+    ".xls": _extract_xls_snippet,
+    ".pptx": _extract_pptx_snippet,
+    ".eml": functools.partial(_run_strategy_snippet, "eml"),
+    ".rtf": functools.partial(_run_strategy_snippet, "rtf"),
+    ".odt": functools.partial(_run_strategy_snippet, "odt"),
+}
 
 
 @functools.lru_cache(maxsize=512)
@@ -762,42 +725,13 @@ class JevClassifierEngine:
                 # Snippet is best-effort; an unreadable file is classified by name only.
                 with contextlib.suppress(OSError):
                     if os.path.getsize(file_path) <= 10 * 1024 * 1024:
-                        if ext in {
-                            ".txt",
-                            ".csv",
-                            ".tsv",
-                            ".json",
-                            ".xml",
-                            ".yaml",
-                            ".yml",
-                            ".log",
-                            ".md",
-                            ".rst",
-                            ".py",
-                            ".js",
-                        }:
+                        if ext in _PLAIN_SNIPPET_EXTENSIONS:
                             with open(
                                 file_path, encoding="utf-8", errors="ignore"
                             ) as f:
                                 snippet = f.read(4096).lower()
-                        elif ext in {".html", ".htm"}:
-                            snippet = _extract_html_snippet(file_path)
-                        elif ext == ".pdf":
-                            snippet = _extract_pdf_snippet(file_path)
-                        elif ext == ".docx":
-                            snippet = _extract_docx_snippet(file_path)
-                        elif ext == ".xlsx":
-                            snippet = _extract_xlsx_snippet(file_path)
-                        elif ext == ".xls":
-                            snippet = _extract_xls_snippet(file_path)
-                        elif ext == ".pptx":
-                            snippet = _extract_pptx_snippet(file_path)
-                        elif ext == ".eml":
-                            snippet = _extract_eml_snippet(file_path)
-                        elif ext == ".rtf":
-                            snippet = _extract_rtf_snippet(file_path)
-                        elif ext == ".odt":
-                            snippet = _extract_odt_snippet(file_path)
+                        elif snippet_extractor := _SNIPPET_EXTRACTORS.get(ext):
+                            snippet = snippet_extractor(file_path)
 
             text_to_check = f"{fn_lower} {snippet}"
 
