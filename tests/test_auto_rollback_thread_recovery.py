@@ -9,20 +9,12 @@ from app.core.db_worker import DBWorker
 from app.core.history import HistoryManager
 from app.core.mover import execute_moves
 
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
+
 
 @pytest.fixture
-def test_env(tmp_path):
-    base_dir = str(tmp_path / "test_base")
-    os.makedirs(base_dir, exist_ok=True)
-
-    db_worker = DBWorker()
-    db_path = tmp_path / "test_docs.db"
-    db = Database(db_path, worker=db_worker)
-
-    cache_path = tmp_path / "test_cache.db"
-    cache = CacheManager(str(cache_path), worker=db_worker)
-
-    history_manager = HistoryManager(db, cache, str(tmp_path / "test_history.db"))
+def test_env(test_history_env: HistoryEnv) -> HistoryEnv:
+    base_dir, db, cache, history_manager, db_worker = test_history_env
 
     # Create dummy files to move
     file1 = os.path.join(base_dir, "file1.txt")
@@ -30,8 +22,7 @@ def test_env(tmp_path):
         f.write("content 1")
     db.upsert_document(base_dir, "file1.txt", "hash1", "text1")
 
-    yield base_dir, db, cache, history_manager, db_worker
-    db_worker.stop()
+    return base_dir, db, cache, history_manager, db_worker
 
 
 def test_automatic_rollback_on_failed_move(test_env):

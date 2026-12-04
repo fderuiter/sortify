@@ -11,20 +11,13 @@ from app.core.db_worker import DBWorker
 from app.core.history import HistoryManager
 from app.core.mover import execute_moves
 
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
+
 
 @pytest.fixture
-def env(tmp_path):
-    base_dir = tmp_path / "inbox"
-    base_dir.mkdir()
-    worker = DBWorker()
-    db = Database(tmp_path / "docs.db", worker=worker)
-    cache = CacheManager(str(tmp_path / "cache.db"), worker=worker)
-    history = HistoryManager(db, cache, str(tmp_path / "history.db"))
-    yield str(base_dir), db, history
-    worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
+def env(test_history_env: HistoryEnv) -> tuple[str, Database, HistoryManager]:
+    base_dir, db, _cache, history, _worker = test_history_env
+    return base_dir, db, history
 
 
 def test_text_md5_in_db_does_not_fail_verification(env):

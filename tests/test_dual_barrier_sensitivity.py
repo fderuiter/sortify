@@ -1,5 +1,4 @@
 import os
-import tempfile
 import time
 from pathlib import Path
 
@@ -9,56 +8,32 @@ from app.config import Settings
 from app.core.analyzer import IncrementalAnalyzer
 from app.core.daemon import ContinuousWatchdogDaemon
 from app.core.db import Database
-from app.core.db_worker import DBWorker
 from app.core.mover import AsyncMoveEngine
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 
-_test_dir = None
-db_worker = None
-db = None
 
-
-def setup_module(module):
-    global _test_dir, db_worker, db
-    _test_dir = tempfile.mkdtemp(prefix="sortify_dual_barrier_test_")
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "autosorter.db", db_worker)
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-    from app.core.resilient_file_ops import resilient_rmtree
-
-    clear_connection_cache(only_current_and_inactive=False)
-    if _test_dir and os.path.exists(_test_dir):
-        resilient_rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    db.clear()
-    yield
-
-
-def test_default_settings_disable_auto_quarantine_until_enabled():
+def test_default_settings_disable_auto_quarantine_until_enabled(
+    session_db: Database,
+):
     """Automatic sensitivity quarantine defaults to disabled ([]) until explicitly opted in."""
     default_settings = Settings()
     assert default_settings.AUTO_QUARANTINE_RATINGS == []
 
-    service = QuarantineInterceptorService(db=db, runtime_settings=default_settings)
+    service = QuarantineInterceptorService(
+        db=session_db, runtime_settings=default_settings
+    )
     assert service.auto_quarantine_ratings == []
 
 
-def test_upstream_barrier_jev_classification_and_hold():
+def test_upstream_barrier_jev_classification_and_hold(
+    session_db: Database, tmp_path: Path
+):
     """Requirement 1: QuarantineInterceptorService calls JevClassifierEngine and holds CRITICAL/HIGH files in quarantine staging with policy_action='sensitivity_hold' under 150ms SLA when opted in."""
     service = QuarantineInterceptorService(
-        db=db, auto_quarantine_ratings=["CRITICAL", "HIGH"]
+        db=session_db, auto_quarantine_ratings=["CRITICAL", "HIGH"]
     )
 
-    sample_dir = os.path.join(_test_dir, "upstream_sample")
+    sample_dir = os.path.join(tmp_path, "upstream_sample")
     os.makedirs(sample_dir, exist_ok=True)
 
     med_file = os.path.join(sample_dir, "medical_patient_chart.txt")
@@ -93,7 +68,7 @@ def test_upstream_barrier_jev_classification_and_hold():
     assert result["policy_action"] == "sensitivity_hold"
 
     # Verify structured audit log in database
-    record = db.get_quarantine_record(job_id)
+    record = session_db.get_quarantine_record(job_id)
     assert record["status"] == "QUARANTINED"
     assert record["policy_action"] == "sensitivity_hold"
 
@@ -105,7 +80,7 @@ def test_upstream_barrier_jev_classification_and_hold():
 
 
 @pytest.mark.anyio
-async def test_upstream_daemon_halts_on_sensitivity_hold(tmp_path):
+async def test_upstream_daemon_halts_on_sensitivity_hold(tmp_path: Path):
     """Requirement 2: ContinuousWatchdogDaemon treats sensitivity_hold as terminal and halts fast-path plan generation."""
     from app.core.db_conn import clear_connection_cache
 
@@ -140,9 +115,9 @@ async def test_upstream_daemon_halts_on_sensitivity_hold(tmp_path):
         clear_connection_cache(only_current_and_inactive=False)
 
 
-def test_analyzer_plan_node_sensitivity_metadata():
+def test_analyzer_plan_node_sensitivity_metadata(session_db: Database, tmp_path: Path):
     """Requirement 3 / Acceptance Criterion 3: IncrementalAnalyzer records sensitivity_rating and sensitivity_score in plan nodes."""
-    sample_dir = os.path.join(_test_dir, "analyzer_sample")
+    sample_dir = os.path.join(tmp_path, "analyzer_sample")
     os.makedirs(sample_dir, exist_ok=True)
 
     med_file = os.path.join(sample_dir, "clinical_trial_report.txt")
@@ -153,7 +128,7 @@ def test_analyzer_plan_node_sensitivity_metadata():
     with open(pub_file, "w", encoding="utf-8") as f:
         f.write("General public documentation file")
 
-    db.upsert_documents(
+    session_db.upsert_documents(
         [
             (
                 sample_dir,
@@ -173,7 +148,7 @@ def test_analyzer_plan_node_sensitivity_metadata():
         "readme.txt": jev_classifier.classify(pub_file),
     }
 
-    analyzer = IncrementalAnalyzer(max_folders=12, stop_words=set(), db=db)
+    analyzer = IncrementalAnalyzer(max_folders=12, stop_words=set(), db=session_db)
     sorting_plan = analyzer.generate_sorting_plan(
         base_dir=sample_dir, jev_results=jev_results
     )
@@ -211,9 +186,9 @@ def test_analyzer_plan_node_sensitivity_metadata():
     assert pub_node["sensitivity_rating"] in ("LOW", "MEDIUM")
 
 
-def test_downstream_barrier_mover_interception():
+def test_downstream_barrier_mover_interception(session_db: Database, tmp_path: Path):
     """Requirement 3 & 4: AsyncMoveEngine evaluates node sensitivity metadata and redirects HIGH/CRITICAL files to _Compliance_Quarantine."""
-    sample_dir = os.path.join(_test_dir, "mover_sample")
+    sample_dir = os.path.join(tmp_path, "mover_sample")
     os.makedirs(sample_dir, exist_ok=True)
 
     high_risk_file = os.path.join(sample_dir, "patient_health_data.txt")
@@ -238,7 +213,7 @@ def test_downstream_barrier_mover_interception():
     result = engine.execute(
         base_dir=sample_dir,
         plan=plan,
-        db=db,
+        db=session_db,
         history_manager=None,
         runtime_settings=settings,
     )
@@ -254,16 +229,16 @@ def test_downstream_barrier_mover_interception():
     assert os.path.exists(quarantine_target)
 
     # Verify structured audit log recorded in quarantine_records
-    records = db.get_quarantine_records_by_base_dir(sample_dir)
+    records = session_db.get_quarantine_records_by_base_dir(sample_dir)
     assert len(records) >= 1
     rec = records[0]
     assert rec["status"] == "QUARANTINED"
     assert rec["policy_action"] == "sensitivity_hold"
 
 
-def test_administrative_controls_custom_settings():
+def test_administrative_controls_custom_settings(session_db: Database, tmp_path: Path):
     """Requirement 5: Custom runtime settings for AUTO_QUARANTINE_RATINGS and QUARANTINE_DIR_NAME."""
-    sample_dir = os.path.join(_test_dir, "custom_settings_sample")
+    sample_dir = os.path.join(tmp_path, "custom_settings_sample")
     os.makedirs(sample_dir, exist_ok=True)
 
     med_risk_file = os.path.join(sample_dir, "medium_risk_invoice.txt")
@@ -289,7 +264,7 @@ def test_administrative_controls_custom_settings():
     engine.execute(
         base_dir=sample_dir,
         plan=plan,
-        db=db,
+        db=session_db,
         history_manager=None,
         runtime_settings=custom_settings,
     )

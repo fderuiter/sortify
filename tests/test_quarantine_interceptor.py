@@ -1,6 +1,5 @@
 import os
 import shutil
-import tempfile
 import time
 import unittest.mock
 from pathlib import Path
@@ -8,47 +7,18 @@ from pathlib import Path
 import pytest
 
 from app.core.db import Database
-from app.core.db_worker import DBWorker
 from app.core.policy_engine import PolicyEngine
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 from app.core.resilient_file_ops import atomic_quarantine_relocation
 from app.core.scanner import get_files_recursively
 
-_test_dir = None
-db_worker = None
-db = None
 
-
-def setup_module(module):
-    global _test_dir, db_worker, db
-    _test_dir = tempfile.mkdtemp(prefix="sortify_quarantine_test_")
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "autosorter.db", db_worker)
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    if _test_dir and os.path.exists(_test_dir):
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    db.clear()
-    yield
-
-
-def test_quarantine_staging_ingestion():
+def test_quarantine_staging_ingestion(session_db: Database, tmp_path: Path):
     """Test that incoming documents are immediately placed in _Quarantine_Staging with STAGED status and job ID."""
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
 
     # Create dummy source file
-    sample_dir = os.path.join(_test_dir, "ingest_sample")
+    sample_dir = os.path.join(tmp_path, "ingest_sample")
     os.makedirs(sample_dir, exist_ok=True)
     sample_file = os.path.join(sample_dir, "patient_record.txt")
     with open(sample_file, "w", encoding="utf-8") as f:
@@ -74,16 +44,18 @@ def test_quarantine_staging_ingestion():
         assert file_mode == 0o600
 
     # Verify DB record creation
-    record = db.get_quarantine_record(res["job_id"])
+    record = session_db.get_quarantine_record(res["job_id"])
     assert record is not None
     assert record["status"] == "STAGED"
     assert len(record["audit_log"]) >= 1
     assert record["audit_log"][0]["status"] == "STAGED"
 
 
-def test_quarantine_existing_directory_permissions_enforcement():
+def test_quarantine_existing_directory_permissions_enforcement(
+    session_db: Database, tmp_path: Path
+):
     """Test that stage_incoming_file enforces 0o700 mode on existing pre-created staging directories."""
-    sample_dir = os.path.join(_test_dir, "existing_dir_sample")
+    sample_dir = os.path.join(tmp_path, "existing_dir_sample")
     os.makedirs(sample_dir, exist_ok=True)
     quarantine_dir = os.path.join(sample_dir, "_Quarantine_Staging")
     os.makedirs(quarantine_dir, exist_ok=True)
@@ -96,7 +68,7 @@ def test_quarantine_existing_directory_permissions_enforcement():
     with open(sample_file, "w", encoding="utf-8") as f:
         f.write("Sample document content")
 
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
     res = service.stage_incoming_file(source_path=sample_file, base_dir=sample_dir)
 
     if os.name == "posix":
@@ -108,11 +80,13 @@ def test_quarantine_existing_directory_permissions_enforcement():
         assert file_mode == 0o600
 
 
-def test_quarantine_archive_extraction_permissions():
+def test_quarantine_archive_extraction_permissions(
+    session_db: Database, tmp_path: Path
+):
     """Test that archive contents unpacked during process_quarantine_job have 0o600 mode applied."""
     import zipfile
 
-    sample_dir = os.path.join(_test_dir, "archive_perm_sample")
+    sample_dir = os.path.join(tmp_path, "archive_perm_sample")
     os.makedirs(sample_dir, exist_ok=True)
 
     zip_path = os.path.join(sample_dir, "patient_archive.zip")
@@ -127,7 +101,7 @@ def test_quarantine_archive_extraction_permissions():
             "priority": 100,
         }
     ]
-    service = QuarantineInterceptorService(db=db, policies=policies)
+    service = QuarantineInterceptorService(db=session_db, policies=policies)
     staged_info = service.stage_incoming_file(source_path=zip_path, base_dir=sample_dir)
 
     result = service.process_quarantine_job(staged_info["job_id"])
@@ -143,9 +117,9 @@ def test_quarantine_archive_extraction_permissions():
         assert extracted_mode == 0o600
 
 
-def test_quarantine_isolation_in_scanner():
+def test_quarantine_isolation_in_scanner(session_db: Database, tmp_path: Path):
     """Test that unreleased files in _Quarantine_Staging remain isolated from standard scanner folder views."""
-    sample_dir = os.path.join(_test_dir, "scanner_isolation")
+    sample_dir = os.path.join(tmp_path, "scanner_isolation")
     os.makedirs(sample_dir, exist_ok=True)
 
     # Standard document
@@ -154,7 +128,7 @@ def test_quarantine_isolation_in_scanner():
         f.write("Regular public document content")
 
     # Staged document in quarantine
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
     service.stage_incoming_file(source_path=regular_file, base_dir=sample_dir)
 
     # Scan directory recursively
@@ -205,7 +179,7 @@ def test_extended_policy_engine_actions():
     assert rule2.action == "archive"
 
 
-def test_pii_scrubbing_and_release_pipeline():
+def test_pii_scrubbing_and_release_pipeline(session_db: Database, tmp_path: Path):
     """Test background worker execution of PII scrubbing and document release for action: redact."""
     policies = [
         {
@@ -217,9 +191,9 @@ def test_pii_scrubbing_and_release_pipeline():
         }
     ]
 
-    service = QuarantineInterceptorService(db=db, policies=policies)
+    service = QuarantineInterceptorService(db=session_db, policies=policies)
 
-    sample_dir = os.path.join(_test_dir, "redact_pipeline")
+    sample_dir = os.path.join(tmp_path, "redact_pipeline")
     os.makedirs(sample_dir, exist_ok=True)
     sensitive_file = os.path.join(sample_dir, "trial_data.txt")
     with open(sensitive_file, "w", encoding="utf-8") as f:
@@ -258,7 +232,7 @@ def test_pii_scrubbing_and_release_pipeline():
     )
 
 
-def test_redaction_write_failure_is_not_released():
+def test_redaction_write_failure_is_not_released(session_db: Database, tmp_path: Path):
     """If the redacted text cannot be written, the original must not be released."""
     policies = [
         {
@@ -269,9 +243,9 @@ def test_redaction_write_failure_is_not_released():
             "priority": 100,
         }
     ]
-    service = QuarantineInterceptorService(db=db, policies=policies)
+    service = QuarantineInterceptorService(db=session_db, policies=policies)
 
-    sample_dir = os.path.join(_test_dir, "redact_write_failure")
+    sample_dir = os.path.join(tmp_path, "redact_write_failure")
     os.makedirs(sample_dir, exist_ok=True)
     sensitive_file = os.path.join(sample_dir, "trial_data.txt")
     original = "Confidential Medical Report for Subject 101 with sensitive findings"
@@ -290,7 +264,7 @@ def test_redaction_write_failure_is_not_released():
         result = service.process_quarantine_job(job_id)
 
     assert result["status"] == "MANUAL_REVIEW_REQUIRED"
-    stored = db.get_quarantine_record(job_id)
+    stored = session_db.get_quarantine_record(job_id)
     assert stored["status"] == "MANUAL_REVIEW_REQUIRED"
     audit_statuses = [entry["status"] for entry in stored["audit_log"]]
     assert "REDACTED" not in audit_statuses
@@ -298,7 +272,7 @@ def test_redaction_write_failure_is_not_released():
     assert not os.path.exists(os.path.join(sample_dir, "Clean_Out", "trial_data.txt"))
 
 
-def test_policy_action_archive():
+def test_policy_action_archive(session_db: Database, tmp_path: Path):
     """Test background worker execution for action: archive."""
     policies = [
         {
@@ -309,9 +283,9 @@ def test_policy_action_archive():
             "priority": 50,
         }
     ]
-    service = QuarantineInterceptorService(db=db, policies=policies)
+    service = QuarantineInterceptorService(db=session_db, policies=policies)
 
-    sample_dir = os.path.join(_test_dir, "archive_test")
+    sample_dir = os.path.join(tmp_path, "archive_test")
     os.makedirs(sample_dir, exist_ok=True)
     obsolete_file = os.path.join(sample_dir, "obsolete_record.txt")
     with open(obsolete_file, "w", encoding="utf-8") as f:
@@ -329,13 +303,13 @@ def test_policy_action_archive():
     )
 
 
-def test_worker_timeout_and_dead_letter_queue():
+def test_worker_timeout_and_dead_letter_queue(session_db: Database, tmp_path: Path):
     """Test that forensic scanning jobs exceeding timeout threshold trigger TimeoutError and move to DLQ."""
     service = QuarantineInterceptorService(
-        db=db, worker_timeout=0.001
+        db=session_db, worker_timeout=0.001
     )  # 1 ms timeout to force timeout exception
 
-    sample_dir = os.path.join(_test_dir, "dlq_test")
+    sample_dir = os.path.join(tmp_path, "dlq_test")
     os.makedirs(sample_dir, exist_ok=True)
     heavy_file = os.path.join(sample_dir, "heavy_archive.txt")
     with open(heavy_file, "w", encoding="utf-8") as f:
@@ -358,15 +332,17 @@ def test_worker_timeout_and_dead_letter_queue():
     assert service.dlq_records[0]["job_id"] == job_id
 
     # Check DB record status and audit log
-    record = db.get_quarantine_record(job_id)
+    record = session_db.get_quarantine_record(job_id)
     assert record["status"] == "MANUAL_REVIEW_REQUIRED"
     assert "timeout" in record["error_message"].lower()
 
 
-def test_resolve_safe_target_dir_validation_and_containment(caplog):
+def test_resolve_safe_target_dir_validation_and_containment(
+    caplog, session_db: Database, tmp_path: Path
+):
     """Test resolve_safe_target_dir validates subfolder paths and enforces containment within base_dir."""
-    service = QuarantineInterceptorService(db=db)
-    base_workspace = os.path.join(_test_dir, "workspace")
+    service = QuarantineInterceptorService(db=session_db)
+    base_workspace = os.path.join(tmp_path, "workspace")
     os.makedirs(base_workspace, exist_ok=True)
 
     # 1. Valid relative subfolders
@@ -410,7 +386,9 @@ def test_resolve_safe_target_dir_validation_and_containment(caplog):
     assert abs_win_res == os.path.join(base_workspace, "Default_Folder")
 
 
-def test_quarantine_job_sanitizes_traversal_target_path():
+def test_quarantine_job_sanitizes_traversal_target_path(
+    session_db: Database, tmp_path: Path
+):
     """Test policy execution with path traversal target_path safely falls back to default folders within base_dir."""
     policies = [
         {
@@ -421,9 +399,9 @@ def test_quarantine_job_sanitizes_traversal_target_path():
             "priority": 100,
         }
     ]
-    service = QuarantineInterceptorService(db=db, policies=policies)
+    service = QuarantineInterceptorService(db=session_db, policies=policies)
 
-    sample_dir = os.path.join(_test_dir, "traversal_job_test")
+    sample_dir = os.path.join(tmp_path, "traversal_job_test")
     os.makedirs(sample_dir, exist_ok=True)
     file_path = os.path.join(sample_dir, "malicious_doc.txt")
     with open(file_path, "w", encoding="utf-8") as f:
@@ -448,9 +426,9 @@ def test_quarantine_job_sanitizes_traversal_target_path():
     assert not os.path.exists(escaped_file)
 
 
-def test_atomic_quarantine_relocation_context_manager_rollback():
+def test_atomic_quarantine_relocation_context_manager_rollback(tmp_path: Path):
     """Test atomic_quarantine_relocation moves file on entry and rolls back on exception."""
-    sample_dir = os.path.join(_test_dir, "context_manager_test")
+    sample_dir = os.path.join(tmp_path, "context_manager_test")
     os.makedirs(sample_dir, exist_ok=True)
 
     staged_path = os.path.join(sample_dir, "staged_file.txt")
@@ -482,11 +460,11 @@ def test_atomic_quarantine_relocation_context_manager_rollback():
         assert f.read() == "Important staged content"
 
 
-def test_quarantine_worker_db_failure_rollback():
+def test_quarantine_worker_db_failure_rollback(session_db: Database, tmp_path: Path):
     """Test worker action restores file to staged_path when database update fails."""
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
 
-    sample_dir = os.path.join(_test_dir, "worker_rollback_test")
+    sample_dir = os.path.join(tmp_path, "worker_rollback_test")
     out_dir = os.path.join(sample_dir, "output")
     os.makedirs(sample_dir, exist_ok=True)
     sample_file = os.path.join(sample_dir, "doc_to_release.txt")
@@ -501,14 +479,14 @@ def test_quarantine_worker_db_failure_rollback():
 
     dest_file = os.path.join(out_dir, "doc_to_release.txt")
 
-    orig_update = db.update_quarantine_status
+    orig_update = session_db.update_quarantine_status
 
     def side_effect_update(job_id, status, **kwargs):
         if status == "RELEASED":
             raise RuntimeError("Database connection lost during release")
         return orig_update(job_id, status, **kwargs)
 
-    db.update_quarantine_status = unittest.mock.MagicMock(
+    session_db.update_quarantine_status = unittest.mock.MagicMock(
         side_effect=side_effect_update
     )
 
@@ -521,14 +499,16 @@ def test_quarantine_worker_db_failure_rollback():
         assert os.path.exists(staged_path)
         assert not os.path.exists(dest_file)
     finally:
-        db.update_quarantine_status = orig_update
+        session_db.update_quarantine_status = orig_update
 
 
-def test_release_over_unchanged_original_leaves_one_file():
+def test_release_over_unchanged_original_leaves_one_file(
+    session_db: Database, tmp_path: Path
+):
     """Releasing a staged copy back over its unchanged original keeps one file, no `_1` copy (#907)."""
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
 
-    sample_dir = os.path.join(_test_dir, "release_in_place")
+    sample_dir = os.path.join(tmp_path, "release_in_place")
     os.makedirs(sample_dir, exist_ok=True)
     sample_file = os.path.join(sample_dir, "notes.txt")
     with open(sample_file, "w", encoding="utf-8") as f:
@@ -546,11 +526,13 @@ def test_release_over_unchanged_original_leaves_one_file():
         assert f.read() == "Normal document content"
 
 
-def test_release_never_overwrites_a_changed_original():
+def test_release_never_overwrites_a_changed_original(
+    session_db: Database, tmp_path: Path
+):
     """If the original changed after staging, release keeps both versions."""
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
 
-    sample_dir = os.path.join(_test_dir, "release_changed_original")
+    sample_dir = os.path.join(tmp_path, "release_changed_original")
     os.makedirs(sample_dir, exist_ok=True)
     sample_file = os.path.join(sample_dir, "notes.txt")
     with open(sample_file, "w", encoding="utf-8") as f:
@@ -570,20 +552,22 @@ def test_release_never_overwrites_a_changed_original():
     assert contents == {"Version one", "Version two"}
 
 
-def test_quarantine_cli_release_db_failure_rollback():
+def test_quarantine_cli_release_db_failure_rollback(
+    session_db: Database, tmp_path: Path
+):
     """Test CLI release command restores file to staged_path when database update fails."""
     import argparse
 
     from app.cli.quarantine_cli import handle_quarantine_command
 
-    sample_dir = os.path.join(_test_dir, "cli_rollback_test")
+    sample_dir = os.path.join(tmp_path, "cli_rollback_test")
     out_dir = os.path.join(sample_dir, "output")
     os.makedirs(sample_dir, exist_ok=True)
     sample_file = os.path.join(sample_dir, "cli_doc.txt")
     with open(sample_file, "w", encoding="utf-8") as f:
         f.write("CLI release test content")
 
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
     staged_info = service.stage_incoming_file(
         source_path=sample_file, base_dir=sample_dir
     )
@@ -598,7 +582,7 @@ def test_quarantine_cli_release_db_failure_rollback():
         job_id=job_id,
         job_id_pos=None,
         dest_dir=out_dir,
-        db_path=str(Path(_test_dir) / "autosorter.db"),
+        db_path=session_db.db_path,
         quiet=True,
         json=False,
     )
@@ -616,7 +600,9 @@ def test_quarantine_cli_release_db_failure_rollback():
     assert not os.path.exists(released_dest)
 
 
-def test_quarantine_interceptor_presorted_policies():
+def test_quarantine_interceptor_presorted_policies(
+    session_db: Database, tmp_path: Path
+):
     """Test that QuarantineInterceptorService pre-sorts policy rules and preserves rule precedence."""
     unsorted_policies = [
         {
@@ -635,14 +621,14 @@ def test_quarantine_interceptor_presorted_policies():
         },
     ]
 
-    service = QuarantineInterceptorService(db=db, policies=unsorted_policies)
+    service = QuarantineInterceptorService(db=session_db, policies=unsorted_policies)
 
     # Verify policies were pre-sorted on init
     assert len(service.policies) == 2
     assert service.policies[0]["priority"] == 100
     assert service.policies[0]["action"] == "redact"
 
-    sample_dir = os.path.join(_test_dir, "presorted_interceptor_test")
+    sample_dir = os.path.join(tmp_path, "presorted_interceptor_test")
     os.makedirs(sample_dir, exist_ok=True)
     sample_file = os.path.join(sample_dir, "confidential_memo.txt")
     with open(sample_file, "w", encoding="utf-8") as f:
@@ -726,11 +712,11 @@ def test_scrub_pii_from_text_edge_cases():
     assert "987-65-4321" not in scrubbed
 
 
-def test_release_quarantine_boundary_containment():
+def test_release_quarantine_boundary_containment(session_db: Database, tmp_path: Path):
     """Verify release_quarantine_batch rejects external destination unless allow_external is True."""
-    service = QuarantineInterceptorService(db=db)
-    base_dir = os.path.join(_test_dir, "containment_workspace")
-    outside_dir = os.path.join(_test_dir, "external_destination")
+    service = QuarantineInterceptorService(db=session_db)
+    base_dir = os.path.join(tmp_path, "containment_workspace")
+    outside_dir = os.path.join(tmp_path, "external_destination")
     os.makedirs(base_dir, exist_ok=True)
     os.makedirs(outside_dir, exist_ok=True)
 
@@ -749,7 +735,7 @@ def test_release_quarantine_boundary_containment():
     assert fail_results[0]["status"] == "FAILED"
     assert "escapes" in fail_results[0]["error"].lower()
 
-    rec_fail = db.get_quarantine_record(job_id)
+    rec_fail = session_db.get_quarantine_record(job_id)
     assert rec_fail["status"] == "MANUAL_REVIEW_REQUIRED"
 
     # Re-attempt with allow_external=True -> Should succeed
@@ -762,14 +748,16 @@ def test_release_quarantine_boundary_containment():
     assert os.path.exists(released_path)
     assert os.path.dirname(released_path) == os.path.abspath(outside_dir)
 
-    rec_ok = db.get_quarantine_record(job_id)
+    rec_ok = session_db.get_quarantine_record(job_id)
     assert rec_ok["status"] == "RELEASED"
 
 
-def test_release_quarantine_boundary_fallback_cwd(monkeypatch):
+def test_release_quarantine_boundary_fallback_cwd(
+    monkeypatch, session_db: Database, tmp_path: Path
+):
     """Verify missing base_dir falls back to os.getcwd() boundary validation."""
-    service = QuarantineInterceptorService(db=db)
-    workspace = os.path.join(_test_dir, "cwd_fallback_workspace")
+    service = QuarantineInterceptorService(db=session_db)
+    workspace = os.path.join(tmp_path, "cwd_fallback_workspace")
     os.makedirs(workspace, exist_ok=True)
 
     test_file = os.path.join(workspace, "fallback_doc.txt")
@@ -782,7 +770,7 @@ def test_release_quarantine_boundary_fallback_cwd(monkeypatch):
     # Simulate missing base_dir on record
     from app.core.db_conn import get_db_connection
 
-    conn = get_db_connection(db.db_path)
+    conn = get_db_connection(session_db.db_path)
     with conn:
         conn.execute(
             "UPDATE quarantine_records SET base_dir = '' WHERE job_id = ?",
@@ -811,10 +799,12 @@ def test_release_quarantine_boundary_fallback_cwd(monkeypatch):
             shutil.rmtree(valid_cwd_dest, ignore_errors=True)
 
 
-def test_release_quarantine_conflict_policy_rename():
+def test_release_quarantine_conflict_policy_rename(
+    session_db: Database, tmp_path: Path
+):
     """Verify conflict_policy='rename' generates a unique suffix upon collision."""
-    service = QuarantineInterceptorService(db=db)
-    base_dir = os.path.join(_test_dir, "conflict_rename_workspace")
+    service = QuarantineInterceptorService(db=session_db)
+    base_dir = os.path.join(tmp_path, "conflict_rename_workspace")
     release_dir = os.path.join(base_dir, "released")
     os.makedirs(release_dir, exist_ok=True)
 
@@ -851,10 +841,10 @@ def test_release_quarantine_conflict_policy_rename():
         assert f.read() == "New released data"
 
 
-def test_release_quarantine_conflict_policy_skip():
+def test_release_quarantine_conflict_policy_skip(session_db: Database, tmp_path: Path):
     """Verify conflict_policy='skip' fails with FileExistsError and preserves destination."""
-    service = QuarantineInterceptorService(db=db)
-    base_dir = os.path.join(_test_dir, "conflict_skip_workspace")
+    service = QuarantineInterceptorService(db=session_db)
+    base_dir = os.path.join(tmp_path, "conflict_skip_workspace")
     release_dir = os.path.join(base_dir, "released")
     os.makedirs(release_dir, exist_ok=True)
 
@@ -884,17 +874,19 @@ def test_release_quarantine_conflict_policy_skip():
         assert f.read() == "Existing destination report"
 
     # Staged file remains preserved in staging
-    rec = db.get_quarantine_record(job_id)
+    rec = session_db.get_quarantine_record(job_id)
     assert rec["status"] == "MANUAL_REVIEW_REQUIRED"
     assert os.path.exists(rec["staged_filepath"])
 
 
-def test_release_quarantine_conflict_policy_overwrite():
+def test_release_quarantine_conflict_policy_overwrite(
+    session_db: Database, tmp_path: Path
+):
     """Verify conflict_policy='overwrite' backs up existing file before replacing it."""
     from app.core.mover import overwrite_backup_dir
 
-    service = QuarantineInterceptorService(db=db)
-    base_dir = os.path.join(_test_dir, "conflict_overwrite_workspace")
+    service = QuarantineInterceptorService(db=session_db)
+    base_dir = os.path.join(tmp_path, "conflict_overwrite_workspace")
     release_dir = os.path.join(base_dir, "output")
     os.makedirs(release_dir, exist_ok=True)
 
@@ -934,9 +926,9 @@ def test_release_quarantine_conflict_policy_overwrite():
         assert f.read() == "Previous critical document version"
 
 
-def test_release_quarantine_invalid_conflict_policy():
+def test_release_quarantine_invalid_conflict_policy(session_db: Database):
     """Verify invalid conflict policy raises ValueError."""
-    service = QuarantineInterceptorService(db=db)
+    service = QuarantineInterceptorService(db=session_db)
     with pytest.raises(ValueError, match="Invalid conflict policy"):
         service.release_quarantine_batch(
             ["dummy_job"], conflict_policy="invalid_policy"

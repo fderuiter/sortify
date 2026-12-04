@@ -1,46 +1,16 @@
 import hashlib
 import math
-import shutil
-import tempfile
-from pathlib import Path
 
 import pytest
 
 from app.core.analyzer import IncrementalAnalyzer
 from app.core.db import Database
-from app.core.db_conn import clear_connection_cache, get_db_connection
-from app.core.db_worker import DBWorker
+from app.core.db_conn import get_db_connection
 
 pytestmark = [pytest.mark.slow, pytest.mark.ml]
 
-_test_dir = None
-db_worker = None
-db = None
 
-
-def setup_module(module):
-    global _test_dir, db_worker, db
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test_hybrid.db", db_worker)
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    clear_connection_cache()
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    db.clear()
-    yield
-
-
-def test_per_comparison_hybrid_routing(mocker):
+def test_per_comparison_hybrid_routing(mocker, session_db: Database):
     """
     Verify that Document-Level Hybrid Similarity Routing handles documents on a per-comparison basis:
     - Healthy document with a valid vector is routed using cosine similarity.
@@ -48,16 +18,19 @@ def test_per_comparison_hybrid_routing(mocker):
     - It triggers background reconstruction for the missing/invalid vector documents.
     """
     base_dir = "test_hybrid_routing_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     # 1. Setup metadata
-    db.set_model_metadata("active_model_signature", "active_sig")
-    db.set_model_metadata("active_model_dimensions", "384")
-    db.set_model_metadata("active_model_version", "1.0.0")
+    session_db.set_model_metadata("active_model_signature", "active_sig")
+    session_db.set_model_metadata("active_model_dimensions", "384")
+    session_db.set_model_metadata("active_model_version", "1.0.0")
 
     # Initialize the analyzer
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
 
     # 2. Add historical document with valid vector
@@ -65,7 +38,7 @@ def test_per_comparison_hybrid_routing(mocker):
     hist_text = "billing invoice payments finance cash bank"
     analyzer.partial_fit(base_dir, {"hist_doc_finance.txt": hist_text})
     h_hist = hashlib.md5(hist_text.encode("utf-8")).hexdigest()
-    db.set_user_verified_target(base_dir, h_hist, "Finance")
+    session_db.set_user_verified_target(base_dir, h_hist, "Finance")
 
     # 3. Add active documents: one healthy, one with a missing vector
     corpus = {
@@ -78,7 +51,7 @@ def test_per_comparison_hybrid_routing(mocker):
     dim = 384
     vec = [1.0 / math.sqrt(dim)] * dim
 
-    db.upsert_document_vectors(
+    session_db.upsert_document_vectors(
         base_dir,
         [("hist_doc_finance.txt", vec), ("healthy_doc.txt", vec)],
         model_signature="active_sig",
@@ -111,25 +84,31 @@ def test_per_comparison_hybrid_routing(mocker):
     # - Unreadable doc's missing vector triggers background reconstruction
     assert "unreadable_doc.txt" not in plan.get("Finance", {})
     assert mock_trigger.call_count > 0
-    assert (base_dir.replace("\\", "/"), "unreadable_doc.txt") in db.corrupted_vectors
+    assert (
+        base_dir.replace("\\", "/"),
+        "unreadable_doc.txt",
+    ) in session_db.corrupted_vectors
 
 
-def test_similarity_score_merging_range(mocker):
+def test_similarity_score_merging_range(mocker, session_db: Database):
     """
     Verify that document pairs with both validated vectors return cosine similarity score,
     and pairs with at least one invalid/missing vector return TF-IDF keyword similarity score.
     Also, ensure that score values are strictly clipped/bounded to the [0.0, 1.0] range.
     """
     base_dir = "test_similarity_range_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
 
     # 1. Setup metadata
-    db.set_model_metadata("active_model_signature", "active_sig")
-    db.set_model_metadata("active_model_dimensions", "384")
-    db.set_model_metadata("active_model_version", "1.0.0")
+    session_db.set_model_metadata("active_model_signature", "active_sig")
+    session_db.set_model_metadata("active_model_dimensions", "384")
+    session_db.set_model_metadata("active_model_version", "1.0.0")
 
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
 
     # 2. Setup documents
@@ -138,12 +117,12 @@ def test_similarity_score_merging_range(mocker):
         base_dir, {"hist_1.txt": hist_text, "active_1.txt": "finance invoice money"}
     )
     h_hist = hashlib.md5(hist_text.encode("utf-8")).hexdigest()
-    db.set_user_verified_target(base_dir, h_hist, "Finance")
+    session_db.set_user_verified_target(base_dir, h_hist, "Finance")
 
     # Upsert historical and active vectors with extremely high values to test clipping
     dim = 384
     vec_healthy = [1.5] * dim  # Non-normalized
-    db.upsert_document_vectors(
+    session_db.upsert_document_vectors(
         base_dir,
         [("hist_1.txt", vec_healthy), ("active_1.txt", vec_healthy)],
         model_signature="active_sig",
@@ -175,21 +154,21 @@ def test_similarity_score_merging_range(mocker):
             assert 0.0 <= score <= 1.0
 
 
-def test_cache_integrity_unencrypted_security():
+def test_cache_integrity_unencrypted_security(session_db: Database):
     """
     Ensure no unencrypted vector data is persisted to the database.
     """
     base_dir = "test_unencrypted_security_base"
-    db.clear(base_dir)
+    session_db.clear(base_dir)
     dim = 384
     vec = [0.1] * dim
-    db.upsert_document_vectors(
+    session_db.upsert_document_vectors(
         base_dir,
         [("doc_secure.txt", vec)],
         model_signature="active_sig",
     )
 
-    conn = get_db_connection(db.db_path)
+    conn = get_db_connection(session_db.db_path)
     with conn:
         cursor = conn.execute(
             "SELECT vector FROM document_vectors WHERE base_dir = ?", (base_dir,)
