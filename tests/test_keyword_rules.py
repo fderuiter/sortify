@@ -1,54 +1,10 @@
-import tempfile
-from pathlib import Path
-
-import pytest
-
 from app.core.analyzer import IncrementalAnalyzer, SortingPlanNode
-from app.core.cache import CacheManager
 from app.core.db import Database
-from app.core.db_worker import DBWorker
-from app.core.history import HistoryManager
-
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
 
 
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    db.clear()
-    yield
-
-
-def test_keyword_rules():
+def test_keyword_rules(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, model_path=None
     )
 
     corpus = {
@@ -72,7 +28,10 @@ def test_keyword_rules():
     # Since model is None, it returns a flat dict if no keyword rules apply.
     # Let's use a real model or a mock strategy.
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path="all-MiniLM-L6-v2"
+        max_folders=3,
+        stop_words={"the", "and"},
+        db=session_db,
+        model_path="all-MiniLM-L6-v2",
     )
     analyzer.partial_fit("dummy", corpus)
     plan = analyzer.generate_sorting_plan("dummy", runtime_settings=MockSettings())
@@ -109,9 +68,9 @@ def test_keyword_rules():
     assert file1_folder != "Miscellaneous"
 
 
-def test_empty_keyword_rules_ignored():
+def test_empty_keyword_rules_ignored(session_db: Database):
     analyzer = IncrementalAnalyzer(
-        max_folders=3, stop_words={"the", "and"}, db=db, model_path=None
+        max_folders=3, stop_words={"the", "and"}, db=session_db, model_path=None
     )
 
     corpus = {

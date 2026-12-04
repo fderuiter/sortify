@@ -1,5 +1,4 @@
 import os
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -12,40 +11,14 @@ from app.core.mover import execute_moves
 
 pytestmark = [pytest.mark.slow, pytest.mark.integration]
 
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
 
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
-
-
-def test_physical_move(tmp_path):
+def test_physical_move(test_history_env: HistoryEnv):
     """Test that files are physically relocated from local source to local destination."""
-    source_file = tmp_path / "source.txt"
+    base_dir, db, _, history_manager, _ = test_history_env
+    work_dir = Path(base_dir)
+    source_file = work_dir / "source.txt"
     source_file.write_text("hello")
 
     plan = {
@@ -58,21 +31,23 @@ def test_physical_move(tmp_path):
         }
     }
 
-    execute_moves(str(tmp_path), plan, db, history_manager)
+    execute_moves(base_dir, plan, db, history_manager)
 
     assert not os.path.exists(source_file)
-    assert os.path.exists(tmp_path / "target_folder" / "source.txt")
-    assert (tmp_path / "target_folder" / "source.txt").read_text() == "hello"
+    assert os.path.exists(work_dir / "target_folder" / "source.txt")
+    assert (work_dir / "target_folder" / "source.txt").read_text() == "hello"
 
 
-def test_naming_collision_resolution(tmp_path):
+def test_naming_collision_resolution(test_history_env: HistoryEnv):
     """Test that naming collisions create files with numeric suffixes."""
+    base_dir, db, _, history_manager, _ = test_history_env
+    work_dir = Path(base_dir)
     # Create the source file
-    source_file = tmp_path / "source.txt"
+    source_file = work_dir / "source.txt"
     source_file.write_text("new content")
 
     # Create an existing file in the target folder with the same name
-    target_folder = tmp_path / "target_folder"
+    target_folder = work_dir / "target_folder"
     target_folder.mkdir()
     target_file = target_folder / "source.txt"
     target_file.write_text("existing content")
@@ -87,7 +62,7 @@ def test_naming_collision_resolution(tmp_path):
         }
     }
 
-    execute_moves(str(tmp_path), plan, db, history_manager)
+    execute_moves(base_dir, plan, db, history_manager)
 
     # Both files should exist in the target folder
     assert target_file.read_text() == "existing content"
@@ -101,9 +76,11 @@ def test_naming_collision_resolution(tmp_path):
     assert not source_file.exists()
 
 
-def test_empty_source_folder_cleanup(tmp_path):
+def test_empty_source_folder_cleanup(test_history_env: HistoryEnv):
     """Test that empty source folders are recursively deleted after moving."""
-    nested_dir = tmp_path / "a" / "b" / "c"
+    base_dir, db, _, history_manager, _ = test_history_env
+    work_dir = Path(base_dir)
+    nested_dir = work_dir / "a" / "b" / "c"
     nested_dir.mkdir(parents=True)
 
     source_file = nested_dir / "move_me.txt"
@@ -122,30 +99,30 @@ def test_empty_source_folder_cleanup(tmp_path):
         },
         "a_dir": {
             "__type__": "directory",
-            "source_path": str(tmp_path / "a"),
+            "source_path": str(work_dir / "a"),
             "status": "To Be Deleted",
         },
         "b_dir": {
             "__type__": "directory",
-            "source_path": str(tmp_path / "a" / "b"),
+            "source_path": str(work_dir / "a" / "b"),
             "status": "To Be Deleted",
         },
         "c_dir": {
             "__type__": "directory",
-            "source_path": str(tmp_path / "a" / "b" / "c"),
+            "source_path": str(work_dir / "a" / "b" / "c"),
             "status": "To Be Deleted",
         },
     }
 
-    summary = execute_moves(str(tmp_path), plan, db, history_manager)
+    summary = execute_moves(base_dir, plan, db, history_manager)
 
     # The target file should exist
-    assert (tmp_path / "target_folder" / "move_me.txt").exists()
+    assert (work_dir / "target_folder" / "move_me.txt").exists()
 
     # The source directories should be deleted
-    assert not (tmp_path / "a" / "b" / "c").exists()
-    assert not (tmp_path / "a" / "b").exists()
-    assert not (tmp_path / "a").exists()
+    assert not (work_dir / "a" / "b" / "c").exists()
+    assert not (work_dir / "a" / "b").exists()
+    assert not (work_dir / "a").exists()
 
     # Expect 3 deleted folders
     assert summary["deleted_folders"] == 3

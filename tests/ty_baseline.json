@@ -10,8 +10,7 @@
       "not-subscriptable": 1
     },
     "tests/test_analyzer.py": {
-      "invalid-argument-type": 3,
-      "missing-union-attribute": 54
+      "invalid-argument-type": 3
     },
     "tests/test_async_queue_event_pipeline.py": {
       "invalid-argument-type": 6
@@ -38,7 +37,7 @@
       "missing-union-attribute": 2
     },
     "tests/test_compliance_overrides_policy_engine.py": {
-      "missing-union-attribute": 7
+      "missing-union-attribute": 4
     },
     "tests/test_config_validation.py": {
       "invalid-argument-type": 5
@@ -47,7 +46,6 @@
       "invalid-argument-type": 1
     },
     "tests/test_coverage_gap.py": {
-      "missing-union-attribute": 4,
       "possibly-missing-submodule": 1
     },
     "tests/test_crypto.py": {
@@ -71,9 +69,6 @@
       "missing-attribute": 3,
       "unsupported-operator": 1
     },
-    "tests/test_doc_level_hybrid_similarity_routing.py": {
-      "missing-union-attribute": 17
-    },
     "tests/test_docs_pipeline.py": {
       "unsupported-operator": 1
     },
@@ -84,9 +79,7 @@
       "missing-attribute": 8
     },
     "tests/test_dual_barrier_sensitivity.py": {
-      "invalid-argument-type": 3,
-      "missing-union-attribute": 4,
-      "no-matching-overload": 4,
+      "invalid-argument-type": 1,
       "not-subscriptable": 3
     },
     "tests/test_dual_path.py": {
@@ -119,9 +112,6 @@
       "missing-attribute": 2,
       "missing-union-attribute": 2,
       "not-subscriptable": 3
-    },
-    "tests/test_keyword_rules.py": {
-      "missing-union-attribute": 1
     },
     "tests/test_lite_build.py": {
       "not-callable": 37
@@ -181,11 +171,9 @@
       "not-callable": 1
     },
     "tests/test_quarantine_interceptor.py": {
-      "invalid-argument-type": 23,
-      "invalid-assignment": 2,
+      "invalid-argument-type": 1,
       "missing-attribute": 2,
-      "missing-union-attribute": 10,
-      "no-matching-overload": 22,
+      "missing-union-attribute": 1,
       "not-subscriptable": 8
     },
     "tests/test_quarantine_state_machine.py": {
@@ -221,9 +209,6 @@
     },
     "tests/test_shared_registry.py": {
       "unsupported-operator": 2
-    },
-    "tests/test_simulation.py": {
-      "missing-union-attribute": 1
     },
     "tests/test_singleton_thread_isolation.py": {
       "invalid-assignment": 4,
@@ -289,7 +274,6 @@
     },
     "tests/test_unified_policies.py": {
       "invalid-argument-type": 3,
-      "missing-union-attribute": 3,
       "not-iterable": 2
     },
     "tests/test_validate_links.py": {

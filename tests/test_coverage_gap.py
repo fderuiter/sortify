@@ -1,6 +1,5 @@
 import hashlib
 import os
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -21,35 +20,7 @@ from app.core.mover import (
     get_safe_path,
 )
 
-_test_dir = None
-db_worker = None
-db = None
-cache_manager = None
-history_manager = None
-
-
-def setup_module(module):
-    global _test_dir, db_worker, db, cache_manager, history_manager
-    _test_dir = tempfile.mkdtemp()
-    db_worker = DBWorker()
-    db = Database(Path(_test_dir) / "test.db", db_worker)
-    cache_manager = CacheManager(str(Path(_test_dir) / "cache.db"), db_worker)
-    history_manager = HistoryManager(
-        db, cache_manager, str(Path(_test_dir) / "history.db")
-    )
-
-
-def teardown_module(module):
-    global _test_dir, db_worker
-    if db_worker:
-        db_worker.stop()
-    from app.core.db_conn import clear_connection_cache
-
-    clear_connection_cache()
-    import shutil
-
-    if _test_dir:
-        shutil.rmtree(_test_dir, ignore_errors=True)
+HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
 
 def test_get_file_hash_exception(tmp_path):
@@ -88,50 +59,54 @@ def test_extract_file_text_exception(tmp_path):
         assert text == "[STATUS:FAILED]"
 
 
-def test_process_item_worker_already_processed(tmp_path):
-    file_path = tmp_path / "test.txt"
+def test_process_item_worker_already_processed(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    file_path = Path(base_dir) / "test.txt"
     file_path.write_text("hello")
     file_hash = get_file_hash(str(file_path))
-    db.upsert_document(str(tmp_path), "test.txt", file_hash, "hello")
+    db.upsert_document(base_dir, "test.txt", file_hash, "hello")
 
     cb = mock.MagicMock()
-    item, text, h = process_item_worker(str(tmp_path), "test.txt", cb, db)
+    item, text, h = process_item_worker(base_dir, "test.txt", cb, db)
     assert text == "hello"
     assert h == file_hash
     cb.assert_called_once()
 
 
-def test_process_item_worker_isdir(tmp_path):
-    test_dir = tmp_path / "my_dir"
+def test_process_item_worker_isdir(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    test_dir = Path(base_dir) / "my_dir"
     test_dir.mkdir()
 
     cb = mock.MagicMock()
-    item, text, h = process_item_worker(str(tmp_path), "my_dir", cb, db)
+    item, text, h = process_item_worker(base_dir, "my_dir", cb, db)
     assert text == "my_dir"
     assert h == ""
     cb.assert_called_once()
 
 
-def test_process_item_worker_exception(tmp_path):
+def test_process_item_worker_exception(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
     cb = mock.MagicMock()
     with mock.patch(
         "app.core.scanner.parse_item_identifier", side_effect=Exception("Boom")
     ):
-        item, text, h = process_item_worker(str(tmp_path), "test.txt", cb, db)
+        item, text, h = process_item_worker(base_dir, "test.txt", cb, db)
         assert item == "test.txt"
         assert text == ""
         assert h == ""
     cb.assert_called_once()
 
 
-def test_build_corpus_generator_sequential_continue(tmp_path):
-    file_path = tmp_path / "test.txt"
+def test_build_corpus_generator_sequential_continue(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    file_path = Path(base_dir) / "test.txt"
     file_path.write_text("hello")
     file_hash = get_file_hash(str(file_path))
-    db.upsert_document(str(tmp_path), "test.txt", file_hash, "hello")
+    db.upsert_document(base_dir, "test.txt", file_hash, "hello")
 
     gen = build_corpus_generator(
-        str(tmp_path),
+        base_dir,
         ["test.txt"],
         mock.MagicMock(),
         1,
@@ -145,7 +120,7 @@ def test_build_corpus_generator_sequential_continue(tmp_path):
     assert chunks[0]["test.txt"]["hash"] == file_hash
 
     gen2 = build_corpus_generator(
-        str(tmp_path),
+        base_dir,
         ["test.txt"],
         mock.MagicMock(),
         1,
@@ -159,14 +134,15 @@ def test_build_corpus_generator_sequential_continue(tmp_path):
     assert chunks2[0]["test.txt"]["hash"] == file_hash
 
 
-def test_build_corpus_generator_parallel_continue(tmp_path):
-    file_path = tmp_path / "test.txt"
+def test_build_corpus_generator_parallel_continue(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    file_path = Path(base_dir) / "test.txt"
     file_path.write_text("hello")
     file_hash = get_file_hash(str(file_path))
-    db.upsert_document(str(tmp_path), "test.txt", file_hash, "hello")
+    db.upsert_document(base_dir, "test.txt", file_hash, "hello")
 
     gen = build_corpus_generator(
-        str(tmp_path),
+        base_dir,
         ["test.txt"],
         mock.MagicMock(),
         1,
@@ -180,7 +156,7 @@ def test_build_corpus_generator_parallel_continue(tmp_path):
     assert chunks[0]["test.txt"]["hash"] == file_hash
 
     gen2 = build_corpus_generator(
-        str(tmp_path),
+        base_dir,
         ["test.txt"],
         mock.MagicMock(),
         1,
@@ -210,32 +186,37 @@ def test_mover_get_safe_path_samefile(tmp_path):
         assert safe == str(dest / "file_1.txt")
 
 
-def test_execute_moves_ignores_malformed_plan_nodes(tmp_path):
-    keep = tmp_path / "keep.txt"
+def test_execute_moves_ignores_malformed_plan_nodes(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    keep = Path(base_dir) / "keep.txt"
     keep.write_text("data")
-    execute_moves(str(tmp_path), {"__type__": "directory"}, db, None)
+    execute_moves(base_dir, {"__type__": "directory"}, db, None)
     assert keep.read_text() == "data"
 
 
-def test_execute_moves_without_target_filename_keeps_name(tmp_path):
-    f1 = tmp_path / "test.txt"
+def test_execute_moves_without_target_filename_keeps_name(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    work_dir = Path(base_dir)
+    f1 = work_dir / "test.txt"
     f1.write_text("data")
     plan = {
         "dest": {"test.txt": {"__type__": "file", "relative_source": "../test.txt"}}
     }
-    execute_moves(str(tmp_path), plan, db, None)
-    assert (tmp_path / "dest" / "test.txt").read_text() == "data"
+    execute_moves(base_dir, plan, db, None)
+    assert (work_dir / "dest" / "test.txt").read_text() == "data"
     assert not f1.exists()
 
 
-def test_execute_moves_moves_symlink_as_link(tmp_path):
+def test_execute_moves_moves_symlink_as_link(test_history_env: HistoryEnv):
     import sys
 
     if sys.platform == "win32":
         return
-    f1 = tmp_path / "target.txt"
+    base_dir, db, *_ = test_history_env
+    work_dir = Path(base_dir)
+    f1 = work_dir / "target.txt"
     f1.write_text("data")
-    sym = tmp_path / "link.txt"
+    sym = work_dir / "link.txt"
     os.symlink("target.txt", str(sym))
 
     plan = {
@@ -247,8 +228,8 @@ def test_execute_moves_moves_symlink_as_link(tmp_path):
             }
         }
     }
-    execute_moves(str(tmp_path), plan, db, None)
-    assert (tmp_path / "dest" / "link.txt").is_symlink()
+    execute_moves(base_dir, plan, db, None)
+    assert (work_dir / "dest" / "link.txt").is_symlink()
     assert not os.path.lexists(sym)
 
 
@@ -262,9 +243,10 @@ def test_extract_file_text_empty_file(tmp_path):
         assert text == "[STATUS:EMPTY]"
 
 
-def test_process_item_worker_missing_file(tmp_path):
+def test_process_item_worker_missing_file(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
     cb = mock.MagicMock()
-    item, text, h = process_item_worker(str(tmp_path), "does_not_exist", cb, db)
+    item, text, h = process_item_worker(base_dir, "does_not_exist", cb, db)
     assert text == ""
     assert h == ""
 
@@ -313,12 +295,15 @@ def _delete_node(path, **extra):
     }
 
 
-def test_execute_moves_deletes_empty_folder_marked_for_deletion(tmp_path):
-    d1 = tmp_path / "delme"
+def test_execute_moves_deletes_empty_folder_marked_for_deletion(
+    test_history_env: HistoryEnv,
+):
+    base_dir, db, _, history_manager, _ = test_history_env
+    d1 = Path(base_dir) / "delme"
     d1.mkdir()
 
     summary = execute_moves(
-        str(tmp_path),
+        base_dir,
         {"delme": _delete_node(d1, protected=False)},
         db,
         history_manager,
@@ -330,12 +315,13 @@ def test_execute_moves_deletes_empty_folder_marked_for_deletion(tmp_path):
     assert summary["protected_folders"] == 0
 
 
-def test_execute_moves_cleanup_disabled(tmp_path):
-    d1 = tmp_path / "delme"
+def test_execute_moves_cleanup_disabled(test_history_env: HistoryEnv):
+    base_dir, db, _, history_manager, _ = test_history_env
+    d1 = Path(base_dir) / "delme"
     d1.mkdir()
 
     summary = execute_moves(
-        str(tmp_path),
+        base_dir,
         {"delme": _delete_node(d1, protected=False)},
         db,
         history_manager,
@@ -347,12 +333,13 @@ def test_execute_moves_cleanup_disabled(tmp_path):
     assert summary["protected_folders"] == 1
 
 
-def test_execute_moves_protected_folder(tmp_path):
-    d1 = tmp_path / "delme"
+def test_execute_moves_protected_folder(test_history_env: HistoryEnv):
+    base_dir, db, _, history_manager, _ = test_history_env
+    d1 = Path(base_dir) / "delme"
     d1.mkdir()
 
     summary = execute_moves(
-        str(tmp_path),
+        base_dir,
         {"delme": _delete_node(d1, protected=True)},
         db,
         history_manager,
@@ -364,15 +351,18 @@ def test_execute_moves_protected_folder(tmp_path):
     assert summary["protected_folders"] == 1
 
 
-def test_execute_moves_protected_paths_setting_keeps_folder(tmp_path):
-    d1 = tmp_path / "delme"
+def test_execute_moves_protected_paths_setting_keeps_folder(
+    test_history_env: HistoryEnv,
+):
+    base_dir, db, _, history_manager, _ = test_history_env
+    d1 = Path(base_dir) / "delme"
     d1.mkdir()
 
     class Settings(_CleanupSettings):
         PROTECTED_PATHS = [str(d1)]
 
     summary = execute_moves(
-        str(tmp_path),
+        base_dir,
         {"delme": _delete_node(d1, protected=False)},
         db,
         history_manager,
@@ -384,13 +374,16 @@ def test_execute_moves_protected_paths_setting_keeps_folder(tmp_path):
     assert summary["protected_folders"] == 1
 
 
-def test_execute_moves_keeps_folder_marked_for_deletion_that_has_files(tmp_path):
-    d1 = tmp_path / "delme"
+def test_execute_moves_keeps_folder_marked_for_deletion_that_has_files(
+    test_history_env: HistoryEnv,
+):
+    base_dir, db, _, history_manager, _ = test_history_env
+    d1 = Path(base_dir) / "delme"
     d1.mkdir()
     (d1 / "late.txt").write_text("arrived after planning")
 
     summary = execute_moves(
-        str(tmp_path),
+        base_dir,
         {"delme": _delete_node(d1)},
         db,
         history_manager,
@@ -422,8 +415,10 @@ def test_mover_optional_pylnk3_import_falls_back_to_none(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_execute_moves_renames_tracked_document(tmp_path):
-    f1 = tmp_path / "test.txt"
+def test_execute_moves_renames_tracked_document(test_history_env: HistoryEnv):
+    base_dir, db, *_ = test_history_env
+    work_dir = Path(base_dir)
+    f1 = work_dir / "test.txt"
     f1.write_text("data")
     plan = {
         "dest": {
@@ -435,16 +430,19 @@ def test_execute_moves_renames_tracked_document(tmp_path):
             }
         }
     }
-    db.upsert_document(str(tmp_path), "test.txt", "fake_hash", "data")
+    db.upsert_document(base_dir, "test.txt", "fake_hash", "data")
 
-    execute_moves(str(tmp_path), plan, db, None)
-    assert (tmp_path / "dest" / "test2.txt").read_text() == "data"
+    execute_moves(base_dir, plan, db, None)
+    assert (work_dir / "dest" / "test2.txt").read_text() == "data"
 
 
-def test_execute_moves_loop_skip(tmp_path):
+def test_execute_moves_loop_skip(test_history_env: HistoryEnv):
+    base_dir, db, _, history_manager, _ = test_history_env
+    work_dir = Path(base_dir)
+
     def make_plan():
-        d1 = tmp_path / "dir1"
-        d2 = tmp_path / "dir2"
+        d1 = work_dir / "dir1"
+        d2 = work_dir / "dir2"
         d1.mkdir(exist_ok=True)
         d2.mkdir(exist_ok=True)
         plan = {
@@ -460,9 +458,7 @@ def test_execute_moves_loop_skip(tmp_path):
 
     plan, d1, d2 = make_plan()
     with mock.patch("app.core.verifier.VerificationEngine.get_moves", return_value=[]):
-        summary = execute_moves(
-            str(tmp_path), plan, db, history_manager, _CleanupSettings()
-        )
+        summary = execute_moves(base_dir, plan, db, history_manager, _CleanupSettings())
     # Only the folder marked for deletion goes; the skipped one stays.
     assert d1.is_dir()
     assert not d2.exists()
@@ -471,21 +467,22 @@ def test_execute_moves_loop_skip(tmp_path):
     plan, d1, d2 = make_plan()
     with mock.patch("app.core.verifier.VerificationEngine.get_moves", return_value=[]):
         summary = execute_moves(
-            str(tmp_path), plan, db, history_manager, _NoCleanupSettings()
+            base_dir, plan, db, history_manager, _NoCleanupSettings()
         )
     assert d1.is_dir()
     assert d2.is_dir()
     assert summary["deleted_folders"] == 0
 
 
-def test_execute_moves_find_dir_nodes_list(tmp_path):
-    keep = tmp_path / "keep"
+def test_execute_moves_find_dir_nodes_list(test_history_env: HistoryEnv):
+    base_dir, db, _, history_manager, _ = test_history_env
+    keep = Path(base_dir) / "keep"
     keep.mkdir()
     plan = {"__type__": "directory", "nested": [{"status": "Moved"}]}
 
     with mock.patch("app.core.verifier.VerificationEngine.get_moves", return_value=[]):
         summary = execute_moves(
-            str(tmp_path), plan, db, history_manager, _NoCleanupSettings()
+            base_dir, plan, db, history_manager, _NoCleanupSettings()
         )
 
     assert not summary["cancelled"]
@@ -493,13 +490,14 @@ def test_execute_moves_find_dir_nodes_list(tmp_path):
     assert keep.is_dir()
 
 
-def test_remove_empty_dirs_exception(tmp_path):
-    d1 = tmp_path / "delme"
+def test_remove_empty_dirs_exception(test_history_env: HistoryEnv):
+    base_dir, db, _, history_manager, _ = test_history_env
+    d1 = Path(base_dir) / "delme"
     d1.mkdir()
 
     with mock.patch("os.rmdir", side_effect=OSError("Busy")):
         summary = execute_moves(
-            str(tmp_path),
+            base_dir,
             {"delme": _delete_node(d1)},
             db,
             history_manager,
