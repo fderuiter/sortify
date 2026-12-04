@@ -421,7 +421,7 @@ class DataStreamEdge(DiagramEdge):
     contract: str | None = None
 
 
-class DataFlowDiagramSpec(BaseModel):
+class DataFlowDiagramSpec(BaseModel, defer_build=True):
     """Declarative specification model for Data Flow Diagrams (DFD)."""
 
     id: str

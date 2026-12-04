@@ -106,6 +106,60 @@ from app.ui.widgets.path_diff import (
 )
 from app.ui.widgets.vim_tree import VimTree
 
+
+class _StableFooter(Footer):
+    """Footer widget that skips redundant async recomposes when active bindings are unchanged."""
+
+    _rendered_binding_signature: tuple[Any, ...] | None = None
+
+    def _current_binding_signature(self) -> tuple[Any, ...]:
+        if not self._bindings_ready:
+            return ()
+        active_bindings = self.screen.active_bindings
+        shown = tuple(
+            (
+                binding.key,
+                self.app.get_key_display(binding),
+                binding.description,
+                binding.action,
+                enabled,
+                tooltip,
+                binding.group,
+            )
+            for (_, binding, enabled, tooltip) in active_bindings.values()
+            if binding.show
+        )
+        palette_entry = None
+        if self.show_command_palette and self.app.ENABLE_COMMAND_PALETTE:
+            palette_map = active_bindings.get(self.app.COMMAND_PALETTE_BINDING)
+            if palette_map is not None:
+                _, binding, enabled, tooltip = palette_map
+                palette_entry = (
+                    binding.key,
+                    self.app.get_key_display(binding),
+                    binding.description,
+                    binding.action,
+                    enabled,
+                    tooltip,
+                )
+        return (shown, palette_entry, self.compact, self.combine_groups)
+
+    def compose(self) -> ComposeResult:
+        self._rendered_binding_signature = self._current_binding_signature()
+        yield from super().compose()
+
+    async def recompose(self) -> None:
+        if not self.is_attached or self._pruning:
+            return
+        if (
+            self.children
+            and self._rendered_binding_signature is not None
+            and self._current_binding_signature() == self._rendered_binding_signature
+        ):
+            return
+        await super().recompose()
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -660,7 +714,7 @@ class AutoSorterTUI(
         )
         sb.tooltip = "Application status and screen reader announcement bar"
         yield sb
-        footer = Footer()
+        footer = _StableFooter()
         footer.set_reactive(Footer._bindings_ready, True)
         yield footer
 

@@ -290,3 +290,18 @@ def test_mermaid_compilation():
     download_mermaid = download_state.to_mermaid()
     assert "stateDiagram-v2" in download_mermaid
     assert "DOWNLOADING" in download_mermaid
+
+
+def test_all_diagram_schema_models_defer_pydantic_build() -> None:
+    """Verify every BaseModel subclass in scripts.diagram_schema defers CoreSchema construction."""
+    from pydantic import BaseModel
+
+    eager_models = [
+        name
+        for name, obj in vars(ds).items()
+        if isinstance(obj, type)
+        and issubclass(obj, BaseModel)
+        and obj is not BaseModel
+        and not obj.model_config.get("defer_build")
+    ]
+    assert eager_models == []

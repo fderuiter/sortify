@@ -32,6 +32,7 @@ class A11yMixin:
         self.announcements: list[dict[str, Any]] = []
         self.last_announcement: str | None = None
         self._speech_thread: threading.Thread | None = None
+        scrub_user_home_paths("/")
 
     def _resolve_app_instance(self) -> Any | None:
         """Return the owning Textual App instance if mounted or self is an App."""
