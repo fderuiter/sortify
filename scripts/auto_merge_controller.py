@@ -32,7 +32,6 @@ from scripts.classify_pr import (
     BOT_AUTHORS,
     MAINTAINER_PERMISSIONS,
     OWNER_LOGIN,
-    ClassificationResult,
     PRMetadata,
     classify_pr,
     has_active_owner_approval,
@@ -81,14 +80,6 @@ class AutoMergeResult:
     action: AutoMergeAction
     pr_id: int | None = None
 
-    @property
-    def pr_number(self) -> int | None:
-        return self.pr_id
-
-    @property
-    def pull_request_id(self) -> int | None:
-        return self.pr_id
-
 
 class GitHubClient:
     """Client for GitHub REST API calls with error handling."""
@@ -97,8 +88,6 @@ class GitHubClient:
 
     def __init__(self, token: str, owner: str, repo: str):
         self.token = token
-        self.owner = owner
-        self.repo = repo
         self.base_url = f"https://api.github.com/repos/{owner}/{repo}"
         self.headers = {
             "Authorization": f"Bearer {token}",
@@ -548,8 +537,6 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
     head_sha = str((full_pr.get("head") or {}).get("sha") or "").strip()
     base_uv_lock: str | None = None
     head_uv_lock: str | None = None
-    base_requirements_txt: str | None = None
-    head_requirements_txt: str | None = None
     manifest_diffs_evaluated = False
 
     if (
@@ -592,8 +579,6 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
         pr_body=pr_body,
         base_uv_lock=base_uv_lock,
         head_uv_lock=head_uv_lock,
-        base_requirements_txt=base_requirements_txt,
-        head_requirements_txt=head_requirements_txt,
         manifest_diffs_evaluated=manifest_diffs_evaluated,
         fallback_update_type=None,
     )
@@ -652,21 +637,12 @@ def build_pr_metadata(client: GitHubClient, full_pr: dict[str, Any]) -> PRMetada
         pr_body=pr_body,
         base_uv_lock=base_uv_lock,
         head_uv_lock=head_uv_lock,
-        base_requirements_txt=base_requirements_txt,
-        head_requirements_txt=head_requirements_txt,
         manifest_diffs_evaluated=manifest_diffs_evaluated,
         author_permission=author_permission,
         author_is_bot=author_is_bot,
         is_fork=is_fork,
         owner_approved=owner_approved,
     )
-
-
-def reclassify_pr(
-    client: GitHubClient, full_pr: dict[str, Any]
-) -> ClassificationResult:
-    """Re-run the risk classifier with trusted code on API-sourced metadata."""
-    return classify_pr(build_pr_metadata(client, full_pr))
 
 
 def is_docs_input_path(path: str) -> bool:

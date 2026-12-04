@@ -1558,48 +1558,6 @@ def get_locked_package_version(uv_lock_path: Path, package_name: str) -> str | N
     return None
 
 
-def sync_offline_requirements_manifest(repo_root: Path) -> tuple[bool, str]:
-    """Export exact locked runtime + `ml` requirements from uv.lock to offline_bundle/requirements.txt."""
-    reqs_file = repo_root / "offline_bundle" / "requirements.txt"
-    if not reqs_file.is_file():
-        return True, "No tracked offline_bundle/requirements.txt present."
-
-    cmd = [
-        "uv",
-        "export",
-        "--frozen",
-        "--format",
-        "requirements.txt",
-        "--extra",
-        "ml",
-        "--no-dev",
-        "--no-emit-project",
-        "-o",
-        str(reqs_file),
-    ]
-    logger.info(
-        "Synchronizing offline_bundle/requirements.txt from upgraded uv.lock..."
-    )
-    try:
-        res = subprocess.run(
-            cmd,
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=build_sanitized_subprocess_env(),
-        )
-    except Exception as e:
-        logger.error(f"Failed to export offline_bundle/requirements.txt: {e}")
-        return False, str(e)
-
-    if res.returncode != 0:
-        err = (res.stderr or res.stdout or "").strip()
-        logger.error(f"uv export for offline_bundle/requirements.txt failed: {err}")
-        return False, err
-    return True, "Synchronized offline_bundle/requirements.txt with uv.lock."
-
-
 def run_lock_upgrade(package_name: str, repo_root: Path) -> bool:
     """Execute `uv lock --upgrade-package <package>`."""
     cmd = ["uv", "lock", "--upgrade-package", package_name]
@@ -2587,8 +2545,6 @@ class GitHubRemediationClient:
 
     def __init__(self, token: str | None, owner: str, repo: str):
         self.token = token.strip() if isinstance(token, str) else ""
-        self.owner = owner
-        self.repo = repo
         self.base_url = f"https://api.github.com/repos/{owner}/{repo}"
         self.headers: dict[str, str] = {
             "Accept": "application/vnd.github+json",
@@ -2960,22 +2916,13 @@ def _revert_working_tree_lockfiles(
     repo_root: Path,
     original_uv_lock: str | None,
     original_pyproject: str | None,
-    original_offline_reqs: str | None = None,
 ) -> None:
-    """Revert uv.lock, pyproject.toml, and offline_bundle/requirements.txt cleanly."""
+    """Revert uv.lock and pyproject.toml cleanly."""
     env = build_sanitized_subprocess_env()
     subprocess.run(["git", "checkout", "uv.lock"], cwd=repo_root, check=False, env=env)
     subprocess.run(
         ["git", "checkout", "pyproject.toml"], cwd=repo_root, check=False, env=env
     )
-    offline_reqs = repo_root / "offline_bundle" / "requirements.txt"
-    if original_offline_reqs is not None:
-        subprocess.run(
-            ["git", "checkout", "offline_bundle/requirements.txt"],
-            cwd=repo_root,
-            check=False,
-            env=env,
-        )
     uv_lock = repo_root / "uv.lock"
     pyproject_toml = repo_root / "pyproject.toml"
     if original_uv_lock is not None and uv_lock.is_file():
@@ -2984,9 +2931,6 @@ def _revert_working_tree_lockfiles(
     if original_pyproject is not None and pyproject_toml.is_file():
         if pyproject_toml.read_text(encoding="utf-8") != original_pyproject:
             pyproject_toml.write_text(original_pyproject, encoding="utf-8")
-    if original_offline_reqs is not None and offline_reqs.is_file():
-        if offline_reqs.read_text(encoding="utf-8") != original_offline_reqs:
-            offline_reqs.write_text(original_offline_reqs, encoding="utf-8")
 
 
 def _write_manifest(stage_dir: Path, manifest: dict[str, Any]) -> Path:
@@ -3082,16 +3026,12 @@ def remediate_vulnerabilities(
     security_md = repo_root / "SECURITY.md"
     uv_lock = repo_root / "uv.lock"
     pyproject_toml = repo_root / "pyproject.toml"
-    offline_reqs = repo_root / "offline_bundle" / "requirements.txt"
 
     original_uv_lock = (
         uv_lock.read_text(encoding="utf-8") if uv_lock.is_file() else None
     )
     original_pyproject = (
         pyproject_toml.read_text(encoding="utf-8") if pyproject_toml.is_file() else None
-    )
-    original_offline_reqs = (
-        offline_reqs.read_text(encoding="utf-8") if offline_reqs.is_file() else None
     )
 
     exemptions = extract_exemptions_from_security_md(security_md)
@@ -3238,7 +3178,7 @@ def remediate_vulnerabilities(
             manifest["packages"].append(base_entry)
             failed_entries.append(base_entry)
             _revert_working_tree_lockfiles(
-                repo_root, original_uv_lock, original_pyproject, original_offline_reqs
+                repo_root, original_uv_lock, original_pyproject
             )
             continue
 
@@ -3258,7 +3198,7 @@ def remediate_vulnerabilities(
             manifest["packages"].append(base_entry)
             failed_entries.append(base_entry)
             _revert_working_tree_lockfiles(
-                repo_root, original_uv_lock, original_pyproject, original_offline_reqs
+                repo_root, original_uv_lock, original_pyproject
             )
             continue
 
@@ -3288,7 +3228,7 @@ def remediate_vulnerabilities(
             manifest["packages"].append(base_entry)
             failed_entries.append(base_entry)
             _revert_working_tree_lockfiles(
-                repo_root, original_uv_lock, original_pyproject, original_offline_reqs
+                repo_root, original_uv_lock, original_pyproject
             )
             continue
 
@@ -3317,7 +3257,7 @@ def remediate_vulnerabilities(
             manifest["packages"].append(base_entry)
             failed_entries.append(base_entry)
             _revert_working_tree_lockfiles(
-                repo_root, original_uv_lock, original_pyproject, original_offline_reqs
+                repo_root, original_uv_lock, original_pyproject
             )
             continue
 
@@ -3344,7 +3284,7 @@ def remediate_vulnerabilities(
             manifest["packages"].append(base_entry)
             failed_entries.append(base_entry)
             _revert_working_tree_lockfiles(
-                repo_root, original_uv_lock, original_pyproject, original_offline_reqs
+                repo_root, original_uv_lock, original_pyproject
             )
             continue
 
@@ -3361,9 +3301,7 @@ def remediate_vulnerabilities(
             if current_pyproject != original_pyproject:
                 files_to_commit["pyproject.toml"] = current_pyproject
 
-        _revert_working_tree_lockfiles(
-            repo_root, original_uv_lock, original_pyproject, original_offline_reqs
-        )
+        _revert_working_tree_lockfiles(repo_root, original_uv_lock, original_pyproject)
 
         if stage_dir is not None:
             pkg_stage_rel_dir = Path("packages") / safe_pkg
