@@ -226,3 +226,62 @@ def test_list_sessions_legacy_database_missing_tables(tmp_path):
     assert sessions[0]["session_id"] == "leg-1"
     assert sessions[0]["step_count"] == 0
     assert sessions[0]["file_count"] == 0
+
+
+def test_list_sessions_revision_gate_tracks_mutations_and_isolates_copies(store):
+    """Warm and mutated list_sessions calls each run one LEFT JOIN/GROUP BY query, isolate caller mutations, and ignore rolled-back transactions."""
+    conn = get_db_connection(str(store.path))
+    with conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, timestamp, base_dir, status) VALUES (?, ?, ?, ?)",
+            ("s-1", 10.0, "/b1", "completed"),
+        )
+        conn.execute(
+            "INSERT INTO moves (session_id, seq, src, dst, state) VALUES (?, 1, ?, ?, 'done')",
+            ("s-1", "/b1/a.txt", "/b1/out/a.txt"),
+        )
+
+    first = list_sessions(store)
+    assert len(first) == 1
+    assert first[0]["step_count"] == 1
+    assert first[0]["trashed_count"] == 0
+
+    # Mutate returned dict in place and verify warm call returns uncorrupted copy via 1 query
+    first[0]["step_count"] = 999
+    traced_warm: list[str] = []
+    conn.set_trace_callback(traced_warm.append)
+    try:
+        second = list_sessions(store)
+    finally:
+        conn.set_trace_callback(None)
+    assert len(traced_warm) == 1
+    assert "LEFT JOIN" in traced_warm[0]
+    assert "GROUP BY" in traced_warm[0]
+    assert second[0]["step_count"] == 1
+
+    # Uncommitted transaction sees live state without poisoning cache after rollback
+    conn.execute("BEGIN")
+    conn.execute(
+        "INSERT INTO sessions (session_id, timestamp, base_dir, status) VALUES (?, ?, ?, ?)",
+        ("s-uncommitted", 20.0, "/b2", "active"),
+    )
+    in_tx = list_sessions(store)
+    assert [row["session_id"] for row in in_tx] == ["s-uncommitted", "s-1"]
+    conn.rollback()
+
+    after_rollback = list_sessions(store)
+    assert [row["session_id"] for row in after_rollback] == ["s-1"]
+
+    # Raw SQL UPDATE/DELETE invalidates revision gate immediately
+    with conn:
+        conn.execute(
+            "UPDATE moves SET state = 'exported_to_trash' WHERE session_id = 's-1' AND seq = 1"
+        )
+    updated = list_sessions(store)
+    assert updated[0]["step_count"] == 0
+    assert updated[0]["trashed_count"] == 1
+
+    with conn:
+        conn.execute("DELETE FROM moves WHERE session_id = 's-1'")
+        conn.execute("DELETE FROM sessions WHERE session_id = 's-1'")
+    assert list_sessions(store) == []

@@ -25,6 +25,7 @@ from app.core.history import HistoryManager, _history_db_baseline
 from app.core.ledger import _create_key_audit_ledger_schema, _flush_buffered_key_audits
 from app.core.migrations import Migration, migrate
 from app.core.moves import (
+    _migrate_session_summary_meta,
     import_sidecar_ledger,
     import_step_ledger,
     import_transaction_ledger,
@@ -85,6 +86,7 @@ STORE_MIGRATIONS = (
     Migration(4, "moves_exported_to_trash", migrate_moves_exported_to_trash),
     Migration(5, "user_verified_target_name", migrate_add_user_verified_target_name),
     Migration(6, "key_audit_ledger", _migrate_key_audit_ledger),
+    Migration(7, "session_summary_meta", _migrate_session_summary_meta),
 )
 
 

@@ -53,15 +53,15 @@ def is_process_alive(pid: int) -> bool:
 
 
 def read_pid_file(base_dir: str) -> dict[str, Any] | None:
-    """Read and parse the daemon PID file from base_dir."""
+    """Read and parse the daemon PID file from base_dir without a pre-open stat check."""
     pid_path = os.path.join(base_dir, PID_FILE_NAME)
-    if not os.path.exists(pid_path):
-        return None
     try:
         with open(pid_path, encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, dict) and "pid" in data:
                 return data
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except (OSError, ValueError) as e:
         logger.warning(f"Failed to read or parse PID file at {pid_path}: {e}")
     return None
