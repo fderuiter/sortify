@@ -1707,10 +1707,23 @@ class AppSettings:
         norm_path = os.path.abspath(filepath)
         with cls._file_registry_lock:
             existing = cls._active_file_timers.get(norm_path)
-            if existing is not None and existing is not current_timer:
+            if existing is None:
+                return
+            if current_timer is None:
                 existing.cancel()
-            if existing is not None:
                 cls._active_file_timers.pop(norm_path, None)
+            elif existing is current_timer:
+                cls._active_file_timers.pop(norm_path, None)
+
+    @classmethod
+    def _cancel_all_file_timers(cls) -> None:
+        with cls._file_registry_lock:
+            items = list(cls._active_file_timers.items())
+            cls._active_file_timers.clear()
+        for filepath, timer in items:
+            timer.cancel()
+            with cls._get_file_lock(filepath):
+                pass
 
     def __init__(self, filepath=None):
         self._filepath = (
@@ -1866,6 +1879,7 @@ class AppSettings:
         with self._lock:
             timer = self._save_timer
             self._save_timer = None
+            self._cancel_file_timer(self._filepath)
         if timer is not None:
             timer.cancel()
             self._save()
@@ -1884,11 +1898,13 @@ class AppSettings:
 
     def _save(self):
         current_thread = threading.current_thread()
+        is_timer_thread = isinstance(current_thread, threading.Timer)
         with self._lock:
             if self._save_timer is not None and self._save_timer is not current_thread:
                 self._save_timer.cancel()
             self._save_timer = None
-            self._cancel_file_timer(self._filepath, current_timer=current_thread)
+            if not is_timer_thread:
+                self._cancel_file_timer(self._filepath)
             data = self._settings_model.model_dump(mode="json")
             data.update(self._transient_values)
             for key in self._env_sourced_keys:
@@ -1924,6 +1940,11 @@ class AppSettings:
 
             file_lock = self._get_file_lock(self._filepath)
             with file_lock:
+                if is_timer_thread and current_thread.finished.is_set():
+                    self._cancel_file_timer(
+                        self._filepath, current_timer=current_thread
+                    )
+                    return
                 parent_dir = os.path.dirname(self._filepath)
                 if parent_dir and not os.path.exists(parent_dir):
                     os.makedirs(parent_dir, exist_ok=True)
@@ -1931,6 +1952,10 @@ class AppSettings:
                 with open(self._filepath, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=4)
                     f.flush()
+                if is_timer_thread:
+                    self._cancel_file_timer(
+                        self._filepath, current_timer=current_thread
+                    )
             # Keep the last persisted ciphertext even when an edited proxy
             # cannot be encrypted. Clearing the proxy also clears this fallback.
             persisted_proxy = data.get("PROXY", "")

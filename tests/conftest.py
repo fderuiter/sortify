@@ -154,12 +154,13 @@ def reset_shared_registry():
     """Reset singletons (SharedModelRegistry, SharedWorkerPool, DownloadManager) and AppSettings observers before and after each test to prevent test pollution."""
     import shutil
 
-    from app.config import get_app_dir
+    from app.config import AppSettings, get_app_dir
     from app.core.downloader import _VERIFICATION_CACHE, DownloadManager
     from app.core.network_guard import _thread_local
     from app.core.shared_registry import SharedModelRegistry, SharedWorkerPool
 
     def _cleanup_test_app_dir(*, clear_cache: bool = True):
+        AppSettings._cancel_all_file_timers()
         if DownloadManager._instance is not None:
             try:
                 DownloadManager._instance.cancel_download()

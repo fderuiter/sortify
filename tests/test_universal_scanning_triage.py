@@ -265,3 +265,31 @@ def test_phase1_and_phase2_organization_cleans_root_directory(
         assert "invoice_99.txt" in routed_files
     finally:
         worker.stop()
+
+
+def test_app_settings_cancel_all_file_timers_prevents_debounced_policy_leak(tmp_path):
+    """Pending 0.5s AppSettings debounce timers do not recreate settings.json after cleanup."""
+    import time
+
+    settings_file = tmp_path / "settings.json"
+    stale = AppSettings(filepath=settings_file)
+    stale.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "installer",
+            "target_path": "Software/Installers",
+            "priority": 10,
+        }
+    ]
+    AppSettings._cancel_all_file_timers()
+    if settings_file.exists():
+        settings_file.unlink()
+
+    time.sleep(0.6)
+    assert not settings_file.exists()
+
+    fresh = AppSettings(filepath=settings_file)
+    try:
+        assert fresh.POLICIES == []
+    finally:
+        AppSettings._cancel_all_file_timers()

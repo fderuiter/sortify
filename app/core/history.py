@@ -511,6 +511,10 @@ def _history_db_baseline(conn) -> None:
             status TEXT
         )
     """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_summary "
+        "ON sessions(timestamp DESC, session_id, base_dir, status)"
+    )
     conn.execute("""
         CREATE TABLE IF NOT EXISTS snapshot_files (
             session_id TEXT,

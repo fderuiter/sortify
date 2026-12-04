@@ -8,13 +8,13 @@ the source's, or ``failed``. Writes go through the database's single writer
 (ADR 0003) and do no file I/O.
 """
 
+import gc
 import hashlib
 import logging
 import os
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import repeat
 from typing import Any, NamedTuple, Protocol
 
 from app.core.db_conn import DB_ERRORS, get_db_connection
@@ -455,96 +455,119 @@ class SessionSummaryRow(NamedTuple):
     trashed_count: int
 
 
-_SUMMARY_DICT_KEYS = (
-    "session_id",
-    "timestamp",
-    "base_dir",
-    "status",
-    "step_count",
-    "file_count",
-    "trashed_count",
-)
-_SUMMARY_DICT_KEYS_WITH_PATH = (*_SUMMARY_DICT_KEYS, "history_db_path")
-
-
-def _execute_session_summary_cursor(
-    db_path: str, *, history_db_path: str | None = None
-) -> Any:
+def _execute_session_summary_cursor(db_path: str) -> Any:
     """Execute the aggregated session summary query (with legacy fallbacks) and return its cursor."""
     conn = get_db_connection(db_path)
-    extra_col = ", ? AS history_db_path" if history_db_path is not None else ""
-    params: tuple[str, ...] = (history_db_path,) if history_db_path is not None else ()
     query = (
         "SELECT "
         "s.session_id, s.timestamp, s.base_dir, s.status, "
         "COALESCE(m.step_count, 0) AS step_count, "
         "COALESCE(m.file_count, 0) AS file_count, "
-        "COALESCE(m.trashed_count, 0) AS trashed_count"
-        f"{extra_col} "
+        "COALESCE(m.trashed_count, 0) AS trashed_count "
         "FROM sessions s "
         "LEFT JOIN ("
         "SELECT session_id, "
-        "SUM(CASE WHEN state IN ('done', 'verified', 'intent') THEN 1 ELSE 0 END) AS step_count, "
-        "COUNT(DISTINCT CASE WHEN state IN ('done', 'verified', 'intent') THEN src END) AS file_count, "
-        "SUM(CASE WHEN state = 'exported_to_trash' THEN 1 ELSE 0 END) AS trashed_count "
-        "FROM moves GROUP BY session_id"
+        "SUM(state != 'exported_to_trash') AS step_count, "
+        "COUNT(DISTINCT CASE WHEN state != 'exported_to_trash' THEN src END) AS file_count, "
+        "SUM(state = 'exported_to_trash') AS trashed_count "
+        "FROM moves "
+        "WHERE state IN ('done', 'verified', 'intent', 'exported_to_trash') "
+        "GROUP BY session_id"
         ") m ON s.session_id = m.session_id "
-        "WHERE LOWER(COALESCE(s.status, '')) != 'undo_snapshot' "
+        "WHERE (s.status IS NULL OR s.status != 'undo_snapshot' COLLATE NOCASE) "
         "ORDER BY s.timestamp DESC"
     )
     try:
-        return conn.execute(query, params)
+        return conn.execute(query)
     except DB_ERRORS:
         for legacy_query in (
             (
                 "SELECT s.session_id, s.timestamp, s.base_dir, s.status, "
                 "COUNT(m.step_id) AS step_count, "
                 "COUNT(DISTINCT COALESCE(m.source_path, m.original_path)) AS file_count, "
-                f"0 AS trashed_count{extra_col} "
+                "0 AS trashed_count "
                 "FROM sessions s "
                 "LEFT JOIN step_ledger m ON s.session_id = m.session_id "
-                "WHERE LOWER(COALESCE(s.status, '')) != 'undo_snapshot' "
+                "WHERE (s.status IS NULL OR s.status != 'undo_snapshot' COLLATE NOCASE) "
                 "GROUP BY s.session_id ORDER BY s.timestamp DESC"
             ),
             (
                 "SELECT s.session_id, s.timestamp, s.base_dir, s.status, "
                 "COUNT(m.rowid) AS step_count, "
                 "COUNT(DISTINCT m.source_path) AS file_count, "
-                f"0 AS trashed_count{extra_col} "
+                "0 AS trashed_count "
                 "FROM sessions s "
                 "LEFT JOIN transaction_ledger m ON s.session_id = m.session_id "
-                "WHERE LOWER(COALESCE(s.status, '')) != 'undo_snapshot' "
+                "WHERE (s.status IS NULL OR s.status != 'undo_snapshot' COLLATE NOCASE) "
                 "GROUP BY s.session_id ORDER BY s.timestamp DESC"
             ),
         ):
             try:
-                return conn.execute(legacy_query, params)
+                return conn.execute(legacy_query)
             except DB_ERRORS:
                 continue
         fallback = (
             "SELECT s.session_id, s.timestamp, s.base_dir, s.status, "
-            f"0 AS step_count, 0 AS file_count, 0 AS trashed_count{extra_col} "
+            "0 AS step_count, 0 AS file_count, 0 AS trashed_count "
             "FROM sessions s "
-            "WHERE LOWER(COALESCE(s.status, '')) != 'undo_snapshot' "
+            "WHERE (s.status IS NULL OR s.status != 'undo_snapshot' COLLATE NOCASE) "
             "ORDER BY s.timestamp DESC"
         )
-        return conn.execute(fallback, params)
+        return conn.execute(fallback)
 
 
 def query_session_summaries(db_path: str) -> list[SessionSummaryRow]:
     """Return ``SessionSummaryRow`` items newest first, counting reversible moves separately from OS Trash exports."""
-    return list(map(SessionSummaryRow._make, _execute_session_summary_cursor(db_path)))
+    gc_enabled = gc.isenabled()
+    if gc_enabled:
+        gc.disable()
+    try:
+        return list(
+            map(SessionSummaryRow._make, _execute_session_summary_cursor(db_path))
+        )
+    finally:
+        if gc_enabled:
+            gc.enable()
 
 
 def session_summary_dicts(
     db_path: str, *, history_db_path: str | None = None
 ) -> list[dict[str, Any]]:
     """Build standard session summary dicts from ``query_session_summaries``."""
-    cur = _execute_session_summary_cursor(db_path, history_db_path=history_db_path)
-    keys = (
-        _SUMMARY_DICT_KEYS if history_db_path is None else _SUMMARY_DICT_KEYS_WITH_PATH
-    )
-    return list(map(dict, map(zip, repeat(keys), cur)))
+    gc_enabled = gc.isenabled()
+    if gc_enabled:
+        gc.disable()
+    try:
+        cur = _execute_session_summary_cursor(db_path)
+        if history_db_path is None:
+            return [
+                {
+                    "session_id": sid,
+                    "timestamp": ts,
+                    "base_dir": bdir,
+                    "status": st,
+                    "step_count": sc,
+                    "file_count": fc,
+                    "trashed_count": tc,
+                }
+                for sid, ts, bdir, st, sc, fc, tc in cur
+            ]
+        return [
+            {
+                "session_id": sid,
+                "timestamp": ts,
+                "base_dir": bdir,
+                "status": st,
+                "step_count": sc,
+                "file_count": fc,
+                "trashed_count": tc,
+                "history_db_path": history_db_path,
+            }
+            for sid, ts, bdir, st, sc, fc, tc in cur
+        ]
+    finally:
+        if gc_enabled:
+            gc.enable()
 
 
 def _read_legacy_moves_for_session(conn: Any, session_id: str) -> list[Move]:
