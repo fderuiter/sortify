@@ -27,6 +27,9 @@ from app.ui.layout import ModalBox, ResponsiveModalScreen
 
 logger = logging.getLogger(__name__)
 
+_PATH_SEGMENT_SPLIT_RE = re.compile(r"[/\\]+")
+_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:")
+
 
 class RenameResult(str):
     """String subclass representing rename outcome with optional destination override."""
@@ -534,7 +537,7 @@ class RenameModal(
             return None
         if "\x00" in path_str:
             return "Null bytes are not permitted in paths."
-        segments = re.split(r"[/\\]+", path_str)
+        segments = _PATH_SEGMENT_SPLIT_RE.split(path_str)
         if ".." in segments:
             return "Directory traversal ('..') segments are not permitted."
         return None
@@ -594,7 +597,7 @@ class RenameModal(
                     return True, msg
 
         if dest_val:
-            s_check = re.sub(r"^[a-zA-Z]:", "", dest_val)
+            s_check = _DRIVE_PREFIX_RE.sub("", dest_val)
             if any(c in s_check for c in '<>"|?*\x00'):
                 msg = "Destination path contains illegal characters."
                 self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)
@@ -1581,7 +1584,7 @@ class ReassignModal(
             self._set_collision_warning(f"⚠️ Security Error: {msg}", is_error=True)
             return True, msg
 
-        segments = re.split(r"[/\\]+", target)
+        segments = _PATH_SEGMENT_SPLIT_RE.split(target)
         if ".." in segments:
             msg = "Directory traversal ('..') segments are not permitted."
             self._set_collision_warning(f"⚠️ Security Error: {msg}", is_error=True)
@@ -1590,7 +1593,7 @@ class ReassignModal(
                 self._last_collision_state = msg
             return True, msg
 
-        s_check = re.sub(r"^[a-zA-Z]:", "", target)
+        s_check = _DRIVE_PREFIX_RE.sub("", target)
         if any(c in s_check for c in '<>"|?*\x00'):
             msg = "Destination path contains illegal characters."
             self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)

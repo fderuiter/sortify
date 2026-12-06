@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.rules_crud import (
@@ -35,6 +35,49 @@ from app.core.rule_templates import (
 
 _VALID_CONFLICT_STRATEGIES = ("keep_existing", "overwrite", "skip_conflicting")
 _RULES_SETTINGS_HELP = "Optional path to a specific Sortify settings.json file"
+
+
+def _add_staging_args(
+    target_parser: argparse.ArgumentParser,
+    *,
+    dry_run_help: str,
+    disabled_help: str,
+    enable_help: str,
+) -> None:
+    """Register shared staging, conflict-resolution, and activation CLI flags."""
+    target_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=dry_run_help,
+    )
+    target_parser.add_argument(
+        "--conflict-strategy",
+        type=str,
+        choices=list(_VALID_CONFLICT_STRATEGIES),
+        default="keep_existing",
+        help="Default resolution strategy for rule collisions (default: keep_existing)",
+    )
+    target_parser.add_argument(
+        "--resolve",
+        action="append",
+        default=[],
+        metavar="IDENT=STRATEGY",
+        help="Per-rule conflict override, e.g. --resolve invoice=overwrite (repeatable)",
+    )
+    state_group = target_parser.add_mutually_exclusive_group()
+    state_group.add_argument(
+        "--disabled",
+        action="store_true",
+        dest="force_disabled",
+        help=disabled_help,
+    )
+    state_group.add_argument(
+        "--enable",
+        "--enabled",
+        action="store_true",
+        dest="force_enabled",
+        help=enable_help,
+    )
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -90,38 +133,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit)",
     )
-    p_import.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview extracted rules, path conversions, warnings, and conflicts without saving",
-    )
-    p_import.add_argument(
-        "--conflict-strategy",
-        type=str,
-        choices=list(_VALID_CONFLICT_STRATEGIES),
-        default="keep_existing",
-        help="Default resolution strategy for rule collisions (default: keep_existing)",
-    )
-    p_import.add_argument(
-        "--resolve",
-        action="append",
-        default=[],
-        metavar="IDENT=STRATEGY",
-        help="Per-rule conflict override, e.g. --resolve invoice=overwrite (repeatable)",
-    )
-    state_group = p_import.add_mutually_exclusive_group()
-    state_group.add_argument(
-        "--disabled",
-        action="store_true",
-        dest="force_disabled",
-        help="Import new rules disabled for review (default)",
-    )
-    state_group.add_argument(
-        "--enable",
-        "--enabled",
-        action="store_true",
-        dest="force_enabled",
-        help="Activate newly imported rules immediately instead of staging disabled",
+    _add_staging_args(
+        p_import,
+        dry_run_help="Preview extracted rules, path conversions, warnings, and conflicts without saving",
+        disabled_help="Import new rules disabled for review (default)",
+        enable_help="Activate newly imported rules immediately instead of staging disabled",
     )
 
     p_export = rules_subparsers.add_parser(
@@ -191,38 +207,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         metavar="PACK_ID",
         help="Starter template pack ID(s) to preview or apply (or 'all')",
     )
-    p_tpl_apply.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview extracted rules, notes, and conflicts without modifying settings",
-    )
-    p_tpl_apply.add_argument(
-        "--conflict-strategy",
-        type=str,
-        choices=list(_VALID_CONFLICT_STRATEGIES),
-        default="keep_existing",
-        help="Default resolution strategy for rule collisions (default: keep_existing)",
-    )
-    p_tpl_apply.add_argument(
-        "--resolve",
-        action="append",
-        default=[],
-        metavar="IDENT=STRATEGY",
-        help="Per-rule conflict override, e.g. --resolve invoice=overwrite (repeatable)",
-    )
-    tpl_state_group = p_tpl_apply.add_mutually_exclusive_group()
-    tpl_state_group.add_argument(
-        "--disabled",
-        action="store_true",
-        dest="force_disabled",
-        help="Stage new template rules disabled for review (default)",
-    )
-    tpl_state_group.add_argument(
-        "--enable",
-        "--enabled",
-        action="store_true",
-        dest="force_enabled",
-        help="Activate newly applied template rules immediately instead of staging disabled",
+    _add_staging_args(
+        p_tpl_apply,
+        dry_run_help="Preview extracted rules, notes, and conflicts without modifying settings",
+        disabled_help="Stage new template rules disabled for review (default)",
+        enable_help="Activate newly applied template rules immediately instead of staging disabled",
     )
 
     register_crud_subparsers(rules_subparsers, add_rules_common)
@@ -284,6 +273,7 @@ def _print_human_import_report(
     force_enable: bool,
     quiet: bool,
     settings: Any,
+    show_extension_categories: bool = False,
 ) -> None:
     """Render a readable CLI report for rule import preview or merge execution."""
     if quiet:
@@ -358,6 +348,180 @@ def _print_human_import_report(
             f"  Settings updated: {active_kw} active keyword(s), "
             f"{disabled_kw} disabled keyword(s), {total_pol} policy rule(s)."
         )
+
+    if show_extension_categories and result.extension_categories:
+        print("  Extension Categories:")
+        for cat_folder, exts in result.extension_categories.items():
+            ext_str = (
+                ", ".join(str(e) for e in exts)
+                if isinstance(exts, (list, tuple, set))
+                else str(exts)
+            )
+            print(f"    - {ext_str} -> {cat_folder}")
+
+
+def _stage_import_result(
+    args: argparse.Namespace,
+    import_res: ImportResult,
+    *,
+    root_settings: AppSettings,
+    target_settings: Any,
+    scope_label: str,
+    is_json: bool,
+    quiet: bool,
+    merge_error_prefix: str,
+    selected_packs: list[str] | None = None,
+    include_backup_fields: bool = False,
+    show_extension_categories: bool = False,
+) -> NoReturn:
+    """Resolve conflicts, optionally merge ``ImportResult`` into settings, and emit CLI output."""
+    dry_run = bool(getattr(args, "dry_run", False))
+    default_strategy = str(getattr(args, "conflict_strategy", "keep_existing"))
+    raw_resolves = list(getattr(args, "resolve", None) or [])
+    overrides = _parse_resolution_overrides(raw_resolves, json_mode=is_json)
+    force_disabled = bool(getattr(args, "force_disabled", False))
+    force_enabled = bool(getattr(args, "force_enabled", False))
+
+    if force_disabled:
+        import_disabled = True
+        force_enable = False
+    elif force_enabled:
+        import_disabled = False
+        force_enable = True
+    elif import_res.preserve_states:
+        import_disabled = False
+        force_enable = False
+    else:
+        import_disabled = True
+        force_enable = False
+
+    preview_rows = (
+        build_starter_template_preview_rows(
+            selected_packs,
+            target_settings,
+            stage_disabled=import_disabled,
+        )
+        if selected_packs is not None
+        else None
+    )
+
+    conflicts = RuleConflictAnalyzer.analyze(import_res, target_settings)
+    conflict_rows = [
+        _serialize_conflict(c, overrides, default_strategy) for c in conflicts
+    ]
+
+    effective_resolutions: dict[str, str] = dict(overrides)
+    for c in conflicts:
+        if (
+            c.identifier not in effective_resolutions
+            and c.identifier.lower() in overrides
+        ):
+            effective_resolutions[c.identifier] = overrides[c.identifier.lower()]
+
+    if not dry_run:
+        try:
+            import_res.merge_into_settings(
+                target_settings,
+                resolutions=effective_resolutions,
+                default_strategy=default_strategy,
+                import_disabled=import_disabled,
+                force_enable=force_enable,
+            )
+            root_settings.flush()
+        except (OSError, ValueError) as exc:
+            emit_cli_error(
+                f"{merge_error_prefix}: {exc}",
+                json_mode=is_json,
+                exit_code=1,
+            )
+
+    summary: dict[str, Any] = {}
+    if selected_packs is not None:
+        summary["selected_packs"] = len(selected_packs)
+    summary["extracted_keywords"] = len(import_res.keyword_rules)
+    if include_backup_fields:
+        summary["extracted_disabled_keywords"] = len(import_res.disabled_keyword_rules)
+        summary["extracted_learned_rules"] = len(import_res.learned_rules)
+        summary["extracted_disabled_learned_rules"] = len(
+            import_res.disabled_learned_rules
+        )
+    summary["extracted_extension_categories"] = len(import_res.extension_categories)
+    summary["extracted_policies"] = len(import_res.policies)
+    if include_backup_fields:
+        summary["extracted_folder_scopes"] = len(import_res.folder_rule_scopes)
+    summary["conflicts"] = len(conflict_rows)
+    summary["warnings"] = len(import_res.warnings)
+    if include_backup_fields:
+        summary["unsupported"] = len(import_res.unsupported)
+
+    if not dry_run:
+        summary["active_keyword_count"] = len(
+            getattr(target_settings, "KEYWORD_RULES", {}) or {}
+        )
+        summary["disabled_keyword_count"] = len(
+            getattr(target_settings, "DISABLED_KEYWORD_RULES", {}) or {}
+        )
+        if include_backup_fields:
+            summary["learned_rule_count"] = len(
+                getattr(target_settings, "LEARNED_RULES", {}) or {}
+            )
+            summary["disabled_learned_count"] = len(
+                getattr(target_settings, "DISABLED_LEARNED_RULES", {}) or {}
+            )
+        summary["extension_category_count"] = len(
+            getattr(target_settings, "EXTENSION_CATEGORIES", {}) or {}
+        )
+        summary["policy_count"] = len(getattr(target_settings, "POLICIES", []) or [])
+        if include_backup_fields:
+            summary["folder_scope_count"] = len(
+                getattr(root_settings, "FOLDER_RULE_SCOPES", {}) or {}
+            )
+
+    payload: dict[str, Any] = {
+        "status": "preview" if dry_run else "merged",
+        "dry_run": dry_run,
+        "scope": scope_label,
+        "import_disabled": import_disabled,
+    }
+    if selected_packs is not None:
+        payload["conflict_strategy"] = default_strategy
+        payload["selected_packs"] = selected_packs
+    if include_backup_fields:
+        payload["preserve_states"] = import_res.preserve_states
+    payload["source_format"] = import_res.source_format
+    payload["keyword_rules"] = import_res.keyword_rules
+    if include_backup_fields:
+        payload["disabled_keyword_rules"] = import_res.disabled_keyword_rules
+        payload["learned_rules"] = import_res.learned_rules
+        payload["disabled_learned_rules"] = import_res.disabled_learned_rules
+    payload["extension_categories"] = import_res.extension_categories
+    payload["policies"] = import_res.policies
+    if preview_rows is not None:
+        payload["rules"] = preview_rows
+    if include_backup_fields:
+        payload["folder_rule_scopes"] = import_res.folder_rule_scopes
+    payload["conflicts"] = conflict_rows
+    payload["warnings"] = import_res.warnings
+    if include_backup_fields:
+        payload["unsupported"] = import_res.unsupported
+    payload["summary"] = summary
+
+    if is_json:
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        sys.stdout.flush()
+    else:
+        _print_human_import_report(
+            import_res,
+            conflict_rows,
+            dry_run=dry_run,
+            import_disabled=import_disabled,
+            force_enable=force_enable,
+            quiet=quiet,
+            settings=target_settings,
+            show_extension_categories=show_extension_categories,
+        )
+
+    sys.exit(0)
 
 
 def _infer_export_format(output_path: str, explicit_format: str | None) -> str:
@@ -548,114 +712,20 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                     )
                 selected_ids = list(dict.fromkeys(requested_ids))
 
-            dry_run = bool(getattr(args, "dry_run", False))
-            default_strategy = str(getattr(args, "conflict_strategy", "keep_existing"))
-            raw_resolves = list(getattr(args, "resolve", None) or [])
-            overrides = _parse_resolution_overrides(raw_resolves, json_mode=is_json)
-            force_enabled = bool(getattr(args, "force_enabled", False))
-            import_disabled = not force_enabled
-            force_enable = force_enabled
-
             import_res = build_starter_template_import_result(selected_ids)
-            preview_rows = build_starter_template_preview_rows(
-                selected_ids,
-                effective_tpl_view,
-                stage_disabled=import_disabled,
+            _stage_import_result(
+                args,
+                import_res,
+                root_settings=root_settings,
+                target_settings=effective_tpl_view,
+                scope_label=scope_label,
+                is_json=is_json,
+                quiet=quiet,
+                merge_error_prefix="Error applying starter templates",
+                selected_packs=selected_ids,
+                include_backup_fields=False,
+                show_extension_categories=True,
             )
-            conflicts = RuleConflictAnalyzer.analyze(import_res, effective_tpl_view)
-            conflict_rows = [
-                _serialize_conflict(c, overrides, default_strategy) for c in conflicts
-            ]
-
-            effective_resolutions: dict[str, str] = dict(overrides)
-            for c in conflicts:
-                if (
-                    c.identifier not in effective_resolutions
-                    and c.identifier.lower() in overrides
-                ):
-                    effective_resolutions[c.identifier] = overrides[
-                        c.identifier.lower()
-                    ]
-
-            if not dry_run:
-                try:
-                    import_res.merge_into_settings(
-                        effective_tpl_view,
-                        resolutions=effective_resolutions,
-                        default_strategy=default_strategy,
-                        import_disabled=import_disabled,
-                        force_enable=force_enable,
-                    )
-                    root_settings.flush()
-                except (OSError, ValueError) as exc:
-                    emit_cli_error(
-                        f"Error applying starter templates: {exc}",
-                        json_mode=is_json,
-                        exit_code=1,
-                    )
-
-            tpl_summary: dict[str, Any] = {
-                "selected_packs": len(selected_ids),
-                "extracted_keywords": len(import_res.keyword_rules),
-                "extracted_extension_categories": len(import_res.extension_categories),
-                "extracted_policies": len(import_res.policies),
-                "conflicts": len(conflict_rows),
-                "warnings": len(import_res.warnings),
-            }
-            if not dry_run:
-                tpl_summary["active_keyword_count"] = len(
-                    getattr(effective_tpl_view, "KEYWORD_RULES", {}) or {}
-                )
-                tpl_summary["disabled_keyword_count"] = len(
-                    getattr(effective_tpl_view, "DISABLED_KEYWORD_RULES", {}) or {}
-                )
-                tpl_summary["extension_category_count"] = len(
-                    getattr(effective_tpl_view, "EXTENSION_CATEGORIES", {}) or {}
-                )
-                tpl_summary["policy_count"] = len(
-                    getattr(effective_tpl_view, "POLICIES", []) or []
-                )
-
-            tpl_payload = {
-                "status": "preview" if dry_run else "merged",
-                "dry_run": dry_run,
-                "scope": scope_label,
-                "import_disabled": import_disabled,
-                "conflict_strategy": default_strategy,
-                "selected_packs": selected_ids,
-                "source_format": import_res.source_format,
-                "keyword_rules": import_res.keyword_rules,
-                "extension_categories": import_res.extension_categories,
-                "policies": import_res.policies,
-                "rules": preview_rows,
-                "conflicts": conflict_rows,
-                "warnings": import_res.warnings,
-                "summary": tpl_summary,
-            }
-
-            if is_json:
-                sys.stdout.write(json.dumps(tpl_payload, indent=2) + "\n")
-                sys.stdout.flush()
-            elif not quiet:
-                _print_human_import_report(
-                    import_res,
-                    conflict_rows,
-                    dry_run=dry_run,
-                    import_disabled=import_disabled,
-                    force_enable=force_enable,
-                    quiet=quiet,
-                    settings=effective_tpl_view,
-                )
-                if import_res.extension_categories:
-                    print("  Extension Categories:")
-                    for cat_folder, exts in import_res.extension_categories.items():
-                        ext_str = (
-                            ", ".join(str(e) for e in exts)
-                            if isinstance(exts, (list, tuple, set))
-                            else str(exts)
-                        )
-                        print(f"    - {ext_str} -> {cat_folder}")
-            sys.exit(0)
 
     if rules_cmd == "import":
         raw_file = getattr(args, "file_opt", None) or getattr(args, "file_path", None)
@@ -674,13 +744,6 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 exit_code=1,
             )
 
-        dry_run = bool(getattr(args, "dry_run", False))
-        default_strategy = str(getattr(args, "conflict_strategy", "keep_existing"))
-        raw_resolves = list(getattr(args, "resolve", None) or [])
-        overrides = _parse_resolution_overrides(raw_resolves, json_mode=is_json)
-        force_disabled = bool(getattr(args, "force_disabled", False))
-        force_enabled = bool(getattr(args, "force_enabled", False))
-
         try:
             importer = get_rule_importer(rule_path)
             import_res = importer.parse_file(rule_path)
@@ -690,19 +753,6 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 json_mode=is_json,
                 exit_code=1,
             )
-
-        if force_disabled:
-            import_disabled = True
-            force_enable = False
-        elif force_enabled:
-            import_disabled = False
-            force_enable = True
-        elif import_res.preserve_states:
-            import_disabled = False
-            force_enable = False
-        else:
-            import_disabled = True
-            force_enable = False
 
         has_any_rules = bool(
             import_res.keyword_rules
@@ -730,104 +780,18 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 exit_code=1,
             )
 
-        conflicts = RuleConflictAnalyzer.analyze(import_res, target_view)
-        conflict_rows = [
-            _serialize_conflict(c, overrides, default_strategy) for c in conflicts
-        ]
-
-        effective_resolutions: dict[str, str] = dict(overrides)
-        for c in conflicts:
-            if (
-                c.identifier not in effective_resolutions
-                and c.identifier.lower() in overrides
-            ):
-                effective_resolutions[c.identifier] = overrides[c.identifier.lower()]
-
-        if not dry_run:
-            try:
-                import_res.merge_into_settings(
-                    target_view,
-                    resolutions=effective_resolutions,
-                    default_strategy=default_strategy,
-                    import_disabled=import_disabled,
-                    force_enable=force_enable,
-                )
-                root_settings.flush()
-            except (OSError, ValueError) as exc:
-                emit_cli_error(
-                    f"Error saving imported rules: {exc}",
-                    json_mode=is_json,
-                    exit_code=1,
-                )
-
-        summary: dict[str, Any] = {
-            "extracted_keywords": len(import_res.keyword_rules),
-            "extracted_disabled_keywords": len(import_res.disabled_keyword_rules),
-            "extracted_learned_rules": len(import_res.learned_rules),
-            "extracted_disabled_learned_rules": len(import_res.disabled_learned_rules),
-            "extracted_extension_categories": len(import_res.extension_categories),
-            "extracted_policies": len(import_res.policies),
-            "extracted_folder_scopes": len(import_res.folder_rule_scopes),
-            "conflicts": len(conflict_rows),
-            "warnings": len(import_res.warnings),
-            "unsupported": len(import_res.unsupported),
-        }
-        if not dry_run:
-            summary["active_keyword_count"] = len(
-                getattr(target_view, "KEYWORD_RULES", {}) or {}
-            )
-            summary["disabled_keyword_count"] = len(
-                getattr(target_view, "DISABLED_KEYWORD_RULES", {}) or {}
-            )
-            summary["learned_rule_count"] = len(
-                getattr(target_view, "LEARNED_RULES", {}) or {}
-            )
-            summary["disabled_learned_count"] = len(
-                getattr(target_view, "DISABLED_LEARNED_RULES", {}) or {}
-            )
-            summary["extension_category_count"] = len(
-                getattr(target_view, "EXTENSION_CATEGORIES", {}) or {}
-            )
-            summary["policy_count"] = len(getattr(target_view, "POLICIES", []) or [])
-            summary["folder_scope_count"] = len(
-                getattr(root_settings, "FOLDER_RULE_SCOPES", {}) or {}
-            )
-
-        payload = {
-            "status": "preview" if dry_run else "merged",
-            "dry_run": dry_run,
-            "scope": scope_label,
-            "import_disabled": import_disabled,
-            "preserve_states": import_res.preserve_states,
-            "source_format": import_res.source_format,
-            "keyword_rules": import_res.keyword_rules,
-            "disabled_keyword_rules": import_res.disabled_keyword_rules,
-            "learned_rules": import_res.learned_rules,
-            "disabled_learned_rules": import_res.disabled_learned_rules,
-            "extension_categories": import_res.extension_categories,
-            "policies": import_res.policies,
-            "folder_rule_scopes": import_res.folder_rule_scopes,
-            "conflicts": conflict_rows,
-            "warnings": import_res.warnings,
-            "unsupported": import_res.unsupported,
-            "summary": summary,
-        }
-
-        if is_json:
-            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
-            sys.stdout.flush()
-        else:
-            _print_human_import_report(
-                import_res,
-                conflict_rows,
-                dry_run=dry_run,
-                import_disabled=import_disabled,
-                force_enable=force_enable,
-                quiet=quiet,
-                settings=target_view,
-            )
-
-        sys.exit(0)
+        _stage_import_result(
+            args,
+            import_res,
+            root_settings=root_settings,
+            target_settings=target_view,
+            scope_label=scope_label,
+            is_json=is_json,
+            quiet=quiet,
+            merge_error_prefix="Error saving imported rules",
+            include_backup_fields=True,
+            show_extension_categories=False,
+        )
 
     if rules_cmd == "export":
         raw_out = getattr(args, "output_opt", None) or getattr(
