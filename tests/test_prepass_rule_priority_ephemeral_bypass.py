@@ -615,3 +615,186 @@ def test_multi_root_and_windows_backslash_ephemeral_bypass(tmp_path: Path) -> No
         assert full_dests[expected_body_key] == "Clients/Acme"
     finally:
         session.close()
+
+
+def test_post_sensitivity_tier_parity_across_static_prepass_and_analyzer_loops(
+    tmp_path: Path,
+) -> None:
+    """Confirm identical routing across evaluate_static_file_routing, MetadataPass.run, and both IncrementalAnalyzer loops."""
+    ws = tmp_path / "parity_ws"
+    ws.mkdir()
+    ws_str = os.path.abspath(str(ws))
+
+    _write_pdf(ws / "top_acme.pdf", "General memo")
+    _write_pdf(ws / "acme_retainer.pdf", "General memo")
+    _write_pdf(ws / "post_policy_note.pdf", "General memo")
+    _write_pdf(ws / "kw_filename_inv.pdf", "General memo")
+    _write_pdf(ws / "scan_body_only.pdf", "Body contains BodySecretToken invoice")
+    (ws / "Screenshot_2026-12-07_08-00.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (ws / "release_pkg.zip").write_bytes(b"PK\x03\x04")
+
+    # Residual JEV-only files (not in SQLite documents table)
+    (ws / "jev_acme_retainer.bin").write_bytes(b"\x00\x01")
+    (ws / "jev_kw_inv.bin").write_bytes(b"\x00\x02")
+    (ws / "CleanShot_jev_2026.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (ws / "jev_photo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (ws / "jev_sensitive.bin").write_bytes(b"\x00\x03")
+
+    settings = AppSettings(filepath=str(tmp_path / "parity_settings.json"))
+    settings.AI_CONSENT_GRANTED = False
+    settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL"]
+    settings.LEARNED_RULES = {
+        "rejected target": "Blocked/Folder",
+        "acme retainer": "Clients/Acme",
+    }
+    settings.KEYWORD_RULES = {
+        "bodysecrettoken": "Legal/BodyMatches",
+        "inv": "Finance/Batch_{seq}",
+    }
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "top_*.pdf",
+            "target_path": "Policies/Pre95",
+            "priority": 95,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "post_policy_*.pdf",
+            "target_path": "Policies/Post85",
+            "priority": 85,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "acme_retainer.pdf",
+            "target_path": "Policies/ShadowedByLearned",
+            "priority": 85,
+            "enabled": True,
+        },
+    ]
+
+    # 1. evaluate_static_file_routing parity on static vs content-deferred inputs
+    assert evaluate_static_file_routing(str(ws / "top_acme.pdf"), settings) == (
+        "Policies/Pre95",
+        False,
+        False,
+    )
+    assert evaluate_static_file_routing(str(ws / "acme_retainer.pdf"), settings) == (
+        "Clients/Acme",
+        False,
+        False,
+    )
+    assert evaluate_static_file_routing(str(ws / "post_policy_note.pdf"), settings) == (
+        "Policies/Post85",
+        False,
+        False,
+    )
+    # Earlier KEYWORD_RULES entry ("bodysecrettoken") defers static fallback on supported PDFs
+    assert evaluate_static_file_routing(str(ws / "kw_filename_inv.pdf"), settings) == (
+        None,
+        False,
+        True,
+    )
+    assert evaluate_static_file_routing(
+        str(ws / "Screenshot_2026-12-07_08-00.png"), settings
+    ) == (None, False, True)
+    assert evaluate_static_file_routing(str(ws / "release_pkg.zip"), settings) == (
+        "Archives",
+        False,
+        False,
+    )
+
+    corpus_items = [
+        "top_acme.pdf",
+        "acme_retainer.pdf",
+        "post_policy_note.pdf",
+        "kw_filename_inv.pdf",
+        "scan_body_only.pdf",
+        "Screenshot_2026-12-07_08-00.png",
+        "release_pkg.zip",
+    ]
+
+    session = AppSession(settings, base_dir=ws_str)
+    try:
+        # With AUTO_QUARANTINE_RATINGS=["CRITICAL"], MetadataPass only bypasses pre-learned policies
+        # and unsupported formats so supported post-sensitivity files still undergo JEV screening.
+        bypassed = MetadataPass.run(ws_str, corpus_items, settings, session.db)
+        assert set(bypassed) == {"top_acme.pdf", "release_pkg.zip"}
+
+        for pdf_name in (
+            "acme_retainer.pdf",
+            "post_policy_note.pdf",
+            "kw_filename_inv.pdf",
+            "scan_body_only.pdf",
+        ):
+            txt = extract_file_text(str(ws / pdf_name))
+            session.db.upsert_document(
+                ws_str,
+                pdf_name,
+                get_file_hash(str(ws / pdf_name)),
+                str(txt),
+            )
+        session.db.upsert_document(
+            ws_str,
+            "Screenshot_2026-12-07_08-00.png",
+            get_file_hash(str(ws / "Screenshot_2026-12-07_08-00.png")),
+            "[STATUS:UNSUPPORTED]",
+        )
+        # Mark Blocked/Folder as rejected so any match against it is skipped
+        session.db.set_user_verified_target_path(
+            ws_str, "acme_retainer.pdf", "!Blocked/Folder"
+        )
+        session.db_worker.execute_write(lambda: None)
+
+        low_jev = JevClassificationResult(
+            category="JevFallback",
+            sensitivity_rating="LOW",
+            sensitivity_score=0.05,
+            archival_priority=1,
+            archival_priority_score=0.2,
+            confidence=0.9,
+            is_classified=True,
+        )
+        crit_jev = JevClassificationResult(
+            category="SensitiveRecords",
+            sensitivity_rating="CRITICAL",
+            sensitivity_score=0.99,
+            archival_priority=5,
+            archival_priority_score=0.95,
+            confidence=0.98,
+            is_classified=True,
+        )
+        residual_jev = {
+            "jev_acme_retainer.bin": low_jev,
+            "jev_kw_inv.bin": low_jev,
+            "CleanShot_jev_2026.png": low_jev,
+            "jev_photo.png": low_jev,
+            "jev_sensitive.bin": crit_jev,
+        }
+
+        plan = session.analyzer.generate_sorting_plan(
+            ws_str,
+            runtime_settings=settings,
+            bypassed_items=bypassed,
+            jev_results=residual_jev,
+        )
+        dests = _flatten_plan_destinations(plan)
+
+        assert dests["top_acme.pdf"] == "Policies/Pre95"
+        assert dests["acme_retainer.pdf"] == "Clients/Acme"
+        assert dests["post_policy_note.pdf"] == "Policies/Post85"
+        assert dests["kw_filename_inv.pdf"] == "Finance/Batch_01"
+        assert dests["scan_body_only.pdf"] == "Legal/BodyMatches"
+        assert dests["Screenshot_2026-12-07_08-00.png"] == "Screenshots"
+        assert dests["release_pkg.zip"] == "Archives"
+
+        # Residual jev_results loop delegates learned, keyword (incrementing folder_seq_counters), and screenshot/category tiers
+        assert dests["jev_acme_retainer.bin"] == "Clients/Acme"
+        assert dests["jev_kw_inv.bin"] == "Finance/Batch_02"
+        assert dests["CleanShot_jev_2026.png"] == "Screenshots"
+        assert dests["jev_photo.png"] == "JevFallback"
+        assert dests["jev_sensitive.bin"] == "_Compliance_Quarantine"
+    finally:
+        session.close()
