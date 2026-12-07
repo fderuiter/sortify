@@ -74,6 +74,42 @@ class OfflineModelLoader:
             return "model_download"
         return model_id
 
+    @staticmethod
+    def _deduplicate_paths(paths: list[str]) -> list[str]:
+        """Return order-preserving absolute paths with duplicates removed."""
+        unique_paths: list[str] = []
+        for p in paths:
+            normalized = os.path.abspath(p)
+            if normalized not in unique_paths:
+                unique_paths.append(normalized)
+        return unique_paths
+
+    @classmethod
+    def _verify_pinned_hashes(
+        cls, model_id: str, model_path: str, *, log_failures: bool = False
+    ) -> bool:
+        """Verify ``model_path`` against pinned SHA-256 digests in SharedModelRegistry."""
+        from app.core.shared_registry import SharedModelRegistry
+
+        registry = SharedModelRegistry.get_instance()
+        integrity_id = cls._integrity_id(model_id)
+        if not registry.get_expected_hashes(integrity_id):
+            if log_failures:
+                logger.error(
+                    f"Refusing model folder '{model_path}' for '{model_id}': "
+                    "no registered hashes to verify it against."
+                )
+            return False
+        try:
+            registry.verify_integrity(integrity_id, model_path)
+        except (HashVerificationError, OSError) as e:
+            if log_failures:
+                logger.error(
+                    f"Refusing model folder '{model_path}' for '{model_id}': {e}"
+                )
+            return False
+        return True
+
     @classmethod
     def _verify_candidate(cls, model_id: str, path: str) -> bool:
         """Return True only if every registered file in `path` matches its hash.
@@ -81,39 +117,49 @@ class OfflineModelLoader:
         Folders for models with no registered hashes are refused, since there
         is nothing to verify them against.
         """
-        from app.core.shared_registry import SharedModelRegistry
-
-        registry = SharedModelRegistry.get_instance()
-        integrity_id = cls._integrity_id(model_id)
-        if not registry.get_expected_hashes(integrity_id):
-            logger.error(
-                f"Refusing model folder '{path}' for '{model_id}': "
-                "no registered hashes to verify it against."
-            )
-            return False
-        try:
-            registry.verify_integrity(integrity_id, path)
-        except (HashVerificationError, OSError) as e:
-            logger.error(f"Refusing model folder '{path}' for '{model_id}': {e}")
-            return False
-        return True
+        return cls._verify_pinned_hashes(model_id, path, log_failures=True)
 
     @classmethod
     def _local_files_match_pinned_hashes(cls, model_id: str, model_path: str) -> bool:
         """Return True when every registered file for `model_id` matches its pinned SHA-256 digest."""
         if not model_path or not os.path.isdir(model_path):
             return False
+        return cls._verify_pinned_hashes(model_id, model_path, log_failures=False)
+
+    @classmethod
+    def _find_existing_sidecar_zip(cls) -> str | None:
+        """Return the first existing sidecar model archive file, or None."""
+        for cand in cls._find_sidecar_zip_candidates():
+            if os.path.exists(cand) and os.path.isfile(cand):
+                return cand
+        return None
+
+    @classmethod
+    def _compute_advisory_file_hash(cls, model_path: str) -> str | None:
+        """Return a cached SHA-256 digest of the primary weight file for advisory checks."""
         from app.core.shared_registry import SharedModelRegistry
 
         registry = SharedModelRegistry.get_instance()
-        integrity_id = cls._integrity_id(model_id)
-        if not registry.get_expected_hashes(integrity_id):
-            return False
-        try:
-            registry.verify_integrity(integrity_id, model_path)
-        except (HashVerificationError, OSError):
-            return False
-        return True
+        if os.path.isdir(model_path):
+            for cand in ("model.onnx", "model.safetensors", "pytorch_model.bin"):
+                cand_p = os.path.join(model_path, cand)
+                if os.path.isfile(cand_p):
+                    try:
+                        return registry._get_cached_file_hash(cand_p)
+                    except Exception:
+                        logger.warning(
+                            f"Could not hash model file '{cand_p}' for advisory check",
+                            exc_info=True,
+                        )
+        elif os.path.isfile(model_path):
+            try:
+                return registry._get_cached_file_hash(model_path)
+            except Exception:
+                logger.warning(
+                    f"Could not hash model file '{model_path}' for advisory check",
+                    exc_info=True,
+                )
+        return None
 
     @classmethod
     def _find_sidecar_zip_candidates(cls) -> list[str]:
@@ -156,13 +202,7 @@ class OfflineModelLoader:
             )
         )
 
-        unique_cands = []
-        for c in candidates:
-            norm = os.path.abspath(c)
-            if norm not in unique_cands:
-                unique_cands.append(norm)
-
-        return unique_cands
+        return cls._deduplicate_paths(candidates)
 
     @classmethod
     def hydrate_sidecar_models(
@@ -196,12 +236,7 @@ class OfflineModelLoader:
         os.makedirs(target_path, exist_ok=True)
 
         if sidecar_zip_path is None or not os.path.exists(sidecar_zip_path):
-            zip_candidates = cls._find_sidecar_zip_candidates()
-            found_zip = None
-            for cand in zip_candidates:
-                if os.path.exists(cand) and os.path.isfile(cand):
-                    found_zip = cand
-                    break
+            found_zip = cls._find_existing_sidecar_zip()
             if not found_zip:
                 logger.error(
                     "No sidecar model archive (smart-autosorter-models.zip) found for hydration."
@@ -383,13 +418,7 @@ class OfflineModelLoader:
 
         # Helper to test path existence
         def check_paths(paths: list[str]) -> str | None:
-            unique_paths = []
-            for p in paths:
-                normalized_p = os.path.abspath(p)
-                if normalized_p not in unique_paths:
-                    unique_paths.append(normalized_p)
-
-            for path in unique_paths:
+            for path in cls._deduplicate_paths(paths):
                 if os.path.exists(path) and os.path.isdir(path):
                     meta = cls._registered_models.get(model_id, {})
                     expected_files = meta.get("expected_files", [])
@@ -414,12 +443,7 @@ class OfflineModelLoader:
             return found_path
 
         # If model weights missing from all searched locations, attempt dynamic sidecar hydration
-        zip_candidates = cls._find_sidecar_zip_candidates()
-        found_zip = None
-        for cand in zip_candidates:
-            if os.path.exists(cand) and os.path.isfile(cand):
-                found_zip = cand
-                break
+        found_zip = cls._find_existing_sidecar_zip()
 
         if found_zip:
             logger.info(
@@ -437,14 +461,9 @@ class OfflineModelLoader:
             except Exception as e:
                 logger.error(f"Sidecar model hydration failed: {e}", exc_info=True)
 
-        # Deduplicate searched_paths for exception message
-        unique_searched = []
-        for p in searched_paths:
-            norm = os.path.abspath(p)
-            if norm not in unique_searched:
-                unique_searched.append(norm)
-
-        raise ModelWeightsNotFoundError(model_id, unique_searched)
+        raise ModelWeightsNotFoundError(
+            model_id, cls._deduplicate_paths(searched_paths)
+        )
 
     @classmethod
     def load_model(
@@ -511,31 +530,7 @@ class OfflineModelLoader:
         from app.core.security_advisory import SecurityAdvisoryClient
 
         advisory_client = SecurityAdvisoryClient.get_instance()
-        file_hash = None
-        if os.path.isdir(model_path):
-            from app.core.resilient_file_ops import resilient_file_hash
-
-            for cand in ("model.onnx", "model.safetensors", "pytorch_model.bin"):
-                cand_p = os.path.join(model_path, cand)
-                if os.path.isfile(cand_p):
-                    try:
-                        file_hash = resilient_file_hash(cand_p)
-                        break
-                    except Exception:
-                        logger.warning(
-                            f"Could not hash model file '{cand_p}' for advisory check",
-                            exc_info=True,
-                        )
-        elif os.path.isfile(model_path):
-            try:
-                from app.core.resilient_file_ops import resilient_file_hash
-
-                file_hash = resilient_file_hash(model_path)
-            except Exception:
-                logger.warning(
-                    f"Could not hash model file '{model_path}' for advisory check",
-                    exc_info=True,
-                )
+        file_hash = cls._compute_advisory_file_hash(model_path)
 
         cached_advisory = advisory_client.get_cached_advisory(
             model_id, file_hash
@@ -694,19 +689,9 @@ class Florence2VisualProcessor:
         """Explicitly unload Florence-2 model and processor instances from memory."""
         self.model = None
         self.processor = None
-        import gc
+        from app.core.shared_registry import SharedModelRegistry
 
-        gc.collect()
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-                if hasattr(torch.mps, "empty_cache"):
-                    torch.mps.empty_cache()
-        except Exception:
-            logger.debug("Could not release torch accelerator cache", exc_info=True)
+        SharedModelRegistry.get_instance()._free_memory()
 
     def process_image(
         self,

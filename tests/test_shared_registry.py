@@ -903,3 +903,86 @@ def test_encapsulated_expected_hash_lookups():
     # Test has_expected_hash_for_file()
     assert registry.has_expected_hash_for_file("file1.bin") is True
     assert registry.has_expected_hash_for_file("missing.bin") is False
+
+
+def test_cached_file_hash_reuses_digest_invalidates_on_change_and_honors_patch(
+    tmp_path,
+):
+    """Verify _get_cached_file_hash caches by path/size/mtime/callable and invalidates on disk edits."""
+    import os
+
+    from app.core import resilient_file_ops
+
+    SharedModelRegistry._instance = None
+    registry = SharedModelRegistry.get_instance()
+
+    weight_file = tmp_path / "model.onnx"
+    weight_file.write_bytes(b"initial-weights")
+
+    orig_hash = resilient_file_ops.resilient_file_hash
+    calls: list[str] = []
+
+    def counting_hash(path: str) -> str:
+        calls.append(path)
+        return orig_hash(path)
+
+    with patch(
+        "app.core.resilient_file_ops.resilient_file_hash", side_effect=counting_hash
+    ):
+        digest1 = registry._get_cached_file_hash(str(weight_file))
+        digest2 = registry._get_cached_file_hash(str(weight_file))
+        assert digest1 == digest2
+        assert len(calls) == 1
+
+        # Changing mtime invalidates cache
+        st = os.stat(weight_file)
+        os.utime(weight_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        digest3 = registry._get_cached_file_hash(str(weight_file))
+        assert digest3 == digest1
+        assert len(calls) == 2
+
+        # Changing size/content invalidates cache
+        weight_file.write_bytes(b"updated-model-weights-content")
+        digest4 = registry._get_cached_file_hash(str(weight_file))
+        assert digest4 != digest1
+        assert len(calls) == 3
+
+    # Distinct patched callable reference must not return stale cached digest
+    with patch(
+        "app.core.resilient_file_ops.resilient_file_hash",
+        return_value="patched-digest-value",
+    ):
+        assert (
+            registry._get_cached_file_hash(str(weight_file)) == "patched-digest-value"
+        )
+
+
+def test_probe_onnx_output_dimensions_validates_rank_and_unloads_invalid():
+    """Verify _probe_onnx_output_dimensions returns valid dimensions and unloads invalid sessions."""
+    import sys
+
+    SharedModelRegistry._instance = None
+    registry = SharedModelRegistry.get_instance()
+
+    good_session = MagicMock()
+    good_out = MagicMock()
+    good_out.shape = [1, 16, 384]
+    good_session.get_outputs.return_value = [good_out]
+
+    mock_ort = MagicMock()
+    mock_ort.InferenceSession.return_value = good_session
+    with patch.dict(sys.modules, {"onnxruntime": mock_ort}):
+        dims = registry._probe_onnx_output_dimensions("good.onnx")
+        assert dims == 384
+        assert "onnx_good.onnx" in registry._models
+
+    bad_session = MagicMock()
+    bad_out = MagicMock()
+    bad_out.shape = [384]  # Invalid 1D output
+    bad_session.get_outputs.return_value = [bad_out]
+    mock_ort.InferenceSession.return_value = bad_session
+
+    with patch.dict(sys.modules, {"onnxruntime": mock_ort}):
+        with pytest.raises(ValueError, match="at least 2D"):
+            registry._probe_onnx_output_dimensions("bad.onnx")
+        assert "onnx_bad.onnx" not in registry._models
