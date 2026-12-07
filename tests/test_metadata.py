@@ -1,6 +1,12 @@
 from unittest.mock import MagicMock, patch
 
-from app.core.metadata import MetadataPass
+from app.core.metadata import (
+    MetadataPass,
+    _evaluate_metadata_policy_tier,
+    _evaluate_post_sensitivity_tiers,
+    _sort_and_partition_policies,
+    evaluate_static_file_routing,
+)
 
 
 def test_metadata_pass_empty_base_dir():
@@ -419,3 +425,154 @@ def test_metadata_pass_policy_wildcard_extension_and_unarchive(tmp_path):
     # report.PDF matches .pdf, scan_07.txt matches scan_[0-9][0-9].txt, release_v2.zip matches unarchive
     # report.pdf.txt has disabled *.txt policy and does NOT match trailing .pdf; scan_7.txt does NOT match ??
     assert set(res) == {"report.PDF", "scan_07.txt", "release_v2.zip"}
+
+
+def test_shared_post_sensitivity_helpers_and_static_routing_parity(tmp_path):
+    settings = MagicMock()
+    settings.AUTO_QUARANTINE_RATINGS = []
+    settings.EXTENSION_CATEGORIES = {}
+    settings.LEARNED_RULES = {
+        "acme retainer": "Clients/Acme",
+        "rejected vendor": "Vendors/Blocked",
+    }
+    settings.KEYWORD_RULES = {
+        "bodyonly": "Content/Deferred",
+        "receipt": "Finance/Receipts",
+    }
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "post_*.bin",
+            "target_path": "Policies/Post85",
+            "priority": 85,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "top_*.txt",
+            "target_path": "Policies/Top95",
+            "priority": 95,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "*secret*",
+            "action": "quarantine",
+            "target_path": "_Compliance_Quarantine",
+            "priority": 40,
+            "enabled": True,
+        },
+    ]
+
+    sorted_pols, pre_pols, post_pols = _sort_and_partition_policies(settings)
+    assert [p["priority"] for p in sorted_pols] == [95, 85, 40]
+    assert [p["priority"] for p in pre_pols] == [95, 40]
+    assert [p["priority"] for p in post_pols] == [85]
+
+    files = [
+        "top_acme_retainer.txt",
+        "acme_retainer_secret.txt",
+        "post_acme_retainer.bin",
+        "post_plain.bin",
+        "rejected_vendor_receipt.bin",
+        "note_receipt.txt",
+        "Screenshot_2026-12-07.png",
+        "bundle.zip",
+    ]
+    for name in files:
+        (tmp_path / name).write_bytes(b"sample")
+
+    m_pol, m_tgt, m_act, halted, deferred = _evaluate_metadata_policy_tier(
+        pre_pols,
+        str(tmp_path / "acme_retainer_secret.txt"),
+        "[STATUS:STATIC]",
+        is_supported=True,
+    )
+    assert (m_pol, m_tgt, m_act, halted, deferred) == (
+        True,
+        "_Compliance_Quarantine",
+        "quarantine",
+        False,
+        False,
+    )
+
+    # Verify evaluate_static_file_routing across every tier
+    assert evaluate_static_file_routing(
+        str(tmp_path / "top_acme_retainer.txt"), settings
+    ) == ("Policies/Top95", False, False)
+    assert evaluate_static_file_routing(
+        str(tmp_path / "acme_retainer_secret.txt"), settings
+    ) == ("_Compliance_Quarantine", True, False)
+    assert evaluate_static_file_routing(
+        str(tmp_path / "post_acme_retainer.bin"), settings
+    ) == ("Clients/Acme", False, False)
+    assert evaluate_static_file_routing(str(tmp_path / "post_plain.bin"), settings) == (
+        "Policies/Post85",
+        False,
+        False,
+    )
+    # Supported .txt defers when earlier KEYWORD_RULES entry ("bodyonly") fails filename match
+    assert evaluate_static_file_routing(
+        str(tmp_path / "note_receipt.txt"), settings
+    ) == (None, False, True)
+    # DropZone mode (defer_content_inspection=False) does not halt on unmatched content keyword
+    assert evaluate_static_file_routing(
+        str(tmp_path / "note_receipt.txt"),
+        settings,
+        defer_content_inspection=False,
+    ) == ("Finance/Receipts", False, False)
+    assert evaluate_static_file_routing(
+        str(tmp_path / "Screenshot_2026-12-07.png"),
+        settings,
+        defer_content_inspection=False,
+    ) == ("Screenshots", False, False)
+    assert evaluate_static_file_routing(str(tmp_path / "bundle.zip"), settings) == (
+        "Archives",
+        False,
+        False,
+    )
+
+    # Verify rejected target fallthrough in _evaluate_post_sensitivity_tiers and MetadataPass.run
+    tier, tgt, rule_k, t_halt, t_defer = _evaluate_post_sensitivity_tiers(
+        str(tmp_path / "rejected_vendor_receipt.bin"),
+        "rejected_vendor_receipt.bin",
+        settings,
+        skip_empty_target=True,
+        is_target_rejected=lambda cand: "blocked" in str(cand).lower(),
+    )
+    assert (tier, tgt, rule_k, t_halt, t_defer) == (
+        "keyword",
+        "Finance/Receipts",
+        "receipt",
+        False,
+        False,
+    )
+
+    db = MagicMock()
+    db.get_all_documents.return_value = [
+        ("rejected_vendor_receipt.bin", "", "h_rej", "!Vendors/Blocked"),
+    ]
+    db.get_all_document_ratings.return_value = {}
+    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+        bypassed = MetadataPass.run(str(tmp_path), files, settings, db, None, None)
+
+    # Both supported .txt and OCR-capable .png defer when earlier KEYWORD_RULES ("bodyonly") fails filename match
+    assert set(bypassed) == set(files) - {
+        "note_receipt.txt",
+        "Screenshot_2026-12-07.png",
+    }
+
+    # Without active content/compliance barriers, Screenshot_*.png bypasses via screenshot extension category while plain .png does not
+    (tmp_path / "plain_photo.png").write_bytes(b"sample")
+    settings.POLICIES = []
+    settings.KEYWORD_RULES = {}
+    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+        img_bypassed = MetadataPass.run(
+            str(tmp_path),
+            ["Screenshot_2026-12-07.png", "plain_photo.png"],
+            settings,
+            db,
+            None,
+            None,
+        )
+    assert img_bypassed == ["Screenshot_2026-12-07.png"]
