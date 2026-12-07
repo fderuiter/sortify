@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import builtins
 import contextlib
 import io
 import json
+import os
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 from textual.geometry import Spacing
@@ -17,6 +22,7 @@ from app.core.db_conn import clear_connection_cache
 from app.core.pipeline import SortPipeline
 from app.core.scanner import (
     ScanFilter,
+    discover_existing_folders,
     format_scan_diagnostics_summary,
     get_files_from_sources,
     get_files_recursively,
@@ -168,6 +174,258 @@ def test_scanner_and_pipeline_record_structured_exclusion_counts(
             assert plan.scan_diagnostics["max_depth"] == 3
     finally:
         session.close()
+
+
+def test_from_settings_reads_settings_json_once_and_merges_quarantine_prefixes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ScanFilter.from_settings(None) opens settings.json once when AppSettings._instance is None and preserves active-instance early return."""
+    app_dir = tmp_path / "app_dir"
+    app_dir.mkdir()
+    settings_path = app_dir / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "IGNORED_DIRS": ["vendor/", "cache*/"],
+                "PROTECT_PROJECT_DIRS": False,
+                "RESPECT_SORTIFYIGNORE": False,
+                "QUARANTINE_DIR_NAME": "_Disk_Quarantine",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    prev_inst = getattr(AppSettings, "_instance", None)
+    real_open: Any = builtins.open
+    settings_open_count = 0
+
+    def _counting_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal settings_open_count
+        if isinstance(file, (str, os.PathLike)) and (
+            os.path.abspath(os.fspath(file)) == os.path.abspath(str(settings_path))
+        ):
+            settings_open_count += 1
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _counting_open)
+    try:
+        setattr(AppSettings, "_instance", None)
+        filt = ScanFilter.from_settings(None, base_dir=str(tmp_path))
+        assert settings_open_count == 1
+        assert filt.ignored_dirs == ("vendor/", "cache*/")
+        assert filt.protect_project_dirs is False
+        assert filt.respect_sortifyignore is False
+        assert "_Disk_Quarantine" in filt.quarantine_prefixes
+
+        class _ActiveStub:
+            IGNORED_DIRS = ["mem_only/"]
+            PROTECT_PROJECT_DIRS = True
+            RESPECT_SORTIFYIGNORE = True
+            QUARANTINE_DIR_NAME = "_Active_Quarantine"
+
+        setattr(AppSettings, "_instance", _ActiveStub())
+        settings_open_count = 0
+        filt_active = ScanFilter.from_settings(None, base_dir=str(tmp_path))
+        assert settings_open_count == 1
+        assert filt_active.ignored_dirs == ("mem_only/",)
+        assert filt_active.protect_project_dirs is True
+        assert filt_active.respect_sortifyignore is True
+        assert "_Active_Quarantine" in filt_active.quarantine_prefixes
+        assert "_Disk_Quarantine" in filt_active.quarantine_prefixes
+    finally:
+        setattr(AppSettings, "_instance", prev_inst)
+
+
+def test_single_pass_directory_checks_rel_path_samples_and_api_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Directory predicates run once per directory across recursive scans and folder discovery while preserving diagnostics and public signatures."""
+    ws = tmp_path / "single_pass_ws"
+    ws.mkdir()
+
+    # Descended tree (max_depth=1 descends into Allowed, skips Allowed/TooDeep)
+    (ws / "Allowed" / "TooDeep").mkdir(parents=True)
+    (ws / "Allowed" / "kept.txt").write_text("kept", encoding="utf-8")
+    (ws / "Allowed" / "TooDeep" / "deep.txt").write_text("deep", encoding="utf-8")
+
+    # Excluded directories covering every predicate branch
+    prot_dir = ws / "VaultProtected"
+    prot_dir.mkdir()
+    (ws / "CustomBundle" / "Contents").mkdir(parents=True)
+    (ws / "CustomBundle" / "Contents" / "Info.plist").write_text(
+        "<plist/>", encoding="utf-8"
+    )
+    (ws / "ServiceRepo").mkdir()
+    (ws / "ServiceRepo" / "pyproject.toml").write_text(
+        "[project]\nname='svc'\n", encoding="utf-8"
+    )
+    (ws / "vendor" / "nested").mkdir(parents=True)
+    (ws / "PartialDir.tmp").mkdir()
+    (ws / "~$LockDir").mkdir()
+    (ws / "DirOnlyIgnored").mkdir()
+    (ws / "LinkRule.lnk").write_text("shortcut", encoding="utf-8")
+    symlink_target = ws / "Allowed" / "kept.txt"
+    symlink_created = False
+    try:
+        (ws / "SymlinkDirRule").symlink_to(symlink_target)
+        symlink_created = True
+    except OSError:
+        symlink_created = False
+
+    # Non-existent path probed with check_path (is_dir=None) vs should_preserve_dir (is_dir=True)
+    ghost_dir_rule = ws / "DirOnlyIgnored_Ghost"
+    (ws / ".sortifyignore").write_text(
+        "DirOnlyIgnored/\nDirOnlyIgnored_Ghost/\nLinkRule.lnk/\nSymlinkDirRule/\n",
+        encoding="utf-8",
+    )
+
+    tracked_methods = (
+        "is_protected",
+        "is_package_bundle",
+        "is_project_dir",
+        "is_ignored_dir",
+        "is_sortifyignored",
+        "matched_ignored_extension",
+        "is_transient_lock",
+    )
+    call_counts: dict[str, Counter[str]] = {m: Counter() for m in tracked_methods}
+    for method_name in tracked_methods:
+        orig_method = getattr(ScanFilter, method_name)
+
+        def _make_wrapper(name: str, fn):  # type: ignore[no-untyped-def]
+            def _wrapped(
+                self_obj: ScanFilter, path_str: str, *args: object, **kwargs: object
+            ):  # type: ignore[no-untyped-def]
+                norm = os.path.normcase(os.path.abspath(str(path_str)))
+                call_counts[name][norm] += 1
+                return fn(self_obj, path_str, *args, **kwargs)
+
+            return _wrapped
+
+        monkeypatch.setattr(
+            ScanFilter, method_name, _make_wrapper(method_name, orig_method)
+        )
+
+    scan_filter = ScanFilter(
+        protected_paths=[str(prot_dir)],
+        ignored_dirs=["vendor/"],
+        base_dir=str(ws),
+        max_depth=1,
+    )
+    scanned = get_files_recursively(str(ws), scan_filter=scan_filter)
+    expected_scanned = [str(Path("Allowed") / "kept.txt"), "LinkRule.lnk"]
+    if symlink_created:
+        expected_scanned.append("SymlinkDirRule")
+    assert scanned == sorted(expected_scanned)
+
+    dir_paths = [
+        ws,
+        ws / "Allowed",
+        ws / "Allowed" / "TooDeep",
+        prot_dir,
+        ws / "CustomBundle",
+        ws / "ServiceRepo",
+        ws / "vendor",
+        ws / "PartialDir.tmp",
+        ws / "~$LockDir",
+        ws / "DirOnlyIgnored",
+    ]
+    for d_path in dir_paths:
+        norm_d = os.path.normcase(os.path.abspath(str(d_path)))
+        for method_name in tracked_methods:
+            assert call_counts[method_name][norm_d] <= 1, (
+                f"{method_name} called {call_counts[method_name][norm_d]} times for {d_path}"
+            )
+
+    diag = scan_filter.diagnostics.to_dict()
+    assert diag["max_depth"] == 1
+    assert diag["samples"]["max_depth"] == ["Allowed/TooDeep"]
+    assert diag["ignored_extension"] == 2  # .tmp + ~$LockDir
+    assert (
+        diag["protected"] == 5
+    )  # VaultProtected, CustomBundle, ServiceRepo, vendor, DirOnlyIgnored
+
+    # Verify folder discovery also evaluates directory predicates once per candidate
+    for counter in call_counts.values():
+        counter.clear()
+    cfg = Settings(
+        PROTECTED_PATHS=[str(prot_dir)],
+        IGNORED_DIRS=["vendor/"],
+    )
+    discovered_folders = discover_existing_folders(str(ws), settings=cfg)
+    assert discovered_folders == ["Allowed"]
+    for d_path in dir_paths:
+        if d_path in (ws, ws / "Allowed" / "TooDeep"):
+            continue
+        norm_d = os.path.normcase(os.path.abspath(str(d_path)))
+        for method_name in tracked_methods:
+            assert call_counts[method_name][norm_d] <= 1, (
+                f"discover_existing_folders called {method_name} {call_counts[method_name][norm_d]} times for {d_path}"
+            )
+
+    # Verify is_dir=None in check_path vs is_dir=True in should_preserve_dir
+    flag_filter = ScanFilter(base_dir=str(ws), max_depth=1)
+    assert flag_filter.check_path(str(ghost_dir_rule), base_dir=str(ws)) is None
+    assert (
+        flag_filter.should_preserve_dir(str(ghost_dir_rule), base_dir=str(ws)) is True
+    )
+    assert flag_filter.check_path("") == "empty"
+    assert flag_filter.should_preserve_dir("") is False
+
+    # Verify rel_path target guards run once and preserve first_seg and target_label diagnostic samples
+    for counter in call_counts.values():
+        counter.clear()
+    rel_filter = ScanFilter(ignored_dirs=["vendor/"], base_dir=str(ws), max_depth=3)
+    assert (
+        get_files_recursively(str(ws), rel_path="vendor/nested", scan_filter=rel_filter)
+        == []
+    )
+    assert rel_filter.diagnostics.to_dict()["samples"]["protected"] == ["vendor"]
+    norm_vendor_nested = os.path.normcase(
+        os.path.abspath(str(ws / "vendor" / "nested"))
+    )
+    for method_name in tracked_methods:
+        assert call_counts[method_name][norm_vendor_nested] <= 1
+
+    (ws / "Allowed" / "_Compliance_Quarantine").mkdir()
+    quar_rel_filter = ScanFilter(base_dir=str(ws), max_depth=3)
+    assert (
+        get_files_recursively(
+            str(ws),
+            rel_path="Allowed/_Compliance_Quarantine",
+            scan_filter=quar_rel_filter,
+        )
+        == []
+    )
+    assert quar_rel_filter.diagnostics.to_dict()["samples"]["quarantine"] == [
+        "_Compliance_Quarantine"
+    ]
+
+    # Verify lazy app.config import and intact scanner API snapshot
+    repo_root = Path(__file__).resolve().parents[1]
+    scanner_src = (repo_root / "app" / "core" / "scanner.py").read_text(
+        encoding="utf-8"
+    )
+    scanner_ast = ast.parse(scanner_src)
+    top_level_imports = [
+        node
+        for node in scanner_ast.body
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    for imp in top_level_imports:
+        if isinstance(imp, ast.ImportFrom):
+            assert imp.module != "app.config"
+        elif isinstance(imp, ast.Import):
+            assert all(alias.name != "app.config" for alias in imp.names)
+
+    from scripts.validate_signatures import _extract_module_signatures_from_tree
+
+    snapshot_path = repo_root / "tests" / "snapshots" / "api" / "core" / "scanner.json"
+    saved_snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    live_api = _extract_module_signatures_from_tree(scanner_ast)
+    assert live_api["classes"] == saved_snapshot["classes"]
+    assert live_api["functions"] == saved_snapshot["functions"]
 
 
 def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
