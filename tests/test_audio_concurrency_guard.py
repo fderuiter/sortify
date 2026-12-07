@@ -277,3 +277,41 @@ def test_exception_safety_in_audio_extractor():
 
     # Guard slot must have been released by context manager
     assert guard.active_count == 0
+
+
+def test_app_settings_override_max_audio_workers_normalizes_alias(tmp_path):
+    """AppSettings.override('MAX_AUDIO_WORKERS', ...) updates AUDIO_MAX_WORKERS transiently without leaking alias keys to disk."""
+    import json
+
+    settings_file = tmp_path / "settings.json"
+    app_settings = AppSettings(filepath=str(settings_file))
+    observed: list[tuple[str, int]] = []
+
+    def _observer(key: str, value: int) -> None:
+        observed.append((key, value))
+
+    AppSettings.add_observer("AUDIO_MAX_WORKERS", _observer)
+    try:
+        app_settings.AUDIO_MAX_WORKERS = 3
+        app_settings.flush()
+        observed.clear()
+
+        app_settings.override("MAX_AUDIO_WORKERS", 6)
+        assert app_settings.AUDIO_MAX_WORKERS == 6
+        assert app_settings.MAX_AUDIO_WORKERS == 6
+        assert observed == [("AUDIO_MAX_WORKERS", 6)]
+
+        app_settings._save()
+        saved_after_override = json.loads(settings_file.read_text(encoding="utf-8"))
+        assert saved_after_override["AUDIO_MAX_WORKERS"] == 3
+        assert "MAX_AUDIO_WORKERS" not in saved_after_override
+
+        app_settings.MAX_AUDIO_WORKERS = 5
+        app_settings.flush()
+        saved_after_explicit = json.loads(settings_file.read_text(encoding="utf-8"))
+        assert saved_after_explicit["AUDIO_MAX_WORKERS"] == 5
+        assert "MAX_AUDIO_WORKERS" not in saved_after_explicit
+    finally:
+        AppSettings.remove_observer("AUDIO_MAX_WORKERS", _observer)
+        if app_settings._save_timer:
+            app_settings._save_timer.cancel()
