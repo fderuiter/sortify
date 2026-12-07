@@ -16,7 +16,7 @@ from app.core.moves import INTENT
 from app.core.session_catalog import list_sessions
 from app.core.store import STORE_MIGRATIONS, open_store
 from app.ui.tui import AutoSorterTUI, RollbackConfirmModal
-from tests.test_cli_subcommands import run_cli
+from tests.cli_harness import run_cli
 
 
 def _write_app_settings(

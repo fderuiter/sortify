@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -10,47 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.cli.error_emitter import emit_cli_error
-
-
-def run_cli(args, env=None, prog="main.py"):
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = [prog] + args
-
-    code = 0
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            try:
-                from app.core.db_conn import clear_connection_cache
-
-                clear_connection_cache(only_current_and_inactive=False)
-            except Exception:
-                pass
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+from tests.cli_harness import run_cli
 
 
 class TestCliJsonErrors:
@@ -59,7 +18,9 @@ class TestCliJsonErrors:
     def test_sort_invalid_path_json(self):
         """Verify 'sort /nonexistent/path --json' outputs structured JSON and exits with code 1."""
         code, stdout, stderr = run_cli(
-            ["sort", "/nonexistent/invalid_sort_path_xyz", "--json"]
+            ["sort", "/nonexistent/invalid_sort_path_xyz", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
         )
         assert code == 1
         data = json.loads(stdout)
@@ -68,7 +29,11 @@ class TestCliJsonErrors:
 
     def test_sort_invalid_path_plain_text(self):
         """Verify non-JSON sort error outputs human-readable text to stderr and preserves exit code 1."""
-        code, stdout, stderr = run_cli(["sort", "/nonexistent/invalid_sort_path_xyz"])
+        code, stdout, stderr = run_cli(
+            ["sort", "/nonexistent/invalid_sort_path_xyz"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 1
         assert stdout.strip() == ""
         assert "Error: Target directory" in stderr
@@ -77,7 +42,9 @@ class TestCliJsonErrors:
     def test_scan_invalid_path_json(self):
         """Verify 'scan /nonexistent/path --json' outputs structured JSON and exits with code 1."""
         code, stdout, stderr = run_cli(
-            ["scan", "/nonexistent/invalid_scan_path_xyz", "--json"]
+            ["scan", "/nonexistent/invalid_scan_path_xyz", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
         )
         assert code == 1
         data = json.loads(stdout)
@@ -97,7 +64,9 @@ class TestCliJsonErrors:
                         "--db-path",
                         db_path,
                         "--json",
-                    ]
+                    ],
+                    catch_exceptions=True,
+                    patch_stdin=False,
                 )
                 assert code == 1
                 data = json.loads(stdout)
@@ -118,7 +87,9 @@ class TestCliJsonErrors:
             try:
                 db_path = str(Path(tmpdir) / "test.db")
                 code, stdout, stderr = run_cli(
-                    ["quarantine", "inspect", "invalid_job_999", "--db-path", db_path]
+                    ["quarantine", "inspect", "invalid_job_999", "--db-path", db_path],
+                    catch_exceptions=True,
+                    patch_stdin=False,
                 )
                 assert code == 1
                 assert stdout.strip() == ""
@@ -133,7 +104,11 @@ class TestCliJsonErrors:
 
     def test_quarantine_missing_subcommand_json(self):
         """Verify 'quarantine --json' outputs structured JSON error with exit code 2."""
-        code, stdout, stderr = run_cli(["quarantine", "--json"])
+        code, stdout, stderr = run_cli(
+            ["quarantine", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         data = json.loads(stdout)
         assert data["status"] == "error"
@@ -141,7 +116,11 @@ class TestCliJsonErrors:
 
     def test_quarantine_inspect_missing_job_id_argument_json(self):
         """Verify 'quarantine inspect --json' without job ID outputs structured JSON with exit code 2."""
-        code, stdout, stderr = run_cli(["quarantine", "inspect", "--json"])
+        code, stdout, stderr = run_cli(
+            ["quarantine", "inspect", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         data = json.loads(stdout)
         assert data["status"] == "error"
@@ -149,7 +128,11 @@ class TestCliJsonErrors:
 
     def test_ledger_missing_subcommand_json(self):
         """Verify 'ledger --json' outputs structured JSON error with exit code 2."""
-        code, stdout, stderr = run_cli(["ledger", "--json"])
+        code, stdout, stderr = run_cli(
+            ["ledger", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         data = json.loads(stdout)
         assert data["status"] == "error"
@@ -157,14 +140,22 @@ class TestCliJsonErrors:
 
     def test_ledger_missing_subcommand_plain_text(self):
         """Verify non-JSON ledger without subcommand outputs plain text to stderr with exit code 2."""
-        code, stdout, stderr = run_cli(["ledger"])
+        code, stdout, stderr = run_cli(
+            ["ledger"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         assert stdout.strip() == ""
         assert "Error: Missing ledger subcommand." in stderr
 
     def test_argparse_unknown_argument_json(self):
         """Verify unknown CLI option in --json mode returns structured JSON with exit code 2."""
-        code, stdout, stderr = run_cli(["--unrecognized-option-xyz", "--json"])
+        code, stdout, stderr = run_cli(
+            ["--unrecognized-option-xyz", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         data = json.loads(stdout)
         assert data["status"] == "error"
@@ -172,14 +163,22 @@ class TestCliJsonErrors:
 
     def test_argparse_unknown_argument_plain_text(self):
         """Verify unknown CLI option in standard mode outputs standard usage error to stderr."""
-        code, stdout, stderr = run_cli(["--unrecognized-option-xyz"])
+        code, stdout, stderr = run_cli(
+            ["--unrecognized-option-xyz"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         assert stdout.strip() == ""
         assert "unrecognized arguments" in stderr or "usage:" in stderr
 
     def test_argparse_subcommand_unknown_argument_json(self):
         """Verify subparser argument error in --json mode outputs structured JSON with exit code 2."""
-        code, stdout, stderr = run_cli(["sort", "--bad-sub-option", "--json"])
+        code, stdout, stderr = run_cli(
+            ["sort", "--bad-sub-option", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 2
         data = json.loads(stdout)
         assert data["status"] == "error"
@@ -190,7 +189,11 @@ class TestCliJsonErrors:
         mock_stdin = MagicMock()
         mock_stdin.isatty.return_value = False
         with patch("sys.stdin", mock_stdin):
-            code, stdout, stderr = run_cli(["--json"])
+            code, stdout, stderr = run_cli(
+                ["--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
+            )
             assert code == 2
             data = json.loads(stdout)
             assert data["status"] == "error"
@@ -202,7 +205,11 @@ class TestCliJsonErrors:
             "app.main.handle_sort_command",
             side_effect=RuntimeError("Simulated unexpected crash"),
         ):
-            code, stdout, stderr = run_cli(["sort", "/dummy/path", "--json"])
+            code, stdout, stderr = run_cli(
+                ["sort", "/dummy/path", "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
+            )
             assert code == 1
             data = json.loads(stdout)
             assert data["status"] == "error"
@@ -214,7 +221,11 @@ class TestCliJsonErrors:
             "app.main.handle_sort_command",
             side_effect=RuntimeError("Simulated unexpected crash"),
         ):
-            code, stdout, stderr = run_cli(["sort", "/dummy/path"])
+            code, stdout, stderr = run_cli(
+                ["sort", "/dummy/path"],
+                catch_exceptions=True,
+                patch_stdin=False,
+            )
             assert code == 1
             assert "Simulated unexpected crash" in stderr
             assert stdout.strip() == ""

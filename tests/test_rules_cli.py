@@ -1,53 +1,12 @@
 """Tests for headless `smart-autosorter rules import` and `rules export` CLI subcommands."""
 
-import io
 import json
-import os
 import plistlib
-from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.config import AppSettings
-
-
-def run_cli(args: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    mock_stdin = MagicMock()
-    mock_stdin.isatty.return_value = False
-    mock_stdin.encoding = "utf-8"
-
-    code = 0
-    with (
-        patch("sys.argv", ["smart-autosorter"] + args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-        patch("sys.stdin", mock_stdin),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as exc:
-            code = (
-                exc.code
-                if isinstance(exc.code, int)
-                else (0 if exc.code is None else 1)
-            )
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+from tests.cli_harness import run_cli
 
 
 @pytest.mark.xdist_group(name="rules_cli")

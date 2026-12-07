@@ -158,6 +158,7 @@ def reset_shared_registry():
     from app.core.downloader import _VERIFICATION_CACHE, DownloadManager
     from app.core.network_guard import _thread_local
     from app.core.shared_registry import SharedModelRegistry, SharedWorkerPool
+    from app.main import SortifyArgumentParser
 
     def _cleanup_test_app_dir(*, clear_cache: bool = True):
         AppSettings._cancel_all_file_timers()
@@ -225,6 +226,7 @@ def reset_shared_registry():
     _cleanup_test_app_dir(clear_cache=False)
     _cleanup_root_log_filters()
     reset_app_settings_observers()
+    SortifyArgumentParser._active_cli_args = None
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None
     _thread_local.sandboxed = False
@@ -239,6 +241,7 @@ def reset_shared_registry():
     _cleanup_test_app_dir(clear_cache=True)
     _cleanup_root_log_filters()
     reset_app_settings_observers()
+    SortifyArgumentParser._active_cli_args = None
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None
     _thread_local.sandboxed = False

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -24,50 +22,8 @@ from app.core.scanner import (
     get_files_recursively,
 )
 from app.core.session import AppSession
-from app.main import SortifyArgumentParser, build_parser, main
-
-
-def _invoke_cli(
-    argv: list[str],
-    *,
-    cwd: Path,
-    app_dir: Path,
-    keys_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process with isolated environment and stdio."""
-    monkeypatch.chdir(cwd)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setenv("SMOKE_TEST", "0")
-    monkeypatch.setattr("sys.argv", ["smart-autosorter", *argv])
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    SortifyArgumentParser._active_cli_args = None
-    setattr(AppSettings, "_instance", None)
-
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
-    exit_code = 0
-    try:
-        with (
-            contextlib.redirect_stdout(stdout_buf),
-            contextlib.redirect_stderr(stderr_buf),
-        ):
-            main()
-    except SystemExit as exc:
-        if exc.code is None:
-            exit_code = 0
-        elif isinstance(exc.code, int):
-            exit_code = exc.code
-        else:
-            exit_code = 1
-    finally:
-        clear_connection_cache(only_current_and_inactive=False)
-        setattr(AppSettings, "_instance", None)
-        SortifyArgumentParser._active_cli_args = None
-
-    return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
+from app.main import build_parser
+from tests.cli_harness import invoke_cli
 
 
 def test_settings_defaults_and_strict_protected_paths_vs_ignored_dirs() -> None:
@@ -606,10 +562,9 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
     seeded.AI_CONSENT_GRANTED = False
     seeded.SCAN_MAX_DEPTH = 0
     seeded.flush()
-    setattr(AppSettings, "_instance", None)
 
     # 1. sort --max-depth 2 --dry-run <dir>
-    code, stdout, stderr = _invoke_cli(
+    code, stdout, stderr = invoke_cli(
         ["sort", "--max-depth", "2", "--dry-run", "--json", str(ws)],
         cwd=tmp_path,
         app_dir=app_dir,
@@ -624,7 +579,7 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
     assert "Document.iwa" not in json.dumps(sort_payload["plan"])
 
     # 2. scan --recursive <dir>
-    code, stdout, stderr = _invoke_cli(
+    code, stdout, stderr = invoke_cli(
         ["scan", "--recursive", "--json", str(ws)],
         cwd=tmp_path,
         app_dir=app_dir,
@@ -640,7 +595,7 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
     assert s_check["SCAN_MAX_DEPTH"] == 0
 
     # 4. drop --no-recursive --dry-run <dir> scans only depth-0 file
-    code, stdout, stderr = _invoke_cli(
+    code, stdout, stderr = invoke_cli(
         ["drop", "--no-recursive", "--dry-run", "--json", str(ws)],
         cwd=tmp_path,
         app_dir=app_dir,
@@ -670,7 +625,7 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
             }
         ),
     ):
-        code, stdout, stderr = _invoke_cli(
+        code, stdout, stderr = invoke_cli(
             ["daemon", "status", str(ws), "--max-depth", "2", "--json"],
             cwd=tmp_path,
             app_dir=app_dir,
@@ -695,7 +650,7 @@ def test_cli_depth_flags_transient_across_sort_scan_drop_daemon_and_rejected_els
         ["scan", "--recursive", "--no-recursive", str(ws)],
         ["drop", "--max-depth", "1", "--no-recursive", str(ws)],
     ):
-        code, _out, _err = _invoke_cli(
+        code, _out, _err = invoke_cli(
             invalid_argv,
             cwd=tmp_path,
             app_dir=app_dir,

@@ -14,59 +14,14 @@ import pytest
 
 from app.cli.undo_cli import register_subparser as register_undo_subparser
 from app.config import AppSettings
-from app.core.db_conn import clear_connection_cache
 from app.core.sample_corpus import SAMPLE_CORPUS_ITEMS
 from app.demo import ensure_demo_workspace
 from app.main import (
-    SortifyArgumentParser,
     _prompt_workspace_selection,
     build_parser,
     handle_config_command,
-    main,
 )
-
-
-def _invoke_cli(
-    argv: list[str],
-    *,
-    cwd: Path,
-    app_dir: Path,
-    keys_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process with isolated environment, cwd, and stdio."""
-    monkeypatch.chdir(cwd)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setenv("SMOKE_TEST", "0")
-    monkeypatch.setattr("sys.argv", ["smart-autosorter", *argv])
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    SortifyArgumentParser._active_cli_args = None
-    setattr(AppSettings, "_instance", None)
-
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
-    exit_code = 0
-    try:
-        with (
-            contextlib.redirect_stdout(stdout_buf),
-            contextlib.redirect_stderr(stderr_buf),
-        ):
-            main()
-    except SystemExit as exc:
-        if exc.code is None:
-            exit_code = 0
-        elif isinstance(exc.code, int):
-            exit_code = exc.code
-        else:
-            exit_code = 1
-    finally:
-        clear_connection_cache(only_current_and_inactive=False)
-        setattr(AppSettings, "_instance", None)
-        SortifyArgumentParser._active_cli_args = None
-
-    return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
+from tests.cli_harness import invoke_cli
 
 
 def test_root_parser_retains_deterministic_defaults() -> None:
@@ -241,7 +196,7 @@ def test_json_before_and_after_subcommands_emits_valid_stdout_json(
     ]
 
     for argv, expected_type in commands:
-        code, stdout, stderr = _invoke_cli(
+        code, stdout, stderr = invoke_cli(
             argv,
             cwd=work_dir,
             app_dir=app_dir,
@@ -320,7 +275,7 @@ def test_daemon_actions_emit_structured_json_before_and_after_subcommand(
             "app.core.ipc.DaemonIPCClient.send_command",
             new=AsyncMock(return_value=dict(mock_payload)),
         ) as mocked_send:
-            code, stdout, stderr = _invoke_cli(
+            code, stdout, stderr = invoke_cli(
                 argv,
                 cwd=tmp_path,
                 app_dir=app_dir,
@@ -367,7 +322,7 @@ def test_config_and_undo_reject_transient_sort_flags_and_leave_settings_untouche
     )
     before_bytes = settings_path.read_text(encoding="utf-8")
 
-    code, _stdout, _stderr = _invoke_cli(
+    code, _stdout, _stderr = invoke_cli(
         bad_argv,
         cwd=tmp_path,
         app_dir=app_dir,
@@ -423,7 +378,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
         "Quarterly finance invoice payment banking summary.",
         encoding="utf-8",
     )
-    code_scan, out_scan, err_scan = _invoke_cli(
+    code_scan, out_scan, err_scan = invoke_cli(
         [
             "scan",
             str(scan_dir),
@@ -440,7 +395,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
     assert code_scan == 0, err_scan
     assert json.loads(out_scan)["files_scanned"] == 1
 
-    code_rule, _, err_rule = _invoke_cli(
+    code_rule, _, err_rule = invoke_cli(
         ["rules", "add", "invoice", "Finance", "--json"],
         cwd=tmp_path,
         app_dir=app_dir,
@@ -459,7 +414,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
         encoding="utf-8",
     )
 
-    code_sort, out_sort, err_sort = _invoke_cli(
+    code_sort, out_sort, err_sort = invoke_cli(
         [
             "sort",
             str(sort_src),
@@ -484,7 +439,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
         .startswith("NEW invoice")
     )
 
-    code_undo, _, err_undo = _invoke_cli(
+    code_undo, _, err_undo = invoke_cli(
         ["undo", "--latest", "--json"],
         cwd=tmp_path,
         app_dir=app_dir,
@@ -505,7 +460,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
     drop_file = drop_src / "receipt.txt"
     drop_file.write_text("UPDATED invoice receipt for finance", encoding="utf-8")
 
-    code_drop, out_drop, err_drop = _invoke_cli(
+    code_drop, out_drop, err_drop = invoke_cli(
         [
             "drop",
             str(drop_file),
@@ -539,7 +494,7 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
 
     scan_cwd = tmp_path / "empty_scan_cwd"
     scan_cwd.mkdir()
-    code_scan, out_scan, err_scan = _invoke_cli(
+    code_scan, out_scan, err_scan = invoke_cli(
         ["scan", "--preset", "demo", "--decline-ai-consent", "--json"],
         cwd=scan_cwd,
         app_dir=app_dir,
@@ -556,7 +511,7 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
     gitkeep.parent.mkdir(parents=True)
     gitkeep.write_text("", encoding="utf-8")
 
-    code_demo, out_demo, err_demo = _invoke_cli(
+    code_demo, out_demo, err_demo = invoke_cli(
         ["--demo", "--decline-ai-consent"],
         cwd=demo_cwd,
         app_dir=app_dir,
@@ -573,7 +528,7 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
     assert len(moved_finance) == 1
     assert moved_finance[0].parent != demo_ws
 
-    code_undo, out_undo, err_undo = _invoke_cli(
+    code_undo, out_undo, err_undo = invoke_cli(
         ["undo", "--latest", "--json"],
         cwd=demo_cwd,
         app_dir=app_dir,
@@ -589,7 +544,7 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
 
     json_demo_cwd = tmp_path / "json_demo_cwd"
     json_demo_cwd.mkdir()
-    code_demo_json, out_demo_json, err_demo_json = _invoke_cli(
+    code_demo_json, out_demo_json, err_demo_json = invoke_cli(
         ["--json", "--demo", "--decline-ai-consent"],
         cwd=json_demo_cwd,
         app_dir=app_dir,

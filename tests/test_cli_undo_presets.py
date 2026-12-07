@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_cli_subcommands import create_sample_corpus, run_cli
+from tests.cli_harness import run_cli
+from tests.test_cli_subcommands import create_sample_corpus
 
 
 @pytest.mark.xdist_group(name="cli_undo_presets")

@@ -1,48 +1,12 @@
 """Tests for modular CLI subcommand registry and domain handlers."""
 
-import io
 import json
-import os
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
-
-def run_cli(args, env=None):
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = ["main.py"] + args
-
-    code = 0
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+from tests.cli_harness import run_cli
 
 
 @pytest.mark.xdist_group(name="cli_registry")
@@ -55,7 +19,9 @@ def test_ledger_status_and_reconcile():
         try:
             # 1. Status empty
             code, stdout, stderr = run_cli(
-                ["ledger", "status", "--ledger-db", ledger_db, "--json"]
+                ["ledger", "status", "--ledger-db", ledger_db, "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
             data = json.loads(stdout)
@@ -75,7 +41,9 @@ def test_ledger_status_and_reconcile():
 
             # 2. Status with pending entry
             code_pend, stdout_pend, stderr_pend = run_cli(
-                ["ledger", "status", "--ledger-db", ledger_db, "--json"]
+                ["ledger", "status", "--ledger-db", ledger_db, "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_pend == 0, (
                 f"Expected 0 exit code, got {code_pend}. Stderr: {stderr_pend}"
@@ -86,7 +54,9 @@ def test_ledger_status_and_reconcile():
 
             # 3. Reconcile
             code_rec, stdout_rec, stderr_rec = run_cli(
-                ["ledger", "reconcile", "--ledger-db", ledger_db, "--json"]
+                ["ledger", "reconcile", "--ledger-db", ledger_db, "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_rec == 0, (
                 f"Expected 0 exit code, got {code_rec}. Stderr: {stderr_rec}"
@@ -97,7 +67,9 @@ def test_ledger_status_and_reconcile():
 
             # 4. Status after reconciliation (non-existent source/dest preserved as FAILED_MISSING)
             code_post, stdout_post, stderr_post = run_cli(
-                ["ledger", "status", "--ledger-db", ledger_db, "--failed", "--json"]
+                ["ledger", "status", "--ledger-db", ledger_db, "--failed", "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_post == 0, (
                 f"Expected 0 exit code, got {code_post}. Stderr: {stderr_post}"
@@ -108,14 +80,18 @@ def test_ledger_status_and_reconcile():
 
             # 5. Purge failed entries
             code_purge, stdout_purge, stderr_purge = run_cli(
-                ["ledger", "purge", "--ledger-db", ledger_db, "--failed", "--json"]
+                ["ledger", "purge", "--ledger-db", ledger_db, "--failed", "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_purge == 0, (
                 f"Expected 0 exit code, got {code_purge}. Stderr: {stderr_purge}"
             )
 
             code_clean, stdout_clean, stderr_clean = run_cli(
-                ["ledger", "status", "--ledger-db", ledger_db, "--json"]
+                ["ledger", "status", "--ledger-db", ledger_db, "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_clean == 0
             data_clean = json.loads(stdout_clean)
@@ -136,7 +112,9 @@ def test_ledger_purge():
         try:
             # Purge with --completed
             code, stdout, stderr = run_cli(
-                ["ledger", "purge", "--ledger-db", ledger_db, "--completed", "--json"]
+                ["ledger", "purge", "--ledger-db", ledger_db, "--completed", "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
             data = json.loads(stdout)
@@ -181,7 +159,9 @@ def test_quarantine_lifecycle():
                     "--status",
                     "STAGED",
                     "--json",
-                ]
+                ],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_list == 0, (
                 f"Expected 0 exit code, got {code_list}. Stderr: {stderr_list}"
@@ -192,7 +172,9 @@ def test_quarantine_lifecycle():
 
             # 2. Inspect
             code_insp, stdout_insp, stderr_insp = run_cli(
-                ["quarantine", "inspect", job_id, "--db-path", db_path, "--json"]
+                ["quarantine", "inspect", job_id, "--db-path", db_path, "--json"],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_insp == 0, (
                 f"Expected 0 exit code, got {code_insp}. Stderr: {stderr_insp}"
@@ -210,7 +192,9 @@ def test_quarantine_lifecycle():
                     "--db-path",
                     db_path,
                     "--json",
-                ]
+                ],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_proc == 0, (
                 f"Expected 0 exit code, got {code_proc}. Stderr: {stderr_proc}"
@@ -229,7 +213,9 @@ def test_quarantine_lifecycle():
                     "--dest-dir",
                     str(tmp_path),
                     "--json",
-                ]
+                ],
+                catch_exceptions=True,
+                patch_stdin=False,
             )
             assert code_rel == 0, (
                 f"Expected 0 exit code, got {code_rel}. Stderr: {stderr_rel}"
@@ -248,6 +234,10 @@ def test_quarantine_lifecycle():
 @pytest.mark.xdist_group(name="cli_registry")
 def test_cli_usage_error_code():
     """Test missing or invalid subcommand arguments return exit code 2."""
-    code, stdout, stderr = run_cli(["ledger"])
+    code, stdout, stderr = run_cli(
+        ["ledger"],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert code == 2
     assert "Missing ledger subcommand" in stderr

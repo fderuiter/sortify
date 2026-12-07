@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import io
 import json
 from pathlib import Path
 
@@ -13,7 +11,6 @@ from textual.geometry import Spacing
 from textual.widgets import Button, Input, Static, Switch, Tree
 
 from app.config import AppSettings, Settings
-from app.core.db_conn import clear_connection_cache
 from app.core.pipeline import SortPipeline
 from app.core.scanner import (
     ScanFilter,
@@ -23,58 +20,15 @@ from app.core.scanner import (
     get_last_scan_diagnostics,
 )
 from app.core.session import AppSession
-from app.main import SortifyArgumentParser, main
 from app.ui.a11y import inspect_tui_component
 from app.ui.layout import ModalBox
 from app.ui.modals.edit import DirectorySelectModal, UnsavedWorkspaceSwitchModal
 from app.ui.modals.settings import SettingsModal
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
+from tests.cli_harness import invoke_cli
 
 pytestmark = pytest.mark.xdist_group(name="tui")
-
-
-def _invoke_cli_inproc(
-    argv: list[str],
-    *,
-    cwd: Path,
-    app_dir: Path,
-    keys_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[int, str, str]:
-    """Invoke ``app.main.main()`` in-process with isolated app/keyring paths."""
-    monkeypatch.chdir(cwd)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setenv("SMOKE_TEST", "0")
-    monkeypatch.setattr("sys.argv", ["smart-autosorter", *argv])
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    SortifyArgumentParser._active_cli_args = None
-    setattr(AppSettings, "_instance", None)
-
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
-    exit_code = 0
-    try:
-        with (
-            contextlib.redirect_stdout(stdout_buf),
-            contextlib.redirect_stderr(stderr_buf),
-        ):
-            main()
-    except SystemExit as exc:
-        if exc.code is None:
-            exit_code = 0
-        elif isinstance(exc.code, int):
-            exit_code = exc.code
-        else:
-            exit_code = 1
-    finally:
-        clear_connection_cache(only_current_and_inactive=False)
-        setattr(AppSettings, "_instance", None)
-        SortifyArgumentParser._active_cli_args = None
-
-    return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
 
 
 def test_default_scan_max_depth_remains_zero() -> None:
@@ -191,7 +145,7 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     (ws / "temp_download.tmp").write_text("incomplete")
 
     # 1. Default depth 0 human scan reports skipped subfolders & ignored extension
-    code, out, err = _invoke_cli_inproc(
+    code, out, err = invoke_cli(
         ["scan", str(ws), "--decline-ai-consent", "--skip-wizard", "--non-interactive"],
         cwd=tmp_path,
         app_dir=app_dir,
@@ -207,7 +161,7 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     assert "--max-depth 5" in err
 
     # 2. Default depth 0 --json scan includes structured scan_diagnostics
-    code, out, _err = _invoke_cli_inproc(
+    code, out, _err = invoke_cli(
         [
             "scan",
             str(ws),
@@ -231,7 +185,7 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     assert "recovery_action" in payload
 
     # 3. Passing --max-depth 2 discovers nested files cleanly
-    code, out, _err = _invoke_cli_inproc(
+    code, out, _err = invoke_cli(
         [
             "scan",
             str(ws),
@@ -253,7 +207,7 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     assert payload_depth2["scan_diagnostics"]["effective_max_depth"] == 2
 
     # 4. --preserve-hierarchy on sort --dry-run promotes depth 0 -> 5 and preserves subfolder structure
-    code, out, _err = _invoke_cli_inproc(
+    code, out, _err = invoke_cli(
         [
             "sort",
             str(ws),
@@ -280,7 +234,7 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     assert "batch_beta" in plan_str
 
     # 5. --preserve-hierarchy with explicit --scan-max-depth 0 warns on stderr
-    code, _out, err_warn = _invoke_cli_inproc(
+    code, _out, err_warn = invoke_cli(
         [
             "scan",
             str(ws),
@@ -303,7 +257,7 @@ def test_cli_scan_and_sort_diagnostics_max_depth_and_preserve_hierarchy(
     )
 
     # 6. Non-sorting subcommand rejects --max-depth and --preserve-hierarchy
-    code_bad, _out_bad, err_bad = _invoke_cli_inproc(
+    code_bad, _out_bad, err_bad = invoke_cli(
         ["config", "--show", "--max-depth", "3"],
         cwd=tmp_path,
         app_dir=app_dir,

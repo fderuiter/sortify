@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import io
 import json
-import os
-from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from textual.widgets import Checkbox, DataTable, Input, Label, Tree
@@ -27,6 +23,7 @@ from app.core.session import AppSession
 from app.ui.modals.edit import ReassignModal, RenameModal
 from app.ui.modals.rules import ActiveRuleManagerModal
 from app.ui.tui import AutoSorterTUI
+from tests.cli_harness import run_cli
 
 
 @pytest.fixture(autouse=True)
@@ -41,46 +38,6 @@ def _clean_env_and_sessions(monkeypatch, tmp_path):
     )
     yield
     clear_connection_cache(only_current_and_inactive=False)
-
-
-def _run_cli(
-    args: list[str], env: dict[str, str] | None = None
-) -> tuple[int, str, str]:
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    mock_stdin = MagicMock()
-    mock_stdin.isatty.return_value = False
-    mock_stdin.encoding = "utf-8"
-
-    code = 0
-    with (
-        patch("sys.argv", ["smart-autosorter"] + args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-        patch("sys.stdin", mock_stdin),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as exc:
-            code = (
-                exc.code
-                if isinstance(exc.code, int)
-                else (0 if exc.code is None else 1)
-            )
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
 
 
 def _extract_planned_destinations(plan: dict | object) -> dict[str, str]:
@@ -696,7 +653,7 @@ async def test_ac4_active_rule_manager_and_cli_rules_list_show_priority_90_and_m
     cli_env = {
         "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
     }
-    rc_json, out_json, err_json = _run_cli(
+    rc_json, out_json, err_json = run_cli(
         ["rules", "list", "--settings-file", str(settings_path), "--json"],
         env=cli_env,
     )
@@ -718,7 +675,7 @@ async def test_ac4_active_rule_manager_and_cli_rules_list_show_priority_90_and_m
     assert rows_by_kind_pat[("keyword", "tax_2026")]["priority"] == 80
     assert rows_by_kind_pat[("keyword", "tax_2026")]["masked_by"] == "tax"
 
-    rc_txt, out_txt, err_txt = _run_cli(
+    rc_txt, out_txt, err_txt = run_cli(
         ["rules", "list", "--settings-file", str(settings_path)],
         env=cli_env,
     )

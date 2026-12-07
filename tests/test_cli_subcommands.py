@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.cli_harness import run_cli
+
 
 def mock_non_interactive_stdin():
     """Return patch for sys.stdin as a non-interactive stream."""
@@ -18,41 +20,6 @@ def mock_non_interactive_stdin():
     # pandas reads the console encoding from stdin on first import.
     mock_stdin.encoding = "utf-8"
     return patch("sys.stdin", mock_stdin)
-
-
-def run_cli(args, env=None, prog="main.py"):
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = [prog] + args
-
-    code = 0
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
 
 
 def create_sample_corpus(base_dir):
@@ -87,7 +54,9 @@ def test_sort_subcommand_dry_run_json():
                 "--dry-run",
                 "--max-folders",
                 "5",
-            ]
+            ],
+            catch_exceptions=True,
+            patch_stdin=False,
         )
 
         assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
@@ -117,7 +86,9 @@ def test_sort_subcommand_live_execution():
                 "--json",
                 "--dest-dir",
                 dest_dir,
-            ]
+            ],
+            catch_exceptions=True,
+            patch_stdin=False,
         )
 
         assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
@@ -147,7 +118,9 @@ def test_sort_subcommand_live_execution_high_entropy_tmpdir(tmp_path):
             "--json",
             "--dest-dir",
             str(dest_dir),
-        ]
+        ],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
 
     assert code == 0, (
@@ -172,7 +145,9 @@ def test_scan_subcommand_json():
                 "default",
                 "--conflict-policy",
                 "rename",
-            ]
+            ],
+            catch_exceptions=True,
+            patch_stdin=False,
         )
 
         assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
@@ -185,7 +160,9 @@ def test_scan_subcommand_json():
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_config_subcommand_show_and_set():
     """Test config subcommand with --show and --set flags."""
-    code, stdout, stderr = run_cli(["config", "--show", "--json"])
+    code, stdout, stderr = run_cli(
+        ["config", "--show", "--json"], catch_exceptions=True, patch_stdin=False
+    )
     assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
     data = json.loads(stdout)
     assert "MAX_FOLDERS" in data
@@ -198,7 +175,9 @@ def test_config_subcommand_show_and_set():
             "MAX_FOLDERS",
             "10",
             "--json",
-        ]
+        ],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_set == 0, f"Expected 0 exit code, got {code_set}. Stderr: {stderr_set}"
     data_set = json.loads(stdout_set)
@@ -209,7 +188,9 @@ def test_config_subcommand_show_and_set():
 def test_subcommand_error_nonexistent_directory():
     """Test non-existent directory error causes non-zero exit code 1 and structured JSON payload."""
     nonexistent = "/nonexistent/path/for/autosorter/test/12345"
-    code, stdout, stderr = run_cli(["sort", nonexistent, "--json"])
+    code, stdout, stderr = run_cli(
+        ["sort", nonexistent, "--json"], catch_exceptions=True, patch_stdin=False
+    )
     assert code == 1
     data = json.loads(stdout)
     assert data["status"] == "error"
@@ -219,7 +200,11 @@ def test_subcommand_error_nonexistent_directory():
 @pytest.mark.xdist_group(name="cli_subcommands")
 def test_subcommand_invalid_argument_exit_code():
     """Test invalid argument causes exit code 2 (usage error)."""
-    code, stdout, stderr = run_cli(["sort", "/tmp", "--invalid-argument-xyz"])
+    code, stdout, stderr = run_cli(
+        ["sort", "/tmp", "--invalid-argument-xyz"],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert code == 2
     assert "unrecognized arguments" in stderr or "invalid" in stderr
 
@@ -280,20 +265,28 @@ def test_quiet_flag_suppresses_informational_prints():
         create_sample_corpus(src_dir)
 
         # Test sort with --quiet
-        code, stdout, stderr = run_cli(["sort", src_dir, "--quiet", "--dry-run"])
+        code, stdout, stderr = run_cli(
+            ["sort", src_dir, "--quiet", "--dry-run"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
         assert "Batch sorting completed successfully" not in stdout
         assert "Dry-run mode" not in stdout
         assert "finance_doc.txt" in stdout
 
         # Test scan with -q
-        code, stdout, stderr = run_cli(["scan", src_dir, "-q"])
+        code, stdout, stderr = run_cli(
+            ["scan", src_dir, "-q"], catch_exceptions=True, patch_stdin=False
+        )
         assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
         assert "Scan analysis completed" not in stdout
         assert "finance_doc.txt" in stdout
 
         # Test config with --quiet
-        code, stdout, stderr = run_cli(["config", "--show", "--quiet"])
+        code, stdout, stderr = run_cli(
+            ["config", "--show", "--quiet"], catch_exceptions=True, patch_stdin=False
+        )
         assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
         assert "Application Settings:" not in stdout
         assert "MAX_FOLDERS" in stdout
@@ -311,14 +304,21 @@ def test_no_color_flag_and_env_var_strips_ansi():
         create_sample_corpus(src_dir)
 
         # Test with --no-color flag
-        code, stdout, stderr = run_cli(["scan", src_dir, "--no-color", "--json"])
+        code, stdout, stderr = run_cli(
+            ["scan", src_dir, "--no-color", "--json"],
+            catch_exceptions=True,
+            patch_stdin=False,
+        )
         assert code == 0
         assert "\x1b[" not in stdout
         assert "\x1b[" not in stderr
 
         # Test with NO_COLOR env var
         code, stdout, stderr = run_cli(
-            ["scan", src_dir, "--json"], env={"NO_COLOR": "1"}
+            ["scan", src_dir, "--json"],
+            env={"NO_COLOR": "1"},
+            catch_exceptions=True,
+            patch_stdin=False,
         )
         assert code == 0
         assert "\x1b[" not in stdout
@@ -387,7 +387,7 @@ def test_build_parser_factory():
 def test_headless_no_args_exits_code_2_with_guidance():
     """Test non-interactive invocation without subcommands or path exits with code 2 and guidance."""
     with mock_non_interactive_stdin():
-        code, stdout, stderr = run_cli([])
+        code, stdout, stderr = run_cli([], catch_exceptions=True, patch_stdin=False)
         assert code == 2, f"Expected exit code 2, got {code}. Stderr: {stderr}"
         assert "usage:" in stderr or "subcommand" in stderr
         assert "sort" in stderr
@@ -399,7 +399,9 @@ def test_headless_positional_path_autoroutes_to_sort():
     with tempfile.TemporaryDirectory() as src_dir:
         create_sample_corpus(src_dir)
         with mock_non_interactive_stdin():
-            code, stdout, stderr = run_cli([src_dir, "-q"])
+            code, stdout, stderr = run_cli(
+                [src_dir, "-q"], catch_exceptions=True, patch_stdin=False
+            )
             assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
             assert "finance_doc.txt" in stdout
 
@@ -411,7 +413,9 @@ def test_headless_positional_path_only_previews():
         create_sample_corpus(src_dir)
         before = sorted(p.relative_to(src_dir) for p in Path(src_dir).rglob("*"))
         with mock_non_interactive_stdin():
-            code, stdout, stderr = run_cli([src_dir])
+            code, stdout, stderr = run_cli(
+                [src_dir], catch_exceptions=True, patch_stdin=False
+            )
         assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
         assert "previewing the plan only" in stderr
         assert "no files were moved" in stderr
@@ -423,7 +427,9 @@ def test_headless_positional_path_only_previews():
 def test_headless_tui_flag_honored():
     """Test non-interactive invocation with explicit --tui flag calls TUI app launcher."""
     with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
-        code, stdout, stderr = run_cli(["--tui"])
+        code, stdout, stderr = run_cli(
+            ["--tui"], catch_exceptions=True, patch_stdin=False
+        )
         assert code == 0
         mock_run_tui.assert_called_once()
 
@@ -441,7 +447,7 @@ def test_tui_flag_accepts_directory_in_any_position(tmp_path, argv):
     """Test top-level flags may come before or after the bare directory."""
     argv = [a.format(dir=tmp_path) for a in argv]
     with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
-        code, stdout, stderr = run_cli(argv)
+        code, stdout, stderr = run_cli(argv, catch_exceptions=True, patch_stdin=False)
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     mock_run_tui.assert_called_once()
     assert mock_run_tui.call_args.args[1] == str(tmp_path)
@@ -453,7 +459,9 @@ def test_headless_explicit_sort_subcommand():
     with tempfile.TemporaryDirectory() as src_dir:
         create_sample_corpus(src_dir)
         with mock_non_interactive_stdin():
-            code, stdout, stderr = run_cli(["sort", src_dir, "-q"])
+            code, stdout, stderr = run_cli(
+                ["sort", src_dir, "-q"], catch_exceptions=True, patch_stdin=False
+            )
             assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
             assert "finance_doc.txt" in stdout
             assert not (Path(src_dir) / "finance_doc.txt").exists()
@@ -463,7 +471,9 @@ def test_headless_explicit_sort_subcommand():
 def test_headless_no_color_guidance_strips_ansi():
     """Test non-interactive guidance output strips ANSI escape codes when --no-color is set."""
     with mock_non_interactive_stdin():
-        code, stdout, stderr = run_cli(["--no-color"])
+        code, stdout, stderr = run_cli(
+            ["--no-color"], catch_exceptions=True, patch_stdin=False
+        )
         assert code == 2
         assert "\x1b[" not in stderr
 
@@ -475,7 +485,9 @@ def test_preset_demo_sorting(tmp_path, monkeypatch):
     create_sample_corpus(demo_dir)
     monkeypatch.chdir(tmp_path)
 
-    code, stdout, stderr = run_cli(["sort", "--preset", "demo", "--json"])
+    code, stdout, stderr = run_cli(
+        ["sort", "--preset", "demo", "--json"], catch_exceptions=True, patch_stdin=False
+    )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     data = json.loads(stdout)
     assert data["status"] == "success"
@@ -490,7 +502,11 @@ def test_preset_downloads_scan_json(tmp_path, monkeypatch):
     create_sample_corpus(downloads_dir)
     monkeypatch.setattr(Path, "home", lambda: fake_home)
 
-    code, stdout, stderr = run_cli(["scan", "--preset", "downloads", "--json"])
+    code, stdout, stderr = run_cli(
+        ["scan", "--preset", "downloads", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     data = json.loads(stdout)
     assert data["status"] == "success"
@@ -504,7 +520,9 @@ def test_preset_nonexistent_directory_error(tmp_path, monkeypatch):
     fake_home = tmp_path / "nonexistent_home"
     monkeypatch.setattr(Path, "home", lambda: fake_home)
 
-    code, stdout, stderr = run_cli(["scan", "--preset", "downloads"])
+    code, stdout, stderr = run_cli(
+        ["scan", "--preset", "downloads"], catch_exceptions=True, patch_stdin=False
+    )
     assert code == 1
     assert "does not exist" in stderr or "Error" in stderr
 
@@ -519,11 +537,15 @@ def test_undo_subcommand_list_and_rollback(tmp_path, monkeypatch):
     create_sample_corpus(src_dir)
 
     # First, run live sort to create a historical session
-    code_sort, stdout_sort, stderr_sort = run_cli(["sort", str(src_dir), "--json"])
+    code_sort, stdout_sort, stderr_sort = run_cli(
+        ["sort", str(src_dir), "--json"], catch_exceptions=True, patch_stdin=False
+    )
     assert code_sort == 0, f"Sort failed: {stderr_sort}"
 
     # Test undo --list --json
-    code_list, stdout_list, stderr_list = run_cli(["undo", "--list", "--json"])
+    code_list, stdout_list, stderr_list = run_cli(
+        ["undo", "--list", "--json"], catch_exceptions=True, patch_stdin=False
+    )
     assert code_list == 0, f"Undo list failed: {stderr_list}"
     sessions = json.loads(stdout_list)
     assert isinstance(sessions, list)
@@ -531,13 +553,17 @@ def test_undo_subcommand_list_and_rollback(tmp_path, monkeypatch):
     session_id = sessions[0]["session_id"]
 
     # Test undo --list human readable text
-    code_list_txt, stdout_list_txt, stderr_list_txt = run_cli(["undo", "--list"])
+    code_list_txt, stdout_list_txt, stderr_list_txt = run_cli(
+        ["undo", "--list"], catch_exceptions=True, patch_stdin=False
+    )
     assert code_list_txt == 0
     assert "Session ID:" in stdout_list_txt or "Session ID:" in stderr_list_txt
 
     # Test undo --session-id <UUID> --json
     code_undo, stdout_undo, stderr_undo = run_cli(
-        ["undo", "--session-id", session_id, "--json"]
+        ["undo", "--session-id", session_id, "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_undo == 0, f"Undo failed: {stderr_undo}"
     data_undo = json.loads(stdout_undo)
@@ -551,7 +577,11 @@ def test_drop_subcommand_dry_run_json(tmp_path):
     test_file = tmp_path / "financial_report.pdf"
     test_file.write_text("Q3 Financial results and accounting projections")
 
-    code, stdout, stderr = run_cli(["drop", str(test_file), "--dry-run", "--json"])
+    code, stdout, stderr = run_cli(
+        ["drop", str(test_file), "--dry-run", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
     data = json.loads(stdout)
     assert data["status"] == "success"
@@ -596,7 +626,9 @@ def test_sort_dry_run_prints_readable_plan_not_json():
         create_sample_corpus(src_dir)
         before = sorted(os.listdir(src_dir))
 
-        code, stdout, stderr = run_cli(["sort", src_dir, "--dry-run"])
+        code, stdout, stderr = run_cli(
+            ["sort", src_dir, "--dry-run"], catch_exceptions=True, patch_stdin=False
+        )
         assert code == 0, stderr
         assert not stdout.lstrip().startswith("{")
         assert "finance_doc.txt" in stdout
@@ -638,10 +670,16 @@ def test_one_off_flags_are_not_persisted(tmp_path, monkeypatch):
     src_dir = tmp_path / "workspace"
     create_sample_corpus(src_dir)
 
-    code, _, stderr = run_cli(["config", "--set", "MAX_FOLDERS", "7"])
+    code, _, stderr = run_cli(
+        ["config", "--set", "MAX_FOLDERS", "7"],
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert code == 0, stderr
     code, _, stderr = run_cli(
-        ["scan", str(src_dir), "--max-folders", "3", "--decline-ai-consent", "--json"]
+        ["scan", str(src_dir), "--max-folders", "3", "--decline-ai-consent", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
 
@@ -663,7 +701,9 @@ def test_drop_preset_is_hidden_and_warns(tmp_path):
     test_file = tmp_path / "financial_report.pdf"
     test_file.write_text("Q3 Financial results and accounting projections")
     code, stdout, stderr = run_cli(
-        ["drop", str(test_file), "--preset", "demo", "--dry-run", "--json"]
+        ["drop", str(test_file), "--preset", "demo", "--dry-run", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, stderr
     assert "--preset has no effect with drop" in stderr
@@ -694,7 +734,9 @@ def test_cli_ledger_status_and_purge_failure_flags(tmp_path):
 
     # Test 'ledger status --failed --json'
     code, stdout, stderr = run_cli(
-        ["ledger", "status", "--ledger-db", db_path, "--failed", "--json"]
+        ["ledger", "status", "--ledger-db", db_path, "--failed", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Error: {stderr}"
     res = json.loads(stdout)
@@ -705,7 +747,9 @@ def test_cli_ledger_status_and_purge_failure_flags(tmp_path):
 
     # Test 'ledger status --aborted'
     code, stdout, stderr = run_cli(
-        ["ledger", "status", "--ledger-db", db_path, "--aborted", "--json"]
+        ["ledger", "status", "--ledger-db", db_path, "--aborted", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Error: {stderr}"
     res = json.loads(stdout)
@@ -713,7 +757,9 @@ def test_cli_ledger_status_and_purge_failure_flags(tmp_path):
 
     # Test 'ledger purge --failed'
     code, stdout, stderr = run_cli(
-        ["ledger", "purge", "--ledger-db", db_path, "--failed", "--json"]
+        ["ledger", "purge", "--ledger-db", db_path, "--failed", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Error: {stderr}"
     res = json.loads(stdout)
@@ -721,7 +767,9 @@ def test_cli_ledger_status_and_purge_failure_flags(tmp_path):
 
     # Verify ledger is now empty
     code, stdout, stderr = run_cli(
-        ["ledger", "status", "--ledger-db", db_path, "--failed", "--json"]
+        ["ledger", "status", "--ledger-db", db_path, "--failed", "--json"],
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Error: {stderr}"
     res = json.loads(stdout)
@@ -737,6 +785,8 @@ def test_config_set_collection_and_optional_bool_parsing(tmp_path):
     code, stdout, stderr = run_cli(
         ["config", "--set", "STOP_WORDS", "word1,word2,word3", "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     data = json.loads(stdout)
@@ -746,6 +796,8 @@ def test_config_set_collection_and_optional_bool_parsing(tmp_path):
     code, stdout, stderr = run_cli(
         ["config", "--set", "STOP_WORDS", '["alpha", "beta"]', "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     assert set(json.loads(stdout)["STOP_WORDS"]) == {"alpha", "beta"}
@@ -754,6 +806,8 @@ def test_config_set_collection_and_optional_bool_parsing(tmp_path):
     code, stdout, stderr = run_cli(
         ["config", "--set", "IGNORED_EXTENSIONS", "tmp,bak", "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     assert json.loads(stdout)["IGNORED_EXTENSIONS"] == [".tmp", ".bak"]
@@ -762,6 +816,8 @@ def test_config_set_collection_and_optional_bool_parsing(tmp_path):
     code, stdout, stderr = run_cli(
         ["config", "--set", "AI_CONSENT_GRANTED", "true", "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     assert json.loads(stdout)["AI_CONSENT_GRANTED"] is True
@@ -769,6 +825,8 @@ def test_config_set_collection_and_optional_bool_parsing(tmp_path):
     code, stdout, stderr = run_cli(
         ["config", "--set", "AI_CONSENT_GRANTED", "null", "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
     assert json.loads(stdout)["AI_CONSENT_GRANTED"] is None
@@ -798,6 +856,8 @@ def test_drop_subcommand_dest_dir_live_and_undo(tmp_path):
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 0, f"drop --dest-dir failed ({code}): {stderr}"
     payload = json.loads(stdout)
@@ -815,7 +875,12 @@ def test_drop_subcommand_dest_dir_live_and_undo(tmp_path):
 
     # Single undo --latest restores all dropped files and folders from the unified batch session
     assert payload.get("session_id")
-    u_code, u_out, u_err = run_cli(["undo", "--latest", "--json"], env=env)
+    u_code, u_out, u_err = run_cli(
+        ["undo", "--latest", "--json"],
+        env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert u_code == 0, f"undo failed: {u_err}"
     assert json.loads(u_out)["status"] == "success"
 
@@ -834,6 +899,8 @@ def test_drop_subcommand_dest_dir_blocks_protected_path(tmp_path):
     cfg_code, _, cfg_err = run_cli(
         ["config", "--set", "PROTECTED_PATHS", json.dumps([str(prot_dir)]), "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert cfg_code == 0, cfg_err
 
@@ -849,6 +916,8 @@ def test_drop_subcommand_dest_dir_blocks_protected_path(tmp_path):
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code == 1
     err_data = json.loads(stdout or stderr)
@@ -882,6 +951,8 @@ def test_drop_subcommand_tui_resolves_directory_and_passes_dropzone_args(
     code1, _, stderr1 = run_cli(
         ["drop", str(dropped_file), "--tui", "--skip-wizard"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code1 == 0, stderr1
     assert len(captured) == 1
@@ -900,6 +971,8 @@ def test_drop_subcommand_tui_resolves_directory_and_passes_dropzone_args(
             "--skip-wizard",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code2 == 0, stderr2
     assert len(captured) == 2
@@ -929,6 +1002,8 @@ def test_drop_subcommand_blocks_bundle_and_quarantine_and_sorts_multi_folder_in_
     b_code, b_out, b_err = run_cli(
         ["drop", str(calc_app), str(quarantine_dir), "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert b_code == 1
     assert json.loads(b_out or b_err)["status"] == "error"
@@ -955,6 +1030,8 @@ def test_drop_subcommand_blocks_bundle_and_quarantine_and_sorts_multi_folder_in_
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert m_code == 0, m_err
     m_payload = json.loads(m_out)
@@ -965,7 +1042,12 @@ def test_drop_subcommand_blocks_bundle_and_quarantine_and_sorts_multi_folder_in_
     assert (folder_a / "Miscellaneous" / "mockup.sketch").exists()
     assert (folder_b / "Miscellaneous" / "prototype.fig").exists()
 
-    u_code, u_out, u_err = run_cli(["undo", "--latest", "--json"], env=env)
+    u_code, u_out, u_err = run_cli(
+        ["undo", "--latest", "--json"],
+        env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
+    )
     assert u_code == 0, u_err
     assert json.loads(u_out)["status"] == "success"
     assert sketch_a.exists()
@@ -997,6 +1079,8 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
     code_cfg, _, stderr_cfg = run_cli(
         ["config", "--set", "KEYWORD_RULES", '{"invoice": "Finance"}'],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_cfg == 0, stderr_cfg
 
@@ -1010,6 +1094,8 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_sort == 0, f"Overwrite sort failed: {stderr_sort}"
     sort_data = json.loads(stdout_sort)
@@ -1028,6 +1114,8 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
     code_undo, stdout_undo, stderr_undo = run_cli(
         ["undo", "--latest", "--json"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_undo == 0, f"Undo failed: {stderr_undo}"
     undo_data = json.loads(stdout_undo)
@@ -1079,8 +1167,24 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
             }
         ]
     )
-    assert run_cli(["config", "--set", "KEYWORD_RULES", rules_json], env=env)[0] == 0
-    assert run_cli(["config", "--set", "POLICIES", policies_json], env=env)[0] == 0
+    assert (
+        run_cli(
+            ["config", "--set", "KEYWORD_RULES", rules_json],
+            env=env,
+            catch_exceptions=True,
+            patch_stdin=False,
+        )[0]
+        == 0
+    )
+    assert (
+        run_cli(
+            ["config", "--set", "POLICIES", policies_json],
+            env=env,
+            catch_exceptions=True,
+            patch_stdin=False,
+        )[0]
+        == 0
+    )
 
     # 1. Default / skip policy on scan and sort --dry-run
     for subcmd_args in (
@@ -1095,7 +1199,9 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
             "trash",
         ],
     ):
-        code, stdout, stderr = run_cli(subcmd_args, env=env)
+        code, stdout, stderr = run_cli(
+            subcmd_args, env=env, catch_exceptions=True, patch_stdin=False
+        )
         assert code == 0, stderr
         assert "[COLLISION: skip]" in stdout
         assert '[RULE: keyword "invoice"]' in stdout
@@ -1122,6 +1228,8 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_json_skip == 0, err_json_skip
     payload_skip = json.loads(out_json_skip)
@@ -1135,6 +1243,8 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
     code_ren, out_ren, err_ren = run_cli(
         ["scan", str(ws), "--conflict-policy", "rename", "--duplicates", "trash"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_ren == 0, err_ren
     assert "[COLLISION: rename -> invoice_1.txt]" in out_ren
@@ -1151,6 +1261,8 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_ren_json == 0
     payload_ren = json.loads(out_ren_json)
@@ -1172,6 +1284,8 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
             "trash",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_ow == 0, err_ow
     assert "[COLLISION: overwrite]" in out_ow
@@ -1189,6 +1303,8 @@ def test_cli_scan_and_sort_dry_run_collision_policies_rule_tags_and_trash_labels
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_ow_json == 0
     payload_ow = json.loads(out_ow_json)
@@ -1209,6 +1325,8 @@ def test_sort_and_drop_dry_run_do_not_create_missing_dest_dir(tmp_path):
     code_s, out_s, err_s = run_cli(
         ["sort", str(src), "--dest-dir", str(missing_sort_dest), "--dry-run"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_s == 0, err_s
     assert not missing_sort_dest.exists()
@@ -1218,6 +1336,8 @@ def test_sort_and_drop_dry_run_do_not_create_missing_dest_dir(tmp_path):
     code_d, out_d, err_d = run_cli(
         ["drop", str(sample), "--dest-dir", str(missing_drop_dest), "--dry-run"],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_d == 0, err_d
     assert not missing_drop_dest.exists()
@@ -1232,6 +1352,8 @@ def test_drop_dry_run_text_output_warnings_counts_and_export_report(tmp_path):
         run_cli(
             ["config", "--set", "KEYWORD_RULES", '{"invoice": "Finance"}'],
             env=env,
+            catch_exceptions=True,
+            patch_stdin=False,
         )[0]
         == 0
     )
@@ -1261,6 +1383,8 @@ def test_drop_dry_run_text_output_warnings_counts_and_export_report(tmp_path):
             str(report_path),
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_txt == 0, err_txt
     assert not out_txt.lstrip().startswith("{")
@@ -1291,6 +1415,8 @@ def test_drop_dry_run_text_output_warnings_counts_and_export_report(tmp_path):
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_j_skip == 0, err_j_skip
     j_skip = json.loads(out_j_skip)
@@ -1315,6 +1441,8 @@ def test_drop_dry_run_text_output_warnings_counts_and_export_report(tmp_path):
             "--json",
         ],
         env=env,
+        catch_exceptions=True,
+        patch_stdin=False,
     )
     assert code_j_ren == 0, err_j_ren
     j_ren = json.loads(out_j_ren)
