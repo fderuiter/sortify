@@ -12,7 +12,7 @@ import threading
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypeAlias, TypedDict, get_args
 
 from pydantic import (
     BeforeValidator,
@@ -72,6 +72,35 @@ def _get_schema_validator():
     return _SCHEMA_VALIDATOR
 
 
+def _collect_schema_errors(
+    data: Any,
+    *,
+    log_field_warnings: bool = False,
+    fail_closed: bool = False,
+) -> list[dict[str, str]]:
+    """Validate settings payload against the static JSON schema and return formatted errors."""
+    validator = _get_schema_validator()
+    if validator is None:
+        return []
+    collected: list[dict[str, str]] = []
+    try:
+        schema_errors = sorted(validator.iter_errors(data), key=lambda err: err.path)
+        for error in schema_errors:
+            path = ".".join(str(p) for p in error.path) if error.path else "root"
+            if log_field_warnings:
+                logging.warning(
+                    f"Configuration validation failed for field '{path}': {error.message}. Using default value."
+                )
+            collected.append({"field": path, "message": error.message})
+    except Exception as e:
+        if not fail_closed:
+            raise
+        # Fail closed: an unexpected validator crash counts as an error.
+        logging.warning("JSON schema validation raised", exc_info=True)
+        collected.append({"field": "schema", "message": str(e)})
+    return collected
+
+
 def _resolve_app_dir() -> Path:
     """Resolve the app configuration directory path without creating it."""
     override = os.environ.get("AUTOSORTER_APP_DIR")
@@ -94,6 +123,156 @@ def get_debug_log_dir() -> Path:
     log_dir = get_app_dir() / "logs" / "debug"
     log_dir.mkdir(parents=True, exist_ok=True)
     return log_dir.resolve()
+
+
+_PolicyMatchMode: TypeAlias = Literal["all", "any", "none"]
+_PolicyRuleType: TypeAlias = Literal[
+    "keyword",
+    "pattern",
+    "override",
+    "action",
+    "compliance",
+    "unarchive",
+    "duplicate",
+    "age",
+    "modified_date",
+    "created_date",
+    "exif_date",
+    "size",
+]
+_PolicyAction: TypeAlias = Literal[
+    "archive",
+    "retain",
+    "quarantine",
+    "redact",
+    "unarchive",
+    "trash",
+]
+_DetectOriginalByMode: TypeAlias = Literal[
+    "first_seen",
+    "name",
+    "created",
+    "lastmodified",
+    "-first_seen",
+    "-name",
+    "-created",
+    "-lastmodified",
+]
+_PostUnarchiveAction: TypeAlias = Literal[
+    "delete",
+    "remove",
+    "cleanup",
+    "move",
+    "archive",
+    "relocate",
+    "retain",
+    "keep",
+]
+_AdvisoryFallbackPolicy: TypeAlias = Literal["strict", "permissive"]
+_VisionEngine: TypeAlias = Literal["easyocr", "florence-2"]
+_ConflictPolicy: TypeAlias = Literal["skip", "rename", "overwrite"]
+_MoveErrorPolicy: TypeAlias = Literal["rollback", "partial_commit"]
+_DuplicateAction: TypeAlias = Literal["off", "review", "skip", "stage", "trash"]
+
+_POLICY_RULE_TYPES: tuple[str, ...] = get_args(_PolicyRuleType)
+_DETECT_ORIGINAL_BY_CHOICES: tuple[str, ...] = get_args(_DetectOriginalByMode)
+_POST_UNARCHIVE_ACTIONS: tuple[str, ...] = get_args(_PostUnarchiveAction)
+_ADVISORY_FALLBACK_POLICY_CHOICES: tuple[str, ...] = get_args(_AdvisoryFallbackPolicy)
+_VISION_ENGINE_CHOICES: tuple[str, ...] = get_args(_VisionEngine)
+_CONFLICT_POLICY_CHOICES: tuple[str, ...] = get_args(_ConflictPolicy)
+_MOVE_ERROR_POLICY_CHOICES: tuple[str, ...] = get_args(_MoveErrorPolicy)
+_DUPLICATE_ACTION_CHOICES: tuple[str, ...] = get_args(_DuplicateAction)
+
+_SAMPLE_TARGET_PATH_METADATA: dict[str, str] = {
+    "date": "2025-01-15",
+    "category": "Category",
+    "stem": "sample",
+    "extension": ".txt",
+}
+
+_SETTING_KEY_ALIASES: dict[str, str] = {
+    "MAX_AUDIO_WORKERS": "AUDIO_MAX_WORKERS",
+}
+
+
+def _resolve_setting_alias(name: str) -> str:
+    """Map legacy setting aliases to their canonical Settings field names."""
+    return _SETTING_KEY_ALIASES.get(name, name)
+
+
+def _format_choice_error(field_name: str, choices: tuple[str, ...]) -> str:
+    """Format the allowed-values ValueError message for a choice setting."""
+    if len(choices) == 2:
+        return f"{field_name} must be either '{choices[0]}' or '{choices[1]}'."
+    if 3 <= len(choices) <= 5:
+        head = ", ".join(f"'{item}'" for item in choices[:-1])
+        return f"{field_name} must be {head}, or '{choices[-1]}'."
+    return f"{field_name} must be one of {list(choices)}."
+
+
+def _validate_choice(
+    value: Any,
+    field_name: str,
+    choices: tuple[str, ...],
+) -> str:
+    """Normalize and validate a case-insensitive string choice setting."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string.")
+    cleaned = value.strip().lower()
+    if cleaned not in choices:
+        raise ValueError(_format_choice_error(field_name, choices))
+    return cleaned
+
+
+def _choice_before_validator(
+    field_name: str,
+    choices: tuple[str, ...],
+) -> BeforeValidator:
+    """Build a Pydantic BeforeValidator that normalizes and checks string choices."""
+    return BeforeValidator(lambda v: _validate_choice(v, field_name, choices))
+
+
+def _validate_rename_template(
+    value: Any,
+    *,
+    field_label: str = "RENAME_PATTERN",
+    policy_mode: bool = False,
+) -> str:
+    """Validate a rename template against path separators, traversal, null bytes, and illegal chars."""
+    from app.core.path_utils import ILLEGAL_PATH_CHARS_SET
+
+    if not isinstance(value, str):
+        raise ValueError(f"{field_label} must be a string.")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    has_separator_or_traversal = (
+        "/" in cleaned or "\\" in cleaned or ".." in cleaned or "\x00" in cleaned
+    )
+    has_illegal_char = any(ch in ILLEGAL_PATH_CHARS_SET for ch in cleaned)
+    if has_separator_or_traversal or has_illegal_char:
+        if policy_mode:
+            raise ValueError(
+                f"Invalid policy rename_pattern '{value}': path traversal or illegal filename characters are forbidden."
+            )
+        if has_separator_or_traversal:
+            raise ValueError(
+                f"{field_label} cannot contain path separators, '..', or null bytes."
+            )
+        raise ValueError(f"{field_label} contains illegal filename characters.")
+    return cleaned
+
+
+def _probe_target_path_template(target_path: Any) -> None:
+    """Validate placeholder formatting in a target_path template with sample metadata."""
+    if isinstance(target_path, str) and "{" in target_path:
+        from app.core.pattern_formatter import PatternTokenFormatter
+
+        PatternTokenFormatter.format_target_path(
+            target_path,
+            metadata=_SAMPLE_TARGET_PATH_METADATA,
+            seq=1,
+        )
 
 
 @with_config(ConfigDict(extra="allow"))
@@ -156,7 +335,7 @@ class PolicyConditionGroup(TypedDict):
     """Typed dictionary schema for a nested boolean condition group within a PolicyRule."""
 
     match_mode: Annotated[
-        Literal["all", "any", "none"],
+        _PolicyMatchMode,
         Field(
             description=(
                 "Boolean combinator applied across nested clauses: 'all' (AND), "
@@ -186,20 +365,7 @@ class PolicyRule(TypedDict):
     """Typed dictionary schema for unified compliance and routing policy rules."""
 
     type: Annotated[
-        Literal[
-            "keyword",
-            "pattern",
-            "override",
-            "action",
-            "compliance",
-            "unarchive",
-            "duplicate",
-            "age",
-            "modified_date",
-            "created_date",
-            "exif_date",
-            "size",
-        ],
+        _PolicyRuleType,
         Field(
             description=(
                 "Rule evaluation strategy: 'keyword', 'action', 'compliance', or 'unarchive' "
@@ -240,7 +406,7 @@ class PolicyRule(TypedDict):
     ]
     match_mode: NotRequired[
         Annotated[
-            Literal["all", "any", "none"],
+            _PolicyMatchMode,
             Field(
                 description=(
                     "Optional boolean combinator for compound 'conditions' (or single-clause 'none' inversion): "
@@ -318,14 +484,7 @@ class PolicyRule(TypedDict):
     ]
     action: NotRequired[
         Annotated[
-            Literal[
-                "archive",
-                "retain",
-                "quarantine",
-                "redact",
-                "unarchive",
-                "trash",
-            ],
+            _PolicyAction,
             Field(
                 description="Optional lifecycle directive executed when the policy matches."
             ),
@@ -333,16 +492,7 @@ class PolicyRule(TypedDict):
     ]
     detect_original_by: NotRequired[
         Annotated[
-            Literal[
-                "first_seen",
-                "name",
-                "created",
-                "lastmodified",
-                "-first_seen",
-                "-name",
-                "-created",
-                "-lastmodified",
-            ],
+            _DetectOriginalByMode,
             Field(
                 description=(
                     "Optional original-file selection mode for 'duplicate' policy rules "
@@ -353,16 +503,7 @@ class PolicyRule(TypedDict):
     ]
     post_unarchive_action: NotRequired[
         Annotated[
-            Literal[
-                "delete",
-                "remove",
-                "cleanup",
-                "move",
-                "archive",
-                "relocate",
-                "retain",
-                "keep",
-            ],
+            _PostUnarchiveAction,
             Field(
                 description=(
                     "Source archive handling after 'unarchive' extraction: delete ('delete', "
@@ -662,7 +803,13 @@ class Settings(BaseSettings):
             "responses before re-querying the advisory endpoint."
         ),
     )
-    SECURITY_ADVISORY_FALLBACK_POLICY: Literal["strict", "permissive"] = Field(
+    SECURITY_ADVISORY_FALLBACK_POLICY: Annotated[
+        _AdvisoryFallbackPolicy,
+        _choice_before_validator(
+            "SECURITY_ADVISORY_FALLBACK_POLICY",
+            _ADVISORY_FALLBACK_POLICY_CHOICES,
+        ),
+    ] = Field(
         default="strict",
         description=(
             "Fallback behavior when the security advisory endpoint is unreachable: "
@@ -778,14 +925,17 @@ class Settings(BaseSettings):
             "characters and underscores only, such as 'en' or 'ch_sim,en')."
         ),
     )
-    VISION_ENGINE: Literal["easyocr", "florence-2"] = Field(
+    VISION_ENGINE: _VisionEngine = Field(
         default="easyocr",
         description=(
             "Visual text and caption extraction backend: 'easyocr' for standard OCR "
             "or 'florence-2' for vision-language document understanding."
         ),
     )
-    CONFLICT_POLICY: Literal["skip", "rename", "overwrite"] = Field(
+    CONFLICT_POLICY: Annotated[
+        _ConflictPolicy,
+        _choice_before_validator("CONFLICT_POLICY", _CONFLICT_POLICY_CHOICES),
+    ] = Field(
         default="rename",
         description=(
             "Resolution strategy when a destination file already exists: 'skip' leaves "
@@ -793,8 +943,8 @@ class Settings(BaseSettings):
         ),
     )
     MOVE_ERROR_POLICY: Annotated[
-        Literal["rollback", "partial_commit"],
-        BeforeValidator(lambda v: v.strip().lower() if isinstance(v, str) else v),
+        _MoveErrorPolicy,
+        _choice_before_validator("MOVE_ERROR_POLICY", _MOVE_ERROR_POLICY_CHOICES),
     ] = Field(
         default="rollback",
         description=(
@@ -804,7 +954,7 @@ class Settings(BaseSettings):
             "for targeted retry."
         ),
     )
-    DUPLICATE_ACTION: Literal["off", "review", "skip", "stage", "trash"] = Field(
+    DUPLICATE_ACTION: _DuplicateAction = Field(
         default="off",
         description=(
             "Handling mode for exact byte-identical duplicate clusters during scan and sort: "
@@ -813,16 +963,7 @@ class Settings(BaseSettings):
             "for undo, and 'trash' stages verified copies for OS Trash disposal."
         ),
     )
-    DETECT_ORIGINAL_BY: Literal[
-        "first_seen",
-        "name",
-        "created",
-        "lastmodified",
-        "-first_seen",
-        "-name",
-        "-created",
-        "-lastmodified",
-    ] = Field(
+    DETECT_ORIGINAL_BY: _DetectOriginalByMode = Field(
         default="first_seen",
         description=(
             "Selector used to choose the surviving original file in each byte-identical duplicate "
@@ -1009,65 +1150,35 @@ class Settings(BaseSettings):
     @classmethod
     def validate_conflict_policy(cls, v: str) -> str:
         """Validate that CONFLICT_POLICY is 'skip', 'rename', or 'overwrite'."""
-        if not isinstance(v, str):
-            raise ValueError("CONFLICT_POLICY must be a string.")
-        if v not in ("skip", "rename", "overwrite"):
-            raise ValueError(
-                "CONFLICT_POLICY must be 'skip', 'rename', or 'overwrite'."
-            )
-        return v
+        return _validate_choice(v, "CONFLICT_POLICY", _CONFLICT_POLICY_CHOICES)
 
     @field_validator("DUPLICATE_ACTION", mode="before")
     @classmethod
     def validate_duplicate_action(cls, v: str) -> str:
         """Validate that DUPLICATE_ACTION is a supported duplicate handling mode."""
-        if not isinstance(v, str):
-            raise ValueError("DUPLICATE_ACTION must be a string.")
-        v_clean = v.strip().lower()
-        if v_clean not in ("off", "review", "skip", "stage", "trash"):
-            raise ValueError(
-                "DUPLICATE_ACTION must be 'off', 'review', 'skip', 'stage', or 'trash'."
-            )
-        return v_clean
+        return _validate_choice(v, "DUPLICATE_ACTION", _DUPLICATE_ACTION_CHOICES)
 
     @field_validator("DETECT_ORIGINAL_BY", mode="before")
     @classmethod
     def validate_detect_original_by(cls, v: str) -> str:
         """Validate that DETECT_ORIGINAL_BY is a supported original selector."""
-        from app.core.resilient_file_ops import DETECT_ORIGINAL_BY_MODES
-
-        if not isinstance(v, str):
-            raise ValueError("DETECT_ORIGINAL_BY must be a string.")
-        v_clean = v.strip().lower()
-        if v_clean not in DETECT_ORIGINAL_BY_MODES:
-            raise ValueError(
-                f"DETECT_ORIGINAL_BY must be one of {list(DETECT_ORIGINAL_BY_MODES)}."
-            )
-        return v_clean
+        return _validate_choice(v, "DETECT_ORIGINAL_BY", _DETECT_ORIGINAL_BY_CHOICES)
 
     @field_validator("SECURITY_ADVISORY_FALLBACK_POLICY")
     @classmethod
     def validate_advisory_fallback_policy(cls, v: str) -> str:
         """Validate that SECURITY_ADVISORY_FALLBACK_POLICY is either 'strict' or 'permissive'."""
-        if not isinstance(v, str):
-            raise ValueError("SECURITY_ADVISORY_FALLBACK_POLICY must be a string.")
-        v_clean = v.strip().lower()
-        if v_clean not in ("strict", "permissive"):
-            raise ValueError(
-                "SECURITY_ADVISORY_FALLBACK_POLICY must be either 'strict' or 'permissive'."
-            )
-        return v_clean
+        return _validate_choice(
+            v,
+            "SECURITY_ADVISORY_FALLBACK_POLICY",
+            _ADVISORY_FALLBACK_POLICY_CHOICES,
+        )
 
     @field_validator("VISION_ENGINE", mode="before")
     @classmethod
     def validate_vision_engine(cls, v: str) -> str:
         """Validate that VISION_ENGINE is either 'easyocr' or 'florence-2'."""
-        if not isinstance(v, str):
-            raise ValueError("VISION_ENGINE must be a string.")
-        v_clean = v.strip().lower()
-        if v_clean not in ("easyocr", "florence-2"):
-            raise ValueError("VISION_ENGINE must be either 'easyocr' or 'florence-2'.")
-        return v_clean
+        return _validate_choice(v, "VISION_ENGINE", _VISION_ENGINE_CHOICES)
 
     @field_validator("OCR_LANGUAGES")
     @classmethod
@@ -1146,20 +1257,7 @@ class Settings(BaseSettings):
     @classmethod
     def validate_rename_pattern_setting(cls, v: str) -> str:
         """Validate that RENAME_PATTERN is a safe filename template without path separators or illegal chars."""
-        from app.core.path_utils import ILLEGAL_PATH_CHARS_SET
-
-        if not isinstance(v, str):
-            raise ValueError("RENAME_PATTERN must be a string.")
-        cleaned = v.strip()
-        if not cleaned:
-            return ""
-        if "/" in cleaned or "\\" in cleaned or ".." in cleaned or "\x00" in cleaned:
-            raise ValueError(
-                "RENAME_PATTERN cannot contain path separators, '..', or null bytes."
-            )
-        if any(ch in ILLEGAL_PATH_CHARS_SET for ch in cleaned):
-            raise ValueError("RENAME_PATTERN contains illegal filename characters.")
-        return cleaned
+        return _validate_rename_template(v)
 
     @field_validator(
         "KEYWORD_RULES",
@@ -1171,7 +1269,6 @@ class Settings(BaseSettings):
     def validate_keyword_rules(cls, v: dict) -> dict:
         """Validate that keyword routing rules and learned rules have valid target paths."""
         from app.core.path_utils import validate_target_path
-        from app.core.pattern_formatter import PatternTokenFormatter
 
         if not isinstance(v, dict):
             raise ValueError("Keyword and learned rule tables must be dictionaries.")
@@ -1180,17 +1277,7 @@ class Settings(BaseSettings):
             if not isinstance(keyword, str) or not keyword.strip():
                 raise ValueError("Rule pattern keys must be non-empty strings.")
             validate_target_path(target_path, keyword=keyword)
-            if isinstance(target_path, str) and "{" in target_path:
-                PatternTokenFormatter.format_target_path(
-                    target_path,
-                    metadata={
-                        "date": "2025-01-15",
-                        "category": "Category",
-                        "stem": "sample",
-                        "extension": ".txt",
-                    },
-                    seq=1,
-                )
+            _probe_target_path_template(target_path)
         return v
 
     @field_validator("EXTENSION_CATEGORIES")
@@ -1291,8 +1378,7 @@ class Settings(BaseSettings):
     @classmethod
     def validate_policies(cls, v: list[dict]) -> list[dict]:
         """Validate that unified policies have valid target paths, types, expression, and priority, and check for overlaps."""
-        from app.core.path_utils import ILLEGAL_PATH_CHARS_SET, validate_target_path
-        from app.core.pattern_formatter import PatternTokenFormatter
+        from app.core.path_utils import validate_target_path
         from app.core.policy_engine import (
             METADATA_POLICY_TYPES,
             PolicyEngine,
@@ -1302,29 +1388,14 @@ class Settings(BaseSettings):
         if not isinstance(v, list):
             raise ValueError("POLICIES must be a list.")
 
-        valid_rule_types = (
-            "keyword",
-            "pattern",
-            "override",
-            "action",
-            "compliance",
-            "unarchive",
-            "duplicate",
-            "age",
-            "modified_date",
-            "created_date",
-            "exif_date",
-            "size",
-        )
-
         normalized_policies = []
         for rule in v:
             if not isinstance(rule, dict):
                 raise ValueError("Each policy must be a dictionary.")
             rule_type = rule.get("type")
-            if rule_type not in valid_rule_types:
+            if rule_type not in _POLICY_RULE_TYPES:
                 raise ValueError(
-                    f"Invalid policy type: {rule_type}. Must be one of {', '.join(valid_rule_types)}."
+                    f"Invalid policy type: {rule_type}. Must be one of {', '.join(_POLICY_RULE_TYPES)}."
                 )
 
             raw_match_mode = rule.get("match_mode")
@@ -1394,34 +1465,15 @@ class Settings(BaseSettings):
                 raise ValueError("Policy target_path must be a string.")
             if target_path != "" or not allows_empty_target:
                 validate_target_path(target_path, keyword=expression)
-            if target_path != "" and "{" in target_path:
-                PatternTokenFormatter.format_target_path(
-                    target_path,
-                    metadata={
-                        "date": "2025-01-15",
-                        "category": "Category",
-                        "stem": "sample",
-                        "extension": ".txt",
-                    },
-                    seq=1,
-                )
+            _probe_target_path_template(target_path)
 
             rename_pat = rule.get("rename_pattern")
             if rename_pat is not None:
-                if not isinstance(rename_pat, str):
-                    raise ValueError("Policy rename_pattern must be a string.")
-                rp_clean = rename_pat.strip()
-                if rp_clean:
-                    if (
-                        "/" in rp_clean
-                        or "\\" in rp_clean
-                        or ".." in rp_clean
-                        or "\x00" in rp_clean
-                        or any(ch in ILLEGAL_PATH_CHARS_SET for ch in rp_clean)
-                    ):
-                        raise ValueError(
-                            f"Invalid policy rename_pattern '{rename_pat}': path traversal or illegal filename characters are forbidden."
-                        )
+                _validate_rename_template(
+                    rename_pat,
+                    field_label="Policy rename_pattern",
+                    policy_mode=True,
+                )
 
             if (
                 "priority" not in rule
@@ -1446,14 +1498,12 @@ class Settings(BaseSettings):
 
             detect_by = rule.get("detect_original_by")
             if detect_by is not None:
-                from app.core.resilient_file_ops import DETECT_ORIGINAL_BY_MODES
-
                 if (
                     not isinstance(detect_by, str)
-                    or detect_by.strip().lower() not in DETECT_ORIGINAL_BY_MODES
+                    or detect_by.strip().lower() not in _DETECT_ORIGINAL_BY_CHOICES
                 ):
                     raise ValueError(
-                        f"Invalid detect_original_by: {detect_by}. Must be one of {list(DETECT_ORIGINAL_BY_MODES)}."
+                        f"Invalid detect_original_by: {detect_by}. Must be one of {list(_DETECT_ORIGINAL_BY_CHOICES)}."
                     )
 
             post_act = (
@@ -1462,15 +1512,9 @@ class Settings(BaseSettings):
                 or rule.get("archive_action")
             )
             if post_act is not None:
-                if not isinstance(post_act, str) or post_act.lower() not in (
-                    "delete",
-                    "remove",
-                    "cleanup",
-                    "move",
-                    "archive",
-                    "relocate",
-                    "retain",
-                    "keep",
+                if (
+                    not isinstance(post_act, str)
+                    or post_act.lower() not in _POST_UNARCHIVE_ACTIONS
                 ):
                     raise ValueError(f"Invalid post_unarchive_action: {post_act}.")
 
@@ -1794,20 +1838,10 @@ class AppSettings:
                         needs_migration = True
 
             # Validate against static schema file if it exists
-            validator = _get_schema_validator()
-            if validator is not None:
-                errors = sorted(validator.iter_errors(data), key=lambda e: e.path)
-                for error in errors:
-                    has_validation_errors = True
-                    path = (
-                        ".".join([str(p) for p in error.path]) if error.path else "root"
-                    )
-                    logging.warning(
-                        f"Configuration validation failed for field '{path}': {error.message}. Using default value."
-                    )
-                    self._validation_errors.append(
-                        {"field": path, "message": error.message}
-                    )
+            schema_errors = _collect_schema_errors(data, log_field_warnings=True)
+            if schema_errors:
+                has_validation_errors = True
+                self._validation_errors.extend(schema_errors)
 
             data_keys = list(data.keys())
             if "MAX_DEBOUNCE_DELAY" in data_keys and "DEBOUNCE_DELAY" in data_keys:
@@ -1816,10 +1850,11 @@ class AppSettings:
 
             for key in data_keys:
                 value = data[key]
-                if hasattr(self._settings_model, key):
+                target_key = _resolve_setting_alias(key)
+                if hasattr(self._settings_model, target_key):
                     try:
-                        setattr(self._settings_model, key, value)
-                        self._env_sourced_keys.discard(key)
+                        setattr(self._settings_model, target_key, value)
+                        self._env_sourced_keys.discard(target_key)
                     except (ValueError, ValidationError) as e:
                         if not has_validation_errors:
                             logging.warning(
@@ -1889,12 +1924,21 @@ class AppSettings:
 
         A later explicit assignment (``settings.NAME = value``) persists as usual.
         """
-        if name not in self._transient_values:
-            self._transient_values[name] = self._settings_model.model_dump(
+        canonical_name = _resolve_setting_alias(name)
+        if canonical_name not in self._transient_values:
+            self._transient_values[canonical_name] = self._settings_model.model_dump(
                 mode="json"
-            ).get(name)
-        setattr(self._settings_model, name, value)
-        self._notify_observers(name, getattr(self._settings_model, name, value))
+            ).get(canonical_name)
+        setattr(self._settings_model, canonical_name, value)
+        self._notify_observers(
+            canonical_name, getattr(self._settings_model, canonical_name, value)
+        )
+
+    def _restore_encrypted_proxy_fallback(self, data: dict[str, Any]) -> None:
+        if self._raw_encrypted_proxy:
+            data["PROXY"] = self._raw_encrypted_proxy
+        else:
+            data.pop("PROXY", None)
 
     def _save(self):
         current_thread = threading.current_thread()
@@ -1913,10 +1957,7 @@ class AppSettings:
             # Encrypt PROXY setting if present and not already encrypted
             proxy_val = data.get("PROXY", "")
             if proxy_val == "<DECRYPTION_FAILED>":
-                if self._raw_encrypted_proxy:
-                    data["PROXY"] = self._raw_encrypted_proxy
-                else:
-                    data.pop("PROXY", None)
+                self._restore_encrypted_proxy_fallback(data)
             elif proxy_val:
                 from app.core.crypto import CryptoManager
 
@@ -1929,10 +1970,7 @@ class AppSettings:
                             proxy_val, crypto=crypto
                         )
                     except Exception:  # noqa: BLE001 - any key/encryption failure must keep credentials off disk and out of logs
-                        if self._raw_encrypted_proxy:
-                            data["PROXY"] = self._raw_encrypted_proxy
-                        else:
-                            data.pop("PROXY", None)
+                        self._restore_encrypted_proxy_fallback(data)
                         logging.warning(
                             "Proxy encryption failed; the current proxy was not "
                             "persisted. It remains available for this session."
@@ -1972,25 +2010,10 @@ class AppSettings:
         If re-validation succeeds, unlocks background saving and triggers a save.
         Returns True if valid, False if errors remain.
         """
-        errors = []
         data = self._settings_model.model_dump(mode="json")
 
         # Validate against static schema file if it exists
-        validator = _get_schema_validator()
-        if validator is not None:
-            try:
-                schema_errors = sorted(
-                    validator.iter_errors(data), key=lambda e: e.path
-                )
-                for error in schema_errors:
-                    path = (
-                        ".".join([str(p) for p in error.path]) if error.path else "root"
-                    )
-                    errors.append({"field": path, "message": error.message})
-            except Exception as e:
-                # Fail closed: an unexpected validator crash counts as an error.
-                logging.warning("JSON schema validation raised", exc_info=True)
-                errors.append({"field": "schema", "message": str(e)})
+        errors = _collect_schema_errors(data, fail_closed=True)
 
         # Validate against Settings Pydantic model
         try:
@@ -2035,26 +2058,6 @@ class AppSettings:
 
     def _notify_observers(self, key: str, value: Any) -> None:
         """Notify registered setting change observers for `key`."""
-        if key == "AI_CONSENT_GRANTED" and value is not True:
-            try:
-                from app.core.shared_registry import SharedModelRegistry
-
-                SharedModelRegistry.get_instance().unload_all_models()
-            except Exception as e:
-                logging.debug(
-                    f"Failed to unload in-memory models on consent change: {e}",
-                    exc_info=True,
-                )
-            try:
-                from app.core.db import Database
-
-                Database.scrub_all_vectors()
-            except Exception as e:
-                logging.debug(
-                    f"Failed to scrub database vectors on consent change: {e}",
-                    exc_info=True,
-                )
-
         callbacks = []
         if hasattr(self, "_observer_lock") and hasattr(self, "_observers"):
             with self._observer_lock:
@@ -2131,10 +2134,10 @@ class AppSettings:
 
     def __getattr__(self, name):
         """Get attribute dynamically from the settings model."""
-        if name == "MAX_AUDIO_WORKERS":
-            return getattr(self._settings_model, "AUDIO_MAX_WORKERS", 2)
-        if hasattr(self._settings_model, name):
-            return getattr(self._settings_model, name)
+        settings_model = self.__dict__.get("_settings_model")
+        target_name = _resolve_setting_alias(name)
+        if settings_model is not None and hasattr(settings_model, target_name):
+            return getattr(settings_model, target_name)
         raise AttributeError(
             f"'{self.__class__.__name__}' object has no attribute '{name}'"
         )
@@ -2156,14 +2159,13 @@ class AppSettings:
         ):
             super().__setattr__(name, value)
         else:
-            if name == "MAX_AUDIO_WORKERS":
-                name = "AUDIO_MAX_WORKERS"
-            self._transient_values.pop(name, None)
-            self._env_sourced_keys.discard(name)
-            setattr(self._settings_model, name, value)
+            canonical_name = _resolve_setting_alias(name)
+            self._transient_values.pop(canonical_name, None)
+            self._env_sourced_keys.discard(canonical_name)
+            setattr(self._settings_model, canonical_name, value)
             self.revalidate()
-            new_val = getattr(self._settings_model, name, value)
-            self._notify_observers(name, new_val)
+            new_val = getattr(self._settings_model, canonical_name, value)
+            self._notify_observers(canonical_name, new_val)
 
 
 def _on_ai_consent_changed_core(key: str, value: Any) -> None:

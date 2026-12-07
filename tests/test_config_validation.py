@@ -1185,3 +1185,90 @@ def test_main_creates_log_file_parent_dir_before_basic_config(tmp_path):
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert nested_log.parent.is_dir()
+
+
+def test_literal_choice_fields_normalize_uppercase_and_preserve_errors(tmp_path):
+    """All six Literal choice fields normalize uppercase/whitespace inputs and preserve ValueError messages."""
+    cfg = Settings.model_validate(
+        {
+            "SECURITY_ADVISORY_FALLBACK_POLICY": "  PERMISSIVE  ",
+            "CONFLICT_POLICY": "  OVERWRITE  ",
+            "MOVE_ERROR_POLICY": "  PARTIAL_COMMIT  ",
+            "VISION_ENGINE": "  FLORENCE-2  ",
+            "DUPLICATE_ACTION": "  STAGE  ",
+            "DETECT_ORIGINAL_BY": "  -LASTMODIFIED  ",
+        }
+    )
+    assert cfg.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
+    assert cfg.CONFLICT_POLICY == "overwrite"
+    assert cfg.MOVE_ERROR_POLICY == "partial_commit"
+    assert cfg.VISION_ENGINE == "florence-2"
+    assert cfg.DUPLICATE_ACTION == "stage"
+    assert cfg.DETECT_ORIGINAL_BY == "-lastmodified"
+
+    assert Settings.validate_conflict_policy("  SKIP  ") == "skip"
+    assert Settings.validate_advisory_fallback_policy("  STRICT  ") == "strict"
+    assert Settings.validate_duplicate_action("  TRASH  ") == "trash"
+    assert Settings.validate_detect_original_by("  -NAME  ") == "-name"
+    assert Settings.validate_vision_engine("  EASYOCR  ") == "easyocr"
+
+    app_settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    try:
+        setattr(app_settings, "CONFLICT_POLICY", "  SKIP  ")
+        setattr(app_settings, "SECURITY_ADVISORY_FALLBACK_POLICY", "  PERMISSIVE  ")
+        assert app_settings.CONFLICT_POLICY == "skip"
+        assert app_settings.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
+
+        app_settings.override("CONFLICT_POLICY", "  OVERWRITE  ")
+        app_settings.override("SECURITY_ADVISORY_FALLBACK_POLICY", "  STRICT  ")
+        app_settings.override("MOVE_ERROR_POLICY", "  PARTIAL_COMMIT  ")
+        assert app_settings.CONFLICT_POLICY == "overwrite"
+        assert app_settings.SECURITY_ADVISORY_FALLBACK_POLICY == "strict"
+        assert app_settings.MOVE_ERROR_POLICY == "partial_commit"
+    finally:
+        if app_settings._save_timer:
+            app_settings._save_timer.cancel()
+
+    with pytest.raises(
+        ValueError,
+        match="CONFLICT_POLICY must be 'skip', 'rename', or 'overwrite'.",
+    ):
+        Settings.validate_conflict_policy("invalid")
+    with pytest.raises(
+        ValueError,
+        match="SECURITY_ADVISORY_FALLBACK_POLICY must be either 'strict' or 'permissive'.",
+    ):
+        Settings.validate_advisory_fallback_policy("invalid")
+    with pytest.raises(
+        ValueError,
+        match="DUPLICATE_ACTION must be 'off', 'review', 'skip', 'stage', or 'trash'.",
+    ):
+        Settings.validate_duplicate_action("invalid")
+    with pytest.raises(
+        ValueError,
+        match="VISION_ENGINE must be either 'easyocr' or 'florence-2'.",
+    ):
+        Settings.validate_vision_engine("invalid")
+    with pytest.raises(ValueError, match="DETECT_ORIGINAL_BY must be one of"):
+        Settings.validate_detect_original_by("invalid")
+
+
+def test_app_settings_revalidate_fails_closed_on_schema_validator_crash(tmp_path):
+    """AppSettings.revalidate fails closed when the JSON Schema validator raises unexpectedly."""
+    app_settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    try:
+
+        class _BrokenValidator:
+            def iter_errors(self, _data):
+                raise RuntimeError("schema crash")
+
+        with patch("app.config._get_schema_validator", return_value=_BrokenValidator()):
+            assert app_settings.revalidate() is False
+            assert app_settings._has_validation_errors is True
+            assert any(
+                err["field"] == "schema" and "schema crash" in err["message"]
+                for err in app_settings._validation_errors
+            )
+    finally:
+        if app_settings._save_timer:
+            app_settings._save_timer.cancel()

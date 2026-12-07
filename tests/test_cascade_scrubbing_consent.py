@@ -470,3 +470,60 @@ async def test_tui_cancelling_consent_revocation_reverts_switch(tmp_path, monkey
         # Switch should revert back to True and consent should remain True
         assert sw.value is True
         assert app.settings.AI_CONSENT_GRANTED is True
+
+
+def test_consent_revocation_unloads_models_and_scrubs_vectors_once(
+    tmp_path, monkeypatch
+):
+    """Revoking AI_CONSENT_GRANTED via setattr or override must unload models and scrub vectors once."""
+    settings_file = str(tmp_path / "settings.json")
+    settings = AppSettings(filepath=settings_file)
+    settings.AI_CONSENT_GRANTED = True
+
+    registry = SharedModelRegistry.get_instance()
+    real_unload = registry.unload_all_models
+    real_scrub = Database.scrub_all_vectors
+    unload_calls = 0
+    scrub_calls = 0
+
+    def spy_unload() -> None:
+        nonlocal unload_calls
+        unload_calls += 1
+        real_unload()
+
+    def spy_scrub() -> None:
+        nonlocal scrub_calls
+        scrub_calls += 1
+        real_scrub()
+
+    monkeypatch.setattr(registry, "unload_all_models", spy_unload)
+    monkeypatch.setattr(Database, "scrub_all_vectors", spy_scrub)
+
+    db_path = tmp_path / "autosorter.db"
+    worker = DBWorker()
+    try:
+        db = Database(db_path, worker)
+        base_dir = str(tmp_path)
+        db.upsert_document_vectors(base_dir, [("doc1.txt", [0.1, 0.2, 0.3])])
+        assert db.get_document_vectors_count() == 1
+
+        settings.AI_CONSENT_GRANTED = False
+        assert unload_calls == 1
+        assert scrub_calls == 1
+        assert db.get_document_vectors_count() == 0
+
+        settings.AI_CONSENT_GRANTED = True
+        assert unload_calls == 1
+        assert scrub_calls == 1
+
+        db.upsert_document_vectors(base_dir, [("doc2.txt", [0.4, 0.5, 0.6])])
+        assert db.get_document_vectors_count() == 1
+
+        settings.override("AI_CONSENT_GRANTED", False)
+        assert unload_calls == 2
+        assert scrub_calls == 2
+        assert db.get_document_vectors_count() == 0
+    finally:
+        if settings._save_timer:
+            settings._save_timer.cancel()
+        worker.stop()
