@@ -1382,9 +1382,9 @@ class IncrementalAnalyzer:
             )
 
             from app.core.metadata import (
+                _evaluate_post_sensitivity_tiers,
                 _is_screenshot_capture_filename,
-                get_extension_category_target,
-                matches_learned_rule_pattern,
+                _sort_and_partition_policies,
             )
             from app.core.pattern_formatter import (
                 PatternTokenFormatter,
@@ -1393,17 +1393,16 @@ class IncrementalAnalyzer:
             from app.core.policy_engine import (
                 PolicyEngine,
                 PolicyEvaluationResult,
-                is_pre_learned_policy,
             )
             from app.core.rule_scopes import resolve_scoped_settings
 
             scope_rule_cache: dict[
-                str, tuple[Any, list[Any], dict[Any, Any], dict[Any, Any]]
+                str, tuple[Any, list[Any], list[Any], list[Any]]
             ] = {}
 
             def _get_root_scope_rules(
                 root_dir: str,
-            ) -> tuple[Any, list[Any], dict[Any, Any], dict[Any, Any]]:
+            ) -> tuple[Any, list[Any], list[Any], list[Any]]:
                 cache_key = root_dir or ""
                 cached_rules = scope_rule_cache.get(cache_key)
                 if cached_rules is not None:
@@ -1415,17 +1414,10 @@ class IncrementalAnalyzer:
                     if (runtime_settings is not None and cache_key)
                     else runtime_settings
                 )
-                raw_kw = getattr(scoped_cfg, "KEYWORD_RULES", {}) if scoped_cfg else {}
-                raw_learned = (
-                    getattr(scoped_cfg, "LEARNED_RULES", {}) if scoped_cfg else {}
+                sorted_pols, pre_pols, post_pols = _sort_and_partition_policies(
+                    scoped_cfg
                 )
-                raw_pols = getattr(scoped_cfg, "POLICIES", []) if scoped_cfg else []
-                bundle = (
-                    scoped_cfg,
-                    PolicyEngine.sort_policies(raw_pols),
-                    raw_kw if isinstance(raw_kw, dict) else {},
-                    raw_learned if isinstance(raw_learned, dict) else {},
-                )
+                bundle = (scoped_cfg, sorted_pols, pre_pols, post_pols)
                 scope_rule_cache[cache_key] = bundle
                 return bundle
 
@@ -1575,6 +1567,29 @@ class IncrementalAnalyzer:
                     )
                     return "Miscellaneous"
 
+            def _record_post_tier_match(
+                tier: str | None,
+                raw_target: Any,
+                rule_key: Any,
+                f_key: str,
+                abs_path: str,
+                ext_val: str,
+                stat_match: str | None,
+            ) -> bool:
+                if tier in ("learned", "keyword"):
+                    f_date = _get_or_resolve_file_date(f_key, abs_path)
+                    exp_t = _expand_folder_template(raw_target, f_key, abs_path, f_date)
+                    keyword_plan_files.append(
+                        (f_key, exp_t, rule_key, tier, stat_match)
+                    )
+                    return True
+                if tier == "extension_category":
+                    keyword_plan_files.append(
+                        (f_key, raw_target, ext_val, tier, stat_match)
+                    )
+                    return True
+                return False
+
             # Load document ratings and build per-file rejected target folder sets
             raw_ratings = (
                 self.db.get_all_document_ratings(base_dir)
@@ -1719,9 +1734,9 @@ class IncrementalAnalyzer:
                 owning_root = src_root or base_dir or ""
                 (
                     scoped_file_settings,
-                    file_sorted_policies,
-                    keyword_rules,
-                    learned_rules,
+                    _,
+                    pre_learned_policies,
+                    post_learned_policies,
                 ) = _get_root_scope_rules(owning_root)
                 abs_f = (
                     os.path.join(src_root, rel_f)
@@ -1730,13 +1745,6 @@ class IncrementalAnalyzer:
                 )
                 abs_src_root = os.path.abspath(src_root) if src_root else ""
                 abs_paths_map[f] = abs_f
-
-                pre_learned_policies = [
-                    p for p in file_sorted_policies if is_pre_learned_policy(p)
-                ]
-                post_learned_policies = [
-                    p for p in file_sorted_policies if not is_pre_learned_policy(p)
-                ]
                 is_dup_file = doc_abs_map.get(str(f), "") in primary_by_abs
 
                 def _record_policy_match(
@@ -2003,29 +2011,14 @@ class IncrementalAnalyzer:
                     if target is not None:
                         historical_overrides[f] = (target, status_match)
 
-                if not matched and learned_rules:
-                    for keyword, target_folder in learned_rules.items():
-                        if not str(keyword).strip() or _is_target_rejected(
-                            f, target_folder
-                        ):
-                            continue
-                        if matches_learned_rule_pattern(str(keyword), filename_only):
-                            f_date = _get_or_resolve_file_date(f, abs_f)
-                            exp_folder = _expand_folder_template(
-                                target_folder, f, abs_f, f_date
-                            )
-                            keyword_plan_files.append(
-                                (f, exp_folder, keyword, "learned", status_match)
-                            )
-                            matched = True
-                            break
-
-                if not matched and post_learned_policies:
+                def _eval_doc_post_policies(
+                    _f: Any = f, _doc: Any = doc
+                ) -> tuple[bool, str | None, Any, bool, bool]:
                     post_matched_pol, post_halt = cast(
                         "tuple[PolicyEvaluationResult | None, bool]",
                         PolicyEngine.evaluate_policies(
-                            f,
-                            doc,
+                            _f,
+                            _doc,
                             status_match,
                             post_learned_policies,
                             return_halting=True,
@@ -2034,48 +2027,37 @@ class IncrementalAnalyzer:
                             is_duplicate=is_dup_file,
                         ),
                     )
-                    if post_matched_pol:
-                        _record_policy_match(post_matched_pol)
-                        continue
-                    if post_halt:
-                        if status_match:
-                            unsupported_files.append((f, status_match))
-                        else:
-                            ai_filenames.append(f)
-                            ai_documents.append(doc or "")
-                        continue
+                    return (
+                        post_matched_pol is not None,
+                        None,
+                        post_matched_pol,
+                        post_halt,
+                        False,
+                    )
 
-                if not matched and keyword_rules:
-                    for keyword, target_folder in keyword_rules.items():
-                        if not keyword.strip() or _is_target_rejected(f, target_folder):
-                            continue
-                        text_to_search = (
-                            filename_only
-                            if status_match
-                            else (filename_only + " " + doc_lower)
-                        )
-                        if keyword.lower() in text_to_search:
-                            f_date = _get_or_resolve_file_date(f, abs_f)
-                            exp_folder = _expand_folder_template(
-                                target_folder, f, abs_f, f_date
-                            )
-                            keyword_plan_files.append(
-                                (f, exp_folder, keyword, "keyword", status_match)
-                            )
-                            matched = True
-                            break
-
-                if not matched and (
-                    status_match
-                    or ext not in supported_exts
-                    or _is_screenshot_capture_filename(f, ext)
-                ):
-                    cat_target = get_extension_category_target(f, scoped_file_settings)
-                    if cat_target:
-                        keyword_plan_files.append(
-                            (f, cat_target, ext, "extension_category", status_match)
-                        )
-                        matched = True
+                tier, raw_tgt, rule_match, _, _ = _evaluate_post_sensitivity_tiers(
+                    f,
+                    filename_only,
+                    scoped_file_settings,
+                    doc_text_lower=None if status_match else doc_lower,
+                    defer_on_unmatched_keyword=False,
+                    allow_extension_category=bool(
+                        status_match
+                        or ext not in supported_exts
+                        or _is_screenshot_capture_filename(f, ext)
+                    ),
+                    skip_empty_target=False,
+                    is_target_rejected=lambda cand: _is_target_rejected(f, cand),
+                    evaluate_post_policies=(
+                        _eval_doc_post_policies if post_learned_policies else None
+                    ),
+                )
+                if tier == "policy":
+                    _record_policy_match(rule_match)
+                    continue
+                matched = _record_post_tier_match(
+                    tier, raw_tgt, rule_match, f, abs_f, ext, status_match
+                )
 
                 if not matched:
                     if status_match:
@@ -2132,62 +2114,28 @@ class IncrementalAnalyzer:
                             processed_files.add(base_rel_r)
                             continue
 
-                        scoped_r_cfg, _, kw_r, learned_r = _get_root_scope_rules(
-                            src_r or base_dir or ""
-                        )
+                        scoped_r_cfg = _get_root_scope_rules(src_r or base_dir or "")[0]
                         fn_r_low = base_rel_r.lower()
                         ext_r = os.path.splitext(base_rel_r)[1].lower()
-                        matched_static_r = False
-                        if learned_r:
-                            for lr_k, lr_tf in learned_r.items():
-                                if (
-                                    str(lr_k).strip()
-                                    and not _is_target_rejected(f_path, lr_tf)
-                                    and matches_learned_rule_pattern(
-                                        str(lr_k), fn_r_low
-                                    )
-                                ):
-                                    r_date = _get_or_resolve_file_date(f_path, abs_r)
-                                    exp_tf = _expand_folder_template(
-                                        lr_tf, f_path, abs_r, r_date
-                                    )
-                                    keyword_plan_files.append(
-                                        (f_path, exp_tf, lr_k, "learned", None)
-                                    )
-                                    matched_static_r = True
-                                    break
-                        if not matched_static_r:
-                            for kw_k, kw_tf in (kw_r or {}).items():
-                                if (
-                                    str(kw_k).strip()
-                                    and not _is_target_rejected(f_path, kw_tf)
-                                    and str(kw_k).lower() in fn_r_low
-                                ):
-                                    r_date = _get_or_resolve_file_date(f_path, abs_r)
-                                    exp_tf = _expand_folder_template(
-                                        kw_tf, f_path, abs_r, r_date
-                                    )
-                                    keyword_plan_files.append(
-                                        (f_path, exp_tf, kw_k, "keyword", None)
-                                    )
-                                    matched_static_r = True
-                                    break
-                        if not matched_static_r and (
-                            ext_r not in supported_exts
-                            or _is_screenshot_capture_filename(f_path, ext_r)
-                        ):
-                            cat_r = get_extension_category_target(f_path, scoped_r_cfg)
-                            if cat_r:
-                                keyword_plan_files.append(
-                                    (
-                                        f_path,
-                                        cat_r,
-                                        ext_r,
-                                        "extension_category",
-                                        None,
-                                    )
-                                )
-                                matched_static_r = True
+                        r_tier, r_tgt, r_rule, _, _ = _evaluate_post_sensitivity_tiers(
+                            f_path,
+                            fn_r_low,
+                            scoped_r_cfg,
+                            doc_text_lower=None,
+                            defer_on_unmatched_keyword=False,
+                            allow_extension_category=(
+                                ext_r not in supported_exts
+                                or _is_screenshot_capture_filename(f_path, ext_r)
+                            ),
+                            skip_empty_target=False,
+                            is_target_rejected=lambda cand: _is_target_rejected(
+                                f_path, cand
+                            ),
+                            evaluate_post_policies=None,
+                        )
+                        matched_static_r = _record_post_tier_match(
+                            r_tier, r_tgt, r_rule, f_path, abs_r, ext_r, None
+                        )
                         if matched_static_r:
                             processed_files.add(f_path.replace("\\", "/"))
                             processed_files.add(norm_rel_r)
