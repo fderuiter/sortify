@@ -652,10 +652,11 @@ def test_rule_editor_settings_modal_and_hazel_sortify_roundtrip(tmp_path):
             assert settings.RENAME_PATTERN == "{date}_{stem}{extension}"
 
             # 2. Open ActiveRuleManagerModal and add an 'age' policy rule with {year}/{month}, rename_pattern, and live inline preview
-            app.push_screen(ActiveRuleManagerModal(settings))
+            await app.push_screen(ActiveRuleManagerModal(settings))
             await pilot.pause()
 
             app.screen.query_one("#btn-add-rule", Button).press()
+            await pilot.pause()
             await pilot.pause()
             assert isinstance(app.screen, RuleEditModal)
             assert app.screen.audit_a11y_compliance()["violations"] == []

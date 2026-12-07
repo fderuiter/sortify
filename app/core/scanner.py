@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from typing import Any
 
@@ -33,6 +33,12 @@ SCAN_EXCLUSION_REASONS = (
     "quarantine",
 )
 _MAX_DIAGNOSTIC_SAMPLES = 3
+_DIAGNOSTIC_SUMMARY_LABELS: tuple[tuple[str, str, str], ...] = (
+    ("ignored_extension", "ignored extension", "ignored extensions"),
+    ("hidden", "hidden entry", "hidden entries"),
+    ("protected", "protected path", "protected paths"),
+    ("quarantine", "quarantine folder", "quarantine folders"),
+)
 MACOS_PACKAGE_SUFFIXES: tuple[str, ...] = (
     ".app",
     ".rtfd",
@@ -198,33 +204,13 @@ def format_scan_diagnostics_summary(diag: dict[str, Any] | None) -> str:
         else:
             parts.append(f"{depth_count} {noun} ({depth_note})")
 
-    ext_count = int(diag.get("ignored_extension") or 0)
-    if ext_count > 0:
-        noun = "ignored extension" if ext_count == 1 else "ignored extensions"
-        s_list = (samples_map or {}).get("ignored_extension") or []
-        detail = f" ({', '.join(s_list)})" if s_list else ""
-        parts.append(f"{ext_count} {noun}{detail}")
-
-    hidden_count = int(diag.get("hidden") or 0)
-    if hidden_count > 0:
-        noun = "hidden entry" if hidden_count == 1 else "hidden entries"
-        s_list = (samples_map or {}).get("hidden") or []
-        detail = f" ({', '.join(s_list)})" if s_list else ""
-        parts.append(f"{hidden_count} {noun}{detail}")
-
-    prot_count = int(diag.get("protected") or 0)
-    if prot_count > 0:
-        noun = "protected path" if prot_count == 1 else "protected paths"
-        s_list = (samples_map or {}).get("protected") or []
-        detail = f" ({', '.join(s_list)})" if s_list else ""
-        parts.append(f"{prot_count} {noun}{detail}")
-
-    quar_count = int(diag.get("quarantine") or 0)
-    if quar_count > 0:
-        noun = "quarantine folder" if quar_count == 1 else "quarantine folders"
-        s_list = (samples_map or {}).get("quarantine") or []
-        detail = f" ({', '.join(s_list)})" if s_list else ""
-        parts.append(f"{quar_count} {noun}{detail}")
+    for key, singular, plural in _DIAGNOSTIC_SUMMARY_LABELS:
+        count = int(diag.get(key) or 0)
+        if count > 0:
+            noun = singular if count == 1 else plural
+            s_list = (samples_map or {}).get(key) or []
+            detail = f" ({', '.join(s_list)})" if s_list else ""
+            parts.append(f"{count} {noun}{detail}")
 
     return ", ".join(parts)
 
@@ -247,38 +233,53 @@ def _normalize_quarantine_dir_prefix(raw_name: str) -> str:
     return cleaned.split("/")[0].strip()
 
 
-def _get_quarantine_ignore_prefixes(settings: Any = None) -> tuple[str, ...]:
-    """Return quarantine directory prefixes that must never be scanned or re-sorted."""
-    prefixes: list[str] = list(_DEFAULT_QUARANTINE_DIRS)
-    if settings is not None:
-        custom_q = _normalize_quarantine_dir_prefix(
-            getattr(settings, "QUARANTINE_DIR_NAME", "")
-        )
-        if custom_q and custom_q not in prefixes:
-            prefixes.append(custom_q)
+def _load_settings_snapshot(
+    *, load_disk_when_active: bool = True
+) -> tuple[Any, dict[str, Any] | None]:
+    """Load active AppSettings._instance and optional persisted settings.json payload."""
+    active_inst: Any = None
+    disk_data: dict[str, Any] | None = None
     try:
         from app.config import AppSettings, get_app_dir
 
         active_inst = getattr(AppSettings, "_instance", None)
-        if active_inst is not None:
-            mem_qdir = _normalize_quarantine_dir_prefix(
-                getattr(active_inst, "QUARANTINE_DIR_NAME", "")
-            )
-            if mem_qdir and mem_qdir not in prefixes:
-                prefixes.append(mem_qdir)
+        if active_inst is not None and not load_disk_when_active:
+            return active_inst, None
 
         settings_path = get_app_dir() / "settings.json"
         if settings_path.exists():
             with open(settings_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                disk_qdir = _normalize_quarantine_dir_prefix(
-                    data.get("QUARANTINE_DIR_NAME", "")
-                )
-                if disk_qdir and disk_qdir not in prefixes:
-                    prefixes.append(disk_qdir)
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                disk_data = loaded
     except (OSError, ValueError, TypeError) as exc:
-        logging.debug("Could not read custom quarantine dir from settings: %s", exc)
+        logging.debug("Could not read scanner settings snapshot: %s", exc)
+    return active_inst, disk_data
+
+
+def _get_quarantine_ignore_prefixes(
+    settings: Any = None,
+    *,
+    _snapshot: tuple[Any, dict[str, Any] | None] | None = None,
+) -> tuple[str, ...]:
+    """Return quarantine directory prefixes that must never be scanned or re-sorted."""
+    prefixes: list[str] = list(_DEFAULT_QUARANTINE_DIRS)
+    active_inst, disk_data = (
+        _snapshot
+        if _snapshot is not None
+        else _load_settings_snapshot(load_disk_when_active=True)
+    )
+    raw_candidates = (
+        getattr(settings, "QUARANTINE_DIR_NAME", "") if settings is not None else "",
+        getattr(active_inst, "QUARANTINE_DIR_NAME", "")
+        if active_inst is not None
+        else "",
+        disk_data.get("QUARANTINE_DIR_NAME", "") if disk_data is not None else "",
+    )
+    for raw_q in raw_candidates:
+        norm_q = _normalize_quarantine_dir_prefix(raw_q)
+        if norm_q and norm_q not in prefixes:
+            prefixes.append(norm_q)
     return tuple(prefixes)
 
 
@@ -579,46 +580,48 @@ def _parse_sortifyignore_line(
     return (negated, dir_only, anchored, re.compile(f"^{body}$", flags))
 
 
-def _read_persisted_scanner_options() -> tuple[list[str], bool, bool]:
+def _read_persisted_scanner_options(
+    *, _snapshot: tuple[Any, dict[str, Any] | None] | None = None
+) -> tuple[list[str], bool, bool]:
     """Read IGNORED_DIRS, PROTECT_PROJECT_DIRS, and RESPECT_SORTIFYIGNORE from active or persisted settings."""
-    ignored_dirs: list[str] = []
-    protect_projects = True
-    respect_ignore = True
-    try:
-        from app.config import AppSettings, get_app_dir
+    active_inst, disk_data = (
+        _snapshot
+        if _snapshot is not None
+        else _load_settings_snapshot(load_disk_when_active=False)
+    )
+    if active_inst is not None:
+        raw_dirs = getattr(active_inst, "IGNORED_DIRS", None)
+        valid_dirs = isinstance(raw_dirs, (list, tuple, set))
+        raw_proj = getattr(active_inst, "PROTECT_PROJECT_DIRS", None)
+        raw_resp = getattr(active_inst, "RESPECT_SORTIFYIGNORE", None)
+    elif disk_data is not None:
+        raw_dirs = disk_data.get("IGNORED_DIRS")
+        valid_dirs = isinstance(raw_dirs, list)
+        raw_proj = disk_data.get("PROTECT_PROJECT_DIRS")
+        raw_resp = disk_data.get("RESPECT_SORTIFYIGNORE")
+    else:
+        return [], True, True
+    ignored_dirs = (
+        [str(d) for d in raw_dirs if isinstance(d, str) and d]
+        if valid_dirs and isinstance(raw_dirs, (list, tuple, set))
+        else []
+    )
+    return (
+        ignored_dirs,
+        raw_proj if isinstance(raw_proj, bool) else True,
+        raw_resp if isinstance(raw_resp, bool) else True,
+    )
 
-        active_inst = getattr(AppSettings, "_instance", None)
-        if active_inst is not None:
-            raw_dirs = getattr(active_inst, "IGNORED_DIRS", None)
-            if isinstance(raw_dirs, (list, tuple, set)):
-                ignored_dirs = [str(d) for d in raw_dirs if isinstance(d, str) and d]
-            raw_proj = getattr(active_inst, "PROTECT_PROJECT_DIRS", None)
-            if isinstance(raw_proj, bool):
-                protect_projects = raw_proj
-            raw_resp = getattr(active_inst, "RESPECT_SORTIFYIGNORE", None)
-            if isinstance(raw_resp, bool):
-                respect_ignore = raw_resp
-            return ignored_dirs, protect_projects, respect_ignore
 
-        settings_path = get_app_dir() / "settings.json"
-        if settings_path.exists():
-            with open(settings_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                raw_dirs = data.get("IGNORED_DIRS")
-                if isinstance(raw_dirs, list):
-                    ignored_dirs = [
-                        str(d) for d in raw_dirs if isinstance(d, str) and d
-                    ]
-                raw_proj = data.get("PROTECT_PROJECT_DIRS")
-                if isinstance(raw_proj, bool):
-                    protect_projects = raw_proj
-                raw_resp = data.get("RESPECT_SORTIFYIGNORE")
-                if isinstance(raw_resp, bool):
-                    respect_ignore = raw_resp
-    except (OSError, ValueError, TypeError) as exc:
-        logging.debug("Could not read scanner options from settings: %s", exc)
-    return ignored_dirs, protect_projects, respect_ignore
+def _has_info_plist(dir_abs: str) -> bool:
+    contents_dir = os.path.join(dir_abs, "Contents")
+    return os.path.isdir(contents_dir) and os.path.lexists(
+        os.path.join(contents_dir, "Info.plist")
+    )
+
+
+def _has_sentinel(dir_abs: str) -> bool:
+    return any(os.path.lexists(os.path.join(dir_abs, s)) for s in PROJECT_SENTINELS)
 
 
 class ScanFilter:
@@ -752,12 +755,15 @@ class ScanFilter:
                 cfg_depth = getattr(settings, "SCAN_MAX_DEPTH", None)
                 if isinstance(cfg_depth, int) and not isinstance(cfg_depth, bool):
                     eff_max_depth = cfg_depth
+            q_prefixes = _get_quarantine_ignore_prefixes(settings=settings)
         else:
+            snapshot = _load_settings_snapshot(load_disk_when_active=True)
             ignored_dirs, protect_project_dirs, respect_sortifyignore = (
-                _read_persisted_scanner_options()
+                _read_persisted_scanner_options(_snapshot=snapshot)
             )
-
-        q_prefixes = _get_quarantine_ignore_prefixes(settings=settings)
+            q_prefixes = _get_quarantine_ignore_prefixes(
+                settings=None, _snapshot=snapshot
+            )
         return cls(
             protected_paths=prot,
             ignored_extensions=ignored_exts,
@@ -831,40 +837,22 @@ class ScanFilter:
             return os.path.abspath(expanded)
         return os.path.abspath(os.path.join(eff_base, expanded))
 
-    def _dir_has_contents_info_plist(self, dir_abs: str) -> bool:
+    @staticmethod
+    def _probe_cached_dir(
+        dir_abs: str, cache: dict[str, bool], probe: Callable[[str], bool]
+    ) -> bool:
         norm_key = _norm_boundary_path(dir_abs)
-        cached = self._plist_bundle_cache.get(norm_key)
+        cached = cache.get(norm_key)
         if cached is not None:
             return cached
-        is_bundle = False
+        matched = False
         try:
             if os.path.isdir(dir_abs):
-                contents_dir = os.path.join(dir_abs, "Contents")
-                if os.path.isdir(contents_dir) and os.path.lexists(
-                    os.path.join(contents_dir, "Info.plist")
-                ):
-                    is_bundle = True
+                matched = bool(probe(dir_abs))
         except OSError:
-            is_bundle = False
-        self._plist_bundle_cache[norm_key] = is_bundle
-        return is_bundle
-
-    def _dir_has_project_sentinel(self, dir_abs: str) -> bool:
-        norm_key = _norm_boundary_path(dir_abs)
-        cached = self._project_sentinel_cache.get(norm_key)
-        if cached is not None:
-            return cached
-        has_sentinel = False
-        try:
-            if os.path.isdir(dir_abs):
-                has_sentinel = any(
-                    os.path.lexists(os.path.join(dir_abs, sentinel))
-                    for sentinel in PROJECT_SENTINELS
-                )
-        except OSError:
-            has_sentinel = False
-        self._project_sentinel_cache[norm_key] = has_sentinel
-        return has_sentinel
+            matched = False
+        cache[norm_key] = matched
+        return matched
 
     def _load_sortifyignore_rules(
         self, dir_abs: str
@@ -913,17 +901,21 @@ class ScanFilter:
             scoped = self._scoped_relative_parts(abs_p, base_dir=eff_base)
             if scoped is not None:
                 if not scoped:
-                    return self._dir_has_contents_info_plist(eff_base)
+                    return self._probe_cached_dir(
+                        eff_base, self._plist_bundle_cache, _has_info_plist
+                    )
                 for idx in range(len(scoped)):
                     cand_dir = os.path.join(eff_base, *scoped[: idx + 1])
                     if idx < len(scoped) - 1 or os.path.isdir(cand_dir):
-                        if self._dir_has_contents_info_plist(cand_dir):
+                        if self._probe_cached_dir(
+                            cand_dir, self._plist_bundle_cache, _has_info_plist
+                        ):
                             return True
                 return False
 
         curr = abs_p if os.path.isdir(abs_p) else os.path.dirname(abs_p)
         while curr:
-            if self._dir_has_contents_info_plist(curr):
+            if self._probe_cached_dir(curr, self._plist_bundle_cache, _has_info_plist):
                 return True
             parent = os.path.dirname(curr)
             if parent == curr:
@@ -957,7 +949,9 @@ class ScanFilter:
                     ):
                         return True
                 if not is_last or os.path.isdir(cand_dir):
-                    if self._dir_has_project_sentinel(cand_dir):
+                    if self._probe_cached_dir(
+                        cand_dir, self._project_sentinel_cache, _has_sentinel
+                    ):
                         return True
             return False
 
@@ -970,7 +964,9 @@ class ScanFilter:
                     or os.path.isdir(abs_p)
                 ):
                     return True
-        if os.path.isdir(abs_p) and self._dir_has_project_sentinel(abs_p):
+        if os.path.isdir(abs_p) and self._probe_cached_dir(
+            abs_p, self._project_sentinel_cache, _has_sentinel
+        ):
             return True
         return False
 
@@ -1101,18 +1097,52 @@ class ScanFilter:
                 matched_state = not negated
         return bool(matched_state)
 
+    def _path_exclusion_reason(
+        self,
+        path_str: str,
+        base_dir: str | None = None,
+        *,
+        is_dir: bool | None = None,
+        include_quarantine: bool = True,
+        check_hidden: bool = True,
+        check_depth: bool = False,
+    ) -> str | None:
+        if self.is_protected(path_str, base_dir=base_dir):
+            return "protected"
+        if self.is_package_bundle(path_str, base_dir=base_dir):
+            return "app_bundle"
+        if self.is_project_dir(path_str, base_dir=base_dir):
+            return "project_dir"
+        if self.is_ignored_dir(path_str, base_dir=base_dir):
+            return "ignored_dir"
+        if self.is_sortifyignored(path_str, base_dir=base_dir, is_dir=is_dir):
+            return "sortifyignore"
+        if include_quarantine and self.is_quarantine(path_str, base_dir=base_dir):
+            return "quarantine"
+        if check_hidden and self.is_hidden(path_str, base_dir=base_dir):
+            return "hidden"
+        if self.has_ignored_extension(path_str, base_dir=base_dir):
+            return "ignored_extension"
+        if self.is_transient_lock(path_str, base_dir=base_dir):
+            return "transient_lock"
+        if check_depth and self.exceeds_max_depth(path_str, base_dir=base_dir):
+            return "max_depth"
+        return None
+
     def should_preserve_dir(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when directory path_str must not be deleted during empty-folder cleanup."""
         if not path_str:
             return False
         return (
-            self.is_protected(path_str, base_dir=base_dir)
-            or self.is_package_bundle(path_str, base_dir=base_dir)
-            or self.is_project_dir(path_str, base_dir=base_dir)
-            or self.is_ignored_dir(path_str, base_dir=base_dir)
-            or self.is_sortifyignored(path_str, base_dir=base_dir, is_dir=True)
-            or self.has_ignored_extension(path_str, base_dir=base_dir)
-            or self.is_transient_lock(path_str, base_dir=base_dir)
+            self._path_exclusion_reason(
+                path_str,
+                base_dir=base_dir,
+                is_dir=True,
+                include_quarantine=False,
+                check_hidden=False,
+                check_depth=False,
+            )
+            is not None
         )
 
     def has_ignored_extension(self, path_str: str, base_dir: str | None = None) -> bool:
@@ -1187,6 +1217,109 @@ class ScanFilter:
         file_depth = max(0, len(scoped) - 1)
         return file_depth > self.max_depth
 
+    def _is_guarded_subdir(self, dir_abs: str, base_dir: str | None = None) -> bool:
+        return (
+            self.is_project_dir(dir_abs, base_dir=base_dir)
+            or self.is_ignored_dir(dir_abs, base_dir=base_dir)
+            or self.is_sortifyignored(dir_abs, base_dir=base_dir, is_dir=True)
+        )
+
+    def _dir_descent_exclusion(
+        self,
+        dir_abs_path: str,
+        dir_rel_path: str,
+        current_depth: int | None = None,
+        base_dir: str | None = None,
+    ) -> tuple[str, str] | None:
+        name = os.path.basename(dir_rel_path.rstrip("/\\"))
+        abs_leaf = os.path.basename(dir_abs_path.rstrip("/\\"))
+        if not self.include_hidden and name.startswith("."):
+            return ("hidden", name)
+        if _is_quarantine_entry_name(name, self.quarantine_prefixes):
+            return ("quarantine", name)
+        if self.is_protected(dir_abs_path, base_dir=base_dir):
+            return ("protected", name)
+        matched_ext = self.matched_ignored_extension(dir_abs_path, base_dir=base_dir)
+        if matched_ext is None and abs_leaf != name:
+            matched_ext = self.matched_ignored_extension(name)
+        if matched_ext is not None:
+            return ("ignored_extension", matched_ext)
+        if self.is_transient_lock(dir_abs_path, base_dir=base_dir) or (
+            abs_leaf != name and _is_transient_lock_name(name)
+        ):
+            return ("transient_lock", name)
+        if (
+            name.lower().endswith(MACOS_PACKAGE_SUFFIXES)
+            or self.is_package_bundle(dir_abs_path, base_dir=base_dir)
+            or self._is_guarded_subdir(dir_abs_path, base_dir=base_dir)
+        ):
+            return ("protected", name)
+        if (
+            current_depth is not None
+            and self.max_depth is not None
+            and current_depth >= self.max_depth
+        ):
+            return ("max_depth", dir_rel_path.replace("\\", "/"))
+        return None
+
+    def _file_entry_exclusion(
+        self,
+        entry_abs_path: str,
+        entry_name: str,
+        base_dir: str | None = None,
+        *,
+        check_package_suffix: bool = False,
+    ) -> tuple[str, str] | None:
+        if self.is_protected(entry_abs_path, base_dir=base_dir) or (
+            check_package_suffix and entry_name.lower().endswith(MACOS_PACKAGE_SUFFIXES)
+        ):
+            return ("protected", entry_name)
+        if (
+            ext := self.matched_ignored_extension(entry_abs_path, base_dir=base_dir)
+        ) is not None:
+            return ("ignored_extension", ext)
+        if self.is_transient_lock(entry_abs_path, base_dir=base_dir):
+            return ("transient_lock", entry_name)
+        if self.is_sortifyignored(entry_abs_path, base_dir=base_dir, is_dir=False):
+            return ("protected", entry_name)
+        return None
+
+    def _scan_target_exclusion(
+        self, base: str, rel_path: str = "", *, prefer_first_segment: bool = False
+    ) -> tuple[str, str] | None:
+        scan_target = os.path.join(base, rel_path) if rel_path else base
+        target_label = os.path.basename(scan_target.rstrip("/\\")) or scan_target
+        has_rel = bool(rel_path)
+        first_seg = (
+            rel_path.replace("\\", "/").strip("/").split("/")[0] if has_rel else ""
+        )
+        sample = first_seg if (has_rel and prefer_first_segment) else target_label
+        if has_rel and prefer_first_segment:
+            if _is_quarantine_entry_name(first_seg, self.quarantine_prefixes):
+                return ("quarantine", first_seg)
+        elif self.is_quarantine(scan_target, base_dir=base):
+            return ("quarantine", target_label)
+        if has_rel:
+            if (
+                ext := self.matched_ignored_extension(scan_target, base_dir=base)
+            ) is not None:
+                return ("ignored_extension", ext)
+            if self.is_transient_lock(scan_target, base_dir=base):
+                return ("transient_lock", sample)
+        if (
+            self.is_protected(scan_target, base_dir=base)
+            or self.is_package_bundle(scan_target, base_dir=base)
+            or (has_rel and self._is_guarded_subdir(scan_target, base_dir=base))
+        ):
+            return ("protected", sample)
+        if (
+            has_rel
+            and prefer_first_segment
+            and self.is_quarantine(scan_target, base_dir=base)
+        ):
+            return ("quarantine", target_label)
+        return None
+
     def can_descend_dir(
         self,
         dir_abs_path: str,
@@ -1195,33 +1328,15 @@ class ScanFilter:
         base_dir: str | None = None,
     ) -> bool:
         """Return True when scanner may descend into directory dir_rel_path at current_depth."""
-        name = os.path.basename(dir_rel_path.rstrip("/\\"))
-        if not self.include_hidden and name.startswith("."):
-            return False
-        if _is_quarantine_entry_name(name, self.quarantine_prefixes):
-            return False
-        if (
-            self.has_ignored_extension(dir_abs_path, base_dir=base_dir)
-            or self.has_ignored_extension(name)
-            or self.is_transient_lock(dir_abs_path, base_dir=base_dir)
-            or _is_transient_lock_name(name)
-        ):
-            return False
-        if name.lower().endswith(MACOS_PACKAGE_SUFFIXES) or self.is_package_bundle(
-            dir_abs_path, base_dir=base_dir
-        ):
-            return False
-        if self.is_protected(dir_abs_path, base_dir=base_dir):
-            return False
-        if self.is_project_dir(dir_abs_path, base_dir=base_dir):
-            return False
-        if self.is_ignored_dir(dir_abs_path, base_dir=base_dir):
-            return False
-        if self.is_sortifyignored(dir_abs_path, base_dir=base_dir, is_dir=True):
-            return False
-        if self.max_depth is not None and current_depth >= self.max_depth:
-            return False
-        return True
+        return (
+            self._dir_descent_exclusion(
+                dir_abs_path,
+                dir_rel_path,
+                current_depth=current_depth,
+                base_dir=base_dir,
+            )
+            is None
+        )
 
     def check_path(
         self,
@@ -1233,27 +1348,14 @@ class ScanFilter:
         """Return exclusion reason ('protected', 'app_bundle', 'project_dir', 'ignored_dir', 'sortifyignore', 'quarantine', 'hidden', 'ignored_extension', 'transient_lock', 'max_depth') or None."""
         if not path_str:
             return "empty"
-        if self.is_protected(path_str, base_dir=base_dir):
-            return "protected"
-        if self.is_package_bundle(path_str, base_dir=base_dir):
-            return "app_bundle"
-        if self.is_project_dir(path_str, base_dir=base_dir):
-            return "project_dir"
-        if self.is_ignored_dir(path_str, base_dir=base_dir):
-            return "ignored_dir"
-        if self.is_sortifyignored(path_str, base_dir=base_dir):
-            return "sortifyignore"
-        if self.is_quarantine(path_str, base_dir=base_dir):
-            return "quarantine"
-        if check_hidden and self.is_hidden(path_str, base_dir=base_dir):
-            return "hidden"
-        if self.has_ignored_extension(path_str, base_dir=base_dir):
-            return "ignored_extension"
-        if self.is_transient_lock(path_str, base_dir=base_dir):
-            return "transient_lock"
-        if check_depth and self.exceeds_max_depth(path_str, base_dir=base_dir):
-            return "max_depth"
-        return None
+        return self._path_exclusion_reason(
+            path_str,
+            base_dir=base_dir,
+            is_dir=None,
+            include_quarantine=True,
+            check_hidden=check_hidden,
+            check_depth=check_depth,
+        )
 
 
 def discover_existing_folders(
@@ -1303,23 +1405,14 @@ def discover_existing_folders(
                         and _norm_boundary_path(entry.path) == abs_base_norm
                     ):
                         continue
-                    if _is_quarantine_entry_name(entry.name, filt.quarantine_prefixes):
-                        continue
-                    if entry.name.lower().endswith(
-                        MACOS_PACKAGE_SUFFIXES
-                    ) or filt.is_package_bundle(entry.path, base_dir=root):
-                        continue
-                    if filt.is_protected(entry.path, base_dir=root):
-                        continue
-                    if filt.is_project_dir(entry.path, base_dir=root):
-                        continue
-                    if filt.is_ignored_dir(entry.path, base_dir=root):
-                        continue
-                    if filt.is_sortifyignored(entry.path, base_dir=root, is_dir=True):
-                        continue
-                    if filt.has_ignored_extension(
-                        entry.path, base_dir=root
-                    ) or filt.is_transient_lock(entry.path, base_dir=root):
+                    if (
+                        filt._dir_descent_exclusion(
+                            entry.path,
+                            entry.name,
+                            base_dir=root,
+                        )
+                        is not None
+                    ):
                         continue
                     norm_key = entry.name.lower()
                     discovered_by_key[norm_key] = entry.name
@@ -1334,41 +1427,23 @@ def _scan_dir_recursive(
     rel_path: str,
     scan_filter: ScanFilter,
     current_depth: int = 0,
+    *,
+    _target_checked: bool = False,
+    _prefer_first_segment: bool = False,
 ) -> list[str]:
     """Walk a directory deterministically while enforcing ScanFilter rules and depth limits."""
     files: list[str] = []
     try:
         scan_target = os.path.join(base, rel_path) if rel_path else base
-        target_label = os.path.basename(scan_target.rstrip("/\\")) or scan_target
-        if scan_filter.is_quarantine(scan_target, base_dir=base):
-            scan_filter.diagnostics.record("quarantine", target_label)
-            return files
-        if bool(rel_path):
-            matched_target_ext = scan_filter.matched_ignored_extension(
-                scan_target, base_dir=base
+        if not _target_checked:
+            target_exclusion = scan_filter._scan_target_exclusion(
+                base,
+                rel_path,
+                prefer_first_segment=_prefer_first_segment,
             )
-            if matched_target_ext is not None:
-                scan_filter.diagnostics.record("ignored_extension", matched_target_ext)
+            if target_exclusion is not None:
+                scan_filter.diagnostics.record(*target_exclusion)
                 return files
-            if scan_filter.is_transient_lock(scan_target, base_dir=base):
-                scan_filter.diagnostics.record("transient_lock", target_label)
-                return files
-        if (
-            scan_filter.is_protected(scan_target, base_dir=base)
-            or scan_filter.is_package_bundle(scan_target, base_dir=base)
-            or (
-                bool(rel_path)
-                and (
-                    scan_filter.is_project_dir(scan_target, base_dir=base)
-                    or scan_filter.is_ignored_dir(scan_target, base_dir=base)
-                    or scan_filter.is_sortifyignored(
-                        scan_target, base_dir=base, is_dir=True
-                    )
-                )
-            )
-        ):
-            scan_filter.diagnostics.record("protected", target_label)
-            return files
 
         with os.scandir(scan_target) as entries:
             sorted_entries = sorted(entries, key=lambda e: e.name)
@@ -1391,92 +1466,42 @@ def _scan_dir_recursive(
                 )
                 entry_abs_path = entry.path
 
-                if scan_filter.is_protected(entry_abs_path, base_dir=base):
-                    scan_filter.diagnostics.record("protected", entry.name)
-                    continue
-
-                # Check for junction, symlink, or .lnk file
-                if (
+                is_link = (
                     is_junction_entry(entry)
                     or entry.is_symlink()
                     or entry.name.lower().endswith(".lnk")
-                ):
-                    if entry.name.lower().endswith(MACOS_PACKAGE_SUFFIXES):
-                        scan_filter.diagnostics.record("protected", entry.name)
-                        continue
-                    matched_ext = scan_filter.matched_ignored_extension(
-                        entry_abs_path, base_dir=base
-                    )
-                    if matched_ext is not None:
-                        scan_filter.diagnostics.record("ignored_extension", matched_ext)
-                        continue
-                    if scan_filter.is_transient_lock(entry_abs_path, base_dir=base):
-                        scan_filter.diagnostics.record("transient_lock", entry.name)
-                        continue
-                    if scan_filter.is_sortifyignored(
-                        entry_abs_path, base_dir=base, is_dir=False
-                    ):
-                        scan_filter.diagnostics.record("protected", entry.name)
-                        continue
-                    LinkManager.register_link(base, entry_rel_path)
-                    files.append(entry_rel_path)
-                elif entry.is_dir(follow_symlinks=False):
-                    if scan_filter.can_descend_dir(
+                )
+                if not is_link and entry.is_dir(follow_symlinks=False):
+                    dir_exclusion = scan_filter._dir_descent_exclusion(
                         entry_abs_path,
                         entry_rel_path,
                         current_depth=current_depth,
                         base_dir=base,
-                    ):
-                        files.extend(
-                            _scan_dir_recursive(
-                                base,
-                                entry_rel_path,
-                                scan_filter=scan_filter,
-                                current_depth=current_depth + 1,
-                            )
-                        )
-                    elif (
-                        matched_dir_ext := scan_filter.matched_ignored_extension(
-                            entry_abs_path, base_dir=base
-                        )
-                    ) is not None:
-                        scan_filter.diagnostics.record(
-                            "ignored_extension", matched_dir_ext
-                        )
-                    elif scan_filter.is_transient_lock(entry_abs_path, base_dir=base):
-                        scan_filter.diagnostics.record("transient_lock", entry.name)
-                    elif (
-                        entry.name.lower().endswith(MACOS_PACKAGE_SUFFIXES)
-                        or scan_filter.is_package_bundle(entry_abs_path, base_dir=base)
-                        or scan_filter.is_project_dir(entry_abs_path, base_dir=base)
-                        or scan_filter.is_ignored_dir(entry_abs_path, base_dir=base)
-                        or scan_filter.is_sortifyignored(
-                            entry_abs_path, base_dir=base, is_dir=True
-                        )
-                    ):
-                        scan_filter.diagnostics.record("protected", entry.name)
-                    elif (
-                        scan_filter.max_depth is not None
-                        and current_depth >= scan_filter.max_depth
-                    ):
-                        scan_filter.diagnostics.record(
-                            "max_depth", entry_rel_path.replace("\\", "/")
-                        )
-                else:
-                    matched_ext = scan_filter.matched_ignored_extension(
-                        entry_abs_path, base_dir=base
                     )
-                    if matched_ext is not None:
-                        scan_filter.diagnostics.record("ignored_extension", matched_ext)
+                    if dir_exclusion is not None:
+                        scan_filter.diagnostics.record(*dir_exclusion)
                         continue
-                    if scan_filter.is_transient_lock(entry_abs_path, base_dir=base):
-                        scan_filter.diagnostics.record("transient_lock", entry.name)
+                    files.extend(
+                        _scan_dir_recursive(
+                            base,
+                            entry_rel_path,
+                            scan_filter=scan_filter,
+                            current_depth=current_depth + 1,
+                            _target_checked=True,
+                        )
+                    )
+                else:
+                    file_exclusion = scan_filter._file_entry_exclusion(
+                        entry_abs_path,
+                        entry.name,
+                        base_dir=base,
+                        check_package_suffix=is_link,
+                    )
+                    if file_exclusion is not None:
+                        scan_filter.diagnostics.record(*file_exclusion)
                         continue
-                    if scan_filter.is_sortifyignored(
-                        entry_abs_path, base_dir=base, is_dir=False
-                    ):
-                        scan_filter.diagnostics.record("protected", entry.name)
-                        continue
+                    if is_link:
+                        LinkManager.register_link(base, entry_rel_path)
                     files.append(entry_rel_path)
     except Exception as e:
         logging.error(
@@ -1519,33 +1544,6 @@ def get_files_recursively(
     if rel_path == "":
         active_filter.diagnostics.reset(effective_max_depth=active_filter.max_depth)
 
-    if rel_path:
-        first_seg = rel_path.replace("\\", "/").strip("/").split("/")[0]
-        if _is_quarantine_entry_name(first_seg, active_filter.quarantine_prefixes):
-            active_filter.diagnostics.record("quarantine", first_seg)
-            return []
-        target_rel_abs = os.path.join(base, rel_path)
-        matched_rel_ext = active_filter.matched_ignored_extension(
-            target_rel_abs, base_dir=base
-        )
-        if matched_rel_ext is not None:
-            active_filter.diagnostics.record("ignored_extension", matched_rel_ext)
-            return []
-        if active_filter.is_transient_lock(target_rel_abs, base_dir=base):
-            active_filter.diagnostics.record("transient_lock", first_seg)
-            return []
-        if (
-            active_filter.is_protected(target_rel_abs, base_dir=base)
-            or active_filter.is_package_bundle(target_rel_abs, base_dir=base)
-            or active_filter.is_project_dir(target_rel_abs, base_dir=base)
-            or active_filter.is_ignored_dir(target_rel_abs, base_dir=base)
-            or active_filter.is_sortifyignored(
-                target_rel_abs, base_dir=base, is_dir=True
-            )
-        ):
-            active_filter.diagnostics.record("protected", first_seg)
-            return []
-
     start_depth = (
         len([s for s in rel_path.replace("\\", "/").strip("/").split("/") if s])
         if rel_path
@@ -1556,6 +1554,7 @@ def get_files_recursively(
         rel_path,
         scan_filter=active_filter,
         current_depth=start_depth,
+        _prefer_first_segment=bool(rel_path),
     )
     if rel_path == "":
         _LAST_SCAN_DIAGNOSTICS.set(active_filter.diagnostics.to_dict())
