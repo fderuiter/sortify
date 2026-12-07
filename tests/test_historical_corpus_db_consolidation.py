@@ -295,3 +295,191 @@ def test_consolidated_callers_avoid_get_db_connection_and_guard_stubs() -> None:
                 )
 
         mock_get_conn.assert_not_called()
+
+
+def test_relocation_and_verified_target_helper_parity(
+    isolated_db: tuple[str, Database],
+) -> None:
+    """Verify missing-row hash resolution, non-inserting single moves, and clear_target_name parity."""
+    base_dir, db = isolated_db
+    ws = Path(base_dir)
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. update_document_path pops ephemeral hash without inserting a missing documents row
+    db._record_ephemeral_bypass({base_dir: {"ghost.txt": "ephem_ghost_hash"}})
+    db.update_document_path(base_dir, "ghost.txt", "Moved/ghost.txt")
+    db.worker.execute_write(lambda: None)
+    assert db._get_ephemeral_bypass(base_dir) == {}
+    assert db.get_document(base_dir, "Moved/ghost.txt") is None
+
+    # 2. set_user_verified_target_path inserts missing row via disk hash fallback
+    disk_only = ws / "disk_only.txt"
+    disk_only.write_text("disk hash payload", encoding="utf-8")
+    db.set_user_verified_target_path(
+        base_dir,
+        "disk_only.txt",
+        "Finance/2026",
+        target_name="renamed_disk.txt",
+    )
+    doc_disk = db.get_document(base_dir, "disk_only.txt")
+    assert doc_disk is not None
+    assert doc_disk["file_hash"]
+    assert db.get_user_verified_target_name(base_dir, "disk_only.txt") == (
+        "renamed_disk.txt"
+    )
+
+    # 3. Batch verified_target with "" clears path without clearing target_name, while "!No" clears both
+    db.execute_batch_updates(
+        [
+            {
+                "type": "verified_target",
+                "args": (base_dir, doc_disk["file_hash"], ""),
+            }
+        ]
+    )
+    assert db.get_user_verified_target_name(base_dir, "disk_only.txt") == (
+        "renamed_disk.txt"
+    )
+    db.set_user_verified_target(base_dir, doc_disk["file_hash"], "!Finance")
+    db.worker.execute_write(lambda: None)
+    assert db.get_user_verified_target_name(base_dir, "disk_only.txt") is None
+
+    # 4. Batch document_path inserts missing row using popped ephemeral hash from old_filepath
+    db._record_ephemeral_bypass({base_dir: {"ephem_src.txt": "ephem_batch_hash"}})
+    db.execute_batch_updates(
+        [
+            {
+                "type": "document_path",
+                "args": (base_dir, "ephem_src.txt", "Projects/ephem_dst.txt"),
+            }
+        ]
+    )
+    doc_ephem = db.get_document(base_dir, "Projects/ephem_dst.txt")
+    assert doc_ephem is not None
+    assert doc_ephem["file_hash"] == "ephem_batch_hash"
+
+
+def test_batched_cache_and_query_helper_parity(
+    isolated_db: tuple[str, Database],
+) -> None:
+    """Verify BoundedMemoryCache vs list cache lookups, slash expansion, and vector corruption tracking."""
+    base_dir, db = isolated_db
+    db.upsert_document(base_dir, "sub/a.txt", "ha", "alpha text")
+    db.upsert_document(base_dir, "sub/b.txt", "hb", "beta text")
+    db.upsert_document_vectors(
+        base_dir,
+        [("sub/a.txt", [0.5, 0.5]), ("sub/b.txt", [0.25, 0.75])],
+    )
+
+    # Populate BoundedMemoryCache and test backslash caller keys
+    db._populate_cache_if_needed(base_dir)
+    hashes_bmc = db.get_document_hashes(base_dir, [r"sub\a.txt", r"sub\missing.txt"])
+    assert hashes_bmc[r"sub\a.txt"] == "ha"
+    assert hashes_bmc["sub/a.txt"] == "ha"
+    assert hashes_bmc[r"sub\missing.txt"] == ""
+
+    docs_map_bmc = db.get_documents_map(base_dir, [r"sub\a.txt"])
+    assert docs_map_bmc[r"sub\a.txt"] == {
+        "file_hash": "ha",
+        "extracted_text": "alpha text",
+    }
+    assert docs_map_bmc["sub/a.txt"] == docs_map_bmc[r"sub\a.txt"]
+
+    # Replace _cached_documents with a list representation and verify identical lookup parity
+    with db._cache_lock:
+        db._cached_base_dir = base_dir
+        db._cached_documents = [("sub/a.txt", "alpha list text", "ha_list", None)]
+
+    assert db.get_document(base_dir, r"sub\a.txt") == {
+        "file_hash": "ha_list",
+        "extracted_text": "alpha list text",
+    }
+    hashes_list = db.get_document_hashes(base_dir, [r"sub\a.txt", r"sub\b.txt"])
+    assert hashes_list[r"sub\a.txt"] == "ha_list"
+    assert hashes_list[r"sub\b.txt"] == "hb"
+
+    docs_map_list = db.get_documents_map(base_dir, [r"sub\a.txt", r"sub\b.txt"])
+    assert docs_map_list[r"sub\a.txt"]["extracted_text"] == "alpha list text"
+    assert docs_map_list[r"sub\b.txt"]["extracted_text"] == "beta text"
+
+    # Verify slash expansion in get_documents_by_filepaths and corrupted vector tracking in batch
+    conn = get_db_connection(db.db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO documents (base_dir, filepath, file_hash, extracted_text) VALUES (?, ?, ?, ?)",
+            (
+                base_dir,
+                r"legacy\win.txt",
+                "hwin",
+                db.crypto.encrypt_text("legacy windows row"),
+            ),
+        )
+        conn.execute(
+            "UPDATE document_vectors SET vector = ? WHERE base_dir = ? AND filepath = ?",
+            ("not-valid-ciphertext", base_dir, "sub/b.txt"),
+        )
+
+    fetched = dict(db.get_documents_by_filepaths(base_dir, [r"legacy\win.txt", ""]))
+    assert fetched[r"legacy\win.txt"] == "legacy windows row"
+
+    vecs = db.get_document_vectors_batch(base_dir, [r"sub\a.txt", r"sub\b.txt"])
+    assert vecs == {"sub/a.txt": [0.5, 0.5]}
+    assert "sub/b.txt" in db.get_corrupted_vectors_by_base_dir(base_dir)
+
+
+def test_quarantine_hydration_helper_parity(
+    isolated_db: tuple[str, Database],
+) -> None:
+    """Verify 11-column quarantine hydration and empty-list fallback on malformed audit_log JSON."""
+    base_dir, db = isolated_db
+    db.stage_quarantine_record(
+        job_id="qjob_valid",
+        base_dir=base_dir,
+        original_filepath="docs/secret.pdf",
+        staged_filepath="vault/secret.pdf",
+        file_hash="qh1",
+        policy_action="QUARANTINE",
+    )
+    db.stage_quarantine_record(
+        job_id="qjob_corrupt_audit",
+        base_dir=base_dir,
+        original_filepath="docs/broken.pdf",
+        staged_filepath="vault/broken.pdf",
+        file_hash="qh2",
+        policy_action="HOLD",
+    )
+
+    conn = get_db_connection(db.db_path)
+    with conn:
+        conn.execute(
+            "UPDATE quarantine_records SET audit_log = ? WHERE job_id = ?",
+            ("{malformed-json", "qjob_corrupt_audit"),
+        )
+
+    valid_rec = db.get_quarantine_record("qjob_valid")
+    corrupt_rec = db.get_quarantine_record("qjob_corrupt_audit")
+    assert valid_rec is not None
+    assert isinstance(valid_rec["audit_log"], list) and len(valid_rec["audit_log"]) == 1
+    assert corrupt_rec is not None
+    assert corrupt_rec["audit_log"] == []
+    assert set(corrupt_rec.keys()) == {
+        "job_id",
+        "base_dir",
+        "original_filepath",
+        "staged_filepath",
+        "file_hash",
+        "status",
+        "policy_action",
+        "audit_log",
+        "created_at",
+        "updated_at",
+        "error_message",
+    }
+
+    by_base = db.get_quarantine_records_by_base_dir(base_dir, status="staged")
+    assert [r["job_id"] for r in by_base] == ["qjob_valid", "qjob_corrupt_audit"]
+    assert by_base[1]["audit_log"] == []
+
+    all_recs = db.get_all_quarantine_records()
+    assert [r["job_id"] for r in all_recs] == ["qjob_valid", "qjob_corrupt_audit"]
+    assert all_recs[1]["audit_log"] == []

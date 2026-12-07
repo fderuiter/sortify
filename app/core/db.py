@@ -4,7 +4,7 @@ import contextlib
 import logging
 import os
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -448,24 +448,14 @@ class Database:
             filepath = rel_p
 
         filepath = filepath.replace("\\", "/")
-        with self._cache_lock:
-            if self._cached_base_dir == base_dir and self._cached_documents is not None:
-                if hasattr(self._cached_documents, "get") and not isinstance(
-                    self._cached_documents, list
-                ):
-                    row = self._cached_documents.get(filepath)
-                    if row is not None:
-                        return {
-                            "file_hash": row[2],
-                            "extracted_text": row[1],
-                        }
-                else:
-                    for row in self._cached_documents:
-                        if row[0] == filepath:
-                            return {
-                                "file_hash": row[2],
-                                "extracted_text": row[1],
-                            }
+        cached_row = self._lookup_cached_rows_by_norm_path(base_dir, (filepath,)).get(
+            filepath
+        )
+        if cached_row is not None:
+            return {
+                "file_hash": cached_row[2],
+                "extracted_text": cached_row[1],
+            }
 
         # Fallback to DB
         conn = get_db_connection(self.db_path)
@@ -508,6 +498,85 @@ class Database:
                 }
             return None
 
+    @staticmethod
+    def _build_reverse_norm_map(filepaths: Sequence[str]) -> dict[str, list[str]]:
+        """Group caller filepaths by forward-slash normalized path."""
+        reverse_norm: dict[str, list[str]] = {}
+        for fp in filepaths:
+            norm_fp = fp.replace("\\", "/")
+            reverse_norm.setdefault(norm_fp, []).append(fp)
+        return reverse_norm
+
+    def _lookup_cached_rows_by_norm_path(
+        self, base_dir: str, norm_paths: Collection[str]
+    ) -> dict[str, Any]:
+        """Look up cached document tuples by normalized path under ``_cache_lock``."""
+        matched: dict[str, Any] = {}
+        if not norm_paths:
+            return matched
+        with self._cache_lock:
+            if self._cached_base_dir == base_dir and self._cached_documents is not None:
+                if hasattr(self._cached_documents, "get") and not isinstance(
+                    self._cached_documents, list
+                ):
+                    for norm_fp in norm_paths:
+                        row = self._cached_documents.get(norm_fp)
+                        if row is not None:
+                            matched[norm_fp] = row
+                elif isinstance(self._cached_documents, Iterable):
+                    target_set = (
+                        norm_paths
+                        if isinstance(norm_paths, (set, dict))
+                        else set(norm_paths)
+                    )
+                    for row in self._cached_documents:
+                        if row[0] in target_set:
+                            matched[row[0]] = row
+        return matched
+
+    def _fetch_batched_rows_by_filepath(
+        self,
+        base_dir: str,
+        filepaths: Sequence[str],
+        *,
+        table: str,
+        columns: str,
+        chunk_size: int,
+        on_row: Callable[[Any], None],
+        expand_slashes: bool = False,
+    ) -> None:
+        """Execute chunked ``filepath IN (...)`` queries and pass each row to ``on_row``."""
+        if expand_slashes:
+            query_fps: list[str] = []
+            seen_fps: set[str] = set()
+            for fp in filepaths:
+                if not fp:
+                    continue
+                if fp not in seen_fps:
+                    seen_fps.add(fp)
+                    query_fps.append(fp)
+                norm_fp = fp.replace("\\", "/")
+                if norm_fp not in seen_fps:
+                    seen_fps.add(norm_fp)
+                    query_fps.append(norm_fp)
+        else:
+            query_fps = [fp.replace("\\", "/") for fp in filepaths]
+
+        if not query_fps:
+            return
+
+        conn = get_db_connection(self.db_path)
+        with conn:
+            for i in range(0, len(query_fps), chunk_size):
+                chunk = query_fps[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                cursor = conn.execute(
+                    f"SELECT {columns} FROM {table} WHERE base_dir = ? AND filepath IN ({placeholders})",
+                    (base_dir, *chunk),
+                )
+                for row in cursor.fetchall():
+                    on_row(row)
+
     def get_document_hashes(
         self, base_dir: str, filepaths: list[str]
     ) -> dict[str, str]:
@@ -520,48 +589,35 @@ class Database:
         if not base_dir or not filepaths:
             return {}
 
-        reverse_norm: dict[str, list[str]] = {}
-        for fp in filepaths:
-            norm_fp = fp.replace("\\", "/")
-            reverse_norm.setdefault(norm_fp, []).append(fp)
-
+        reverse_norm = self._build_reverse_norm_map(filepaths)
         result = dict.fromkeys(filepaths, "")
 
-        with self._cache_lock:
-            if self._cached_base_dir == base_dir and self._cached_documents is not None:
-                if hasattr(self._cached_documents, "get") and not isinstance(
-                    self._cached_documents, list
-                ):
-                    for norm_fp, orig_fps in reverse_norm.items():
-                        row = self._cached_documents.get(norm_fp)
-                        if row is not None and row[2]:
-                            for orig_fp in orig_fps:
-                                result[orig_fp] = row[2]
-                else:
-                    for row in self._cached_documents:
-                        if row[2] and row[0] in reverse_norm:
-                            for orig_fp in reverse_norm[row[0]]:
-                                result[orig_fp] = row[2]
+        for norm_fp, row in self._lookup_cached_rows_by_norm_path(
+            base_dir, reverse_norm
+        ).items():
+            if row[2]:
+                for orig_fp in reverse_norm[norm_fp]:
+                    result[orig_fp] = row[2]
 
         unique_missing = [
             norm_fp
             for norm_fp, orig_fps in reverse_norm.items()
             if any(not result[orig_fp] for orig_fp in orig_fps)
         ]
-        if unique_missing:
-            conn = get_db_connection(self.db_path)
-            with conn:
-                batch_size = 500
-                for i in range(0, len(unique_missing), batch_size):
-                    batch = unique_missing[i : i + batch_size]
-                    placeholders = ",".join("?" for _ in batch)
-                    cursor = conn.execute(
-                        f"SELECT filepath, file_hash FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
-                        [base_dir, *batch],
-                    )
-                    for db_fp, db_hash in cursor.fetchall():
-                        for orig_fp in reverse_norm.get(db_fp, ()):
-                            result[orig_fp] = db_hash or ""
+
+        def _on_hash_row(row: Any) -> None:
+            db_fp, db_hash = row
+            for orig_fp in reverse_norm.get(db_fp, ()):
+                result[orig_fp] = db_hash or ""
+
+        self._fetch_batched_rows_by_filepath(
+            base_dir,
+            unique_missing,
+            table="documents",
+            columns="filepath, file_hash",
+            chunk_size=500,
+            on_row=_on_hash_row,
+        )
 
         for norm_fp, orig_fps in reverse_norm.items():
             if norm_fp not in result:
@@ -576,65 +632,46 @@ class Database:
         if not base_dir or not filepaths:
             return {}
 
-        reverse_norm: dict[str, list[str]] = {}
-        for fp in filepaths:
-            norm_fp = fp.replace("\\", "/")
-            reverse_norm.setdefault(norm_fp, []).append(fp)
-
+        reverse_norm = self._build_reverse_norm_map(filepaths)
         result: dict[str, dict[str, Any]] = {}
 
-        with self._cache_lock:
-            if self._cached_base_dir == base_dir and self._cached_documents is not None:
-                if hasattr(self._cached_documents, "get") and not isinstance(
-                    self._cached_documents, list
-                ):
-                    for norm_fp, orig_fps in reverse_norm.items():
-                        row = self._cached_documents.get(norm_fp)
-                        if row is not None:
-                            entry = {
-                                "file_hash": row[2] or "",
-                                "extracted_text": row[1] or "",
-                            }
-                            result[norm_fp] = entry
-                            for orig_fp in orig_fps:
-                                result[orig_fp] = entry
-                else:
-                    for row in self._cached_documents:
-                        if row[0] in reverse_norm:
-                            entry = {
-                                "file_hash": row[2] or "",
-                                "extracted_text": row[1] or "",
-                            }
-                            result[row[0]] = entry
-                            for orig_fp in reverse_norm[row[0]]:
-                                result[orig_fp] = entry
+        for norm_fp, row in self._lookup_cached_rows_by_norm_path(
+            base_dir, reverse_norm
+        ).items():
+            entry = {
+                "file_hash": row[2] or "",
+                "extracted_text": row[1] or "",
+            }
+            result[norm_fp] = entry
+            for orig_fp in reverse_norm[norm_fp]:
+                result[orig_fp] = entry
 
         unique_missing = [norm_fp for norm_fp in reverse_norm if norm_fp not in result]
-        if unique_missing:
-            conn = get_db_connection(self.db_path)
-            with conn:
-                batch_size = 500
-                for i in range(0, len(unique_missing), batch_size):
-                    batch = unique_missing[i : i + batch_size]
-                    placeholders = ",".join("?" for _ in batch)
-                    cursor = conn.execute(
-                        f"SELECT filepath, file_hash, extracted_text FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
-                        [base_dir, *batch],
-                    )
-                    for db_fp, db_hash, enc_text in cursor.fetchall():
-                        decrypted_text = ""
-                        if enc_text:
-                            try:
-                                decrypted_text = self.crypto.decrypt_text(enc_text)
-                            except Exception:
-                                decrypted_text = ""
-                        entry = {
-                            "file_hash": db_hash or "",
-                            "extracted_text": decrypted_text,
-                        }
-                        result[db_fp] = entry
-                        for orig_fp in reverse_norm.get(db_fp, ()):
-                            result[orig_fp] = entry
+
+        def _on_doc_row(row: Any) -> None:
+            db_fp, db_hash, enc_text = row
+            decrypted_text = ""
+            if enc_text:
+                try:
+                    decrypted_text = self.crypto.decrypt_text(enc_text)
+                except Exception:
+                    decrypted_text = ""
+            entry = {
+                "file_hash": db_hash or "",
+                "extracted_text": decrypted_text,
+            }
+            result[db_fp] = entry
+            for orig_fp in reverse_norm.get(db_fp, ()):
+                result[orig_fp] = entry
+
+        self._fetch_batched_rows_by_filepath(
+            base_dir,
+            unique_missing,
+            table="documents",
+            columns="filepath, file_hash, extracted_text",
+            chunk_size=500,
+            on_row=_on_doc_row,
+        )
 
         return result
 
@@ -1141,37 +1178,102 @@ class Database:
             except Exception:
                 pass
 
+        clear_target_name = target_path is None or (
+            isinstance(target_path, str) and target_path.startswith("!")
+        )
+
         def _write():
             conn = get_db_connection(self.db_path)
             with conn:
-                cursor = conn.execute(
-                    "SELECT filepath FROM documents WHERE base_dir = ? AND file_hash = ?",
-                    (base_dir, file_hash),
+                self._apply_verified_target_by_hash_conn(
+                    conn,
+                    base_dir,
+                    file_hash,
+                    target_path,
+                    clear_target_name=clear_target_name,
+                    precomputed_counts=precomputed_counts_map,
                 )
-                filepaths = [row[0] for row in cursor.fetchall()]
-
-                if target_path is None or (
-                    isinstance(target_path, str) and target_path.startswith("!")
-                ):
-                    conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = NULL WHERE base_dir = ? AND file_hash = ?",
-                        (target_path, base_dir, file_hash),
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND file_hash = ?",
-                        (target_path, base_dir, file_hash),
-                    )
-                for fp in filepaths:
-                    self._update_tfidf_on_verified_target_change(
-                        conn,
-                        base_dir,
-                        fp,
-                        target_path,
-                        term_counts=precomputed_counts_map.get(fp),
-                    )
 
         self.worker.execute_write_async(_write)
+
+    def _resolve_missing_document_hash(
+        self,
+        base_dir: str,
+        filepath: str,
+        *,
+        ephemeral_hash: str | None = None,
+    ) -> str | None:
+        """Resolve a missing document hash from ephemeral bypass state or on-disk file."""
+        f_hash: str | None = (
+            self._pop_ephemeral_bypass_hash(base_dir, filepath)
+            if ephemeral_hash is None
+            else ephemeral_hash
+        )
+        if not f_hash:
+            disk_fp = os.path.join(base_dir, filepath)
+            if os.path.isfile(disk_fp):
+                from app.core.resilient_file_ops import resilient_file_hash
+
+                with contextlib.suppress(OSError, ValueError):
+                    f_hash = resilient_file_hash(disk_fp, skip_media_tags=True)
+        return f_hash
+
+    def _read_decrypted_document_text_conn(
+        self, conn: Any, base_dir: str, filepath: str
+    ) -> str | None:
+        """Read and decrypt ``extracted_text`` for a document row on an open connection."""
+        cursor = conn.execute(
+            "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
+            (base_dir, filepath),
+        )
+        row = cursor.fetchone()
+        if row and row[0]:
+            try:
+                return self.crypto.decrypt_text(row[0])
+            except Exception:
+                return None
+        return None
+
+    def _apply_verified_target_by_hash_conn(
+        self,
+        conn: Any,
+        base_dir: str,
+        file_hash: str,
+        target_path: str | None,
+        *,
+        clear_target_name: bool,
+        precomputed_counts: Mapping[Any, dict[str, int]] | None = None,
+    ) -> None:
+        """Update ``user_verified_target_path`` by hash and sync TF-IDF index state."""
+        cursor = conn.execute(
+            "SELECT filepath FROM documents WHERE base_dir = ? AND file_hash = ?",
+            (base_dir, file_hash),
+        )
+        filepaths = [row[0] for row in cursor.fetchall()]
+
+        if clear_target_name:
+            conn.execute(
+                "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = NULL WHERE base_dir = ? AND file_hash = ?",
+                (target_path, base_dir, file_hash),
+            )
+        else:
+            conn.execute(
+                "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND file_hash = ?",
+                (target_path, base_dir, file_hash),
+            )
+        for fp in filepaths:
+            counts = None
+            if precomputed_counts is not None:
+                counts = precomputed_counts.get((base_dir, fp))
+                if counts is None:
+                    counts = precomputed_counts.get(fp)
+            self._update_tfidf_on_verified_target_change(
+                conn,
+                base_dir,
+                fp,
+                target_path,
+                term_counts=counts,
+            )
 
     def _drop_stale_destination_row_conn(
         self, conn, base_dir, old_filepath, new_filepath
@@ -1216,6 +1318,153 @@ class Database:
             (base_dir, new_filepath),
         )
 
+    def _relocate_document_on_conn(
+        self,
+        conn: Any,
+        base_dir: str,
+        old_filepath: str,
+        new_filepath: str,
+        new_dir: str | None,
+        *,
+        insert_missing: bool,
+        use_extension_fast_path: bool,
+        cached_row_found: bool = False,
+        cached_text: str | None = None,
+        precomputed_counts: dict[str, int] | None = None,
+        ephemeral_hash: str = "",
+    ) -> None:
+        """Relocate a document row on an open connection and synchronize TF-IDF terms."""
+        self._drop_stale_destination_row_conn(
+            conn, base_dir, old_filepath, new_filepath
+        )
+        upd_cur = conn.execute(
+            """
+            UPDATE documents
+            SET filepath = ?,
+                user_verified_target_path = CASE
+                    WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
+                    ELSE ?
+                END,
+                user_verified_target_name = NULL
+            WHERE base_dir = ? AND filepath = ?
+            """,
+            (new_filepath, new_dir, base_dir, old_filepath),
+        )
+        updated_rows = upd_cur.rowcount
+        if updated_rows == 0:
+            upd_cur2 = conn.execute(
+                """
+                UPDATE documents
+                SET filepath = ?,
+                    user_verified_target_path = CASE
+                        WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
+                        ELSE ?
+                    END,
+                    user_verified_target_name = NULL
+                WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
+                """,
+                (new_filepath, new_dir, base_dir, old_filepath),
+            )
+            updated_rows = upd_cur2.rowcount
+        if (
+            insert_missing
+            and updated_rows == 0
+            and new_dir
+            and base_dir
+            and new_filepath
+        ):
+            f_hash = self._resolve_missing_document_hash(
+                base_dir,
+                new_filepath,
+                ephemeral_hash=ephemeral_hash,
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO documents (
+                    base_dir, filepath, file_hash, extracted_text, user_verified_target_path
+                )
+                VALUES (?, ?, ?, NULL, ?)
+                """,
+                (base_dir, new_filepath, f_hash, new_dir),
+            )
+        vt_row = conn.execute(
+            "SELECT user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
+            (base_dir, new_filepath),
+        ).fetchone()
+        eff_vt = vt_row[0] if vt_row else new_dir
+        eff_positive_dir = (
+            None if isinstance(eff_vt, str) and eff_vt.startswith("!") else new_dir
+        )
+        cursor = conn.execute(
+            "SELECT 1 FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ? LIMIT 1",
+            (base_dir, old_filepath),
+        )
+        was_in = cursor.fetchone() is not None
+        if was_in:
+            if use_extension_fast_path:
+                if not eff_positive_dir or not self._is_tfidf_eligible_extension(
+                    new_filepath
+                ):
+                    still_eligible = False
+                elif self._is_tfidf_eligible_extension(old_filepath):
+                    still_eligible = True
+                else:
+                    decrypted_text = (
+                        cached_text
+                        if cached_row_found
+                        else self._read_decrypted_document_text_conn(
+                            conn, base_dir, new_filepath
+                        )
+                    )
+                    still_eligible = self._is_tfidf_eligible(
+                        new_filepath, decrypted_text
+                    )
+            else:
+                decrypted_text = (
+                    cached_text
+                    if cached_row_found
+                    else self._read_decrypted_document_text_conn(
+                        conn, base_dir, new_filepath
+                    )
+                )
+                still_eligible = bool(
+                    eff_positive_dir
+                    and self._is_tfidf_eligible(new_filepath, decrypted_text)
+                )
+            if still_eligible:
+                conn.execute(
+                    "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
+                    (new_filepath, base_dir, old_filepath),
+                )
+                self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
+            else:
+                self._update_tfidf_for_document_conn(
+                    conn, base_dir, old_filepath, None, False
+                )
+        elif eff_positive_dir:
+            counts = precomputed_counts
+            if counts is None:
+                decrypted_text = (
+                    cached_text
+                    if cached_row_found
+                    else self._read_decrypted_document_text_conn(
+                        conn, base_dir, new_filepath
+                    )
+                )
+                if decrypted_text and self._is_tfidf_eligible(
+                    new_filepath, decrypted_text
+                ):
+                    counts = self.compute_term_frequencies(decrypted_text)
+            if counts is not None:
+                self._update_tfidf_for_document_conn(
+                    conn,
+                    base_dir,
+                    new_filepath,
+                    None,
+                    True,
+                    term_counts=counts,
+                )
+
     def update_document_path(
         self,
         base_dir,
@@ -1228,8 +1477,6 @@ class Database:
         When ``clear_verified_target`` is True (or the destination directory is
         empty), ``user_verified_target_path`` is cleared to ``NULL``.
         """
-        import os
-
         old_filepath = old_filepath.replace("\\", "/")
         new_filepath = new_filepath.replace("\\", "/")
         self._pop_ephemeral_bypass_hash(base_dir, old_filepath)
@@ -1310,113 +1557,20 @@ class Database:
                 pass
 
         def _write():
-            counts = precomputed_counts
             conn = get_db_connection(self.db_path)
             with conn:
-                self._drop_stale_destination_row_conn(
-                    conn, base_dir, old_filepath, new_filepath
+                self._relocate_document_on_conn(
+                    conn,
+                    base_dir,
+                    old_filepath,
+                    new_filepath,
+                    new_dir,
+                    insert_missing=False,
+                    use_extension_fast_path=False,
+                    cached_row_found=cached_row_found,
+                    cached_text=ext_text,
+                    precomputed_counts=precomputed_counts,
                 )
-                upd_cur = conn.execute(
-                    """
-                    UPDATE documents
-                    SET filepath = ?,
-                        user_verified_target_path = CASE
-                            WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
-                            ELSE ?
-                        END,
-                        user_verified_target_name = NULL
-                    WHERE base_dir = ? AND filepath = ?
-                    """,
-                    (new_filepath, new_dir, base_dir, old_filepath),
-                )
-                if upd_cur.rowcount == 0:
-                    conn.execute(
-                        """
-                        UPDATE documents
-                        SET filepath = ?,
-                            user_verified_target_path = CASE
-                                WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
-                                ELSE ?
-                            END,
-                            user_verified_target_name = NULL
-                        WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
-                        """,
-                        (new_filepath, new_dir, base_dir, old_filepath),
-                    )
-                vt_row = conn.execute(
-                    "SELECT user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
-                    (base_dir, new_filepath),
-                ).fetchone()
-                eff_vt = vt_row[0] if vt_row else new_dir
-                eff_positive_dir = (
-                    None
-                    if isinstance(eff_vt, str) and eff_vt.startswith("!")
-                    else new_dir
-                )
-                cursor = conn.execute(
-                    "SELECT 1 FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ? LIMIT 1",
-                    (base_dir, old_filepath),
-                )
-                was_in = cursor.fetchone() is not None
-                if was_in:
-                    if cached_row_found:
-                        decrypted_text = ext_text
-                    else:
-                        cursor = conn.execute(
-                            "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                            (base_dir, new_filepath),
-                        )
-                        row = cursor.fetchone()
-                        decrypted_text = None
-                        if row and row[0]:
-                            try:
-                                decrypted_text = self.crypto.decrypt_text(row[0])
-                            except Exception:
-                                decrypted_text = None
-                    if eff_positive_dir and self._is_tfidf_eligible(
-                        new_filepath, decrypted_text
-                    ):
-                        conn.execute(
-                            "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
-                            (new_filepath, base_dir, old_filepath),
-                        )
-                        self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
-                    else:
-                        self._update_tfidf_for_document_conn(
-                            conn, base_dir, old_filepath, None, False
-                        )
-                else:
-                    if eff_positive_dir:
-                        if counts is None:
-                            if cached_row_found:
-                                decrypted_text = ext_text
-                            else:
-                                cursor = conn.execute(
-                                    "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                                    (base_dir, new_filepath),
-                                )
-                                row = cursor.fetchone()
-                                decrypted_text = None
-                                if row and row[0]:
-                                    try:
-                                        decrypted_text = self.crypto.decrypt_text(
-                                            row[0]
-                                        )
-                                    except Exception:
-                                        decrypted_text = None
-                            if decrypted_text and self._is_tfidf_eligible(
-                                new_filepath, decrypted_text
-                            ):
-                                counts = self.compute_term_frequencies(decrypted_text)
-                        if counts is not None:
-                            self._update_tfidf_for_document_conn(
-                                conn,
-                                base_dir,
-                                new_filepath,
-                                None,
-                                True,
-                                term_counts=counts,
-                            )
 
         self.worker.execute_write_async(_write)
 
@@ -1564,16 +1718,7 @@ class Database:
                     and base_dir
                     and filepath
                 ):
-                    f_hash = self._pop_ephemeral_bypass_hash(base_dir, filepath)
-                    if not f_hash:
-                        disk_fp = os.path.join(base_dir, filepath)
-                        if os.path.isfile(disk_fp):
-                            from app.core.resilient_file_ops import resilient_file_hash
-
-                            with contextlib.suppress(OSError, ValueError):
-                                f_hash = resilient_file_hash(
-                                    disk_fp, skip_media_tags=True
-                                )
+                    f_hash = self._resolve_missing_document_hash(base_dir, filepath)
                     conn.execute(
                         """
                         INSERT INTO documents (
@@ -1640,20 +1785,13 @@ class Database:
             already_in = cursor.fetchone() is not None
             if not already_in:
                 if term_counts is None:
-                    cursor = conn.execute(
-                        "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                        (base_dir, filepath),
+                    decrypted_text = self._read_decrypted_document_text_conn(
+                        conn, base_dir, filepath
                     )
-                    row = cursor.fetchone()
-                    if row and row[0]:
-                        try:
-                            decrypted_text = self.crypto.decrypt_text(row[0])
-                        except Exception:
-                            decrypted_text = None
-                        if decrypted_text and self._is_tfidf_eligible(
-                            filepath, decrypted_text
-                        ):
-                            term_counts = self.compute_term_frequencies(decrypted_text)
+                    if decrypted_text and self._is_tfidf_eligible(
+                        filepath, decrypted_text
+                    ):
+                        term_counts = self.compute_term_frequencies(decrypted_text)
                 if term_counts is not None:
                     self._update_tfidf_for_document_conn(
                         conn, base_dir, filepath, None, True, term_counts=term_counts
@@ -1800,31 +1938,14 @@ class Database:
                     and raw_target_path.strip().startswith("!")
                 )
                 target_path = _normalize_verified_target_folder(raw_target_path)
-                cursor = conn.execute(
-                    "SELECT filepath FROM documents WHERE base_dir = ? AND file_hash = ?",
-                    (base_dir, file_hash),
+                self._apply_verified_target_by_hash_conn(
+                    conn,
+                    base_dir,
+                    file_hash,
+                    target_path,
+                    clear_target_name=raw_is_clear,
+                    precomputed_counts=precomputed_updates_map,
                 )
-                filepaths = [row[0] for row in cursor.fetchall()]
-
-                if raw_is_clear:
-                    conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = NULL WHERE base_dir = ? AND file_hash = ?",
-                        (target_path, base_dir, file_hash),
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND file_hash = ?",
-                        (target_path, base_dir, file_hash),
-                    )
-                for fp in filepaths:
-                    counts = precomputed_updates_map.get((base_dir, fp))
-                    self._update_tfidf_on_verified_target_change(
-                        conn,
-                        base_dir,
-                        fp,
-                        target_path,
-                        term_counts=counts,
-                    )
             elif item["type"] == "document_path":
                 base_dir, old_filepath, new_filepath = item["args"]
                 clear_vt = bool(item.get("clear_verified_target", False))
@@ -1838,134 +1959,19 @@ class Database:
                         os.path.dirname(new_filepath)
                     )
                 )
-                self._drop_stale_destination_row_conn(
-                    conn, base_dir, old_filepath, new_filepath
+                self._relocate_document_on_conn(
+                    conn,
+                    base_dir,
+                    old_filepath,
+                    new_filepath,
+                    new_dir,
+                    insert_missing=True,
+                    use_extension_fast_path=True,
+                    precomputed_counts=precomputed_updates_map.get(
+                        (base_dir, new_filepath)
+                    ),
+                    ephemeral_hash=ephem_hash,
                 )
-                upd_cur = conn.execute(
-                    """
-                    UPDATE documents
-                    SET filepath = ?,
-                        user_verified_target_path = CASE
-                            WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
-                            ELSE ?
-                        END,
-                        user_verified_target_name = NULL
-                    WHERE base_dir = ? AND filepath = ?
-                    """,
-                    (new_filepath, new_dir, base_dir, old_filepath),
-                )
-                updated_rows = upd_cur.rowcount
-                if updated_rows == 0:
-                    upd_cur2 = conn.execute(
-                        """
-                        UPDATE documents
-                        SET filepath = ?,
-                            user_verified_target_path = CASE
-                                WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
-                                ELSE ?
-                            END,
-                            user_verified_target_name = NULL
-                        WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
-                        """,
-                        (new_filepath, new_dir, base_dir, old_filepath),
-                    )
-                    updated_rows = upd_cur2.rowcount
-                if updated_rows == 0 and new_dir and base_dir and new_filepath:
-                    f_hash = ephem_hash
-                    if not f_hash:
-                        disk_dst = os.path.join(base_dir, new_filepath)
-                        if os.path.isfile(disk_dst):
-                            from app.core.resilient_file_ops import resilient_file_hash
-
-                            with contextlib.suppress(OSError, ValueError):
-                                f_hash = resilient_file_hash(
-                                    disk_dst, skip_media_tags=True
-                                )
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO documents (
-                            base_dir, filepath, file_hash, extracted_text, user_verified_target_path
-                        )
-                        VALUES (?, ?, ?, NULL, ?)
-                        """,
-                        (base_dir, new_filepath, f_hash, new_dir),
-                    )
-                vt_row = conn.execute(
-                    "SELECT user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
-                    (base_dir, new_filepath),
-                ).fetchone()
-                eff_vt = vt_row[0] if vt_row else new_dir
-                eff_positive_dir = (
-                    None
-                    if isinstance(eff_vt, str) and eff_vt.startswith("!")
-                    else new_dir
-                )
-                cursor = conn.execute(
-                    "SELECT 1 FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ? LIMIT 1",
-                    (base_dir, old_filepath),
-                )
-                was_in = cursor.fetchone() is not None
-                if was_in:
-                    if not eff_positive_dir or not self._is_tfidf_eligible_extension(
-                        new_filepath
-                    ):
-                        still_eligible = False
-                    elif self._is_tfidf_eligible_extension(old_filepath):
-                        still_eligible = True
-                    else:
-                        cursor = conn.execute(
-                            "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                            (base_dir, new_filepath),
-                        )
-                        row = cursor.fetchone()
-                        decrypted_text = None
-                        if row and row[0]:
-                            try:
-                                decrypted_text = self.crypto.decrypt_text(row[0])
-                            except Exception:
-                                decrypted_text = None
-                        still_eligible = self._is_tfidf_eligible(
-                            new_filepath, decrypted_text
-                        )
-                    if still_eligible:
-                        conn.execute(
-                            "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
-                            (new_filepath, base_dir, old_filepath),
-                        )
-                        self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
-                    else:
-                        self._update_tfidf_for_document_conn(
-                            conn, base_dir, old_filepath, None, False
-                        )
-                else:
-                    if eff_positive_dir:
-                        counts = precomputed_updates_map.get((base_dir, new_filepath))
-                        if counts is None:
-                            cursor = conn.execute(
-                                "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                                (base_dir, new_filepath),
-                            )
-                            row = cursor.fetchone()
-                            if row and row[0]:
-                                try:
-                                    decrypted_text = self.crypto.decrypt_text(row[0])
-                                except Exception:
-                                    decrypted_text = None
-                                if decrypted_text and self._is_tfidf_eligible(
-                                    new_filepath, decrypted_text
-                                ):
-                                    counts = self.compute_term_frequencies(
-                                        decrypted_text
-                                    )
-                        if counts is not None:
-                            self._update_tfidf_for_document_conn(
-                                conn,
-                                base_dir,
-                                new_filepath,
-                                None,
-                                True,
-                                term_counts=counts,
-                            )
             elif item["type"] == "document_delete":
                 base_dir, del_filepath = item["args"]
                 del_filepath = del_filepath.replace("\\", "/")
@@ -2020,8 +2026,6 @@ class Database:
                 clear_vt = bool(item.get("clear_verified_target", False))
                 old_filepath = old_filepath.replace("\\", "/")
                 new_filepath = new_filepath.replace("\\", "/")
-                import os
-
                 new_dir = (
                     None
                     if clear_vt
@@ -2031,34 +2035,16 @@ class Database:
                 )
                 if new_dir:
                     try:
-                        ext_text = None
-                        with self._cache_lock:
-                            if (
-                                self._cached_base_dir == base_dir
-                                and self._cached_documents is not None
-                            ):
-                                if hasattr(
-                                    self._cached_documents, "get"
-                                ) and not isinstance(self._cached_documents, list):
-                                    cached_row = self._cached_documents.get(
-                                        old_filepath
-                                    )
-                                    if cached_row:
-                                        ext_text = cached_row[1]
-                                elif isinstance(self._cached_documents, list):
-                                    for r in self._cached_documents:
-                                        if r[0] == old_filepath:
-                                            ext_text = r[1]
-                                            break
+                        cached_row = self._lookup_cached_rows_by_norm_path(
+                            base_dir, (old_filepath,)
+                        ).get(old_filepath)
+                        ext_text = cached_row[1] if cached_row else None
                         if ext_text is None:
                             if conn_read is None:
                                 conn_read = get_db_connection(self.db_path)
-                            row = conn_read.execute(
-                                "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                                (base_dir, old_filepath),
-                            ).fetchone()
-                            if row and row[0]:
-                                ext_text = self.crypto.decrypt_text(row[0])
+                            ext_text = self._read_decrypted_document_text_conn(
+                                conn_read, base_dir, old_filepath
+                            )
                         if ext_text and self._is_tfidf_eligible(new_filepath, ext_text):
                             precomputed_updates_map[(base_dir, new_filepath)] = (
                                 self.compute_term_frequencies(ext_text)
@@ -2321,53 +2307,33 @@ class Database:
         if not base_dir or not filepaths:
             return []
 
-        query_fps: list[str] = []
-        seen_fps: set[str] = set()
-        for fp in filepaths:
-            if not fp:
-                continue
-            if fp not in seen_fps:
-                seen_fps.add(fp)
-                query_fps.append(fp)
-            norm_fp = fp.replace("\\", "/")
-            if norm_fp not in seen_fps:
-                seen_fps.add(norm_fp)
-                query_fps.append(norm_fp)
-
-        if not query_fps:
-            return []
-
-        conn = get_db_connection(self.db_path)
         results: list[tuple[str, str]] = []
-        with conn:
-            # Process in small chunks to avoid sqlite query argument limits
-            chunk_size = 50
-            for i in range(0, len(query_fps), chunk_size):
-                chunk = query_fps[i : i + chunk_size]
-                placeholders = ",".join(["?"] * len(chunk))
-                cursor = conn.execute(
-                    f"""
-                    SELECT filepath, extracted_text
-                    FROM documents
-                    WHERE base_dir = ? AND filepath IN ({placeholders})
-                    """,
-                    (base_dir, *chunk),
-                )
-                rows = cursor.fetchall()
-                for filepath, enc_text in rows:
-                    if enc_text:
-                        try:
-                            decrypted = self.crypto.decrypt_text(enc_text)
-                            dec_text = decrypted if decrypted is not None else ""
-                        except Exception:
-                            logging.debug(
-                                f"Failed to decrypt document text for {filepath}",
-                                exc_info=True,
-                            )
-                            dec_text = ""
-                    else:
-                        dec_text = ""
-                    results.append((filepath, dec_text))
+
+        def _on_text_row(row: Any) -> None:
+            filepath, enc_text = row
+            if enc_text:
+                try:
+                    decrypted = self.crypto.decrypt_text(enc_text)
+                    dec_text = decrypted if decrypted is not None else ""
+                except Exception:
+                    logging.debug(
+                        f"Failed to decrypt document text for {filepath}",
+                        exc_info=True,
+                    )
+                    dec_text = ""
+            else:
+                dec_text = ""
+            results.append((filepath, dec_text))
+
+        self._fetch_batched_rows_by_filepath(
+            base_dir,
+            filepaths,
+            table="documents",
+            columns="filepath, extracted_text",
+            chunk_size=50,
+            on_row=_on_text_row,
+            expand_slashes=True,
+        )
         return results
 
     def get_document_vector(self, base_dir: str, filepath: str) -> list[float] | None:
@@ -2398,32 +2364,27 @@ class Database:
         if not base_dir or not filepaths:
             return {}
 
-        filepaths_norm = [fp.replace("\\", "/") for fp in filepaths]
-        conn = get_db_connection(self.db_path)
-        results = {}
-        with conn:
-            import json
+        import json
 
-            chunk_size = 50
-            for i in range(0, len(filepaths_norm), chunk_size):
-                chunk = filepaths_norm[i : i + chunk_size]
-                placeholders = ",".join(["?"] * len(chunk))
-                cursor = conn.execute(
-                    f"""
-                    SELECT filepath, vector
-                    FROM document_vectors
-                    WHERE base_dir = ? AND filepath IN ({placeholders})
-                    """,
-                    (base_dir, *chunk),
-                )
-                rows = cursor.fetchall()
-                for filepath, enc_vector in rows:
-                    if enc_vector:
-                        try:
-                            decrypted = self.crypto.decrypt_vector(enc_vector)
-                            results[filepath] = json.loads(decrypted)
-                        except Exception:
-                            self.track_corrupted_vector(base_dir, filepath)
+        results: dict[str, list[float]] = {}
+
+        def _on_vector_row(row: Any) -> None:
+            filepath, enc_vector = row
+            if enc_vector:
+                try:
+                    decrypted = self.crypto.decrypt_vector(enc_vector)
+                    results[filepath] = json.loads(decrypted)
+                except Exception:
+                    self.track_corrupted_vector(base_dir, filepath)
+
+        self._fetch_batched_rows_by_filepath(
+            base_dir,
+            filepaths,
+            table="document_vectors",
+            columns="filepath, vector",
+            chunk_size=50,
+            on_row=_on_vector_row,
+        )
         return results
 
     def get_verified_historical_vectors(
@@ -2856,50 +2817,56 @@ class Database:
 
         return self.worker.execute_write(_write)
 
-    def get_quarantine_record(self, job_id: str) -> dict | None:
-        """Retrieve a quarantine staging record by job_id."""
+    _QUARANTINE_RECORD_COLUMNS = (
+        "job_id, base_dir, original_filepath, staged_filepath, file_hash, "
+        "status, policy_action, audit_log, created_at, updated_at, error_message"
+    )
+
+    @staticmethod
+    def _hydrate_quarantine_row(row: Any) -> dict[str, Any]:
+        """Hydrate a ``quarantine_records`` row tuple into a record dictionary."""
         import json
 
+        audit = []
+        if row[7]:
+            try:
+                audit = json.loads(row[7])
+            except Exception:
+                audit = []
+        return {
+            "job_id": row[0],
+            "base_dir": row[1],
+            "original_filepath": row[2],
+            "staged_filepath": row[3],
+            "file_hash": row[4],
+            "status": row[5],
+            "policy_action": row[6],
+            "audit_log": audit,
+            "created_at": row[8],
+            "updated_at": row[9],
+            "error_message": row[10],
+        }
+
+    @classmethod
+    def _hydrate_quarantine_rows(cls, rows: Iterable[Any]) -> list[dict[str, Any]]:
+        """Hydrate an iterable of ``quarantine_records`` row tuples."""
+        return [cls._hydrate_quarantine_row(row) for row in rows]
+
+    def get_quarantine_record(self, job_id: str) -> dict | None:
+        """Retrieve a quarantine staging record by job_id."""
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
-                """
-                SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
-                       status, policy_action, audit_log, created_at, updated_at, error_message
-                FROM quarantine_records
-                WHERE job_id = ?
-                """,
+                f"SELECT {self._QUARANTINE_RECORD_COLUMNS} FROM quarantine_records WHERE job_id = ?",
                 (job_id,),
             )
             row = cursor.fetchone()
-            if not row:
-                return None
-            audit = []
-            if row[7]:
-                try:
-                    audit = json.loads(row[7])
-                except Exception:
-                    audit = []
-            return {
-                "job_id": row[0],
-                "base_dir": row[1],
-                "original_filepath": row[2],
-                "staged_filepath": row[3],
-                "file_hash": row[4],
-                "status": row[5],
-                "policy_action": row[6],
-                "audit_log": audit,
-                "created_at": row[8],
-                "updated_at": row[9],
-                "error_message": row[10],
-            }
+            return self._hydrate_quarantine_row(row) if row else None
 
     def get_quarantine_records_by_base_dir(
         self, base_dir: str, status: str | None = None
     ) -> list[dict]:
         """Retrieve quarantine staging records for a base directory."""
-        import json
-
         if not base_dir:
             all_recs = self.get_all_quarantine_records()
             return (
@@ -2935,70 +2902,31 @@ class Database:
                 b_abs_slash,
                 b_abs_backslash,
             ]
+            candidate_clause = " OR ".join(
+                "LOWER(base_dir) = LOWER(?)" for _ in candidates
+            )
 
             if status:
                 cursor = conn.execute(
-                    """
-                    SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
-                           status, policy_action, audit_log, created_at, updated_at, error_message
+                    f"""
+                    SELECT {self._QUARANTINE_RECORD_COLUMNS}
                     FROM quarantine_records
-                    WHERE (
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?)
-                    ) AND (status = ? OR UPPER(status) = UPPER(?))
+                    WHERE ({candidate_clause}) AND (status = ? OR UPPER(status) = UPPER(?))
                     ORDER BY created_at ASC
                     """,
                     (*candidates, status, status),
                 )
-
             else:
                 cursor = conn.execute(
-                    """
-                    SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
-                           status, policy_action, audit_log, created_at, updated_at, error_message
+                    f"""
+                    SELECT {self._QUARANTINE_RECORD_COLUMNS}
                     FROM quarantine_records
-                    WHERE (
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?)
-                    )
+                    WHERE ({candidate_clause})
                     ORDER BY created_at ASC
                     """,
                     candidates,
                 )
-            rows = cursor.fetchall()
-            results = []
-            for row in rows:
-                audit = []
-                if row[7]:
-                    try:
-                        audit = json.loads(row[7])
-                    except Exception:
-                        audit = []
-                results.append(
-                    {
-                        "job_id": row[0],
-                        "base_dir": row[1],
-                        "original_filepath": row[2],
-                        "staged_filepath": row[3],
-                        "file_hash": row[4],
-                        "status": row[5],
-                        "policy_action": row[6],
-                        "audit_log": audit,
-                        "created_at": row[8],
-                        "updated_at": row[9],
-                        "error_message": row[10],
-                    }
-                )
+            results = self._hydrate_quarantine_rows(cursor.fetchall())
 
             if not results:
                 # Fallback matching for unusual or relative path representations
@@ -3025,40 +2953,9 @@ class Database:
 
     def get_all_quarantine_records(self) -> list[dict]:
         """Retrieve all quarantine staging records across all sessions."""
-        import json
-
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
-                """
-                SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
-                       status, policy_action, audit_log, created_at, updated_at, error_message
-                FROM quarantine_records
-                ORDER BY created_at ASC
-                """
+                f"SELECT {self._QUARANTINE_RECORD_COLUMNS} FROM quarantine_records ORDER BY created_at ASC"
             )
-            rows = cursor.fetchall()
-            results = []
-            for row in rows:
-                audit = []
-                if row[7]:
-                    try:
-                        audit = json.loads(row[7])
-                    except Exception:
-                        audit = []
-                results.append(
-                    {
-                        "job_id": row[0],
-                        "base_dir": row[1],
-                        "original_filepath": row[2],
-                        "staged_filepath": row[3],
-                        "file_hash": row[4],
-                        "status": row[5],
-                        "policy_action": row[6],
-                        "audit_log": audit,
-                        "created_at": row[8],
-                        "updated_at": row[9],
-                        "error_message": row[10],
-                    }
-                )
-            return results
+            return self._hydrate_quarantine_rows(cursor.fetchall())

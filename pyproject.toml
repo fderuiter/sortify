@@ -297,7 +297,7 @@ show_missing = true
 [tool.sortify.ruff-exception-ceilings]
 ".agents/skills/run-sortify/driver.py" = 1
 "app/core/analyzer_strategies.py" = 106
-"app/core/db.py" = 55
+"app/core/db.py" = 49
 "app/core/db_conn.py" = 32
 "app/core/db_worker.py" = 12
 "app/core/history.py" = 20
