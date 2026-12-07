@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from app.core.file_renamer import ContextExtractor, FileRenamerEngine
 from app.core.forensic_scanner import DiscoveredDocument
-from app.core.path_utils import sanitize_folder_key, sanitize_name
+from app.core.path_utils import _sanitize_folder_key_with_base, sanitize_name
 from app.plugins.clinical_compliance.clinical_renamer import ClinicalRenamer
 from app.plugins.clinical_compliance.cro_multi_study_pipeline import (
     CROMultiStudyPipeline,
@@ -39,10 +39,10 @@ def test_sanitize_name_strips_secret_patterns():
 
 
 def test_sanitize_folder_key_strips_secret_patterns():
-    """Verify sanitize_folder_key in path_utils.py strips secrets from folder keys."""
+    """Verify _sanitize_folder_key_with_base in path_utils.py strips secrets from folder keys."""
     # Folder key with secret
     raw_key = "Invoices/sk_live_51Nxabc123XYZ4567890abcdef/2026"
-    safe_key, transformed = sanitize_folder_key(raw_key)
+    safe_key, transformed = _sanitize_folder_key_with_base(raw_key)
 
     assert transformed is True
     assert "sk_live_" not in safe_key
@@ -51,7 +51,7 @@ def test_sanitize_folder_key_strips_secret_patterns():
 
     # Pure secret folder key -> Unnamed_safe
     pure_secret_key = "ghp_1234567890abcdef1234567890abcdef123456"
-    safe_pure, trans_pure = sanitize_folder_key(pure_secret_key)
+    safe_pure, trans_pure = _sanitize_folder_key_with_base(pure_secret_key)
     assert trans_pure is True
     assert safe_pure == "Unnamed_safe"
 

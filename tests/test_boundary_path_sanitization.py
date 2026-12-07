@@ -2,14 +2,14 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
-from app.core.path_utils import sanitize_folder_key
+from app.core.path_utils import _sanitize_folder_key_with_base
 from app.core.verifier import VerificationEngine
 
 
 def test_sanitize_folder_key_illegal_chars_and_null_bytes():
     """Verify illegal filesystem characters, colons, slashes, and null bytes are sanitized."""
     key = "Folder: 1/Type\x00Sub?Name"
-    safe_key, transformed = sanitize_folder_key(key)
+    safe_key, transformed = _sanitize_folder_key_with_base(key)
     assert transformed is True
     assert ":" not in safe_key
     assert "/" not in safe_key
@@ -22,7 +22,7 @@ def test_sanitize_folder_key_os_reserved_keywords():
     """Verify OS reserved names are mapped to safe variants."""
     reserved_keys = ["CON", "prn", "AUX", "NUL", "COM1", "LPT9"]
     for key in reserved_keys:
-        safe_key, transformed = sanitize_folder_key(key)
+        safe_key, transformed = _sanitize_folder_key_with_base(key)
         assert transformed is True
         assert safe_key.lower().endswith("_safe")
 
@@ -30,7 +30,7 @@ def test_sanitize_folder_key_os_reserved_keywords():
 def test_sanitize_folder_key_path_traversal():
     """Verify directory traversal segments like .. and . are stripped."""
     key = "../traversal_dir/sub"
-    safe_key, transformed = sanitize_folder_key(key)
+    safe_key, transformed = _sanitize_folder_key_with_base(key)
     assert transformed is True
     assert ".." not in safe_key
     assert safe_key == "traversal_dir_sub"

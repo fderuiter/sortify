@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "18dc5d18a44dfb67d0510da508caf88b18bbdd1731d22aa7af422a96d54a6630"
+    "checksum": "93abbcc00c06c230f636435d39f2925aed996c40bbaf60b775567e0d0e24a5a0"
   },
   "classes": [
     {
@@ -211,21 +211,6 @@
             }
           ],
           "returns": "bool"
-        },
-        {
-          "async": false,
-          "decorators": [
-            "@staticmethod"
-          ],
-          "name": "sanitize_plan",
-          "parameters": [
-            {
-              "annotation": "dict",
-              "default": null,
-              "name": "plan"
-            }
-          ],
-          "returns": "tuple[dict, list[str]]"
         },
         {
           "async": false,

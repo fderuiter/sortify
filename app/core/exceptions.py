@@ -72,10 +72,6 @@ class ArchiveSafetyError(SortifyBaseError):
 class SchemaValidationError(SortifyBaseError, ValueError):
     """Base exception for schema contract validation failures across event loop boundaries."""
 
-    def __init__(self, message: str, payload_context: str | None = None) -> None:
-        super().__init__(message)
-        self.payload_context = payload_context
-
 
 class AuditExportError(SortifyBaseError, OSError):
     """Base exception for audit report export and file write operations."""

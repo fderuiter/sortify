@@ -179,33 +179,33 @@ def test_sanitize_name_removes_secrets_and_preserves_extensions():
 
 
 def test_sanitize_folder_key_removes_secrets_from_path_segments():
-    """Verify sanitize_folder_key removes secret tokens from folder path segments and returns safe folder keys."""
-    from app.core.path_utils import sanitize_folder_key
+    """Verify _sanitize_folder_key_with_base removes secret tokens from folder path segments and returns safe folder keys."""
+    from app.core.path_utils import _sanitize_folder_key_with_base
 
     raw_key1 = "Folder/sk_live_51Nxabc123XYZ4567890abcdef/Documents"
-    safe_key1, transformed1 = sanitize_folder_key(raw_key1)
+    safe_key1, transformed1 = _sanitize_folder_key_with_base(raw_key1)
     assert transformed1 is True
     assert "sk_live_" not in safe_key1
     assert "Folder" in safe_key1
     assert "Documents" in safe_key1
 
     raw_win_key = r"Folder\sk_live_51Nxabc123XYZ4567890abcdef\Documents"
-    safe_win_key, transformed_win = sanitize_folder_key(raw_win_key)
+    safe_win_key, transformed_win = _sanitize_folder_key_with_base(raw_win_key)
     assert transformed_win is True
     assert "sk_live_" not in safe_win_key
     assert "Folder" in safe_win_key
     assert "Documents" in safe_win_key
 
     raw_key2 = "ghp_1234567890abcdef1234567890abcdef123456"
-    safe_key2, transformed2 = sanitize_folder_key(raw_key2)
+    safe_key2, transformed2 = _sanitize_folder_key_with_base(raw_key2)
     assert transformed2 is True
     assert safe_key2 == "Unnamed_safe"
     assert not contains_secrets(safe_key2)
 
 
 def test_sanitize_plan_sanitizes_leaf_filenames_and_target_filenames():
-    """Verify sanitize_plan sanitizes leaf node filenames and target filename fields in sorting plans."""
-    from app.core.path_utils import sanitize_plan
+    """Verify _sanitize_plan_with_base sanitizes leaf node filenames and target filename fields in sorting plans."""
+    from app.core.path_utils import _sanitize_plan_with_base
 
     plan = {
         "sk_live_51Nxabc123XYZ4567890abcdef": {
@@ -218,7 +218,7 @@ def test_sanitize_plan_sanitizes_leaf_filenames_and_target_filenames():
         }
     }
 
-    sanitized, warnings = sanitize_plan(plan)
+    sanitized, warnings = _sanitize_plan_with_base(plan)
 
     assert "Unnamed_safe" in sanitized
     dir_content = sanitized["Unnamed_safe"]
@@ -305,7 +305,7 @@ def test_high_entropy_subtoken_preserves_surrounding_segments():
 
 def test_macos_tmpdir_high_entropy_base_dir_preserved(tmp_path):
     """Verify macOS-style high-entropy TMPDIR segments in base_dir or existing directories are preserved."""
-    from app.core.path_utils import sanitize_folder_key
+    from app.core.path_utils import _sanitize_folder_key_with_base
     from app.core.verifier import VerificationEngine
 
     # 1. Virtual macOS base_dir passed to VerificationEngine.verify_plan_integrity
@@ -343,26 +343,26 @@ def test_macos_tmpdir_high_entropy_base_dir_preserved(tmp_path):
     assert f"{macos_base}/Docs" in result["plan"]
     assert f"{macos_base}/Unnamed_safe" in result["plan"]
 
-    # 2. Existing local directory with high-entropy OS temp segment called via sanitize_folder_key directly
+    # 2. Existing local directory with high-entropy OS temp segment called via _sanitize_folder_key_with_base directly
     existing_tmp = (
         tmp_path / "var" / "folders" / "24" / "8k48jl6d249rn9qfxwsl6xvm0000gn" / "T"
     )
     existing_tmp.mkdir(parents=True)
     raw_target = str(existing_tmp / "Sorted_Output")
-    safe_target, transformed = sanitize_folder_key(raw_target)
+    safe_target, transformed = _sanitize_folder_key_with_base(raw_target)
     assert safe_target == raw_target
     assert transformed is False
 
     # 3. UNC shares and reserved OS names in absolute path segments
-    unc_key, unc_trans = sanitize_folder_key(
+    unc_key, unc_trans = _sanitize_folder_key_with_base(
         r"\\server\share\sk_live_51Nxabc123XYZ4567890abcdef\Docs"
     )
     assert unc_key == r"\\server\share\Docs"
     assert unc_trans is True
 
-    short_unc, _ = sanitize_folder_key(r"\\server")
+    short_unc, _ = _sanitize_folder_key_with_base(r"\\server")
     assert short_unc == r"\\server"
 
-    reserved_abs, res_trans = sanitize_folder_key("/Volumes/Backup/CON.txt")
+    reserved_abs, res_trans = _sanitize_folder_key_with_base("/Volumes/Backup/CON.txt")
     assert reserved_abs == "/Volumes/Backup/CON_safe.txt"
     assert res_trans is True

@@ -8,7 +8,11 @@ import pytest
 from app.core.exceptions import ArchiveCorruptionError
 from app.core.mover import AsyncMoveEngine
 from app.core.offline_loader import OfflineModelLoader
-from app.core.path_utils import safe_extract_path, sanitize_filename, sanitize_plan
+from app.core.path_utils import (
+    _sanitize_plan_with_base,
+    safe_extract_path,
+    sanitize_filename,
+)
 from app.core.verifier import VerificationEngine, VirtualFilesystemTracker
 
 
@@ -41,7 +45,7 @@ def test_sanitize_filename_neutralizes_traversal_operators_and_absolute_prefixes
 
 
 def test_sanitize_plan_neutralizes_target_filename():
-    """Verify sanitize_plan strips traversal operators from both file keys and target_filename metadata."""
+    """Verify _sanitize_plan_with_base strips traversal operators from both file keys and target_filename metadata."""
     plan = {
         "Documents": {
             "../../etc/passwd": {
@@ -57,7 +61,7 @@ def test_sanitize_plan_neutralizes_target_filename():
         }
     }
 
-    sanitized, warnings = sanitize_plan(plan)
+    sanitized, warnings = _sanitize_plan_with_base(plan)
 
     # File keys should be sanitized to basenames
     assert "passwd" in sanitized["Documents"]

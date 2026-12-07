@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.domain_contracts import SortingPlanModel
 from app.core.policy_engine import PolicyEngine
 
 
@@ -53,7 +52,7 @@ def test_validate_lock_path_backward_compatibility():
 
 
 def test_sorting_plan_invalid_locks_property():
-    """Verify SortingPlan and SortingPlanModel support invalid_locks property."""
+    """Verify SortingPlan supports invalid_locks property."""
     plan = SortingPlan(
         invalid_locks={"file1.pdf": "Invalid lock path: contains traversal"}
     )
@@ -65,11 +64,9 @@ def test_sorting_plan_invalid_locks_property():
         "file1.pdf": "Invalid lock path: contains traversal"
     }
 
-    # Model validation
-    model = SortingPlanModel(invalid_locks={"doc.docx": "Illegal char"})
-    assert model.invalid_locks == {"doc.docx": "Illegal char"}
-
-    validated_plan = SortingPlan.model_validate(model)
+    validated_plan = SortingPlan.model_validate(
+        {"invalid_locks": {"doc.docx": "Illegal char"}}
+    )
     assert validated_plan.invalid_locks == {"doc.docx": "Illegal char"}
 
 

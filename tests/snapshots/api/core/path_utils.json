@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "b58d844914d6298898d3baf2677a2a8ba251f818e89c19367df9a44c3df11a73"
+    "checksum": "43db410ba267db96fad8705be23813420ec1b95b5f2786ec88ce629944a50176"
   },
   "classes": [],
   "functions": [
@@ -254,19 +254,6 @@
     {
       "async": false,
       "decorators": [],
-      "name": "sanitize_folder_key",
-      "parameters": [
-        {
-          "annotation": "str",
-          "default": null,
-          "name": "key"
-        }
-      ],
-      "returns": "tuple[str, bool]"
-    },
-    {
-      "async": false,
-      "decorators": [],
       "name": "sanitize_name",
       "parameters": [
         {
@@ -276,19 +263,6 @@
         }
       ],
       "returns": "str"
-    },
-    {
-      "async": false,
-      "decorators": [],
-      "name": "sanitize_plan",
-      "parameters": [
-        {
-          "annotation": "Any",
-          "default": null,
-          "name": "plan"
-        }
-      ],
-      "returns": "tuple[dict, list[str]]"
     },
     {
       "async": false,
