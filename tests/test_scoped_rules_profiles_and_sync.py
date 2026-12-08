@@ -134,6 +134,63 @@ def test_settings_schema_validates_scoped_and_disabled_learned_rules(tmp_path: P
     assert settings_file.is_file()
 
 
+def test_scoped_active_and_disabled_rule_table_merges(tmp_path: Path):
+    """Verify ScopedSettingsView merges global and folder-scoped active/disabled dicts for KEYWORD_RULES and LEARNED_RULES."""
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.KEYWORD_RULES = {"keep_kw": "Global/Keep", "disable_kw": "Global/Disable"}
+    settings.DISABLED_KEYWORD_RULES = {
+        "reenable_kw": "Global/Reenable",
+        "stay_dis_kw": "Global/Dis",
+    }
+    settings.LEARNED_RULES = {
+        "keep_lr": "Global/KeepL",
+        "disable_lr": "Global/DisableL",
+    }
+    settings.DISABLED_LEARNED_RULES = {
+        "reenable_lr": "Global/ReenableL",
+        "stay_dis_lr": "Global/DisL",
+    }
+
+    folder = tmp_path / "Work"
+    folder.mkdir()
+    scope = settings.for_folder(str(folder))
+    scope.KEYWORD_RULES = {"reenable_kw": "Work/Active", "new_kw": "Work/New"}
+    scope.DISABLED_KEYWORD_RULES = {"disable_kw": "Work/Muted"}
+    scope.LEARNED_RULES = {"reenable_lr": "Work/ActiveL", "new_lr": "Work/NewL"}
+    scope.DISABLED_LEARNED_RULES = {"disable_lr": "Work/MutedL"}
+
+    assert scope.KEYWORD_RULES == {
+        "keep_kw": "Global/Keep",
+        "reenable_kw": "Work/Active",
+        "new_kw": "Work/New",
+    }
+    assert scope.DISABLED_KEYWORD_RULES == {
+        "stay_dis_kw": "Global/Dis",
+        "disable_kw": "Work/Muted",
+    }
+    assert scope.LEARNED_RULES == {
+        "keep_lr": "Global/KeepL",
+        "reenable_lr": "Work/ActiveL",
+        "new_lr": "Work/NewL",
+    }
+    assert scope.DISABLED_LEARNED_RULES == {
+        "stay_dis_lr": "Global/DisL",
+        "disable_lr": "Work/MutedL",
+    }
+
+    isolated_scope = settings.for_folder(str(folder), fallback_to_global=False)
+    assert isolated_scope.KEYWORD_RULES == {
+        "reenable_kw": "Work/Active",
+        "new_kw": "Work/New",
+    }
+    assert isolated_scope.DISABLED_KEYWORD_RULES == {"disable_kw": "Work/Muted"}
+    assert isolated_scope.LEARNED_RULES == {
+        "reenable_lr": "Work/ActiveL",
+        "new_lr": "Work/NewL",
+    }
+    assert isolated_scope.DISABLED_LEARNED_RULES == {"disable_lr": "Work/MutedL"}
+
+
 def test_folder_scoped_templates_and_learned_rules_do_not_leak_across_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
