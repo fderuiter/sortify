@@ -1092,7 +1092,7 @@ def export_active_rules(
         copy.deepcopy(dict(p)) for p in (getattr(ext_source, "POLICIES", []) or [])
     ]
 
-    if "hazel" in fmt_clean or fmt_clean in ("hazelrules",):
+    if "hazel" in fmt_clean:
         hazel_field_map = {
             "name": "Name",
             "extension": "Extension",

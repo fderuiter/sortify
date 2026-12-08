@@ -32,18 +32,6 @@ TERMINAL_QUARANTINE_STATES: frozenset[str] = frozenset(
     }
 )
 
-ACTIVE_QUARANTINE_STATES: frozenset[str] = frozenset(
-    {
-        "STAGED",
-        "IN_INSPECTION",
-        "QUARANTINED",
-        "MANUAL_REVIEW_REQUIRED",
-        "REDACTED",
-        "ARCHIVED",
-        "UNARCHIVED",
-    }
-)
-
 UI_VISIBLE_QUARANTINE_STATES: tuple[str, ...] = (
     "STAGED",
     "QUARANTINED",

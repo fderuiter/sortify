@@ -51,7 +51,6 @@ _POLICY_ACTION_LABELS: dict[str, str] = {
     "redact": "Redact",
     "archive": "Archive",
     "unarchive": "Unarchive",
-    "retain": "Retain",
     "release": "Release",
     "dismiss": "Dismiss",
     "trash": "Trash",
@@ -65,7 +64,7 @@ def _format_mapped_label(raw_value: Any, mapping: dict[str, str]) -> str:
     text = str(raw_value or "").strip()
     if not text:
         return ""
-    return mapping.get(text.lower(), text.replace("_", " ").title())
+    return mapping.get(text.lower(), text)
 
 
 def format_routing_source_label(raw_source: Any) -> str:

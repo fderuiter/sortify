@@ -483,20 +483,6 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         self._refresh_ui_state()
         self.set_interval(0.2, self._poll_download_status)
 
-    def _apply_proxy(self) -> str:
-        """Persist and apply proxy setting (kept for backward compatibility)."""
-        p_val = self.query_one("#input-proxy", Input).value.strip()
-        if self.settings:
-            setattr(self.settings, "PROXY", p_val)
-            if hasattr(self.settings, "_save"):
-                with contextlib.suppress(Exception):
-                    self.settings._save()
-        from app.core.downloader import DownloadManager
-
-        dm = DownloadManager.get_instance()
-        dm.update_proxy(p_val)
-        return p_val
-
     def _apply_provisioning_settings(self) -> tuple[str, str]:
         """Validate, persist, and apply mirror, advisory, and proxy controls."""
         from app.core.downloader import DEFAULT_MODEL_URL, DownloadManager

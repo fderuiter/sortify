@@ -24,7 +24,10 @@ from textual.widgets import (
 )
 from textual.widgets.data_table import ColumnKey, RowKey
 
-from app.core.domain_contracts import TERMINAL_QUARANTINE_STATES
+from app.core.domain_contracts import (
+    TERMINAL_QUARANTINE_STATES,
+    UI_VISIBLE_QUARANTINE_STATES,
+)
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import format_policy_action_label
@@ -62,10 +65,9 @@ def format_quarantine_job_label(raw_job_id: Any) -> str:
     text = str(raw_job_id or "").strip()
     if not text:
         return "-"
-    if text.startswith("qjob_mover_"):
-        return f"Hold {text[len('qjob_mover_') :]}"
-    if text.startswith("qjob_"):
-        return f"Hold {text[len('qjob_') :]}"
+    for prefix in ("qjob_mover_", "qjob_"):
+        if text.startswith(prefix):
+            return f"Hold {text.removeprefix(prefix)}"
     return text
 
 
@@ -463,15 +465,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                         [
                             ("Active Holds", "ACTIVE"),
                             ("All Statuses", "ALL"),
-                            ("Staged", "STAGED"),
-                            ("Quarantined", "QUARANTINED"),
-                            ("Manual Review", "MANUAL_REVIEW_REQUIRED"),
-                            ("In Inspection", "IN_INSPECTION"),
-                            ("Redacted", "REDACTED"),
-                            ("Archived", "ARCHIVED"),
-                            ("Unarchived", "UNARCHIVED"),
-                            ("Released", "RELEASED"),
-                            ("Dismissed", "DISMISSED"),
+                            *(
+                                (format_quarantine_status_label(st), st)
+                                for st in UI_VISIBLE_QUARANTINE_STATES
+                            ),
                         ],
                         value="ACTIVE",
                         id="quarantine-status-filter",

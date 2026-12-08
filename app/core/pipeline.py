@@ -2325,7 +2325,7 @@ class DropBatchCoordinator:
                     excl = bool(spec["is_excluded"])
                     node["is_excluded"] = excl
                     node["is_checked"] = not excl
-                if "conflict_policy" in spec and spec["conflict_policy"]:
+                if spec.get("conflict_policy"):
                     item_pol = str(spec["conflict_policy"]).strip().lower()
                     if item_pol not in ("rename", "overwrite", "skip"):
                         raise ValueError(

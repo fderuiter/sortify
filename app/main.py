@@ -1625,7 +1625,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 return
             for idx, item in enumerate(results):
                 if idx > 0:
-                    print("")
+                    print()
                 _print_daemon_control_result(action, item)
     except Exception as e:
         emit_cli_error(
