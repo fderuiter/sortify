@@ -397,6 +397,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                     inp_proxy = Input(
                         value=str(proxy_val),
                         placeholder="Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080)",
+                        password=True,
                         id="input-wizard-proxy",
                     )
                     inp_proxy.tooltip = "Optional HTTP/HTTPS proxy URL used when downloading local AI model weights"

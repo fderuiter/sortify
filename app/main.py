@@ -1469,6 +1469,8 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
     """View or update application settings."""
     import json
 
+    from app.core.text_utils import redact_proxy_url, sanitize_secret_patterns
+
     apply_global_cli_flags(settings, args)
     json_output = bool(getattr(args, "json", False))
 
@@ -1482,8 +1484,16 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
                     setattr(settings, key_upper, new_val)
                     settings.flush()
                 except Exception as ex:
+                    if key_upper == "PROXY":
+                        display_value = redact_proxy_url(value)
+                        err_text = sanitize_secret_patterns(str(ex))
+                        if value and display_value != value:
+                            err_text = err_text.replace(value, display_value)
+                    else:
+                        display_value = value
+                        err_text = str(ex)
                     emit_cli_error(
-                        f"Error: Failed to set configuration key '{key_upper}' to '{value}': {ex}",
+                        f"Error: Failed to set configuration key '{key_upper}' to '{display_value}': {err_text}",
                         json_mode=json_output,
                         exit_code=1,
                     )
@@ -1496,6 +1506,8 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
 
     quiet = getattr(args, "quiet", False)
     settings_dict = settings._settings_model.model_dump(mode="json")
+    if isinstance(settings_dict.get("PROXY"), str) and settings_dict["PROXY"]:
+        settings_dict["PROXY"] = redact_proxy_url(settings_dict["PROXY"])
     if json_output:
         sys.stdout.write(json.dumps(settings_dict, indent=2) + "\n")
         sys.stdout.flush()

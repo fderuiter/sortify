@@ -809,3 +809,39 @@ def test_wizard_playground_sync_works_while_starter_packs_collapsed(tmp_path):
             assert "[active]" in summary
 
     asyncio.run(_test())
+
+
+def test_wizard_proxy_input_is_masked(tmp_path):
+    """Verify #input-wizard-proxy renders with password=True while preserving decrypted .value on save."""
+    from unittest.mock import patch
+
+    from textual.widgets import Button, Input, Switch
+
+    async def _test():
+        ws = tmp_path / "masked_proxy_ws"
+        ws.mkdir()
+        raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.PROXY = raw_proxy
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            inp_proxy = modal.query_one("#input-wizard-proxy", Input)
+            assert inp_proxy.password is True
+            assert inp_proxy.value == raw_proxy
+
+            modal.query_one("#input-dir", Input).value = str(ws)
+            modal.query_one("#switch-consent", Switch).value = False
+            await pilot.pause(0.05)
+
+            with patch.object(app, "action_scan_directory"):
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+
+            assert settings.PROXY == raw_proxy
+
+    asyncio.run(_test())
