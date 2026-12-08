@@ -38,7 +38,7 @@ from app.ui.modals.models import ModelManagerModal
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
 def _write_valid_gguf(path: Path, version: int = 3) -> Path:
