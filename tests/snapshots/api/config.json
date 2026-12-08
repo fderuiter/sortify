@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fd6637ba19e087cda159b19b2b9bfd0656029457d21f51c6642e8ca385757569"
+    "checksum": "f316dfbb4e49da11e65cfb990dcf342af6751f811bce5705ad9b204d05ff5235"
   },
   "classes": [
     {
@@ -667,13 +667,6 @@
       "async": false,
       "decorators": [],
       "name": "app_env_file",
-      "parameters": [],
-      "returns": "Path"
-    },
-    {
-      "async": false,
-      "decorators": [],
-      "name": "get_app_dir",
       "parameters": [],
       "returns": "Path"
     },

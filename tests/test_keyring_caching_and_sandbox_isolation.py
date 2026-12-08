@@ -628,3 +628,84 @@ def test_in_process_bounded_keyring_timeout_delete_and_selective_cache_clear(
     assert resolve_db_crypto(db_a) is inst_a
     assert resolve_db_crypto(db_b) is not inst_b
     clear_connection_cache(only_current_and_inactive=False)
+
+
+@pytest.mark.parametrize(
+    "backend",
+    ["keyring.backends.fail.Keyring", "keyring.backends.null.Keyring"],
+)
+def test_cold_db_connection_skips_heavy_imports(tmp_path: Path, backend: str) -> None:
+    """Opening a database in a fresh subprocess must not eagerly import numpy, keyring, or app.config."""
+    db_path = tmp_path / "cold_open.db"
+    runner = textwrap.dedent(
+        f"""
+        import sys
+        from app.core.db_conn import get_db_connection
+
+        conn = get_db_connection({str(db_path)!r})
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+        forbidden = ("numpy", "keyring", "app.config", "pydantic", "pydantic_settings")
+        loaded = [mod for mod in forbidden if mod in sys.modules]
+        assert not loaded, f"Unexpected eager imports during cold get_db_connection(): {{loaded}}"
+        """
+    )
+
+    env = dict(os.environ)
+    env["AUTOSORTER_APP_DIR"] = str(tmp_path / "app_state")
+    env["SORTIFY_KEYS_DIR"] = str(tmp_path / "app_keys")
+    env["PYTHON_KEYRING_BACKEND"] = backend
+    existing_py_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{existing_py_path}"
+        if existing_py_path
+        else str(REPO_ROOT)
+    )
+
+    proc = subprocess.run(
+        [sys.executable, "-c", runner],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, (
+        f"Cold DB open check failed for {backend}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+
+
+def test_lazy_crypto_attributes_and_sys_modules_keyring_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify PEP 562 crypto attributes, VectorBuffer numpy handling, and sys.modules keyring precedence."""
+    from app.core import crypto as crypto_mod
+
+    # 1. PEP 562 __getattr__ resolves keyring and np, and raises AttributeError for unknown names
+    assert crypto_mod.keyring is keyring
+    np_mod = crypto_mod.np
+    assert np_mod is not None
+    with pytest.raises(AttributeError):
+        _ = getattr(crypto_mod, "nonexistent_crypto_attr")
+
+    # 2. VectorBuffer and zero_vector_buffer operate on already-loaded np.ndarray
+    arr = np_mod.array([1.25, 2.5, 3.75], dtype=np_mod.float64)
+    buf = crypto_mod.VectorBuffer(arr)
+    assert len(buf) == 3
+    assert buf.to_list() == pytest.approx([1.25, 2.5, 3.75])
+    crypto_mod.zero_vector_buffer(arr)
+    assert arr.tolist() == [0.0, 0.0, 0.0]
+
+    # 3. When keyring is already in sys.modules, patches remain active even under fail backend env
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+    monkeypatch.setattr(keyring, "get_password", lambda *_a: "patched-secret")
+    crypto_mod._reset_keyring_probe_cache()
+    assert crypto_mod._keyring_get_password("AutoSorter", "acct") == "patched-secret"
+
+    # 4. get_app_dir is defined in app.core.path_utils and re-exported by app.config
+    import app.config
+    from app.core import path_utils
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "custom_app"))
+    assert path_utils.get_app_dir() == (tmp_path / "custom_app").resolve()
+    assert app.config._resolve_app_dir is path_utils._resolve_app_dir

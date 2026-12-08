@@ -15,7 +15,9 @@ from app.core.extractor import (
     process_item_worker,
 )
 from app.core.history import HistoryManager
+from app.core.move_retry import execute_journaled_retry
 from app.core.mover import (
+    _get_safe_path_with_reservations,
     execute_moves,
     get_safe_path,
 )
@@ -507,3 +509,254 @@ def test_remove_empty_dirs_exception(test_history_env: HistoryEnv):
     # A folder that can't be removed is left in place and not counted.
     assert d1.is_dir()
     assert summary["deleted_folders"] == 0
+
+
+def test_safe_path_cached_counters_prepopulated_and_gaps(tmp_path):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    for name in ("doc.txt", "doc_1.txt", "doc_3.txt"):
+        (dest / name).write_text("existing")
+
+    next_counters: dict[tuple[str, str, str], int] = {}
+    reserved: set[str] = set()
+    resolved: list[str] = []
+
+    # First chunk: fills gap doc_2.txt then doc_4.txt
+    for i in range(2):
+        src = tmp_path / f"src_{i}" / "doc.txt"
+        src.parent.mkdir()
+        src.write_text(f"payload-{i}")
+        cand = _get_safe_path_with_reservations(
+            str(dest), "doc.txt", str(src), reserved, next_counters=next_counters
+        )
+        reserved.add(os.path.normcase(os.path.abspath(cand)))
+        resolved.append(os.path.basename(cand))
+
+    for name in resolved:
+        (dest / name).write_text("moved")
+
+    # Simulate chunk boundary: reserved resets while next_counters persists
+    reserved.clear()
+    for i in range(2, 5):
+        src = tmp_path / f"src_{i}" / "doc.txt"
+        src.parent.mkdir()
+        src.write_text(f"payload-{i}")
+        cand = _get_safe_path_with_reservations(
+            str(dest), "doc.txt", str(src), reserved, next_counters=next_counters
+        )
+        reserved.add(os.path.normcase(os.path.abspath(cand)))
+        resolved.append(os.path.basename(cand))
+
+    assert resolved == ["doc_2.txt", "doc_4.txt", "doc_5.txt", "doc_6.txt", "doc_7.txt"]
+
+    # External write creates doc_8.txt mid-run; probing must advance safely to doc_9.txt
+    (dest / "doc_8.txt").write_text("external")
+    src_ext = tmp_path / "src_ext" / "doc.txt"
+    src_ext.parent.mkdir()
+    src_ext.write_text("payload-ext")
+    cand_ext = _get_safe_path_with_reservations(
+        str(dest), "doc.txt", str(src_ext), reserved, next_counters=next_counters
+    )
+    assert os.path.basename(cand_ext) == "doc_9.txt"
+
+
+def test_safe_path_cached_counters_samefile_in_place(tmp_path):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    for name in ("report.txt", "report_1.txt", "report_2.txt", "report_3.txt"):
+        (dest / name).write_text(name)
+
+    next_counters: dict[tuple[str, str, str], int] = {}
+    reserved: set[str] = set()
+
+    external_src = tmp_path / "incoming" / "report.txt"
+    external_src.parent.mkdir()
+    external_src.write_text("incoming")
+
+    first = _get_safe_path_with_reservations(
+        str(dest),
+        "report.txt",
+        str(external_src),
+        reserved,
+        next_counters=next_counters,
+    )
+    assert os.path.basename(first) == "report_4.txt"
+    reserved.add(os.path.normcase(os.path.abspath(first)))
+
+    # In-place source at suffix k=2 (< cached counter 5) must still return itself
+    in_place_suffixed = dest / "report_2.txt"
+    assert _get_safe_path_with_reservations(
+        str(dest),
+        "report.txt",
+        str(in_place_suffixed),
+        reserved,
+        next_counters=next_counters,
+    ) == str(in_place_suffixed)
+
+    # In-place source at unsuffixed base name must also return itself
+    in_place_base = dest / "report.txt"
+    assert _get_safe_path_with_reservations(
+        str(dest),
+        "report.txt",
+        str(in_place_base),
+        reserved,
+        next_counters=next_counters,
+    ) == str(in_place_base)
+
+    # Subsequent external collision resumes at cached counter 5
+    second_src = tmp_path / "incoming2" / "report.txt"
+    second_src.parent.mkdir()
+    second_src.write_text("incoming2")
+    second = _get_safe_path_with_reservations(
+        str(dest), "report.txt", str(second_src), reserved, next_counters=next_counters
+    )
+    assert os.path.basename(second) == "report_5.txt"
+
+
+def test_safe_path_cached_counters_case_variants(tmp_path):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    next_counters: dict[tuple[str, str, str], int] = {}
+    reserved: set[str] = set()
+    names = ["Photo.JPG", "photo.jpg", "PHOTO.jpg"]
+    resolved: list[str] = []
+
+    with mock.patch("app.core.mover.os.path.normcase", side_effect=str.lower):
+        for idx, fname in enumerate(names):
+            src = tmp_path / f"src_{idx}" / fname
+            src.parent.mkdir()
+            src.write_text(f"img-{idx}")
+            cand = _get_safe_path_with_reservations(
+                str(dest), fname, str(src), reserved, next_counters=next_counters
+            )
+            reserved.add(os.path.normcase(os.path.abspath(cand)))
+            resolved.append(os.path.basename(cand))
+
+    assert resolved == ["Photo.JPG", "photo_1.jpg", "PHOTO_2.jpg"]
+
+
+def test_safe_path_cached_counters_1000_file_collision_benchmark(tmp_path):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    next_counters: dict[tuple[str, str, str], int] = {}
+    resolved_names: list[str] = []
+    real_lexists = os.path.lexists
+    lexists_calls = 0
+
+    def counting_lexists(path):
+        nonlocal lexists_calls
+        lexists_calls += 1
+        return real_lexists(path)
+
+    with mock.patch("app.core.mover.os.path.lexists", side_effect=counting_lexists):
+        for chunk_idx in range(10):
+            reserved: set[str] = set()
+            chunk_targets: list[str] = []
+            for item_idx in range(100):
+                src = str(tmp_path / f"c{chunk_idx}_f{item_idx}" / "file.txt")
+                cand = _get_safe_path_with_reservations(
+                    str(dest), "file.txt", src, reserved, next_counters=next_counters
+                )
+                reserved.add(os.path.normcase(os.path.abspath(cand)))
+                chunk_targets.append(cand)
+                resolved_names.append(os.path.basename(cand))
+            for target in chunk_targets:
+                Path(target).write_text("x")
+
+    expected = ["file.txt"] + [f"file_{i}.txt" for i in range(1, 1000)]
+    assert resolved_names == expected
+    assert lexists_calls == 1000
+
+
+def test_execute_moves_multi_chunk_collisions_bounded_lexists(
+    test_history_env: HistoryEnv,
+):
+    base_dir, db, _, history_manager, _ = test_history_env
+    work_dir = Path(base_dir)
+    total_files = 120
+    dest_folder: dict[str, dict[str, str]] = {}
+
+    for idx in range(total_files):
+        sub = work_dir / f"src_{idx:03d}"
+        sub.mkdir()
+        (sub / "dup.txt").write_text(f"content-{idx}")
+        dest_folder[f"item_{idx:03d}"] = {
+            "__type__": "file",
+            "relative_source": f"../src_{idx:03d}/dup.txt",
+            "target_filename": "dup.txt",
+        }
+
+    plan = {"target": dest_folder}
+    real_lexists = os.path.lexists
+    target_dir_norm = os.path.normcase(os.path.abspath(str(work_dir / "target")))
+    target_lexists_calls = 0
+
+    def counting_lexists(path):
+        nonlocal target_lexists_calls
+        if (
+            os.path.normcase(os.path.abspath(os.path.dirname(str(path))))
+            == target_dir_norm
+        ):
+            target_lexists_calls += 1
+        return real_lexists(path)
+
+    with mock.patch("app.core.mover.os.path.lexists", side_effect=counting_lexists):
+        execute_moves(
+            base_dir,
+            plan,
+            db,
+            history_manager,
+            batch_size=30,
+        )
+
+    moved_files = sorted(p.name for p in (work_dir / "target").iterdir())
+    expected = sorted(["dup.txt"] + [f"dup_{i}.txt" for i in range(1, total_files)])
+    assert moved_files == expected
+    # Linear bound: O(K) target lexists checks (~5 per file across resolve/move/verify)
+    # instead of O(K^2) (> 7,000 for 120 files)
+    assert target_lexists_calls <= total_files * 6
+
+
+def test_execute_journaled_retry_collisions_reuse_cached_counters(tmp_path):
+    base_dir = tmp_path / "workspace"
+    dest_dir = base_dir / "dest"
+    dest_dir.mkdir(parents=True)
+
+    total_retries = 40
+    failed_items: list[dict[str, str]] = []
+    for idx in range(total_retries):
+        src = base_dir / f"retry_src_{idx}" / "item.txt"
+        src.parent.mkdir(parents=True)
+        src.write_text(f"retry-{idx}")
+        failed_items.append(
+            {
+                "source_path": str(src),
+                "destination_path": str(dest_dir / "item.txt"),
+            }
+        )
+
+    real_lexists = os.path.lexists
+    dest_dir_norm = os.path.normcase(os.path.abspath(str(dest_dir)))
+    dest_lexists_calls = 0
+
+    def counting_lexists(path):
+        nonlocal dest_lexists_calls
+        if (
+            os.path.normcase(os.path.abspath(os.path.dirname(str(path))))
+            == dest_dir_norm
+        ):
+            dest_lexists_calls += 1
+        return real_lexists(path)
+
+    with mock.patch("app.core.mover.os.path.lexists", side_effect=counting_lexists):
+        result = execute_journaled_retry(str(base_dir), failed_items)
+
+    assert result["retried_count"] == total_retries
+    retried_files = sorted(p.name for p in dest_dir.iterdir())
+    expected = sorted(["item.txt"] + [f"item_{i}.txt" for i in range(1, total_retries)])
+    assert retried_files == expected
+    # Linear bound: O(K) lexists checks (~4 per item across resolve/boundary/resilient_move)
+    # instead of O(K^2) (> 900 for 40 colliding retries)
+    assert dest_lexists_calls <= total_retries * 5

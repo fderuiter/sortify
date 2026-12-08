@@ -192,6 +192,7 @@ def execute_journaled_retry(
     retry_completions: list[dict[str, Any]] = []
     db_updates_batch: list[dict[str, Any]] = []
     reserved_retry_dests: set[str] = set()
+    retry_next_counters: dict[tuple[str, str, str], int] = {}
     total = len(failed_items)
 
     eff_session_id: str | None = session_id
@@ -250,7 +251,11 @@ def execute_journaled_retry(
                     os.makedirs(dst_dir, exist_ok=True)
                     target_dst = os.path.normpath(
                         _get_safe_path_with_reservations(
-                            dst_dir, os.path.basename(dst), src, reserved_retry_dests
+                            dst_dir,
+                            os.path.basename(dst),
+                            src,
+                            reserved_retry_dests,
+                            next_counters=retry_next_counters,
                         )
                     )
                     reserved_retry_dests.add(
