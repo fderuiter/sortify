@@ -257,7 +257,12 @@ def test_model_manager_retry_download(temp_workspace):
             modal = app.screen
             assert isinstance(modal, ModelManagerModal)
 
-            with patch.object(DownloadManager, "start_download") as mock_start:
+            with (
+                patch(
+                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                ),
+                patch.object(DownloadManager, "start_download") as mock_start,
+            ):
                 modal.action_retry_download()
                 await pilot.pause(0.1)
 
@@ -316,7 +321,12 @@ def test_model_manager_proxy_setting_sync(temp_workspace):
             inp_proxy = modal.query_one("#input-proxy", Input)
             inp_proxy.value = "http://127.0.0.1:8080"
 
-            with patch.object(DownloadManager, "start_download"):
+            with (
+                patch(
+                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                ),
+                patch.object(DownloadManager, "start_download"),
+            ):
                 modal.action_start_download()
                 await pilot.pause(0.1)
 

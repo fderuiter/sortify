@@ -359,12 +359,16 @@ def test_wizard_finish_with_consent_provisions_or_falls_back_cleanly(tmp_path):
             dm = DownloadManager.get_instance()
 
             def _fake_start_download(
-                url, target_dir, progress_callback=None, proxy=None
+                url, target_dir, progress_callback=None, proxy=None, settings=None
             ):
                 dm.transition_to(DownloadState.DOWNLOADING)
                 dm.state["progress"] = 0.35
 
             with (
+                patch(
+                    "app.core.downloader.is_onnxruntime_available",
+                    return_value=True,
+                ),
                 patch.object(
                     dm, "start_download", side_effect=_fake_start_download
                 ) as mock_dl,
@@ -379,6 +383,7 @@ def test_wizard_finish_with_consent_provisions_or_falls_back_cleanly(tmp_path):
                 assert (
                     mock_dl.call_args.kwargs["proxy"] == "http://proxy.corp.local:8080"
                 )
+                assert mock_dl.call_args.kwargs["settings"] is settings
                 mock_scan.assert_called_once()
 
             sb = app.query_one("#status-bar", Static)

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "b729201bc6442cd0ee96b55d53b586173fe65b2fc63e800baa3918d906c3cc97"
+    "checksum": "3ecedfb5211d9802b1b50ea0f4548bb62b55622082d45d7fc368b18473748a2e"
   },
   "classes": [
     {
@@ -411,7 +411,13 @@
       "async": false,
       "decorators": [],
       "name": "resolve_easyocr_model_dir",
-      "parameters": [],
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
       "returns": "str | None"
     }
   ]

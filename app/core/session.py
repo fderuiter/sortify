@@ -129,11 +129,26 @@ class AppSession:
                     gen_model_path = None
                     is_custom_gen_path = False
                     if self.settings.AI_CONSENT_GRANTED:
+                        raw_settings_gen = getattr(
+                            self.settings, "GENERATIVE_MODEL_PATH", ""
+                        )
+                        settings_gen_path = (
+                            raw_settings_gen.strip()
+                            if isinstance(raw_settings_gen, str)
+                            else ""
+                        )
                         env_gen_path = (
                             os.environ.get("GENERATIVE_NAMING_PATH") or ""
                         ).strip()
-                        if env_gen_path:
-                            gen_model_path = os.path.abspath(env_gen_path)
+                        if settings_gen_path:
+                            gen_model_path = os.path.abspath(
+                                os.path.expanduser(settings_gen_path)
+                            )
+                            is_custom_gen_path = True
+                        elif env_gen_path:
+                            gen_model_path = os.path.abspath(
+                                os.path.expanduser(env_gen_path)
+                            )
                             is_custom_gen_path = True
                         else:
                             gen_candidates = []

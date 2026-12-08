@@ -725,6 +725,30 @@
       "description": "User consent state for local AI model downloads and semantic vector indexing: true (granted), false (declined; unloads models and scrubs vectors), or null (not yet prompted).",
       "title": "Ai Consent Granted"
     },
+    "GENERATIVE_MODEL_PATH": {
+      "default": "",
+      "description": "Optional local filesystem path to a GGUF model file or directory for generative folder naming (checked before the GENERATIVE_NAMING_PATH environment variable; leave empty to use env or managed bundle defaults).",
+      "title": "Generative Model Path",
+      "type": "string"
+    },
+    "EASYOCR_MODEL_DIR": {
+      "default": "",
+      "description": "Optional local directory containing pre-downloaded EasyOCR .pth weight files (checked before EASYOCR_MODULE_PATH and ~/.EasyOCR/model; EasyOCR always runs strictly offline with download_enabled=False).",
+      "title": "Easyocr Model Dir",
+      "type": "string"
+    },
+    "WHISPER_CMD": {
+      "default": "",
+      "description": "Optional Whisper CLI executable name or local binary path for audio transcription (defaults to 'whisper' resolved on system PATH when empty).",
+      "title": "Whisper Cmd",
+      "type": "string"
+    },
+    "FFMPEG_PATH": {
+      "default": "",
+      "description": "Optional FFmpeg executable name or local binary path for audio transcoding (defaults to 'ffmpeg' resolved on system PATH when empty).",
+      "title": "Ffmpeg Path",
+      "type": "string"
+    },
     "LOG_FILE": {
       "default": "autosorter.log",
       "description": "Filesystem path to the primary rotating application log file (non-empty string; defaults to 'autosorter.log' inside the app directory).",

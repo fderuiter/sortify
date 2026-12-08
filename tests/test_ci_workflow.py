@@ -2696,7 +2696,7 @@ def test_build_and_test_os_tiered_pytest_linux_only_coverage_and_failure_artifac
         "windows-latest",
         "macos-latest",
     ]
-    assert _ubuntu_latest_allocations(jobs) == 4
+    assert _ubuntu_latest_allocations(jobs) == 5
 
     steps = build_job["steps"]
     by_name = {s.get("name"): s for s in steps if s.get("name")}

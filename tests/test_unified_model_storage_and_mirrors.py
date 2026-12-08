@@ -305,6 +305,7 @@ def test_cli_download_custom_mirror_succeeds_when_huggingface_unreachable(
     loaded_settings = AppSettings(filepath=str(settings_file))
 
     with (
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch.object(DownloadManager, "get_opener", return_value=_FakeOpener()),
         patch.object(
             SecurityAdvisoryClient,
@@ -367,7 +368,12 @@ def test_tui_model_manager_mirror_controls_and_offline_zip_hydration(tmp_path):
                 "#input-proxy", Input
             ).value = "http://proxy.corp.internal:8080"
 
-            with patch.object(DownloadManager, "start_download") as mock_start:
+            with (
+                patch(
+                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                ),
+                patch.object(DownloadManager, "start_download") as mock_start,
+            ):
                 modal.action_start_download()
                 await pilot.pause(0.05)
 

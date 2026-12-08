@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e9f1db0f1972bd8c9579c5020ab27f23a51f067ad26dea104a3e4ee3af983bb0"
+    "checksum": "fd6637ba19e087cda159b19b2b9bfd0656029457d21f51c6642e8ca385757569"
   },
   "classes": [
     {
@@ -485,6 +485,32 @@
             }
           ],
           "returns": "dict"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@field_validator('GENERATIVE_MODEL_PATH', 'EASYOCR_MODEL_DIR', 'WHISPER_CMD', 'FFMPEG_PATH', mode='before')",
+            "@classmethod"
+          ],
+          "name": "validate_model_path_settings",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "v"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "info"
+            }
+          ],
+          "returns": "str"
         },
         {
           "async": false,

@@ -7,11 +7,20 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Input, Label, ProgressBar, Select
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Input,
+    Label,
+    ProgressBar,
+    Select,
+    Switch,
+)
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 from app.ui.notifications import TROUBLESHOOTING_URL
+from app.ui.widgets.labeled_switch import LabeledSwitch
 
 
 def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
@@ -99,6 +108,31 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         width: 100%;
         color: $warning;
     }
+    .validation-label {
+        margin-top: 0;
+        width: 100%;
+        color: $error;
+    }
+    .validation-ok {
+        color: $success;
+    }
+    .validation-warn {
+        color: $warning;
+    }
+    .path-save-btn {
+        margin-top: 1;
+        width: 100%;
+    }
+    #row-ai-consent {
+        margin-top: 0;
+        margin-bottom: 0;
+        height: auto;
+    }
+    #chk-prefetch-without-runtime {
+        margin-top: 0;
+        margin-bottom: 0;
+        width: 100%;
+    }
     .button-row {
         layout: grid;
         grid-size: 3;
@@ -112,7 +146,7 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         min-width: 0;
         margin: 0;
     }
-    Button:focus, Input:focus, Select:focus {
+    Button:focus, Input:focus, Select:focus, Switch:focus, Checkbox:focus {
         border: heavy $accent;
         text-style: bold;
     }
@@ -153,6 +187,7 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         self.settings = settings
         self._prev_is_downloading = False
         self._prev_status_text = ""
+        self._last_block_reason = ""
 
     def _resolve_model_dir(self) -> str:
         """Resolve primary model directory path."""
@@ -199,6 +234,32 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             else "strict"
         )
         policy_val = raw_policy if raw_policy in ("strict", "permissive") else "strict"
+        consent_granted = (
+            getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
+            if self.settings is not None
+            else False
+        )
+        gguf_path_val = (
+            str(getattr(self.settings, "GENERATIVE_MODEL_PATH", "") or "")
+            if self.settings is not None
+            else ""
+        )
+        easyocr_dir_val = (
+            str(getattr(self.settings, "EASYOCR_MODEL_DIR", "") or "")
+            if self.settings is not None
+            else ""
+        )
+        whisper_cmd_val = (
+            str(getattr(self.settings, "WHISPER_CMD", "") or "")
+            if self.settings is not None
+            and isinstance(getattr(self.settings, "WHISPER_CMD", ""), str)
+            else ""
+        )
+        ffmpeg_path_val = (
+            str(getattr(self.settings, "FFMPEG_PATH", "") or "")
+            if self.settings is not None
+            else ""
+        )
 
         with ModalBox(classes="modal-box"):
             yield Heading(
@@ -215,6 +276,16 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                             "ONNX Semantic Embeddings:",
                             level=2,
                             classes="field-label",
+                        )
+                        yield LabeledSwitch(
+                            label="Enable Local AI Consent",
+                            value=consent_granted,
+                            switch_id="switch-ai-consent",
+                            tooltip=(
+                                "Grant or revoke local AI consent for ONNX model downloads "
+                                "and on-device semantic vector indexing"
+                            ),
+                            id="row-ai-consent",
                         )
                         yield Label(
                             "Status: Checking...",
@@ -258,6 +329,16 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                             classes="guidance-label",
                             markup=False,
                         )
+                        chk_prefetch = Checkbox(
+                            "Prefetch ONNX weights without onnxruntime (offline pre-staging)",
+                            value=False,
+                            id="chk-prefetch-without-runtime",
+                        )
+                        chk_prefetch.tooltip = (
+                            "Allow downloading ONNX weights even when optional 'onnxruntime' "
+                            "is not installed (for offline staging)"
+                        )
+                        yield chk_prefetch
 
                         yield Heading(
                             "Generative Folder Naming (Local GGUF):",
@@ -288,6 +369,24 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                             classes="guidance-label",
                             markup=False,
                         )
+                        yield Label(
+                            "Local GGUF Model File or Directory:",
+                            classes="input-caption",
+                            markup=False,
+                        )
+                        inp_gguf = Input(
+                            value=gguf_path_val,
+                            placeholder="/path/to/model.gguf (overrides GENERATIVE_NAMING_PATH)",
+                            id="input-gguf-path",
+                        )
+                        inp_gguf.tooltip = "Persisted local .gguf file or directory path for generative folder naming"
+                        yield inp_gguf
+                        yield Label(
+                            "",
+                            id="lbl-gguf-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
 
                         yield Heading(
                             "OCR & Audio Extraction Engines (Local Setup):",
@@ -307,6 +406,24 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                             markup=False,
                         )
                         yield Label(
+                            "EasyOCR Offline Weights Directory (.pth):",
+                            classes="input-caption",
+                            markup=False,
+                        )
+                        inp_ocr = Input(
+                            value=easyocr_dir_val,
+                            placeholder="/path/to/easyocr/model (overrides EASYOCR_MODULE_PATH)",
+                            id="input-easyocr-dir",
+                        )
+                        inp_ocr.tooltip = "Persisted local directory containing pre-downloaded EasyOCR .pth weights"
+                        yield inp_ocr
+                        yield Label(
+                            "",
+                            id="lbl-easyocr-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
+                        yield Label(
                             "Whisper Audio Status: Checking...",
                             id="lbl-whisper-status",
                             classes="info-label",
@@ -318,6 +435,50 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                             classes="guidance-label",
                             markup=False,
                         )
+                        yield Label(
+                            "Whisper CLI Command or Binary Path:",
+                            classes="input-caption",
+                            markup=False,
+                        )
+                        inp_whisper = Input(
+                            value=whisper_cmd_val,
+                            placeholder="whisper or /usr/local/bin/whisper",
+                            id="input-whisper-cmd",
+                        )
+                        inp_whisper.tooltip = "Persisted Whisper CLI command or executable path (defaults to 'whisper' on PATH)"
+                        yield inp_whisper
+                        yield Label(
+                            "",
+                            id="lbl-whisper-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
+                        yield Label(
+                            "FFmpeg Binary Path:",
+                            classes="input-caption",
+                            markup=False,
+                        )
+                        inp_ffmpeg = Input(
+                            value=ffmpeg_path_val,
+                            placeholder="ffmpeg or /usr/local/bin/ffmpeg",
+                            id="input-ffmpeg-path",
+                        )
+                        inp_ffmpeg.tooltip = "Persisted FFmpeg binary path for audio transcoding (defaults to 'ffmpeg' on PATH)"
+                        yield inp_ffmpeg
+                        yield Label(
+                            "",
+                            id="lbl-ffmpeg-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
+                        btn_save_paths = Button(
+                            "Save Model Paths",
+                            id="btn-save-paths",
+                            variant="primary",
+                            classes="path-save-btn",
+                        )
+                        btn_save_paths.tooltip = "Validate and persist GGUF, EasyOCR, Whisper, and FFmpeg paths to settings.json"
+                        yield btn_save_paths
 
                         yield Heading(
                             "Download Progress & Throughput:",
@@ -476,12 +637,195 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                 yield btn_close
 
     def on_mount(self) -> None:
-        """Focus initial input, set polling timer, and announce modal launch."""
+        """Focus primary AI consent or download control, start polling, and announce launch."""
         super().on_mount()
-        self.query_one("#input-proxy", Input).focus()
-        self.announce("Opened Model Management dialog.")
+        for val_id in (
+            "#lbl-gguf-validation",
+            "#lbl-easyocr-validation",
+            "#lbl-whisper-validation",
+            "#lbl-ffmpeg-validation",
+        ):
+            self.query_one(val_id, Label).display = False
         self._refresh_ui_state()
+        consent_granted = (
+            getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
+            if self.settings is not None
+            else bool(self.query_one("#switch-ai-consent", Switch).value)
+        )
+        btn_start = self.query_one("#btn-start", Button)
+        if not consent_granted or btn_start.disabled:
+            self.query_one("#switch-ai-consent", Switch).focus()
+        else:
+            btn_start.focus()
+        self.announce("Opened Model Management dialog.")
         self.set_interval(0.2, self._poll_download_status)
+
+    def _persist_settings_now(self) -> None:
+        """Persist settings immediately to disk if supported."""
+        if self.settings is None:
+            return
+        if hasattr(self.settings, "flush"):
+            with contextlib.suppress(Exception):
+                self.settings.flush()
+        if hasattr(self.settings, "_save"):
+            with contextlib.suppress(Exception):
+                self.settings._save()
+
+    @on(Switch.Changed, "#switch-ai-consent")
+    def _on_ai_consent_toggled(self, event: Switch.Changed) -> None:
+        """Persist AI consent toggle changes directly from ModelManagerModal."""
+        enabled = bool(event.value)
+        self._last_block_reason = ""
+        if self.settings is not None:
+            setattr(self.settings, "AI_CONSENT_GRANTED", enabled)
+            self._persist_settings_now()
+        self._refresh_ui_state()
+        self._refresh_app_status()
+        msg = "AI consent enabled." if enabled else "AI consent disabled."
+        self.announce(msg, priority="polite")
+
+    @on(Checkbox.Changed, "#chk-prefetch-without-runtime")
+    def _on_prefetch_toggled(self, _event: Checkbox.Changed) -> None:
+        """Clear prior blocked-download status when prefetch override changes."""
+        self._last_block_reason = ""
+
+    def _set_validation_label(
+        self, label_id: str, message: str, *, level: str = "error"
+    ) -> None:
+        """Update an inline validation label with appropriate visibility and style."""
+        lbl = self.query_one(label_id, Label)
+        lbl.remove_class("validation-ok", "validation-warn")
+        if level == "ok":
+            lbl.add_class("validation-ok")
+        elif level == "warn":
+            lbl.add_class("validation-warn")
+        lbl.update(message)
+        lbl.display = bool(message)
+
+    @on(Input.Submitted, "#input-gguf-path")
+    @on(Input.Submitted, "#input-easyocr-dir")
+    @on(Input.Submitted, "#input-whisper-cmd")
+    @on(Input.Submitted, "#input-ffmpeg-path")
+    @on(Button.Pressed, "#btn-save-paths")
+    def action_save_model_paths(self) -> None:
+        """Validate, persist, and refresh local GGUF, EasyOCR, Whisper, and FFmpeg paths."""
+        from pydantic import ValidationError
+
+        from app.config import Settings
+        from app.core.downloader import inspect_generative_runtime_state
+        from app.core.model_registry import (
+            inspect_easyocr_runtime_state,
+            inspect_whisper_runtime_state,
+        )
+        from app.ui.notifications import notify
+
+        field_specs = (
+            ("GENERATIVE_MODEL_PATH", "#input-gguf-path", "#lbl-gguf-validation"),
+            ("EASYOCR_MODEL_DIR", "#input-easyocr-dir", "#lbl-easyocr-validation"),
+            ("WHISPER_CMD", "#input-whisper-cmd", "#lbl-whisper-validation"),
+            ("FFMPEG_PATH", "#input-ffmpeg-path", "#lbl-ffmpeg-validation"),
+        )
+
+        validated: dict[str, str] = {}
+        errors: list[str] = []
+
+        for field_name, input_id, label_id in field_specs:
+            raw_val = self.query_one(input_id, Input).value
+            try:
+                probe = Settings.model_validate({field_name: raw_val})
+                validated[field_name] = str(getattr(probe, field_name))
+                self._set_validation_label(label_id, "", level="ok")
+            except (ValidationError, ValueError) as exc:
+                err_msg = str(exc)
+                if isinstance(exc, ValidationError) and exc.errors():
+                    err_msg = str(exc.errors()[0].get("msg", err_msg))
+                self._set_validation_label(
+                    label_id, f"Invalid: {err_msg}", level="error"
+                )
+                errors.append(f"{field_name}: {err_msg}")
+
+        if errors:
+            summary = f"Invalid model path setting(s): {'; '.join(errors)}"
+            notify(summary, type="error")
+            self.announce(summary, priority="assertive")
+            return
+
+        if self.settings is not None:
+            for field_name, cleaned_val in validated.items():
+                setattr(self.settings, field_name, cleaned_val)
+            self._persist_settings_now()
+
+        self._refresh_ui_state()
+        self._refresh_app_status()
+
+        # Populate helpful post-save inline status for non-empty configured paths
+        gen_state = inspect_generative_runtime_state(settings=self.settings)
+        if validated["GENERATIVE_MODEL_PATH"]:
+            if gen_state.get("ready"):
+                self._set_validation_label(
+                    "#lbl-gguf-validation", "Saved — GGUF ready.", level="ok"
+                )
+            elif gen_state.get("gguf_valid"):
+                self._set_validation_label(
+                    "#lbl-gguf-validation",
+                    "Saved — valid GGUF found (install 'smart-autosorter[ml]' for llama.cpp).",
+                    level="warn",
+                )
+            else:
+                self._set_validation_label(
+                    "#lbl-gguf-validation",
+                    f"Saved — {gen_state.get('detail', 'GGUF path not ready.')}",
+                    level="warn",
+                )
+
+        ocr_state = inspect_easyocr_runtime_state(self.settings)
+        if validated["EASYOCR_MODEL_DIR"]:
+            if ocr_state.get("ready"):
+                self._set_validation_label(
+                    "#lbl-easyocr-validation", "Saved — EasyOCR ready.", level="ok"
+                )
+            elif ocr_state.get("weights_present"):
+                self._set_validation_label(
+                    "#lbl-easyocr-validation",
+                    "Saved — .pth weights found (install 'smart-autosorter[ml]' for easyocr).",
+                    level="warn",
+                )
+            else:
+                self._set_validation_label(
+                    "#lbl-easyocr-validation",
+                    "Saved — no .pth weights found in directory yet.",
+                    level="warn",
+                )
+
+        whisper_state = inspect_whisper_runtime_state(self.settings)
+        if validated["WHISPER_CMD"]:
+            if whisper_state.get("whisper_available"):
+                self._set_validation_label(
+                    "#lbl-whisper-validation",
+                    "Saved — Whisper binary found.",
+                    level="ok",
+                )
+            else:
+                self._set_validation_label(
+                    "#lbl-whisper-validation",
+                    "Saved — Whisper binary not found or not executable.",
+                    level="warn",
+                )
+        if validated["FFMPEG_PATH"]:
+            if whisper_state.get("ffmpeg_available"):
+                self._set_validation_label(
+                    "#lbl-ffmpeg-validation", "Saved — FFmpeg binary found.", level="ok"
+                )
+            else:
+                self._set_validation_label(
+                    "#lbl-ffmpeg-validation",
+                    "Saved — FFmpeg binary not found or not executable.",
+                    level="warn",
+                )
+
+        msg = "Saved local model path settings."
+        notify(msg, type="info")
+        self.announce(msg, priority="polite")
 
     def _apply_provisioning_settings(self) -> tuple[str, str]:
         """Validate, persist, and apply mirror, advisory, and proxy controls."""
@@ -548,8 +892,9 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         model_dir = self._resolve_model_dir()
         readonly_bundle = is_readonly_bundle_dir(model_dir)
         runtime = get_ai_runtime_state(self.settings, model_dir=model_dir)
-        gen_runtime = inspect_generative_runtime_state()
+        gen_runtime = inspect_generative_runtime_state(settings=self.settings)
         onnx_available = bool(runtime.get("onnxruntime_available", False))
+        consent_granted = bool(runtime.get("consent_granted", False))
         onnx_file = os.path.join(model_dir, "model.onnx")
         tmp_file = os.path.join(model_dir, "model.onnx.tmp")
 
@@ -559,6 +904,7 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         lbl_size = self.query_one("#lbl-model-size", Label)
         lbl_hash = self.query_one("#lbl-model-hash", Label)
         lbl_ml = self.query_one("#lbl-ml-guidance", Label)
+        chk_prefetch = self.query_one("#chk-prefetch-without-runtime", Checkbox)
 
         readonly_tag = " [READ-ONLY BUNDLE]" if readonly_bundle else ""
         lbl_path.update(f"Location: {model_dir}{readonly_tag}")
@@ -572,13 +918,21 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             )
 
         if onnx_available:
-            lbl_ml.update("")
-            lbl_ml.display = False
+            if not consent_granted:
+                lbl_ml.update(
+                    "AI consent is disabled ([AI: Disabled]). Enable 'Enable Local AI Consent' above to download or use ONNX vectors."
+                )
+                lbl_ml.display = True
+            else:
+                lbl_ml.update("")
+                lbl_ml.display = False
+            chk_prefetch.display = False
         else:
             lbl_ml.update(
                 "ML extra absent: install 'smart-autosorter[ml]' (uv sync --extra ml); TF-IDF fallback active."
             )
             lbl_ml.display = True
+            chk_prefetch.display = True
 
         lbl_gguf_status = self.query_one("#lbl-gguf-status", Label)
         lbl_gguf_path = self.query_one("#lbl-gguf-path", Label)
@@ -750,9 +1104,12 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         elif succ:
             lbl_prog.update("Download complete!")
         else:
-            lbl_prog.update(
-                status_text if status_text else ("Downloading..." if is_dl else "Idle")
-            )
+            if is_dl:
+                lbl_prog.update(status_text or "Downloading...")
+            elif self._last_block_reason and status_text in ("", "Idle"):
+                lbl_prog.update(self._last_block_reason)
+            else:
+                lbl_prog.update(status_text or "Idle")
 
         if self._prev_is_downloading and not is_dl:
             if is_cancelled:
@@ -774,11 +1131,48 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         self._refresh_ui_state()
         self._refresh_app_status()
 
+    def _check_download_prerequisites(self) -> tuple[bool, str]:
+        """Verify AI consent and ONNX runtime (or explicit prefetch override) before downloading."""
+        from app.core.downloader import is_onnxruntime_available
+
+        consent_granted = (
+            getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
+            if self.settings is not None
+            else bool(self.query_one("#switch-ai-consent", Switch).value)
+        )
+        if not consent_granted:
+            return (
+                False,
+                "Download blocked: AI consent is disabled. Enable 'Enable Local AI Consent' "
+                "in this dialog first.",
+            )
+        prefetch_override = bool(
+            self.query_one("#chk-prefetch-without-runtime", Checkbox).value
+        )
+        if not is_onnxruntime_available() and not prefetch_override:
+            return (
+                False,
+                "Download skipped: optional 'onnxruntime' is not installed. Install "
+                "'smart-autosorter[ml]' (uv sync --extra ml) or check 'Prefetch ONNX weights "
+                "without onnxruntime' to pre-stage weights.",
+            )
+        return True, ""
+
     @on(Button.Pressed, "#btn-start")
     def action_start_download(self) -> None:
         """Start background model weight download using configured mirror and advisory settings."""
         from app.core.downloader import DownloadManager, get_user_model_dir
+        from app.ui.notifications import notify
 
+        ready_to_dl, block_reason = self._check_download_prerequisites()
+        if not ready_to_dl:
+            self._last_block_reason = block_reason
+            self.query_one("#lbl-progress-status", Label).update(block_reason)
+            notify(block_reason, type="warning", help_url=self.HELP_URL)
+            self.announce(block_reason, priority="assertive", help_url=self.HELP_URL)
+            return
+
+        self._last_block_reason = ""
         try:
             url, p_val = self._apply_provisioning_settings()
             dm = DownloadManager.get_instance()
@@ -787,8 +1181,6 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             self._refresh_app_status()
             self.announce("Started model download.", priority="polite")
         except Exception as e:
-            from app.ui.notifications import notify
-
             notify(f"Download error: {e}", type="error", help_url=self.HELP_URL)
             self.announce(
                 f"Download error: {e}", priority="assertive", help_url=self.HELP_URL
@@ -808,7 +1200,17 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
     def action_retry_download(self) -> None:
         """Retry model weight download operation."""
         from app.core.downloader import DownloadManager, get_user_model_dir
+        from app.ui.notifications import notify
 
+        ready_to_dl, block_reason = self._check_download_prerequisites()
+        if not ready_to_dl:
+            self._last_block_reason = block_reason
+            self.query_one("#lbl-progress-status", Label).update(block_reason)
+            notify(block_reason, type="warning", help_url=self.HELP_URL)
+            self.announce(block_reason, priority="assertive", help_url=self.HELP_URL)
+            return
+
+        self._last_block_reason = ""
         try:
             url, p_val = self._apply_provisioning_settings()
             dm = DownloadManager.get_instance()
@@ -819,8 +1221,6 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             self._refresh_app_status()
             self.announce("Retrying model download.", priority="polite")
         except Exception as e:
-            from app.ui.notifications import notify
-
             notify(f"Download error: {e}", type="error", help_url=self.HELP_URL)
             self.announce(
                 f"Download error: {e}", priority="assertive", help_url=self.HELP_URL

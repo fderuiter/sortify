@@ -28,6 +28,7 @@ _LAZY_DOWNLOADER_EXPORTS: frozenset[str] = frozenset(
     {
         "get_ai_runtime_state",
         "inspect_local_model_bundle",
+        "is_onnxruntime_available",
         "provision_model_cli",
         "remove_local_model_bundle",
     }
@@ -71,13 +72,19 @@ def add_model_provisioning_args(
     *,
     suppress_default: bool = False,
 ) -> None:
-    """Register ``--defer-model-download`` on top-level or subcommand CLI parsers."""
+    """Register ``--defer-model-download`` and ``--prefetch-without-runtime`` on CLI parsers."""
     default_val: object = argparse.SUPPRESS if suppress_default else False
     parser.add_argument(
         "--defer-model-download",
         action="store_true",
         default=default_val,
         help="Skip automatic AI model download and use local keyword/TF-IDF fallback",
+    )
+    parser.add_argument(
+        "--prefetch-without-runtime",
+        action="store_true",
+        default=default_val,
+        help="Allow downloading ONNX model weights even when optional 'onnxruntime' is not installed",
     )
 
 
@@ -104,10 +111,24 @@ def maybe_provision_model_for_cli_consent(
         return
     object.__setattr__(args, "_cli_consent_model_checked", True)
 
+    quiet = bool(getattr(args, "quiet", False))
+    prefetch_without_runtime = _flag_enabled(args, "prefetch_without_runtime")
+    check_onnx = _resolve_downloader_attr("is_onnxruntime_available")
+    if not check_onnx() and not prefetch_without_runtime:
+        skip_msg = (
+            "Warning: Skipping automatic ONNX model download because optional 'onnxruntime' "
+            "is not installed. Proceeding with local keyword/TF-IDF fallback. "
+            "Install 'smart-autosorter[ml]' (uv sync --extra ml) to enable semantic vectors, "
+            "or pass '--prefetch-without-runtime' to pre-stage weights."
+        )
+        logger.warning(skip_msg)
+        if not quiet:
+            print(skip_msg, file=sys.stderr)
+        return
+
     run_provision_model_cli = _resolve_downloader_attr("provision_model_cli")
     from app.core.exceptions import DownloaderError
 
-    quiet = bool(getattr(args, "quiet", False))
     proxy = str(getattr(settings, "PROXY", "") or "").strip()
     try:
         run_provision_model_cli(
@@ -232,7 +253,7 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
 
         get_ai_runtime_state = _resolve_downloader_attr("get_ai_runtime_state")
         runtime = get_ai_runtime_state(settings=settings, model_dir=model_dir)
-        gen_runtime = inspect_generative_runtime_state()
+        gen_runtime = inspect_generative_runtime_state(settings=settings)
         ocr_runtime = inspect_easyocr_runtime_state(settings=settings)
         whisper_runtime = inspect_whisper_runtime_state(settings=settings)
         onnx_ready = bool(runtime["onnxruntime_available"])
@@ -273,6 +294,7 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 "llama_cpp_available": bool(gen_runtime["llama_cpp_available"]),
                 "source": gen_runtime["source"],
                 "model_path": gen_runtime["model_path"],
+                "configured_path": gen_runtime.get("configured_path", ""),
                 "gguf_file": gen_runtime["gguf_file"],
                 "size_bytes": gen_runtime["size_bytes"],
                 "recovery_action": gen_runtime["recovery_action"],
@@ -284,6 +306,8 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 "package_available": bool(ocr_runtime["package_available"]),
                 "weights_present": bool(ocr_runtime["weights_present"]),
                 "model_dir": ocr_runtime["display_dir"],
+                "configured_dir": ocr_runtime.get("configured_dir", ""),
+                "source": ocr_runtime.get("source", "default"),
                 "languages": ocr_runtime["languages"],
                 "detail": ocr_runtime["detail"],
             },
@@ -293,7 +317,13 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 "whisper_available": bool(whisper_runtime["whisper_available"]),
                 "ffmpeg_available": bool(whisper_runtime["ffmpeg_available"]),
                 "whisper_path": whisper_runtime["whisper_path"],
+                "configured_whisper_cmd": whisper_runtime.get(
+                    "configured_whisper_cmd", ""
+                ),
                 "ffmpeg_path": whisper_runtime["ffmpeg_path"],
+                "configured_ffmpeg_path": whisper_runtime.get(
+                    "configured_ffmpeg_path", ""
+                ),
                 "detail": whisper_runtime["detail"],
             },
         }
@@ -361,6 +391,32 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
             raw_url = _downloader_default_model_url
         url = str(raw_url)
         force = bool(getattr(args, "force", False))
+        prefetch_without_runtime = bool(
+            getattr(args, "prefetch_without_runtime", False)
+        )
+
+        check_onnx = _resolve_downloader_attr("is_onnxruntime_available")
+        if not check_onnx() and not prefetch_without_runtime:
+            detail = (
+                "Skipped ONNX model download because optional 'onnxruntime' is not installed. "
+                "Local keyword/TF-IDF fallback is active. Install 'smart-autosorter[ml]' "
+                "(uv sync --extra ml) to enable semantic vectors, or pass "
+                "'--prefetch-without-runtime' to pre-stage weights for offline machines."
+            )
+            skipped_payload = {
+                "status": "skipped",
+                "skipped": True,
+                "downloaded": False,
+                "verified": False,
+                "onnxruntime_available": False,
+                "reason": "missing_onnxruntime",
+                "detail": detail,
+            }
+            if is_json:
+                print(json.dumps(skipped_payload, indent=2))
+            elif not quiet:
+                print(detail, file=sys.stderr)
+            sys.exit(0)
 
         from app.core.exceptions import DownloaderError
 

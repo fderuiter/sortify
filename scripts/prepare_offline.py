@@ -627,55 +627,101 @@ def stage_verified_onnx_model(
     *,
     model_source_dir: Path | None = None,
     model_url: str | None = None,
+    _allow_uv_delegate: bool = True,
 ) -> Path:
     """Stage and cryptographically verify the 7-file ONNX bundle into ``bundle_dir / 'model'``."""
-    from app.core.downloader import (
-        _REQUIRED_BUNDLE_FILES,
-        DEFAULT_MODEL_URL,
-        provision_model_cli,
-        resolve_default_model_dir,
-        verify_downloaded_model,
-    )
-    from app.core.shared_registry import SharedModelRegistry
-
     model_dest = bundle_dir / "model"
-    expected_hashes = SharedModelRegistry.get_instance().get_expected_hashes(
-        "model_download"
-    )
-    tracked_names = sorted(set(_REQUIRED_BUNDLE_FILES) | set(expected_hashes.keys()))
-
-    candidate_sources: list[Path] = []
-    if model_source_dir is not None:
-        candidate_sources.append(Path(model_source_dir))
-    candidate_sources.append(model_dest)
-    with contextlib.suppress(OSError, ValueError, RuntimeError):
-        candidate_sources.append(Path(resolve_default_model_dir()))
-
-    for src_dir in candidate_sources:
-        if src_dir.is_dir() and verify_downloaded_model(str(src_dir)):
-            if src_dir.resolve() != model_dest.resolve():
-                if model_dest.exists():
-                    shutil.rmtree(model_dest)
-                model_dest.mkdir(parents=True, exist_ok=True)
-                for fname in tracked_names:
-                    src_file = src_dir / fname
-                    if src_file.is_file():
-                        shutil.copy2(src_file, model_dest / fname)
-            if verify_downloaded_model(str(model_dest)):
-                print(f"Verified ONNX model bundle staged at {model_dest}.")
-                return model_dest
-
-    print(f"Provisioning verified ONNX model weights into {model_dest}...")
-    provision_model_cli(
-        model_dir=str(model_dest),
-        url=model_url or DEFAULT_MODEL_URL,
-        force=False,
-    )
-    if not verify_downloaded_model(str(model_dest)):
-        raise RuntimeError(
-            f"Staged ONNX model bundle at {model_dest} failed SHA-256 verification."
+    try:
+        from app.core.downloader import (
+            _REQUIRED_BUNDLE_FILES,
+            DEFAULT_MODEL_URL,
+            provision_model_cli,
+            resolve_default_model_dir,
+            verify_downloaded_model,
         )
-    return model_dest
+        from app.core.shared_registry import SharedModelRegistry
+
+        expected_hashes = SharedModelRegistry.get_instance().get_expected_hashes(
+            "model_download"
+        )
+        tracked_names = sorted(
+            set(_REQUIRED_BUNDLE_FILES) | set(expected_hashes.keys())
+        )
+
+        candidate_sources: list[Path] = []
+        if model_source_dir is not None:
+            candidate_sources.append(Path(model_source_dir))
+        candidate_sources.append(model_dest)
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            candidate_sources.append(Path(resolve_default_model_dir()))
+
+        for src_dir in candidate_sources:
+            if src_dir.is_dir() and verify_downloaded_model(str(src_dir)):
+                if src_dir.resolve() != model_dest.resolve():
+                    if model_dest.exists():
+                        shutil.rmtree(model_dest)
+                    model_dest.mkdir(parents=True, exist_ok=True)
+                    for fname in tracked_names:
+                        src_file = src_dir / fname
+                        if src_file.is_file():
+                            shutil.copy2(src_file, model_dest / fname)
+                if verify_downloaded_model(str(model_dest)):
+                    print(f"Verified ONNX model bundle staged at {model_dest}.")
+                    return model_dest
+
+        print(f"Provisioning verified ONNX model weights into {model_dest}...")
+        provision_model_cli(
+            model_dir=str(model_dest),
+            url=model_url or DEFAULT_MODEL_URL,
+            force=False,
+        )
+        if not verify_downloaded_model(str(model_dest)):
+            raise RuntimeError(
+                f"Staged ONNX model bundle at {model_dest} failed SHA-256 verification."
+            )
+        return model_dest
+    except ImportError as exc:
+        if not _allow_uv_delegate:
+            raise
+        helper_code = (
+            "import importlib.util, pathlib, sys; "
+            "spec = importlib.util.spec_from_file_location("
+            "'_sortify_prepare_offline', sys.argv[1]); "
+            "assert spec is not None and spec.loader is not None; "
+            "mod = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(mod); "
+            "mod.stage_verified_onnx_model("
+            "pathlib.Path(sys.argv[2]), "
+            "model_source_dir=pathlib.Path(sys.argv[3]) if sys.argv[3] else None, "
+            "model_url=sys.argv[4] or None, "
+            "_allow_uv_delegate=False)"
+        )
+        result = subprocess.run(
+            [
+                "uv",
+                "run",
+                "--isolated",
+                "--frozen",
+                "--no-dev",
+                "python",
+                "-c",
+                helper_code,
+                str(Path(__file__).resolve()),
+                os.path.abspath(str(bundle_dir)),
+                os.path.abspath(str(model_source_dir))
+                if model_source_dir is not None
+                else "",
+                model_url or "",
+            ],
+            cwd=str(REPO_ROOT),
+            check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Offline ONNX model staging subprocess failed with exit code {result.returncode} "
+                f"(triggered after host ImportError: {exc})."
+            ) from exc
+        return model_dest
 
 
 def main():

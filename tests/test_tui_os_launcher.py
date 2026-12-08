@@ -14,7 +14,7 @@ from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG, CommandPalett
 from app.ui.modals.help import ShortcutCheatSheetModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
 
 @pytest.fixture(autouse=True)
