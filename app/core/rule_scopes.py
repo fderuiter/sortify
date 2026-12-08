@@ -82,6 +82,97 @@ def resolve_profile_settings_path(
     return base_app_dir / "profiles" / f"{stem}.json"
 
 
+def list_profile_names(app_dir: Path | None = None) -> list[str]:
+    """List discovered named configuration profiles under ``~/.autosorter/profiles/``.
+
+    Returns sorted profile names (without the ``.json`` extension) for all valid
+    JSON profile files in the profiles directory.
+    """
+    if app_dir is None:
+        from app.config import _resolve_app_dir
+
+        base_app_dir = _resolve_app_dir()
+    else:
+        base_app_dir = app_dir
+
+    profiles_dir = base_app_dir / "profiles"
+    if not profiles_dir.is_dir():
+        return []
+
+    discovered: dict[str, str] = {}
+    try:
+        entries = list(profiles_dir.iterdir())
+    except OSError:
+        return []
+
+    for entry in entries:
+        if not entry.is_file() or not entry.name.lower().endswith(".json"):
+            continue
+        stem = entry.name[:-5].strip()
+        if not stem:
+            continue
+        try:
+            resolve_profile_settings_path(stem, app_dir=base_app_dir)
+        except ValueError:
+            continue
+        discovered.setdefault(stem.lower(), stem)
+
+    return sorted(discovered.values(), key=lambda name: (name.lower(), name))
+
+
+def resolve_profile_display_label(
+    settings_or_path: Any,
+    app_dir: Path | None = None,
+) -> str:
+    """Resolve a human-readable profile label for default, named, or custom settings paths.
+
+    Returns ``"Default"`` for the standard ``settings.json`` path, the profile stem
+    for files inside ``~/.autosorter/profiles/``, or the filename for custom
+    ``--settings-file`` paths.
+    """
+    if settings_or_path is None:
+        return "Default"
+
+    raw_path: str | None
+    if isinstance(settings_or_path, (str, os.PathLike)):
+        raw_path = os.fspath(settings_or_path).strip()
+    else:
+        root = getattr(settings_or_path, "root_settings", settings_or_path)
+        fp = getattr(root, "filepath", getattr(root, "_filepath", None))
+        raw_path = os.fspath(fp).strip() if isinstance(fp, (str, os.PathLike)) else ""
+
+    if not raw_path:
+        return "Default"
+
+    if app_dir is None:
+        from app.config import _resolve_app_dir
+
+        base_app_dir = _resolve_app_dir()
+    else:
+        base_app_dir = app_dir
+
+    expanded = os.path.abspath(os.path.expanduser(raw_path))
+    candidate = os.path.normcase(os.path.realpath(expanded))
+    default_path = os.path.normcase(
+        os.path.realpath(os.path.abspath(str(base_app_dir / "settings.json")))
+    )
+    if candidate == default_path:
+        return "Default"
+
+    profiles_dir = os.path.normcase(
+        os.path.realpath(os.path.abspath(str(base_app_dir / "profiles")))
+    )
+    basename = os.path.basename(expanded)
+    if os.path.dirname(candidate) == profiles_dir and basename.lower().endswith(
+        ".json"
+    ):
+        stem = basename[:-5].strip()
+        if stem:
+            return stem
+
+    return basename or "Custom"
+
+
 def resolve_cli_settings_filepath(
     settings_file: str | None = None,
     profile: str | None = None,

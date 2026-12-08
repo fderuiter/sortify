@@ -6,11 +6,13 @@ import os
 import re
 from typing import Any
 
+from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Checkbox, Input, Label, Select, Static
+from textual.widgets import Button, Checkbox, Input, Label, OptionList, Select, Static
+from textual.widgets.option_list import Option
 
 from app.core.metadata import (
     derive_learned_pattern_for_files,
@@ -2032,6 +2034,14 @@ class DirectorySelectModal(
         width: 100%;
         min-width: 0;
     }
+    .configured-scopes-list {
+        width: 100%;
+        height: auto;
+        max-height: 6;
+        margin-top: 0;
+        margin-bottom: 1;
+        border: solid $primary;
+    }
     .sources-list {
         margin-top: 1;
         margin-bottom: 1;
@@ -2089,7 +2099,7 @@ class DirectorySelectModal(
         width: 100%;
         min-width: 0;
     }
-    Button:focus, Input:focus {
+    Button:focus, Input:focus, OptionList:focus {
         border: heavy $accent;
         text-style: bold;
     }
@@ -2106,6 +2116,10 @@ class DirectorySelectModal(
             margin-top: 0;
             margin-bottom: 0;
             min-height: 1;
+        }
+        &.compact .configured-scopes-list {
+            max-height: 4;
+            margin-bottom: 0;
         }
         &.compact .preset-row Button,
         &.compact .source-actions-row Button {
@@ -2346,6 +2360,24 @@ class DirectorySelectModal(
                     )
                     p_docs.tooltip = "Stage user Documents folder quick preset"
                     yield p_docs
+                if self._configured_scopes:
+                    yield Label(
+                        "Configured Folder Scopes (stages selection):",
+                        id="lbl-configured-scopes",
+                    )
+                    scope_list = OptionList(
+                        *[
+                            Option(
+                                Text(scope_path),
+                                id=f"configured-scope-{idx}",
+                            )
+                            for idx, scope_path in enumerate(self._configured_scopes)
+                        ],
+                        id="configured-scopes-list",
+                        classes="configured-scopes-list",
+                    )
+                    scope_list.tooltip = "Select a previously configured folder scope to stage for scanning"
+                    yield scope_list
             with Horizontal(classes="button-row"):
                 btn_browse = Button("Native Browse", id="btn-browse", variant="default")
                 btn_browse.tooltip = "Launch native OS directory browser dialog"
@@ -2508,6 +2540,21 @@ class DirectorySelectModal(
             self._show_error(err)
             return
         self._stage_source_path(path, "Documents preset")
+
+    @on(OptionList.OptionSelected, "#configured-scopes-list")
+    def on_configured_scope_selected(self, event: OptionList.OptionSelected) -> None:
+        """Validate and stage the chosen configured folder scope."""
+        event.stop()
+        idx = event.option_index
+        if not (0 <= idx < len(self._configured_scopes)):
+            return
+        scope_path = self._configured_scopes[idx]
+        err = self._validate_directory_path(scope_path, settings=self.settings)
+        if err:
+            self._show_error(err)
+            return
+        abs_p = os.path.abspath(os.path.expanduser(scope_path))
+        self._stage_source_path(abs_p, "configured folder scope")
 
     @on(Button.Pressed, "#btn-confirm")
     def action_confirm(self) -> None:

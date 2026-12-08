@@ -21,6 +21,9 @@ def _is_select_blank(value: object) -> bool:
     return not value or value == Select.BLANK or value == Select.NULL
 
 
+_GLOBAL_RULE_SCOPE_VALUE = "__global__"
+
+
 class _CancelToCloseMixin:
     """Mixin delegating Escape `action_cancel` to `action_close`."""
 
@@ -3552,6 +3555,21 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         min-width: 35;
         max-height: 94%;
     }
+    #rule-scope-row {
+        width: 100%;
+        height: auto;
+        margin-top: 0;
+        margin-bottom: 0;
+        align: left middle;
+    }
+    #lbl-rule-scope {
+        width: auto;
+        margin-right: 1;
+        text-style: bold;
+    }
+    #select-rule-scope {
+        width: 1fr;
+    }
     #rule-toolbar {
         height: auto;
         width: 100%;
@@ -3629,13 +3647,23 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         padding: 0 1;
         margin: 0;
     }
-    Button:focus, DataTable:focus, Input:focus {
+    Button:focus, DataTable:focus, Input:focus, Select:focus {
         border: heavy $accent;
         text-style: bold;
     }
     ActiveRuleManagerModal {
         &.compact .modal-title {
             margin-bottom: 0;
+        }
+        &.compact #rule-scope-row, &.narrow #rule-scope-row {
+            layout: vertical;
+            margin-bottom: 0;
+        }
+        &.compact #lbl-rule-scope, &.narrow #lbl-rule-scope {
+            margin-right: 0;
+        }
+        &.compact #select-rule-scope, &.narrow #select-rule-scope {
+            width: 100%;
         }
         &.compact #rule-toolbar, &.narrow #rule-toolbar {
             layout: vertical;
@@ -3689,11 +3717,54 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     def __init__(self, settings):
         super().__init__()
         self.settings = settings
+        self._root_settings: Any = getattr(settings, "root_settings", settings)
+        self._initial_folder_scope: str | None = (
+            str(getattr(settings, "folder_path", "") or "").strip() or None
+        )
+        self._scope_options, self._current_scope_value = self._build_scope_options()
         self._rules_data: list[dict] = []
         self._filtered_rules_data: list[dict] = []
         self._status_filter: str = "all"
         self._search_query: str = ""
         self._mutated: bool = False
+
+    def _build_scope_options(self) -> tuple[list[tuple[str, str]], str]:
+        """Build scope selector options for Global Rules, active folder, and saved scopes."""
+        from app.core.rule_scopes import normalize_folder_scope_key
+
+        options: list[tuple[str, str]] = [("Global Rules", _GLOBAL_RULE_SCOPE_VALUE)]
+        seen_keys: dict[str, str] = {}
+
+        initial_val = _GLOBAL_RULE_SCOPE_VALUE
+        if self._initial_folder_scope:
+            try:
+                canon_initial = normalize_folder_scope_key(self._initial_folder_scope)
+            except ValueError:
+                canon_initial = self._initial_folder_scope
+            seen_keys[canon_initial] = self._initial_folder_scope
+            options.append(
+                (
+                    f"{self._initial_folder_scope} (Active Workspace)",
+                    self._initial_folder_scope,
+                )
+            )
+            initial_val = self._initial_folder_scope
+
+        raw_scopes = getattr(self._root_settings, "FOLDER_RULE_SCOPES", None)
+        if isinstance(raw_scopes, dict):
+            for raw_key in sorted(str(k).strip() for k in raw_scopes if k):
+                if not raw_key:
+                    continue
+                try:
+                    canon = normalize_folder_scope_key(raw_key)
+                except ValueError:
+                    canon = raw_key
+                if canon in seen_keys:
+                    continue
+                seen_keys[canon] = raw_key
+                options.append((f"{raw_key} (Folder Scope)", raw_key))
+
+        return options, initial_val
 
     def _compute_status_counts(self) -> dict[str, int]:
         """Compute counts for All, Active, Disabled, and Masked filter tabs."""
@@ -3955,12 +4026,6 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         """Compose active rule manager children."""
         self._rules_data = self._load_rules_data()
         counts = self._compute_status_counts()
-        folder_scope = getattr(self.settings, "folder_path", None)
-        desc_text = (
-            f"Target Scope: {folder_scope} (Folder Scope)"
-            if folder_scope
-            else "Manage keyword rules, policies, and extensions. Select a rule to edit, toggle, or delete:"
-        )
         with ModalBox(classes="rule-manager-box modal-box"):
             yield Heading(
                 "Active Rule Manager",
@@ -3969,7 +4034,16 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 id="modal-title",
             )
             with Vertical(classes="modal-body"):
-                yield Label(desc_text, id="lbl-rules-desc")
+                with Horizontal(classes="rule-scope-row", id="rule-scope-row"):
+                    yield Label("Target Scope:", id="lbl-rule-scope")
+                    scope_sel = Select(
+                        self._scope_options,
+                        value=self._current_scope_value,
+                        allow_blank=False,
+                        id="select-rule-scope",
+                    )
+                    scope_sel.tooltip = "Switch between Global Rules, the active workspace folder, and saved folder scopes"
+                    yield scope_sel
                 with Horizontal(classes="rule-toolbar", id="rule-toolbar"):
                     with Horizontal(
                         classes="status-filter-tabs", id="status-filter-tabs"
@@ -4415,6 +4489,38 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self.announce(
             f"Filtered rules by {status_filter}: showing {len(self._filtered_rules_data)} rule(s)."
         )
+
+    @on(Select.Changed, "#select-rule-scope")
+    def on_scope_changed(self, event: Select.Changed) -> None:
+        """Switch active rule scope view and reload table, status counts, and detail pane."""
+        if _is_select_blank(event.value):
+            return
+        new_scope = str(event.value)
+        if new_scope == self._current_scope_value:
+            return
+        self._apply_scope_selection(new_scope)
+
+    def _apply_scope_selection(self, scope_value: str) -> None:
+        """Switch ``self.settings`` to the requested scope and reload UI state."""
+        from app.core.rule_scopes import ScopedSettingsView, resolve_scoped_settings
+
+        if scope_value == _GLOBAL_RULE_SCOPE_VALUE:
+            if isinstance(self.settings, ScopedSettingsView):
+                self.settings = self.settings.for_folder(None)
+            else:
+                self.settings = self._root_settings
+            self._current_scope_value = _GLOBAL_RULE_SCOPE_VALUE
+            self._refresh_table(preserve_focus=True)
+            self.announce("Switched rule scope to Global Rules.")
+            return
+
+        if isinstance(self.settings, ScopedSettingsView):
+            self.settings = self.settings.for_folder(scope_value)
+        else:
+            self.settings = resolve_scoped_settings(self._root_settings, scope_value)
+        self._current_scope_value = scope_value
+        self._refresh_table(preserve_focus=True)
+        self.announce(f"Switched rule scope to folder: {scope_value}.")
 
     @on(Button.Pressed, "#btn-filter-all")
     def action_filter_all(self) -> None:

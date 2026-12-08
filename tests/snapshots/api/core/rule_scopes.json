@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "f516e8d6bdd62a07004a9da8c366d83ce645df9f084c84351e6dffbb0a0d0f9b"
+    "checksum": "af9b82ff105440b454798e5cd6628eb55a47aeee49a974c75639b1873a951ce3"
   },
   "classes": [
     {
@@ -140,6 +140,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "list_profile_names",
+      "parameters": [
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "app_dir"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "normalize_folder_scope_key",
       "parameters": [
         {
@@ -172,6 +185,24 @@
         }
       ],
       "returns": "str | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_profile_display_label",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings_or_path"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "app_dir"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,
