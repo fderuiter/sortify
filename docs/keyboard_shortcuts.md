@@ -34,6 +34,8 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `Ctrl+Z` | Undo Sort |
 | `Ctrl+A` | Audit Report |
 | `Ctrl+X` | Extraction Preview |
+| `o` | Open File |
+| `Shift+O` | Reveal in File Manager |
 | `Ctrl+B` | Browse Dir |
 | `Ctrl+F` | Search Tree |
 | `g` / `Shift+G` | Sample Dataset |
