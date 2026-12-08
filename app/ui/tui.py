@@ -403,6 +403,9 @@ class AutoSorterTUI(
         background: $surface-lighten-1;
         color: $text;
     }
+    #btn-tree-clear-selection {
+        min-width: 7;
+    }
     #btn-tree-invert-selection {
         min-width: 8;
     }
@@ -416,6 +419,9 @@ class AutoSorterTUI(
     #main-dual-pane.narrow .tree-strip-btn {
         padding: 0;
         margin: 0 0 0 1;
+    }
+    #main-dual-pane.narrow #btn-tree-clear-selection {
+        min-width: 5;
     }
     #main-dual-pane.narrow #btn-tree-invert-selection {
         min-width: 6;
@@ -671,6 +677,16 @@ class AutoSorterTUI(
                     summary_lbl.tooltip = "Summary of transient edit selection count and included plan items"
                     yield summary_lbl
                     with Horizontal(id="tree-summary-actions"):
+                        btn_clear = Button(
+                            "Clear",
+                            id="btn-tree-clear-selection",
+                            classes="tree-strip-btn",
+                        )
+                        btn_clear.tooltip = (
+                            "Clear active edit selection and visual range [Esc]"
+                        )
+                        yield btn_clear
+
                         btn_invert = Button(
                             "Invert",
                             id="btn-tree-invert-selection",
@@ -2595,6 +2611,14 @@ class AutoSorterTUI(
     def on_btn_cta_sample_data_pressed(self) -> None:
         """Handle Load Sample Dataset CTA button press."""
         self.action_generate_sample_corpus()
+
+    @on(Button.Pressed, "#btn-tree-clear-selection")
+    def on_btn_tree_clear_selection_pressed(self) -> None:
+        """Handle Clear Selection summary strip button press."""
+        self.action_clear_selection()
+        tree_matches = self.query("#plan-tree")
+        if tree_matches:
+            tree_matches.first(Tree).focus()
 
     @on(Button.Pressed, "#btn-tree-invert-selection")
     def on_btn_tree_invert_selection_pressed(self) -> None:

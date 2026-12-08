@@ -25,6 +25,11 @@ class VimTree(Tree):
         refresh_fn = getattr(self.app, "refresh_tree_selection_markers", None)
         extend_shift_fn = getattr(self.app, "extend_shift_range_selection", None)
 
+        if event.key not in ("shift+down", "shift+up"):
+            setattr(self.app, "_shift_range_anchor_node", None)
+            setattr(self.app, "_shift_range_base_selected", None)
+            setattr(self.app, "_shift_range_last_target_node", None)
+
         if event.key == "j":
             anchor = self.cursor_node
             if (

@@ -26,7 +26,7 @@ from app.ui.widgets.path_diff import (
 
 logger = logging.getLogger(__name__)
 
-_ROW_PREFIX_RE = re.compile(r"^\[[●◐x ]\]\s+(?:\[(?:✓|EXCLUDED)\]\s+)?")
+_ROW_PREFIX_RE = re.compile(r"^\[[●◐x ]\]\s+(?:\[(?:✓|~|EXCLUDED)\]\s+)?")
 
 
 def resolve_file_selection_id(
@@ -1559,7 +1559,12 @@ class TreeViewMixin:
                         folder_sel = "[◐]"
                     else:
                         folder_sel = "[ ]"
-                    folder_inc = "[✓]" if inc_count > 0 else "[EXCLUDED]"
+                    if inc_count == len(child_files):
+                        folder_inc = "[✓]"
+                    elif inc_count > 0:
+                        folder_inc = "[~]"
+                    else:
+                        folder_inc = "[EXCLUDED]"
                     folder_cb = f"{folder_sel} {folder_inc} "
                 else:
                     folder_cb = ""
@@ -1854,9 +1859,41 @@ class TreeViewMixin:
             if pid in selected_set or id(fi) in visual_ids:
                 selected_count += 1
 
-        lbl.update(
-            f"Selection: {selected_count} selected · Plan: {included_count} of {total_count} included"
-        )
+        query = self._get_current_search_query()
+        if query:
+            visible_files = (
+                TreeViewMixin._collect_visible_file_nodes_from_dict(
+                    self, plan_dict, query=query
+                )
+                if isinstance(plan_dict, dict) and plan_dict
+                else []
+            )
+            visible_count = len(visible_files)
+            visible_included_count = 0
+            for fi in visible_files:
+                pid = resolve_file_selection_id(
+                    self,
+                    fi,
+                    str(fi.get("key") or ""),
+                    str(fi.get("folder") or ""),
+                )
+                is_excl = (
+                    bool(fi.get("is_excluded", False))
+                    or fi.get("is_checked") is False
+                    or (pid in excluded_set and "is_excluded" not in fi)
+                    or str(fi.get("rating") or "").lower() == "negative"
+                )
+                if not is_excl:
+                    visible_included_count += 1
+            lbl.update(
+                f"Sel: {selected_count} · "
+                f"Visible: {visible_count}/{total_count} ({visible_included_count} inc) · "
+                f"Plan: {included_count}/{total_count} inc"
+            )
+        else:
+            lbl.update(
+                f"Selection: {selected_count} selected · Plan: {included_count} of {total_count} included"
+            )
 
     def refresh_tree_selection_markers(self: TUIHostProtocol) -> None:
         """Refresh ``[●]``/``[ ]`` and ``[✓]``/``[EXCLUDED]`` row prefixes in place."""
@@ -1947,7 +1984,12 @@ class TreeViewMixin:
                             if sel_c == len(child_files)
                             else ("[◐]" if sel_c > 0 else "[ ]")
                         )
-                        f_inc = "[✓]" if inc_c > 0 else "[EXCLUDED]"
+                        if inc_c == len(child_files):
+                            f_inc = "[✓]"
+                        elif inc_c > 0:
+                            f_inc = "[~]"
+                        else:
+                            f_inc = "[EXCLUDED]"
                         updated_txt = _ROW_PREFIX_RE.sub(
                             f"{f_sel} {f_inc} ", plain_txt, count=1
                         )

@@ -255,14 +255,37 @@ class SortPipelineMixin:
             )
             files = self.pipeline.planned_items
 
-            # Load locks & ratings
+            # Load locks & ratings for files actually present in the current plan
             try:
+                from app.core.path_utils import safe_relpath
+
+                plan_files = self._collect_file_nodes_from_dict(self.plan)
+                active_plan_paths: set[str] = set()
+                for pf in plan_files:
+                    for cand in (
+                        pf.get("source_path"),
+                        pf.get("filepath"),
+                        pf.get("key"),
+                    ):
+                        if isinstance(cand, str) and cand:
+                            norm_c = cand.replace("\\", "/").lstrip("/")
+                            active_plan_paths.add(norm_c)
+                            if self.base_dir and os.path.isabs(cand):
+                                rel_c = (
+                                    safe_relpath(cand, self.base_dir)
+                                    .replace("\\", "/")
+                                    .lstrip("/")
+                                )
+                                if not rel_c.startswith(".."):
+                                    active_plan_paths.add(rel_c)
                 docs = self.app_session.db.get_all_documents(
                     self.base_dir, source_dirs=s_dirs
                 )
                 for d in docs:
-                    if len(d) > 3 and d[3]:
-                        self.locked_files[d[0]] = d[3]
+                    if len(d) > 3 and d[3] and not str(d[3]).startswith("!"):
+                        doc_path = str(d[0]).replace("\\", "/").lstrip("/")
+                        if doc_path in active_plan_paths:
+                            self.locked_files[d[0]] = d[3]
             except Exception:
                 pass
 
@@ -296,7 +319,43 @@ class SortPipelineMixin:
                 logger.debug(f"Manual folder cache sync skipped: {mf_err}")
 
             self._reapply_manual_plan_edits()
-            self.call_from_thread(self.rebuild_tree)
+
+            def _finish_scan_tree_rebuild() -> None:
+                self.rebuild_tree()
+                if getattr(self, "_clear_exhausted_filter_after_scan", False):
+                    setattr(self, "_clear_exhausted_filter_after_scan", False)
+                    inp_matches = self.query("#tree-search-input")
+                    if inp_matches:
+                        inp = inp_matches.first(Input)
+                        prev_query = inp.value.strip()
+                        if prev_query:
+                            remaining_visible = (
+                                self._collect_visible_file_nodes_from_dict(
+                                    self.plan, query=prev_query
+                                )
+                                if isinstance(self.plan, dict)
+                                else []
+                            )
+                            if not remaining_visible:
+                                timer = getattr(self, "_tree_filter_timer", None)
+                                if timer is not None:
+                                    timer.stop()
+                                    setattr(self, "_tree_filter_timer", None)
+                                setattr(self, "_tree_filter_pending", False)
+                                setattr(self, "_flushed_search_value", "")
+                                inp.value = ""
+                                self.render_tree(search_query="")
+                                remaining_total = (
+                                    len(self._collect_file_nodes_from_dict(self.plan))
+                                    if isinstance(self.plan, dict)
+                                    else 0
+                                )
+                                self.announce(
+                                    f"Cleared exhausted search filter '{prev_query}' "
+                                    f"to show {remaining_total} remaining file(s)."
+                                )
+
+            self.call_from_thread(_finish_scan_tree_rebuild)
             model_status = getattr(self.plan, "model_status", "HEALTHY")
             invalid_locks = getattr(self.plan, "invalid_locks", {}) or {}
             if not invalid_locks and isinstance(self.plan, dict):
@@ -378,27 +437,6 @@ class SortPipelineMixin:
             self.run_execute_worker()
             return
 
-        if getattr(self, "has_critical_errors", False):
-            v_res = getattr(self, "verification_result", None) or {}
-            collisions_list = v_res.get("collisions") or []
-            has_structural_collision = any(
-                c.get("type") in ("parent_directory_collision", "target_is_directory")
-                for c in collisions_list
-            )
-            has_non_collision_critical = bool(
-                v_res.get("circular_renames")
-                or v_res.get("invalid_renames")
-                or v_res.get("long_paths")
-                or v_res.get("escaping_paths")
-                or has_structural_collision
-                or not collisions_list
-            )
-            if has_non_collision_critical:
-                self.announce(
-                    "Cannot execute plan: Critical validation errors exist (see Alert Banner)."
-                )
-                return
-
         search_inputs = self.query("#tree-search-input")
         raw_filter_query = (
             search_inputs.first(Input).value.strip() if search_inputs else ""
@@ -454,6 +492,8 @@ class SortPipelineMixin:
     ) -> None:
         """Continue plan execution after optional filtered-plan confirmation."""
         from app.core.path_utils import collect_empty_plan_folders
+        from app.core.plan_format import count_plan_actions, normalize_duplicate_mode
+        from app.core.verifier import VerificationEngine
 
         exec_plan = self._get_executable_plan(visible_only=visible_only)
         base_dir: str = (
@@ -461,9 +501,55 @@ class SortPipelineMixin:
             or self.base_dir
             or "."
         )
+        if visible_only:
+            conflict_policy = str(
+                getattr(self.settings, "CONFLICT_POLICY", "rename")
+            ).lower()
+            normalized_subset = self._normalize_plan_for_verification(
+                exec_plan, base_dir
+            )
+            subset_v_res = VerificationEngine.verify_plan_integrity(
+                base_dir, normalized_subset, conflict_policy=conflict_policy
+            )
+            subset_collisions = subset_v_res.get("collisions") or []
+            subset_structural = any(
+                c.get("type") in ("parent_directory_collision", "target_is_directory")
+                for c in subset_collisions
+            )
+            subset_blocking = bool(
+                subset_v_res.get("circular_renames")
+                or subset_v_res.get("invalid_renames")
+                or subset_v_res.get("long_paths")
+                or subset_v_res.get("escaping_paths")
+                or subset_structural
+            )
+            if subset_blocking:
+                self.announce(
+                    "Cannot execute visible plan: Critical validation errors exist in visible files (see Alert Banner)."
+                )
+                return
+        elif getattr(self, "has_critical_errors", False):
+            v_res = getattr(self, "verification_result", None) or {}
+            collisions_list = v_res.get("collisions") or []
+            has_structural_collision = any(
+                c.get("type") in ("parent_directory_collision", "target_is_directory")
+                for c in collisions_list
+            )
+            has_non_collision_critical = bool(
+                v_res.get("circular_renames")
+                or v_res.get("invalid_renames")
+                or v_res.get("long_paths")
+                or v_res.get("escaping_paths")
+                or has_structural_collision
+                or not collisions_list
+            )
+            if has_non_collision_critical:
+                self.announce(
+                    "Cannot execute plan: Critical validation errors exist (see Alert Banner)."
+                )
+                return
+
         self._pending_flush_trash = False
-        from app.core.plan_format import count_plan_actions, normalize_duplicate_mode
-        from app.core.verifier import VerificationEngine
 
         detect_original_by = str(
             getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen") or "first_seen"
@@ -1085,10 +1171,16 @@ class SortPipelineMixin:
             if not (isinstance(summary, dict) and summary.get("cancelled")):
                 if clear_manual_edits:
                     self._clear_manual_plan_edits()
-                elif (
-                    hasattr(self, "selected_paths") and self.selected_paths is not None
-                ):
-                    self.selected_paths.clear()
+                else:
+                    SortPipelineMixin._prune_executed_plan_state(
+                        self, exec_plan, result
+                    )
+                    if (
+                        hasattr(self, "selected_paths")
+                        and self.selected_paths is not None
+                    ):
+                        self.selected_paths.clear()
+                    setattr(self, "_clear_exhausted_filter_after_scan", True)
             if result.failed:
                 msg = (
                     f"Execution completed with {len(result.failed)} failed item(s). "
@@ -1151,3 +1243,127 @@ class SortPipelineMixin:
             self.call_from_thread(self.announce, f"Execution error: {e}")
         finally:
             self.call_from_thread(self.reset_progress_bar)
+
+    def _prune_executed_plan_state(
+        self: TUIHostProtocol,
+        exec_plan: dict[str, Any],
+        result: Any,
+    ) -> None:
+        """Prune moved files from manual edits, locks, and exclusions after a partial sort."""
+        from app.core.path_utils import collect_empty_plan_folders
+        from app.ui.mixins.selection import (
+            _make_manual_edit_key,
+            _resolve_source_identity,
+        )
+        from app.ui.mixins.tree_view import resolve_file_selection_id
+
+        failed_paths: set[str] = set()
+        for item in getattr(result, "failed", None) or []:
+            src = item[0] if isinstance(item, (tuple, list)) and item else item
+            if isinstance(src, str) and src:
+                failed_paths.add(os.path.normpath(src).replace("\\", "/").lstrip("/"))
+        for src in getattr(result, "skipped", None) or []:
+            if isinstance(src, str) and src:
+                failed_paths.add(os.path.normpath(src).replace("\\", "/").lstrip("/"))
+
+        moved_norm_paths: set[str] = set()
+        for attr in ("moved", "quarantined", "staged", "trashed"):
+            for src in getattr(result, attr, None) or []:
+                if isinstance(src, str) and src:
+                    moved_norm_paths.add(
+                        os.path.normpath(src).replace("\\", "/").lstrip("/")
+                    )
+
+        edits_map = getattr(self, "_manual_plan_edits", None)
+        locked_map = getattr(self, "locked_files", None)
+        excluded_set = getattr(self, "excluded_paths", None)
+        manual_folders = getattr(self, "_manual_empty_folders", None)
+
+        exec_files = (
+            self._collect_file_nodes_from_dict(exec_plan)
+            if isinstance(exec_plan, dict)
+            else []
+        )
+        pruned_edit_keys: set[str] = set()
+        pruned_relpaths: set[str] = set(moved_norm_paths)
+        pruned_abs_paths: set[str] = set()
+        pruned_lock_keys: set[str] = set(moved_norm_paths)
+        pruned_excl_ids: set[str] = set()
+
+        for fi in exec_files:
+            file_key = str(fi.get("key") or fi.get("target_filename") or "")
+            folder = str(fi.get("folder") or "")
+            db_base, doc_relpath, abs_fp = _resolve_source_identity(
+                self,
+                file_key=file_key,
+                filepath=fi.get("filepath"),
+                info=fi,
+            )
+            norm_rel = doc_relpath.replace("\\", "/").lstrip("/") if doc_relpath else ""
+            norm_abs = (
+                os.path.normpath(abs_fp).replace("\\", "/").lstrip("/")
+                if abs_fp
+                else ""
+            )
+            if (norm_rel and norm_rel in failed_paths) or (
+                norm_abs and norm_abs in failed_paths
+            ):
+                continue
+
+            if doc_relpath:
+                pruned_edit_keys.add(_make_manual_edit_key(db_base, doc_relpath))
+                pruned_relpaths.add(norm_rel)
+                pruned_lock_keys.add(doc_relpath)
+                pruned_lock_keys.add(norm_rel)
+            if abs_fp:
+                norm_abs_case = os.path.normcase(os.path.normpath(abs_fp))
+                pruned_abs_paths.add(norm_abs_case)
+                pruned_lock_keys.add(abs_fp)
+                pruned_excl_ids.add(os.path.normpath(abs_fp).replace("\\", "/"))
+            for cand in (
+                file_key,
+                fi.get("target_filename"),
+                fi.get("source_path"),
+                fi.get("filepath"),
+            ):
+                if isinstance(cand, str) and cand:
+                    pruned_lock_keys.add(cand)
+            pid = resolve_file_selection_id(self, fi, file_key, folder)
+            if pid:
+                pruned_lock_keys.add(pid)
+                pruned_excl_ids.add(pid)
+
+        if isinstance(edits_map, dict):
+            for k in list(edits_map.keys()):
+                entry = edits_map.get(k) or {}
+                e_rel = (
+                    str(entry.get("doc_relpath") or "").replace("\\", "/").lstrip("/")
+                )
+                e_abs = str(entry.get("abs_filepath") or "")
+                e_abs_norm = os.path.normcase(os.path.normpath(e_abs)) if e_abs else ""
+                if (
+                    k in pruned_edit_keys
+                    or (e_rel and e_rel in pruned_relpaths)
+                    or (e_abs_norm and e_abs_norm in pruned_abs_paths)
+                ):
+                    edits_map.pop(k, None)
+
+        if isinstance(locked_map, dict):
+            for k in list(locked_map.keys()):
+                norm_k = str(k).replace("\\", "/").lstrip("/")
+                if k in pruned_lock_keys or norm_k in pruned_relpaths:
+                    locked_map.pop(k, None)
+
+        if isinstance(excluded_set, set):
+            for pid in list(excluded_set):
+                norm_pid = str(pid).replace("\\", "/").lstrip("/")
+                if (
+                    pid in pruned_excl_ids
+                    or pid in pruned_edit_keys
+                    or norm_pid in pruned_relpaths
+                ):
+                    excluded_set.discard(pid)
+
+        if isinstance(manual_folders, set) and isinstance(exec_plan, dict):
+            for empty_fld in collect_empty_plan_folders(exec_plan):
+                manual_folders.discard(empty_fld)

@@ -111,11 +111,9 @@ def handle_search_and_tree_key(host: Any, event: events.Key) -> bool:
         return False
 
     inp_matches = host.query("#tree-search-input")
-    if not inp_matches:
-        return False
-    inp = inp_matches.first(Input)
+    inp = inp_matches.first(Input) if inp_matches else None
 
-    if inp.has_focus and event.key in HANDOFF_KEYS:
+    if inp is not None and inp.has_focus and event.key in HANDOFF_KEYS:
         handoff_search_to_tree(host)
         event.stop()
         event.prevent_default()
@@ -126,12 +124,49 @@ def handle_search_and_tree_key(host: Any, event: events.Key) -> bool:
         if not tree_matches:
             return False
         tree = tree_matches.first(Tree)
+        if not tree.has_focus:
+            return False
+
+        # Step 1: Cancel active visual range selection mode
+        if getattr(host, "visual_select_active", False):
+            host.visual_select_active = False
+            host.visual_selected_nodes = []
+            setattr(host, "_shift_range_anchor_node", None)
+            setattr(host, "_shift_range_base_selected", None)
+            setattr(host, "_shift_range_last_target_node", None)
+            refresh_fn = getattr(host, "refresh_tree_selection_markers", None)
+            if callable(refresh_fn):
+                refresh_fn()
+            announce_fn = getattr(host, "announce", None)
+            if callable(announce_fn):
+                announce_fn("Visual range selection mode disabled.")
+            event.stop()
+            event.prevent_default()
+            return True
+
+        # Step 2: Clear active transient edit selections
+        if bool(getattr(host, "selected_paths", None)):
+            clear_action = getattr(host, "action_clear_selection", None)
+            if callable(clear_action):
+                clear_action()
+            else:
+                host.selected_paths.clear()
+                setattr(host, "_shift_range_anchor_node", None)
+                setattr(host, "_shift_range_base_selected", None)
+                setattr(host, "_shift_range_last_target_node", None)
+                refresh_fn = getattr(host, "refresh_tree_selection_markers", None)
+                if callable(refresh_fn):
+                    refresh_fn()
+                announce_fn = getattr(host, "announce", None)
+                if callable(announce_fn):
+                    announce_fn("Cleared active selection.")
+            event.stop()
+            event.prevent_default()
+            return True
+
+        # Step 3: Clear active or pending tree search filter
         has_pending = bool(getattr(host, "_tree_filter_pending", False))
-        if (
-            tree.has_focus
-            and not getattr(host, "visual_select_active", False)
-            and (bool(inp.value) or has_pending)
-        ):
+        if inp is not None and (bool(inp.value) or has_pending):
             timer = getattr(host, "_tree_filter_timer", None)
             if timer is not None:
                 timer.stop()
@@ -140,6 +175,9 @@ def handle_search_and_tree_key(host: Any, event: events.Key) -> bool:
             host._flushed_search_value = ""
             inp.value = ""
             host.render_tree(search_query="")
+            announce_fn = getattr(host, "announce", None)
+            if callable(announce_fn):
+                announce_fn("Cleared tree search filter.")
             event.stop()
             event.prevent_default()
             return True

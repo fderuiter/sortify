@@ -1214,6 +1214,14 @@ def test_search_input_handoff_keys_flush_timer_keep_filter_and_enable_tree_actio
             assert app.plan["Finance"]["notes_draft.txt"]["is_excluded"] is False
 
             # Select/Deselect All ('a') only affects visible filtered matches
+            # (previous 'x'/'i' edits auto-cleared selection, so first 'a' selects visible, second deselects)
+            await pilot.press("a")
+            await pilot.pause(0.02)
+            assert app.plan["Finance"]["invoice_2026.pdf"]["is_selected"] is True
+            assert (
+                app.plan["Finance"]["notes_draft.txt"].get("is_selected", False)
+                is False
+            )
             await pilot.press("a")
             await pilot.pause(0.02)
             assert app.plan["Finance"]["invoice_2026.pdf"]["is_selected"] is False
@@ -1346,17 +1354,14 @@ def test_plan_tree_escape_respects_visual_select_before_clearing_search_filter(
             await pilot.pause(0.05)
             assert app.visual_select_active is True
 
-            # Escape while visual_select_active is True does NOT clear the search filter
+            # First Escape exits visual select mode without clearing the search filter
             await pilot.press("escape")
             await pilot.pause(0.05)
+            assert app.visual_select_active is False
             assert search_input.value == "doc_alpha"
             assert len(tree.root.children[0].children) == 1
 
-            # Exit visual select mode, then Escape clears filter and restores all plan nodes
-            await pilot.press("v")
-            await pilot.pause(0.05)
-            assert app.visual_select_active is False
-
+            # Next Escape clears filter and restores all plan nodes
             await pilot.press("escape")
             await pilot.pause(0.05)
             assert search_input.value == ""
