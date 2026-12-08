@@ -16,6 +16,8 @@ from app.core.native_dialog import (
     select_native_file_powershell,
 )
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_encode_decode_base64_path():
     """Test Base64 encoding and decoding for international non-ASCII folder paths."""

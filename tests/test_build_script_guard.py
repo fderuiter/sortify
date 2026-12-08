@@ -5,6 +5,8 @@ import pytest
 
 from scripts.build import main
 
+pytestmark = pytest.mark.cross_platform
+
 mock_pyinstaller = MagicMock()
 mock_pyinstaller_main = MagicMock()
 mock_pyinstaller.__main__ = mock_pyinstaller_main

@@ -7,6 +7,8 @@ import pytest
 
 from app.core.folder_lock import FolderBusyError, FolderLock
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_second_holder_in_the_same_process_is_refused(tmp_path):
     folder = tmp_path / "docs"

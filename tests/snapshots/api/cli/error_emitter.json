@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7dcdc0ae68a4c8f24d74450850f8966dced9f617f41a472aa06154f9f2db4973"
+    "checksum": "12b6c8098afb19480979234a79a8eec71da8c66951ec3195547233820a8ee2c1"
   },
   "classes": [],
   "cli": [],
@@ -29,6 +29,16 @@
           "annotation": "bool",
           "default": "False",
           "name": "json_mode"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "error_code"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "hint"
         },
         {
           "annotation": "dict[str, Any] | None",

@@ -13,7 +13,7 @@ from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
 def test_settings_modal_directory_switches_rendered_with_defaults(tmp_path):

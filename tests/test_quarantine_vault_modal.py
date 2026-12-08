@@ -13,7 +13,7 @@ from app.core.db_worker import DBWorker
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 from app.ui.tui import AutoSorterTUI, QuarantineVaultModal
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 @pytest.fixture

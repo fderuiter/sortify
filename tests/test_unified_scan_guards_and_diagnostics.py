@@ -26,7 +26,7 @@ from app.ui.modals.edit import DirectorySelectModal
 from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
 
 def _invoke_cli_inproc(
@@ -97,7 +97,14 @@ def test_scan_filter_skips_active_writes_and_avoids_probing_dirs_and_symlinks(
     subdir.mkdir()
 
     link_path = ws / "symlink_invoice.pdf"
-    os.symlink(ready, link_path)
+    has_symlink = True
+    try:
+        os.symlink(ready, link_path)
+    except OSError:
+        if os.name == "nt":
+            has_symlink = False
+        else:
+            raise
 
     probed_paths: list[str] = []
 
@@ -110,17 +117,24 @@ def test_scan_filter_skips_active_writes_and_avoids_probing_dirs_and_symlinks(
         "app.core.resilient_file_ops.has_open_write_handle", side_effect=fake_open_write
     ):
         assert scan_filter.has_open_write_handle(str(subdir), base_dir=str(ws)) is False
-        assert (
-            scan_filter.has_open_write_handle(str(link_path), base_dir=str(ws)) is False
-        )
+        if has_symlink:
+            assert (
+                scan_filter.has_open_write_handle(str(link_path), base_dir=str(ws))
+                is False
+            )
         assert os.path.abspath(str(subdir)) not in probed_paths
-        assert os.path.abspath(str(link_path)) not in probed_paths
+        if has_symlink:
+            assert os.path.abspath(str(link_path)) not in probed_paths
 
         files = get_files_recursively(str(ws), scan_filter=scan_filter)
 
-    assert sorted(files) == ["invoice.pdf", "symlink_invoice.pdf"]
+    expected_files = (
+        ["invoice.pdf", "symlink_invoice.pdf"] if has_symlink else ["invoice.pdf"]
+    )
+    assert sorted(files) == expected_files
     assert os.path.abspath(str(subdir)) not in probed_paths
-    assert os.path.abspath(str(link_path)) not in probed_paths
+    if has_symlink:
+        assert os.path.abspath(str(link_path)) not in probed_paths
     diag = scan_filter.diagnostics.to_dict()
     assert diag["active_write"] == 3  # movie.mp4, budget.docx, recording.mkv
     assert diag["transient_lock"] == 1  # ~$budget.docx

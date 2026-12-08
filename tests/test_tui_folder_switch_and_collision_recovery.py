@@ -24,7 +24,7 @@ from app.ui.modals.edit import (
 )
 from app.ui.tui import AutoSorterTUI, RollbackConfirmModal
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
 
 def test_directory_select_modal_replaces_sources_by_default_and_clears_sources(

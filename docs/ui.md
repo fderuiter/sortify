@@ -72,6 +72,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.ui.modals.models
 
+## `app.ui.modals.profile`
+
+::: app.ui.modals.profile
+
 ## `app.ui.modals.quarantine`
 
 ::: app.ui.modals.quarantine

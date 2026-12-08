@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "3d58457da34da76af9644ece3ac3213ec45348a6eda87966cefdda005cadcb59"
+    "checksum": "4fe4c49c7c9f08e5d9dcef04417a8d6b34bdd7b9dbaaeeb4870dd8b057626951"
   },
   "classes": [],
   "cli": [
@@ -70,6 +70,63 @@
         "parents": "[build_global_subparser_parent()]"
       },
       "method": "add_parser"
+    },
+    {
+      "args": [
+        "retry"
+      ],
+      "caller": "ledger_subparsers",
+      "keywords": {
+        "help": "Retry unresolved failed file moves with MoveLedger journaling and SHA-256 verification",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--session-id"
+      ],
+      "caller": "p_retry",
+      "keywords": {
+        "default": null,
+        "help": "Retry failed entries for a specific session ID",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--latest"
+      ],
+      "caller": "p_retry",
+      "keywords": {
+        "action": "store_true",
+        "help": "Retry failed entries from the most recent session with unresolved failures"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--entry-id"
+      ],
+      "caller": "p_retry",
+      "keywords": {
+        "action": "append",
+        "default": null,
+        "help": "Retry a specific failed ledger entry ID (repeatable, e.g. <session_id>:<seq>)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--dry-run"
+      ],
+      "caller": "p_retry",
+      "keywords": {
+        "action": "store_true",
+        "help": "Preview eligible failed entries without moving files or writing to the ledger"
+      },
+      "method": "add_argument"
     },
     {
       "args": [

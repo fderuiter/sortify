@@ -10,7 +10,7 @@ from app.config import AppSettings
 from app.core.audit_reporter import generate_audit_report
 from app.ui.tui import AuditReportModal, AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 async def wait_for_rows(pilot, table: DataTable, expected: int) -> None:

@@ -259,6 +259,10 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     "  Ctrl+O      - Open application settings", classes="shortcut-row"
                 )
                 yield Label(
+                    "  Ctrl+Alt+P  - Switch or create a configuration profile",
+                    classes="shortcut-row",
+                )
+                yield Label(
                     "  Ctrl+G      - Open AI Model Manager dialog",
                     classes="shortcut-row",
                 )

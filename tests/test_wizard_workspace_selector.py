@@ -11,7 +11,7 @@ from app.ui.a11y import inspect_tui_component
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
 @pytest.fixture(autouse=True)
@@ -117,8 +117,8 @@ def test_wizard_modal_preset_buttons_and_announcements(tmp_path):
     asyncio.run(_test())
 
 
-def test_wizard_modal_empty_input_defaults_to_cwd_and_scans(tmp_path):
-    """Verify empty input defaults safely to current working directory, updates header, and triggers scan."""
+def test_wizard_modal_empty_input_blocks_finish_and_focuses_input(tmp_path):
+    """Verify empty input displays inline validation error, focuses #input-dir, keeps modal open, and skips scan."""
 
     async def _test():
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))
@@ -140,15 +140,13 @@ def test_wizard_modal_empty_input_defaults_to_cwd_and_scans(tmp_path):
             btn_finish.press()
             await pilot.pause(0.1)
 
-            expected_cwd = os.path.abspath(os.getcwd())
-            assert app.base_dir == expected_cwd
-            assert app.source_dirs == [expected_cwd]
-            assert len(scan_called) == 1
-            assert not isinstance(app.screen, WizardModal)
+            assert isinstance(app.screen, WizardModal)
+            assert len(scan_called) == 0
+            assert app.focused == inp
+            assert modal.focused == inp
 
-            # Verify active workspace state text
-            ws_state = app.query_one("#onboarding-workspace-state", Static)
-            assert expected_cwd in str(ws_state.render())
+            err_lbl = modal.query_one("#lbl-error", Static)
+            assert str(err_lbl.render()) == "Directory path cannot be empty."
 
     asyncio.run(_test())
 

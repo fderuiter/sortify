@@ -1,16 +1,21 @@
 """Modular CLI subcommand package and domain registry."""
 
+from __future__ import annotations
+
 import argparse
-import dataclasses
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.cli.error_emitter import emit_cli_error
-from app.config import AppSettings
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
 
 
 def json_default(obj: Any) -> Any:
     """Fallback JSON serializer for Pydantic models, dataclasses, Path objects, and sets."""
+    import dataclasses
+    from pathlib import Path
+
     if hasattr(obj, "model_dump"):
         return obj.model_dump()
     if dataclasses.is_dataclass(obj):
@@ -39,19 +44,22 @@ def register_cli_subcommands(subparsers: argparse._SubParsersAction) -> None:
 
 def handle_cli_command(args: argparse.Namespace, settings: AppSettings) -> bool:
     """Dispatch command to domain CLI handlers. Returns True if handled."""
-    from app.cli.ledger_cli import handle_ledger_command
-    from app.cli.model_cli import handle_model_command
-    from app.cli.quarantine_cli import handle_quarantine_command
-    from app.cli.rules_cli import handle_rules_command
-
     subcmd = getattr(args, "subcommand", None)
     if subcmd == "ledger":
+        from app.cli.ledger_cli import handle_ledger_command
+
         return handle_ledger_command(args, settings)
     elif subcmd == "model":
+        from app.cli.model_cli import handle_model_command
+
         return handle_model_command(args, settings)
     elif subcmd == "quarantine":
+        from app.cli.quarantine_cli import handle_quarantine_command
+
         return handle_quarantine_command(args, settings)
     elif subcmd == "rules":
+        from app.cli.rules_cli import handle_rules_command
+
         return handle_rules_command(args, settings)
     return False
 

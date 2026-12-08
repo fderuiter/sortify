@@ -11,7 +11,9 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -249,6 +251,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     """Daemon that continuously monitors a folder using an async queue pipeline."""
 
     MAX_QUIESCENCE_RETRIES: int = 10
+    ACTIVITY_BUFFER_CAPACITY: int = 200
+    MAX_ACTIVITY_REASON_LENGTH: int = 240
 
     def __init__(self, settings: AppSettings, base_dir: str):
         self.settings = settings
@@ -278,6 +282,9 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._event_loop: asyncio.AbstractEventLoop | None = None
         self._event_queue: asyncio.PriorityQueue | None = None
         self._recent_events: dict[str, float] = {}
+        self._activity_log: deque[dict[str, Any]] = deque(
+            maxlen=self.ACTIVITY_BUFFER_CAPACITY
+        )
         self._active_path_locks: dict[str, asyncio.Lock] = {}
         self._active_triage_paths: set[str] = set()
         self._queued_triage_paths: set[str] = set()
@@ -551,6 +558,46 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             "max_queue_capacity": self.max_queue_capacity,
             "active_workers": active_workers,
             "uptime_seconds": round(uptime, 2),
+        }
+
+    def _record_activity(
+        self, outcome: str, file_path: str, reason: str = ""
+    ) -> dict[str, Any]:
+        """Record a bounded, structured activity entry without storing file contents."""
+        clean_reason = " ".join(str(reason).split()) if reason else ""
+        if len(clean_reason) > self.MAX_ACTIVITY_REASON_LENGTH:
+            clean_reason = (
+                clean_reason[: self.MAX_ACTIVITY_REASON_LENGTH - 3].rstrip() + "..."
+            )
+        entry: dict[str, Any] = {
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "outcome": str(outcome),
+            "file_path": str(file_path) if file_path else "",
+            "reason": clean_reason,
+        }
+        with self._lock:
+            self._activity_log.append(entry)
+        return entry
+
+    def get_recent_events(self, limit: int | None = None) -> dict[str, Any]:
+        """Return newest-first structured daemon activity entries from the bounded ring buffer."""
+        with self._lock:
+            capacity = self._activity_log.maxlen or self.ACTIVITY_BUFFER_CAPACITY
+            total_buffered = len(self._activity_log)
+            newest_first = list(reversed(self._activity_log))
+
+        if limit is None:
+            events = newest_first
+        elif limit <= 0:
+            events = []
+        else:
+            events = newest_first[:limit]
+
+        return {
+            "events": events,
+            "count": len(events),
+            "total_buffered": total_buffered,
+            "capacity": capacity,
         }
 
     @property
@@ -828,6 +875,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         file_path = change_event.file_path
         if norm_p in self._active_triage_paths:
             self._pending_retriage_paths.add(norm_p)
+            self._record_activity(
+                "skipped",
+                file_path,
+                "Already actively triaging; follow-up scheduled",
+            )
             logger.debug(
                 f"Path is actively being triaged, scheduling follow-up check: {file_path}"
             )
@@ -838,9 +890,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             and last_time is not None
             and (now - last_time) < self.dedup_window
         ):
+            self._record_activity("skipped", file_path, "Deduplicated rapid event")
             logger.debug(f"Deduplicating rapid event for path: {file_path}")
             return True
         if norm_p in self._queued_triage_paths:
+            self._record_activity("skipped", file_path, "Already queued for triage")
             logger.debug(f"Path is already queued, deduplicating event: {file_path}")
             return True
         return False
@@ -908,6 +962,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             if queue is None:
                 return False
             if queue.full():
+                self._record_activity(
+                    "dropped",
+                    file_path,
+                    f"Queue full (capacity {self.max_queue_capacity})",
+                )
                 logger.warning(
                     f"Queue full (capacity {self.max_queue_capacity}), dropping event for: {file_path}"
                 )
@@ -929,6 +988,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 else:
                     with self._lock:
                         self._queued_triage_paths.discard(norm_p)
+                    self._record_activity(
+                        "dropped",
+                        file_path,
+                        f"Queue full (capacity {self.max_queue_capacity})",
+                    )
 
             loop.call_soon_threadsafe(_put_on_loop)
             return True
@@ -939,6 +1003,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         except asyncio.QueueFull:
             with self._lock:
                 self._queued_triage_paths.discard(norm_p)
+            self._record_activity(
+                "dropped",
+                file_path,
+                f"Queue full (capacity {self.max_queue_capacity})",
+            )
             logger.warning(f"Queue full, dropping event: {file_path}")
             return False
 
@@ -1075,6 +1144,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 break
             except Exception as e:
                 self._record_worker_error(e)
+                err_fp = getattr(event, "file_path", "") or ""
+                self._record_activity(
+                    "error",
+                    err_fp,
+                    f"Worker {worker_id}: {type(e).__name__}: {e}",
+                )
                 logger.error(
                     f"Worker {worker_id} error processing event {event}: {e}",
                     exc_info=True,
@@ -1270,6 +1345,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             retries = self._quiescence_retries.get(norm_p, 0)
             if retries >= self.MAX_QUIESCENCE_RETRIES:
                 self._quiescence_retries.pop(norm_p, None)
+                self._record_activity(
+                    "deferred",
+                    abs_path,
+                    f"File remained active after {self.MAX_QUIESCENCE_RETRIES} quiescence retries",
+                )
                 logger.warning(
                     "File %s remained active after %d quiescence retries; deferring until next event.",
                     abs_path,
@@ -1573,6 +1653,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         try:
             staged_info, raw_record = await self._in_sort_thread(_execute_phase0)
         except Exception as e:
+            self._record_activity(
+                "error",
+                abs_path,
+                f"Quarantine staging failed: {type(e).__name__}: {e}",
+            )
             logger.error(
                 f"Failed to stage incoming file {abs_path} in quarantine: {e}",
                 exc_info=True,
@@ -1597,6 +1682,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         ):
             if os.path.exists(abs_path):
                 resilient_remove(abs_path)
+            self._record_activity(
+                "quarantined",
+                abs_path,
+                f"Quarantine interceptor status: {status}",
+            )
             logger.info(
                 f"Quarantine interceptor completed for {rel_path} with status {status}"
             )
@@ -1641,6 +1731,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             )
             if fast_outcome is not None:
                 self._enqueue_unarchived_children(fast_outcome, rel_path)
+                self._record_activity(
+                    "triaged",
+                    abs_path,
+                    f"Fast-path: {fast_outcome.summary}",
+                )
                 logger.info(
                     f"Targeted Fast-Path triage completed for {rel_path}: {fast_outcome.summary}"
                 )
@@ -1680,6 +1775,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     )
                     if jev_outcome is not None:
                         self._enqueue_unarchived_children(jev_outcome, rel_path)
+                        self._record_activity(
+                            "triaged",
+                            abs_path,
+                            f"Jev fast-path: {jev_outcome.summary}",
+                        )
                         logger.info(
                             f"Targeted Jev Fast-Path triage completed for {rel_path}: {jev_outcome.summary}"
                         )
@@ -1723,6 +1823,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         )
         if slow_outcome is not None:
             self._enqueue_unarchived_children(slow_outcome, rel_path)
+            self._record_activity(
+                "triaged",
+                abs_path,
+                f"Slow-path: {slow_outcome.summary}",
+            )
             logger.info(
                 f"Targeted Slow-Path AI triage completed for {rel_path}: {slow_outcome.summary}"
             )
@@ -1749,6 +1854,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     await self._run_reconciliation_audit(cancel_token=token)
                 except Exception as e:
                     self._record_worker_error(e)
+                    self._record_activity(
+                        "error",
+                        self.base_dir,
+                        f"Reconciliation: {type(e).__name__}: {e}",
+                    )
                     logger.error(
                         f"Error during periodic background reconciliation: {e}",
                         exc_info=True,

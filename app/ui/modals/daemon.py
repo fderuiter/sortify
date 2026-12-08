@@ -6,10 +6,10 @@ import logging
 import os
 from typing import Any
 
-from textual import on
+from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Input, Label, Static
 
@@ -17,6 +17,20 @@ from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 
 logger = logging.getLogger(__name__)
+
+
+def _format_uptime(seconds: Any) -> str:
+    """Format an uptime duration in seconds as a compact human-readable string."""
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return "-"
+    total = int(seconds)
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    if minutes > 0:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
 
 
 class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
@@ -44,11 +58,49 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         text-style: bold;
     }
     #watch-dirs-table {
-        height: 8;
-        min-height: 5;
+        height: 6;
+        min-height: 4;
         width: 100%;
         margin-bottom: 1;
         border: solid $primary;
+    }
+    .detail-header-row {
+        layout: horizontal;
+        height: auto;
+        width: 100%;
+        align: left middle;
+        margin-bottom: 0;
+    }
+    .detail-header-label {
+        width: 1fr;
+        color: $text;
+        text-style: bold;
+    }
+    #btn-daemon-refresh {
+        width: auto;
+        min-width: 10;
+        margin-left: 1;
+    }
+    #watcher-detail-pane {
+        border: solid $primary;
+        padding: 0 1;
+        height: auto;
+        width: 100%;
+        margin-bottom: 1;
+    }
+    #watcher-telemetry-summary {
+        width: 100%;
+        height: auto;
+    }
+    #watcher-activity-scroll {
+        height: 5;
+        min-height: 3;
+        width: 100%;
+        margin-top: 0;
+    }
+    #watcher-activity-log {
+        width: 100%;
+        height: auto;
     }
     .add-row {
         layout: horizontal;
@@ -58,6 +110,11 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     #input-watch-dir {
         width: 1fr;
+    }
+    #btn-browse-watch {
+        width: auto;
+        min-width: 10;
+        margin-left: 1;
     }
     #btn-add-watch {
         width: auto;
@@ -108,18 +165,35 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             margin-top: 0;
         }
         &.compact #watch-dirs-table {
-            height: 5;
-            min-height: 4;
+            height: 4;
+            min-height: 3;
             margin-bottom: 0;
+        }
+        &.compact #watcher-detail-pane {
+            border: none;
+            padding: 0;
+            margin-bottom: 0;
+        }
+        &.compact #watcher-activity-scroll {
+            height: 2;
+            min-height: 2;
+        }
+        &.compact #btn-daemon-refresh {
+            height: 1;
+            min-height: 1;
+            border: none;
         }
         &.narrow .button-row {
             grid-size: 2;
             grid-columns: 1fr 1fr;
         }
+        &.narrow .detail-header-row,
         &.narrow .add-row,
         &.narrow .timing-row {
             layout: vertical;
         }
+        &.narrow #btn-daemon-refresh,
+        &.narrow #btn-browse-watch,
         &.narrow #btn-add-watch,
         &.narrow #btn-save-timing {
             width: 100%;
@@ -226,6 +300,32 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 table.add_columns("Status", "PID", "Directory")
                 yield table
 
+                with Horizontal(classes="detail-header-row"):
+                    yield Label(
+                        "Selected Watcher Telemetry & Recent Activity:",
+                        classes="detail-header-label",
+                    )
+                    btn_refresh = Button(
+                        "Refresh", id="btn-daemon-refresh", variant="default"
+                    )
+                    btn_refresh.tooltip = (
+                        "Refresh live watcher health, metrics, and recent file events"
+                    )
+                    yield btn_refresh
+
+                with Vertical(id="watcher-detail-pane"):
+                    yield Static(
+                        "No watched folder selected.",
+                        id="watcher-telemetry-summary",
+                        markup=False,
+                    )
+                    with VerticalScroll(id="watcher-activity-scroll"):
+                        yield Static(
+                            "No recent activity.",
+                            id="watcher-activity-log",
+                            markup=False,
+                        )
+
                 yield Label(
                     "Add Folder to Watch:",
                     classes="field-label",
@@ -238,6 +338,13 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                     inp_watch.tooltip = "Absolute directory path to add to background watchdog monitoring"
                     yield inp_watch
+                    btn_browse = Button(
+                        "Browse", id="btn-browse-watch", variant="default"
+                    )
+                    btn_browse.tooltip = (
+                        "Browse for a folder to watch using the native folder dialog"
+                    )
+                    yield btn_browse
                     btn_add = Button(
                         "Add Folder", id="btn-add-watch", variant="primary"
                     )
@@ -330,58 +437,276 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         return self._row_paths[0] if self._row_paths else None
 
     async def _query_watcher_state(self, folder: str) -> dict[str, Any]:
-        """Inspect PID lockfile and live IPC status for a single watched folder."""
+        """Inspect PID lockfile and live IPC health, metrics, and recent_events for a watched folder."""
         from app.core.ipc import DaemonIPCClient, is_process_alive, read_pid_file
 
         pid_info = await asyncio.to_thread(read_pid_file, folder)
         if not pid_info:
-            return {"status": "Stopped", "pid": "-", "running": False, "paused": False}
+            return {
+                "status": "Stopped",
+                "pid": "-",
+                "running": False,
+                "paused": False,
+                "reachable": False,
+                "health": None,
+                "metrics": None,
+                "recent_events": [],
+                "error": None,
+            }
 
         pid = pid_info.get("pid")
         if not isinstance(pid, int) or not is_process_alive(pid):
-            return {"status": "Stopped", "pid": "-", "running": False, "paused": False}
+            return {
+                "status": "Stopped",
+                "pid": "-",
+                "running": False,
+                "paused": False,
+                "reachable": False,
+                "health": None,
+                "metrics": None,
+                "recent_events": [],
+                "error": None,
+            }
 
-        try:
-            client = DaemonIPCClient(folder)
-            res = await client.send_command("status", timeout=1.0)
-            if res.get("is_paused") is True or res.get("status") == "paused":
-                return {
-                    "status": "Paused",
-                    "pid": str(pid),
-                    "running": True,
-                    "paused": True,
-                }
+        client = DaemonIPCClient(folder)
+        health_res, metrics_res, events_res = await asyncio.gather(
+            client.send_command("health", timeout=1.0),
+            client.send_command("metrics", timeout=1.0),
+            client.send_command("recent_events", params={"limit": 50}, timeout=1.0),
+            return_exceptions=True,
+        )
+
+        if isinstance(health_res, BaseException):
             return {
-                "status": "Active",
+                "status": "Unreachable",
                 "pid": str(pid),
                 "running": True,
                 "paused": False,
+                "reachable": False,
+                "health": None,
+                "metrics": None,
+                "recent_events": [],
+                "error": str(health_res) or type(health_res).__name__,
             }
-        except (TimeoutError, OSError, RuntimeError, ValueError):
-            return {
-                "status": "Active",
-                "pid": str(pid),
-                "running": True,
-                "paused": False,
-            }
+
+        health_dict: dict[str, Any] = health_res if isinstance(health_res, dict) else {}
+        metrics_dict: dict[str, Any] | None = (
+            metrics_res if isinstance(metrics_res, dict) else None
+        )
+        recent_events: list[dict[str, Any]] = []
+        if isinstance(events_res, dict):
+            raw_events = events_res.get("events", [])
+            if isinstance(raw_events, list):
+                recent_events = raw_events
+        elif isinstance(events_res, list):
+            recent_events = events_res
+
+        raw_status = str(health_dict.get("status", "ok")).lower()
+        last_error = health_dict.get("last_error")
+        queue_full = bool(health_dict.get("queue_full", False))
+
+        if raw_status == "degraded" or bool(last_error) or queue_full:
+            status_label = "Degraded"
+            paused = raw_status == "paused" or health_dict.get("is_paused") is True
+        elif raw_status == "paused" or health_dict.get("is_paused") is True:
+            status_label = "Paused"
+            paused = True
+        else:
+            status_label = "Active"
+            paused = False
+
+        return {
+            "status": status_label,
+            "pid": str(pid),
+            "running": True,
+            "paused": paused,
+            "reachable": True,
+            "health": health_dict,
+            "metrics": metrics_dict,
+            "recent_events": recent_events,
+            "error": last_error,
+        }
+
+    def _render_detail_pane(self, folder: str | None = None) -> None:
+        """Render live telemetry summary and recent activity log for the selected watcher."""
+        target = folder if folder is not None else self._get_selected_dir()
+        if not target or target not in self._row_states:
+            summary_text = (
+                "No watched folder selected. Add a folder below to inspect telemetry."
+            )
+            activity_text = "No recent activity."
+        else:
+            state = self._row_states[target]
+            status_label = str(state.get("status", "Stopped"))
+            pid_str = str(state.get("pid", "-"))
+
+            if status_label == "Stopped":
+                summary_text = (
+                    f"Folder: {target}\n"
+                    "Status: Stopped | Live telemetry is unavailable until the daemon runs."
+                )
+                activity_text = "No live activity while watcher is stopped."
+            elif status_label == "Unreachable":
+                err_msg = str(state.get("error") or "IPC connection failed")
+                summary_text = (
+                    f"Folder: {target}\n"
+                    f"Status: Unreachable (PID {pid_str}) | IPC connection failed: {err_msg}\n"
+                    "Live telemetry is unavailable until the daemon responds."
+                )
+                activity_text = "Recent activity unavailable (IPC unreachable)."
+            else:
+                health = state.get("health") or {}
+                metrics = state.get("metrics") or {}
+                uptime = _format_uptime(
+                    metrics.get("uptime_seconds", health.get("uptime_seconds"))
+                )
+                q_depth = metrics.get("queue_depth", health.get("queue_depth", 0))
+                q_cap = metrics.get("max_queue_capacity")
+                queue_str = f"{q_depth}/{q_cap}" if q_cap is not None else str(q_depth)
+                if health.get("queue_full"):
+                    queue_str = f"{queue_str} (FULL)"
+                enqueued = metrics.get("events_enqueued", "-")
+                processed = metrics.get("events_processed", "-")
+                last_error = health.get("last_error") or state.get("error")
+
+                summary_lines = [
+                    (
+                        f"Status: {status_label} (PID {pid_str}) | "
+                        f"Uptime: {uptime} | Queue: {queue_str}"
+                    ),
+                    (
+                        f"Enqueued: {enqueued} | Processed: {processed} | "
+                        f"Folder: {target}"
+                    ),
+                ]
+                if last_error:
+                    summary_lines.append(f"Last Error: {last_error}")
+                summary_text = "\n".join(summary_lines)
+
+                events = state.get("recent_events") or []
+                if not events:
+                    activity_text = "No recent file activity recorded yet."
+                else:
+                    formatted_events: list[str] = []
+                    for ev in events:
+                        if not isinstance(ev, dict):
+                            continue
+                        ts = str(ev.get("timestamp", ""))
+                        outcome = str(ev.get("outcome", "event")).upper()
+                        fp = str(ev.get("file_path", ""))
+                        reason = str(ev.get("reason", "")).strip()
+                        if reason:
+                            formatted_events.append(f"{ts} [{outcome}] {fp} - {reason}")
+                        else:
+                            formatted_events.append(f"{ts} [{outcome}] {fp}")
+                    activity_text = (
+                        "\n".join(formatted_events)
+                        if formatted_events
+                        else "No recent file activity recorded yet."
+                    )
+
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#watcher-telemetry-summary", Static).update(summary_text)
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#watcher-activity-log", Static).update(activity_text)
 
     async def _refresh_watchers(self) -> None:
-        """Reload watcher status rows in the DataTable."""
+        """Reload watcher status rows in the DataTable and update the detail pane."""
         prev_selected = self._get_selected_dir()
         table = self.query_one("#watch-dirs-table", DataTable)
         table.clear()
         self._row_paths = list(self._watch_dirs)
         self._row_states.clear()
 
-        for folder in self._row_paths:
-            state = await self._query_watcher_state(folder)
-            self._row_states[folder] = state
-            table.add_row(state["status"], state["pid"], folder)
+        if self._row_paths:
+            states = await asyncio.gather(
+                *(self._query_watcher_state(folder) for folder in self._row_paths)
+            )
+            for folder, state in zip(self._row_paths, states, strict=True):
+                self._row_states[folder] = state
+                table.add_row(state["status"], state["pid"], folder)
 
+        selected_target: str | None = None
         if prev_selected and prev_selected in self._row_paths:
             idx = self._row_paths.index(prev_selected)
+            selected_target = prev_selected
             with contextlib.suppress(IndexError, ValueError, AttributeError):
                 table.move_cursor(row=idx)
+        elif self._row_paths:
+            selected_target = self._row_paths[0]
+
+        self._render_detail_pane(selected_target)
+
+    @on(DataTable.RowHighlighted, "#watch-dirs-table")
+    def on_watch_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        """Update the detail pane when the user moves the table cursor."""
+        idx = int(event.cursor_row)
+        if 0 <= idx < len(self._row_paths):
+            self._render_detail_pane(self._row_paths[idx])
+        else:
+            self._render_detail_pane(None)
+
+    @on(DataTable.RowSelected, "#watch-dirs-table")
+    def on_watch_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Update the detail pane when the user selects a table row."""
+        idx = int(event.cursor_row)
+        if 0 <= idx < len(self._row_paths):
+            self._render_detail_pane(self._row_paths[idx])
+
+    @on(Button.Pressed, "#btn-daemon-refresh")
+    async def action_refresh_watchers(self) -> None:
+        """Manually refresh all watcher telemetry rows and the detail pane."""
+        self._set_error("")
+        await self._refresh_watchers()
+        self.announce("Refreshed watcher telemetry.", priority="polite")
+
+    @on(Button.Pressed, "#btn-browse-watch")
+    def action_browse_watch_folder(self) -> None:
+        """Open native directory picker on a background thread to populate the watch folder input."""
+        self._set_error("")
+        curr_val = ""
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            curr_val = self.query_one("#input-watch-dir", Input).value.strip()
+        initial_dir = curr_val or self.current_dir
+        self._browse_watch_dir_worker(initial_dir)
+
+    @work(thread=True)
+    def _browse_watch_dir_worker(self, initial_dir: str | None) -> None:
+        """Launch native folder selection dialog in a background thread."""
+        from app.core.native_dialog import NativeDialogError, select_native_directory
+
+        def _dispatch(fn: Any, arg: str) -> None:
+            if not self.is_mounted:
+                return
+            try:
+                self.app.call_from_thread(fn, arg)
+            except (RuntimeError, LookupError):
+                fn(arg)
+
+        try:
+            chosen = select_native_directory(initial_dir)
+            if chosen:
+                _dispatch(self._on_watch_dir_selected, chosen)
+        except (NativeDialogError, OSError, RuntimeError, ValueError) as exc:
+            _dispatch(self._on_watch_dir_failed, str(exc))
+
+    def _on_watch_dir_selected(self, path: str) -> None:
+        """Populate #input-watch-dir with the chosen directory path."""
+        abs_p = os.path.abspath(os.path.expanduser(path))
+        self._set_error("")
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            inp = self.query_one("#input-watch-dir", Input)
+            inp.value = abs_p
+        self.announce(f"Selected folder: {abs_p}", priority="polite")
+
+    def _on_watch_dir_failed(self, reason: str) -> None:
+        """Surface inline error and focus manual input when native folder dialog fails."""
+        msg = (
+            f"Native folder browser unavailable ({reason}); enter folder path manually."
+        )
+        self._set_error(msg)
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#input-watch-dir", Input).focus()
 
     @on(Button.Pressed, "#btn-add-watch")
     async def action_add_folder(self) -> None:
