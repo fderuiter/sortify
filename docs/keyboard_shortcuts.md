@@ -77,6 +77,7 @@ Press `?` or `F1` in the app to see these shortcuts.
 
 | Keys | Action |
 |---|---|
+| `Slash` | Search vault |
 | `r` | Release file |
 | `d` | Dismiss item |
 | `i` | Re-inspect item |

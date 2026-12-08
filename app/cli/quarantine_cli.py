@@ -144,8 +144,8 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--conflict-policy",
         type=str,
         choices=["rename", "skip", "overwrite"],
-        default="rename",
-        help="Conflict resolution policy when destination file exists (rename, skip, overwrite; default: rename)",
+        default=None,
+        help="Conflict resolution policy when destination file exists (rename, skip, overwrite; default: configured CONFLICT_POLICY or rename)",
     )
     p_release.add_argument(
         "--allow-external-dest",
@@ -158,7 +158,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     p_dismiss = quarantine_subparsers.add_parser(
         "dismiss",
         parents=[build_global_subparser_parent()],
-        help="Dismiss quarantine items without restoring files",
+        help="Dismiss quarantine items with explicit file disposition (restore source or move to OS Trash)",
     )
     add_quarantine_common(p_dismiss)
     p_dismiss.add_argument(
@@ -179,6 +179,25 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         type=str,
         default=None,
         help="Comma-separated list of quarantine job IDs",
+    )
+    p_dismiss.add_argument(
+        "--restore-source",
+        action="store_true",
+        default=False,
+        help="Restore staged file to its original source path before dismissing (default)",
+    )
+    p_dismiss.add_argument(
+        "--trash",
+        action="store_true",
+        default=False,
+        help="Move staged copy to OS Trash before dismissing",
+    )
+    p_dismiss.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        default=False,
+        help="Confirm non-interactive dismissal without prompting",
     )
 
 
@@ -337,7 +356,6 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
 
             service = QuarantineInterceptorService(
                 db=db,
-                policies=getattr(active_settings, "POLICIES", []),
                 worker_timeout=timeout,
                 runtime_settings=active_settings,
             )
@@ -396,13 +414,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
         elif quarantine_cmd == "release":
             job_ids = resolve_job_ids(args)
             dest_dir_override = getattr(args, "dest_dir", None)
-            conflict_policy = getattr(args, "conflict_policy", "rename") or "rename"
+            conflict_policy = getattr(args, "conflict_policy", None)
             allow_external = getattr(args, "allow_external_dest", False)
             active_settings = settings if settings is not None else AppSettings()
 
             service = QuarantineInterceptorService(
                 db=db,
-                policies=getattr(active_settings, "POLICIES", []),
                 runtime_settings=active_settings,
             )
             try:
@@ -462,10 +479,43 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
 
         elif quarantine_cmd == "dismiss":
             job_ids = resolve_job_ids(args)
+            restore_source = bool(getattr(args, "restore_source", False))
+            use_trash = bool(getattr(args, "trash", False))
+            assume_yes = bool(getattr(args, "yes", False))
 
-            service = QuarantineInterceptorService(db=db)
+            if restore_source and use_trash:
+                emit_cli_error(
+                    "Error: Cannot specify both --restore-source and --trash.",
+                    json_mode=is_json,
+                    exit_code=2,
+                )
+
+            disposition = "trash" if use_trash else "restore"
+            if disposition == "trash" and not assume_yes:
+                if is_json or not sys.stdin.isatty():
+                    emit_cli_error(
+                        "Error: Destructive --trash dismissal requires --yes in non-interactive mode.",
+                        json_mode=is_json,
+                        exit_code=2,
+                    )
+                prompt = (
+                    f"Move {len(job_ids)} staged quarantine item(s) to OS Trash "
+                    f"and mark DISMISSED permanently? [y/N]: "
+                )
+                reply = input(prompt).strip().lower()
+                if reply not in ("y", "yes"):
+                    print("Quarantine dismiss cancelled.", file=sys.stderr)
+                    sys.exit(1)
+
+            active_settings = settings if settings is not None else AppSettings()
+            service = QuarantineInterceptorService(
+                db=db,
+                runtime_settings=active_settings,
+            )
             try:
-                results = service.dismiss_quarantine_batch(job_ids)
+                results = service.dismiss_quarantine_batch(
+                    job_ids, disposition=disposition
+                )
                 success_count = sum(
                     1 for r in results if r.get("status") == "DISMISSED"
                 )
@@ -476,11 +526,16 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                         else ("partial_success" if success_count > 0 else "failed")
                     ),
                     "count": len(results),
+                    "disposition": disposition,
                     "results": results,
                 }
                 if len(results) == 1:
                     res["job_id"] = results[0].get("job_id")
                     res["status_code"] = results[0].get("status")
+                    if "destination" in results[0]:
+                        res["destination"] = results[0].get("destination")
+                    if "trashed_path" in results[0]:
+                        res["trashed_path"] = results[0].get("trashed_path")
 
                 if is_json:
                     sys.stdout.write(
@@ -497,7 +552,17 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                         st = r.get("status", "UNKNOWN")
                         jid = r.get("job_id", "")
                         if st == "DISMISSED":
-                            print(f"  [{st}] {jid}", file=sys.stderr)
+                            dest = r.get("destination")
+                            trashed = r.get("trashed_path")
+                            if dest:
+                                print(f"  [{st}] {jid} -> {dest}", file=sys.stderr)
+                            elif trashed:
+                                print(
+                                    f"  [{st}] {jid} -> OS Trash ({trashed})",
+                                    file=sys.stderr,
+                                )
+                            else:
+                                print(f"  [{st}] {jid}", file=sys.stderr)
                         else:
                             print(
                                 f"  [{st}] {jid}: {r.get('error') or r.get('details')}",

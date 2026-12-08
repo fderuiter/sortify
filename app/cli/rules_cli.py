@@ -319,9 +319,11 @@ def _print_human_import_report(
             if pol.get("case_sensitive"):
                 badges.append("case-sensitive")
             badge_str = "".join(f" [{b}]" for b in badges)
+            rename_pat = str(pol.get("rename_pattern") or "").strip()
+            rename_str = f" [rename={rename_pat}]" if rename_pat else ""
             print(
                 f"    - ({p_type}{badge_str}) {pol.get('expression', '')} -> "
-                f"{pol.get('target_path', '')} [priority={pol.get('priority', 75)}]"
+                f"{pol.get('target_path', '')}{rename_str} [priority={pol.get('priority', 75)}]"
             )
 
     if conflict_rows:
