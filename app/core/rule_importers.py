@@ -1178,6 +1178,7 @@ class ImportResult:
     learned_rules: dict[str, str] = field(default_factory=dict)
     disabled_learned_rules: dict[str, str] = field(default_factory=dict)
     extension_categories: dict[str, Any] = field(default_factory=dict)
+    disabled_extension_categories: dict[str, Any] = field(default_factory=dict)
     folder_rule_scopes: dict[str, dict[str, Any]] = field(default_factory=dict)
     preserve_states: bool = False
 
@@ -1426,6 +1427,12 @@ class ImportResult:
                         new_policies[matching_idx]["enabled"] = True
                     elif "enabled" in pol_entry:
                         new_policies[matching_idx]["enabled"] = pol_entry["enabled"]
+                elif not stage_disabled:
+                    incoming_enabled = pol_entry.get("enabled", True) is not False
+                    if (force_enable or incoming_enabled) and (
+                        new_policies[matching_idx].get("enabled", True) is False
+                    ):
+                        new_policies[matching_idx]["enabled"] = True
             else:
                 if stage_disabled:
                     pol_entry["enabled"] = False
@@ -1503,22 +1510,85 @@ class ImportResult:
             setattr(settings, "LEARNED_RULES", new_learned)
             setattr(settings, "DISABLED_LEARNED_RULES", new_dis_learned)
 
-        if self.extension_categories:
+        if self.extension_categories or self.disabled_extension_categories:
             existing_ext = copy.deepcopy(
                 dict(getattr(settings, "EXTENSION_CATEGORIES", {}) or {})
             )
-            for ext_key, ext_val in self.extension_categories.items():
-                if ext_key not in existing_ext or default_strategy == "overwrite":
-                    existing_ext[ext_key] = copy.deepcopy(ext_val)
-                elif isinstance(existing_ext[ext_key], list) and isinstance(
+            existing_dis_ext = copy.deepcopy(
+                dict(getattr(settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {})
+            )
+
+            def _merge_ext_value(
+                target_map: dict[str, Any],
+                ext_key: str,
+                ext_val: Any,
+                *,
+                overwrite: bool,
+            ) -> None:
+                if ext_key not in target_map or overwrite:
+                    target_map[ext_key] = copy.deepcopy(ext_val)
+                elif isinstance(target_map[ext_key], list) and isinstance(
                     ext_val, list
                 ):
-                    merged_exts = list(existing_ext[ext_key])
+                    merged_exts = list(target_map[ext_key])
                     for e_item in ext_val:
                         if e_item not in merged_exts:
                             merged_exts.append(e_item)
-                    existing_ext[ext_key] = merged_exts
+                    target_map[ext_key] = merged_exts
+
+            def _merge_ext_entry(
+                ext_key: str,
+                ext_val: Any,
+                *,
+                as_disabled: bool,
+                from_disabled_source: bool = False,
+            ) -> None:
+                overwrite = default_strategy == "overwrite"
+                if as_disabled:
+                    if from_disabled_source and overwrite:
+                        existing_ext.pop(ext_key, None)
+                    _merge_ext_value(
+                        existing_dis_ext, ext_key, ext_val, overwrite=overwrite
+                    )
+                else:
+                    if ext_key in existing_dis_ext:
+                        dis_val = existing_dis_ext.pop(ext_key)
+                        if overwrite:
+                            existing_ext[ext_key] = copy.deepcopy(ext_val)
+                        else:
+                            _merge_ext_value(
+                                existing_ext, ext_key, dis_val, overwrite=False
+                            )
+                            _merge_ext_value(
+                                existing_ext, ext_key, ext_val, overwrite=False
+                            )
+                    else:
+                        _merge_ext_value(
+                            existing_ext, ext_key, ext_val, overwrite=overwrite
+                        )
+
+            for ext_key, ext_val in self.extension_categories.items():
+                _merge_ext_entry(
+                    ext_key,
+                    ext_val,
+                    as_disabled=stage_disabled,
+                    from_disabled_source=False,
+                )
+            for ext_key, ext_val in self.disabled_extension_categories.items():
+                _merge_ext_entry(
+                    ext_key,
+                    ext_val,
+                    as_disabled=(stage_disabled or not force_enable),
+                    from_disabled_source=True,
+                )
+
             setattr(settings, "EXTENSION_CATEGORIES", existing_ext)
+            if (
+                stage_disabled
+                or bool(self.disabled_extension_categories)
+                or hasattr(settings, "DISABLED_EXTENSION_CATEGORIES")
+            ):
+                setattr(settings, "DISABLED_EXTENSION_CATEGORIES", existing_dis_ext)
 
         if self.folder_rule_scopes:
             root_target = getattr(settings, "root_settings", settings)
@@ -1548,6 +1618,9 @@ class ImportResult:
                 s_dis_learned = dict(dest_scope.get("DISABLED_LEARNED_RULES", {}) or {})
                 s_ext = copy.deepcopy(
                     dict(dest_scope.get("EXTENSION_CATEGORIES", {}) or {})
+                )
+                s_dis_ext = copy.deepcopy(
+                    dict(dest_scope.get("DISABLED_EXTENSION_CATEGORIES", {}) or {})
                 )
                 s_pols = [
                     copy.deepcopy(dict(p))
@@ -1603,8 +1676,30 @@ class ImportResult:
                 for k, v in (
                     scope_payload.get("EXTENSION_CATEGORIES", {}) or {}
                 ).items():
-                    if k not in s_ext or default_strategy == "overwrite":
-                        s_ext[k] = copy.deepcopy(v)
+                    if stage_disabled:
+                        if k not in s_dis_ext or default_strategy == "overwrite":
+                            s_dis_ext[k] = copy.deepcopy(v)
+                    else:
+                        if k in s_dis_ext:
+                            dis_v = s_dis_ext.pop(k)
+                            if default_strategy == "overwrite":
+                                s_ext[k] = copy.deepcopy(v)
+                            elif k not in s_ext:
+                                s_ext[k] = dis_v
+                        elif k not in s_ext or default_strategy == "overwrite":
+                            s_ext[k] = copy.deepcopy(v)
+                for k, v in (
+                    scope_payload.get("DISABLED_EXTENSION_CATEGORIES", {}) or {}
+                ).items():
+                    if force_enable and not stage_disabled:
+                        s_dis_ext.pop(k, None)
+                        if k not in s_ext or default_strategy == "overwrite":
+                            s_ext[k] = copy.deepcopy(v)
+                    else:
+                        if k not in s_dis_ext or default_strategy == "overwrite":
+                            if default_strategy == "overwrite":
+                                s_ext.pop(k, None)
+                            s_dis_ext[k] = copy.deepcopy(v)
 
                 for p_in in scope_payload.get("POLICIES", []) or []:
                     if not isinstance(p_in, dict):
@@ -1619,6 +1714,12 @@ class ImportResult:
                         s_pols.append(p_copy)
                     elif default_strategy == "overwrite":
                         s_pols[existing_idx] = p_copy
+                    elif not stage_disabled:
+                        incoming_enabled = p_copy.get("enabled", True) is not False
+                        if (force_enable or incoming_enabled) and (
+                            s_pols[existing_idx].get("enabled", True) is False
+                        ):
+                            s_pols[existing_idx]["enabled"] = True
 
                 rebuilt_scope: dict[str, Any] = {}
                 if s_kw:
@@ -1631,6 +1732,8 @@ class ImportResult:
                     rebuilt_scope["DISABLED_LEARNED_RULES"] = s_dis_learned
                 if s_ext:
                     rebuilt_scope["EXTENSION_CATEGORIES"] = s_ext
+                if s_dis_ext:
+                    rebuilt_scope["DISABLED_EXTENSION_CATEGORIES"] = s_dis_ext
                 if s_pols:
                     rebuilt_scope["POLICIES"] = s_pols
                 if rebuilt_scope:
@@ -4450,6 +4553,7 @@ class SortifyRuleImporter(BaseRuleImporter):
         "LEARNED_RULES",
         "DISABLED_LEARNED_RULES",
         "EXTENSION_CATEGORIES",
+        "DISABLED_EXTENSION_CATEGORIES",
         "POLICIES",
         "FOLDER_RULE_SCOPES",
     )
@@ -4740,6 +4844,13 @@ class SortifyRuleImporter(BaseRuleImporter):
             raw_ext_cats, result, "Sortify extension category"
         )
 
+        raw_dis_ext_cats = data.get("DISABLED_EXTENSION_CATEGORIES")
+        if raw_dis_ext_cats is None:
+            raw_dis_ext_cats = data.get("disabled_extension_categories") or {}
+        result.disabled_extension_categories = self._parse_extension_categories(
+            raw_dis_ext_cats, result, "Sortify disabled extension category"
+        )
+
         raw_pol = data.get("POLICIES")
         if raw_pol is None:
             raw_pol = data.get("policies") or []
@@ -4804,6 +4915,13 @@ class SortifyRuleImporter(BaseRuleImporter):
                 )
                 if s_ext:
                     scope_out["EXTENSION_CATEGORIES"] = s_ext
+                s_dis_ext = self._parse_extension_categories(
+                    raw_scope.get("DISABLED_EXTENSION_CATEGORIES", {}),
+                    result,
+                    f"Sortify scoped disabled extension category ({norm_folder})",
+                )
+                if s_dis_ext:
+                    scope_out["DISABLED_EXTENSION_CATEGORIES"] = s_dis_ext
                 s_pol = self._parse_policies_list(
                     raw_scope.get("POLICIES", []),
                     result,
@@ -4821,6 +4939,7 @@ class SortifyRuleImporter(BaseRuleImporter):
                 result.learned_rules,
                 result.disabled_learned_rules,
                 result.extension_categories,
+                result.disabled_extension_categories,
                 result.policies,
                 result.folder_rule_scopes,
             )

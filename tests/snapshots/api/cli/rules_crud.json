@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "b725155472496afce7c29c5a5fb7acdd41f284fafb90f9c0f2f3d358874580a0"
+    "checksum": "7dc895013f26e20af212ddb4bb1a2858c4c4f722abdbf7477a4beb3cb306df10"
   },
   "classes": [],
   "cli": [
@@ -254,7 +254,7 @@
       ],
       "caller": "rules_subparsers",
       "keywords": {
-        "help": "Enable a disabled keyword, learned, or policy rule",
+        "help": "Enable disabled keyword, learned, extension, or policy rules",
         "parents": "[build_global_subparser_parent(settings_help=_RULES_CRUD_SETTINGS_HELP)]"
       },
       "method": "add_parser"
@@ -266,7 +266,7 @@
       "caller": "p_enable",
       "keywords": {
         "default": null,
-        "help": "Rule pattern or policy expression to enable",
+        "help": "Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or policy expression to enable",
         "metavar": "PATTERN",
         "nargs": "?"
       },
@@ -280,8 +280,21 @@
       "keywords": {
         "default": null,
         "dest": "pattern_opt",
-        "help": "Rule pattern or policy expression to enable",
+        "help": "Rule pattern, wildcard, or policy expression to enable",
         "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--all"
+      ],
+      "caller": "p_enable",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "dest": "match_all",
+        "help": "Enable all disabled rules matching the selected --kind"
       },
       "method": "add_argument"
     },
@@ -291,12 +304,7 @@
       ],
       "caller": "p_enable",
       "keywords": {
-        "choices": [
-          "all",
-          "keyword",
-          "learned",
-          "policy"
-        ],
+        "choices": "['all', *_VALID_RULE_KINDS]",
         "default": "all",
         "help": "Restrict enable operation to a specific rule kind (default: all)",
         "type": "str"
@@ -309,7 +317,7 @@
       ],
       "caller": "rules_subparsers",
       "keywords": {
-        "help": "Disable an active keyword, learned, or policy rule",
+        "help": "Disable active keyword, learned, extension, or policy rules",
         "parents": "[build_global_subparser_parent(settings_help=_RULES_CRUD_SETTINGS_HELP)]"
       },
       "method": "add_parser"
@@ -321,7 +329,7 @@
       "caller": "p_disable",
       "keywords": {
         "default": null,
-        "help": "Rule pattern or policy expression to disable",
+        "help": "Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or policy expression to disable",
         "metavar": "PATTERN",
         "nargs": "?"
       },
@@ -335,8 +343,21 @@
       "keywords": {
         "default": null,
         "dest": "pattern_opt",
-        "help": "Rule pattern or policy expression to disable",
+        "help": "Rule pattern, wildcard, or policy expression to disable",
         "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--all"
+      ],
+      "caller": "p_disable",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "dest": "match_all",
+        "help": "Disable all active rules matching the selected --kind"
       },
       "method": "add_argument"
     },
@@ -346,12 +367,7 @@
       ],
       "caller": "p_disable",
       "keywords": {
-        "choices": [
-          "all",
-          "keyword",
-          "learned",
-          "policy"
-        ],
+        "choices": "['all', *_VALID_RULE_KINDS]",
         "default": "all",
         "help": "Restrict disable operation to a specific rule kind (default: all)",
         "type": "str"

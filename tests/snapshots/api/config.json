@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "8f7783dc0460fb7ec7bfa3f06141edc87bb2c7f9845725c64fd2738785a7eef3"
+    "checksum": "e9f1db0f1972bd8c9579c5020ab27f23a51f067ad26dea104a3e4ee3af983bb0"
   },
   "classes": [
     {
@@ -384,7 +384,7 @@
         {
           "async": false,
           "decorators": [
-            "@field_validator('EXTENSION_CATEGORIES')",
+            "@field_validator('EXTENSION_CATEGORIES', 'DISABLED_EXTENSION_CATEGORIES')",
             "@classmethod"
           ],
           "name": "validate_extension_categories",
