@@ -9,12 +9,13 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# A new push or workflow_dispatch supersedes any in-progress run in the same
-# branch concurrency group, including on main (documentation deployment runs
-# independently in .github/workflows/docs.yml).
+# A new push or workflow_dispatch cancels superseded in-progress runs on pull
+# requests and feature branches. On main (refs/heads/main), active runs finish
+# intact while only the newest pending run stays queued in ci-main (documentation
+# deployment runs independently in .github/workflows/docs.yml).
 concurrency:
   group: ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege: jobs that need more ask for it themselves.
 permissions:
