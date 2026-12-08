@@ -485,7 +485,7 @@ def test_sort_scan_and_drop_accept_conflict_policy_overwrite(
     )
 
     code_undo, _, err_undo = _invoke_cli(
-        ["undo", "--latest", "--json"],
+        ["undo", "--latest", "--yes", "--json"],
         cwd=tmp_path,
         app_dir=app_dir,
         keys_dir=keys_dir,
@@ -574,7 +574,7 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
     assert moved_finance[0].parent != demo_ws
 
     code_undo, out_undo, err_undo = _invoke_cli(
-        ["undo", "--latest", "--json"],
+        ["undo", "--latest", "--yes", "--json"],
         cwd=demo_cwd,
         app_dir=app_dir,
         keys_dir=keys_dir,

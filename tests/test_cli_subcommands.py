@@ -535,9 +535,9 @@ def test_undo_subcommand_list_and_rollback(tmp_path, monkeypatch):
     assert code_list_txt == 0
     assert "Session ID:" in stdout_list_txt or "Session ID:" in stderr_list_txt
 
-    # Test undo --session-id <UUID> --json
+    # Test undo --session-id <UUID> --yes --json
     code_undo, stdout_undo, stderr_undo = run_cli(
-        ["undo", "--session-id", session_id, "--json"]
+        ["undo", "--session-id", session_id, "--yes", "--json"]
     )
     assert code_undo == 0, f"Undo failed: {stderr_undo}"
     data_undo = json.loads(stdout_undo)
@@ -711,9 +711,9 @@ def test_cli_ledger_status_and_purge_failure_flags(tmp_path):
     res = json.loads(stdout)
     assert res["count"] == 1
 
-    # Test 'ledger purge --failed'
+    # Test 'ledger purge --failed --yes'
     code, stdout, stderr = run_cli(
-        ["ledger", "purge", "--ledger-db", db_path, "--failed", "--json"]
+        ["ledger", "purge", "--ledger-db", db_path, "--failed", "--yes", "--json"]
     )
     assert code == 0, f"Error: {stderr}"
     res = json.loads(stdout)
@@ -815,7 +815,7 @@ def test_drop_subcommand_dest_dir_live_and_undo(tmp_path):
 
     # Single undo --latest restores all dropped files and folders from the unified batch session
     assert payload.get("session_id")
-    u_code, u_out, u_err = run_cli(["undo", "--latest", "--json"], env=env)
+    u_code, u_out, u_err = run_cli(["undo", "--latest", "--yes", "--json"], env=env)
     assert u_code == 0, f"undo failed: {u_err}"
     assert json.loads(u_out)["status"] == "success"
 
@@ -965,7 +965,7 @@ def test_drop_subcommand_blocks_bundle_and_quarantine_and_sorts_multi_folder_in_
     assert (folder_a / "Miscellaneous" / "mockup.sketch").exists()
     assert (folder_b / "Miscellaneous" / "prototype.fig").exists()
 
-    u_code, u_out, u_err = run_cli(["undo", "--latest", "--json"], env=env)
+    u_code, u_out, u_err = run_cli(["undo", "--latest", "--yes", "--json"], env=env)
     assert u_code == 0, u_err
     assert json.loads(u_out)["status"] == "success"
     assert sketch_a.exists()
@@ -1026,7 +1026,7 @@ def test_sort_conflict_policy_overwrite_displaces_existing_file_and_undo_restore
 
     # Undo restores both the displaced original file and the moved source file
     code_undo, stdout_undo, stderr_undo = run_cli(
-        ["undo", "--latest", "--json"],
+        ["undo", "--latest", "--yes", "--json"],
         env=env,
     )
     assert code_undo == 0, f"Undo failed: {stderr_undo}"

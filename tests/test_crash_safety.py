@@ -165,7 +165,7 @@ def test_crash_during_sort_then_undo_restores_every_file(
     missing = Counter(before.values()) - Counter(after_crash.values())
     assert not missing, f"bytes lost by the crash itself: {sorted(missing)}"
 
-    undo = _cli(tmp_path, "undo", "--latest")
+    undo = _cli(tmp_path, "undo", "--latest", "--yes")
     after_undo = _snapshot(folder)
     not_restored = sorted(p for p, h in before.items() if after_undo.get(p) != h)
     left_behind = sorted(set(after_undo) - set(before))
@@ -206,7 +206,7 @@ def test_crash_and_undo_never_lose_bytes(seed, crash_mode, crash_at):
         lost = before - Counter(_snapshot(folder).values())
         assert not lost, f"bytes lost by the crash itself: {sorted(lost)}"
 
-        undo = _cli(work, "undo", "--latest")
+        undo = _cli(work, "undo", "--latest", "--yes")
         lost = before - Counter(_snapshot(folder).values())
         assert not lost, (
             f"bytes lost by undo after the crash: {sorted(lost)}\n"

@@ -200,6 +200,40 @@ def resolve_cli_settings_filepath(
     return None
 
 
+def validate_cli_profile_exists(
+    profile_name: str,
+    resolved_path: str,
+    *,
+    create_profile: bool = False,
+    app_dir: Path | None = None,
+) -> None:
+    """Validate that a CLI ``--profile`` JSON file exists unless ``--create-profile`` is passed.
+
+    Raises ``ValueError`` with close-match suggestions when the target profile file
+    does not exist, preventing accidental phantom JSON creation on typos.
+    """
+    if create_profile or os.path.isfile(resolved_path):
+        return
+
+    import difflib
+
+    cleaned = str(profile_name).strip()
+    stem = cleaned[:-5].strip() if cleaned.lower().endswith(".json") else cleaned
+    available = list_profile_names(app_dir=app_dir)
+    matches = difflib.get_close_matches(stem, available, n=3, cutoff=0.5)
+
+    msg = f"Configuration profile '{stem or cleaned}' does not exist ({resolved_path})."
+    if matches:
+        msg += f" Did you mean: {', '.join(matches)}?"
+    elif available:
+        msg += f" Available profiles: {', '.join(available)}."
+    msg += (
+        " Pass --create-profile to create it, or run 'sortify config --list-profiles'"
+        " to inspect available profiles."
+    )
+    raise ValueError(msg)
+
+
 def _policy_to_dict(pol: Any) -> dict[str, Any]:
     """Convert a policy dictionary or Pydantic object into a plain mutable dict."""
     if isinstance(pol, dict):

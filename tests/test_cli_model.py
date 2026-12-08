@@ -267,7 +267,7 @@ def test_model_remove_deletes_local_weights_and_unloads_registry(
     _populate_verified_bundle(model_dir)
     assert inspect_local_model_bundle(str(model_dir))["verified"] is True
 
-    args_rm = parser.parse_args(["model", subcmd, "--json"])
+    args_rm = parser.parse_args(["model", subcmd, "--yes", "--json"])
     assert _invoke_model_cmd(args_rm, settings) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["removed"] is True

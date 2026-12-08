@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4fe4c49c7c9f08e5d9dcef04417a8d6b34bdd7b9dbaaeeb4870dd8b057626951"
+    "checksum": "1ced3459853029d4986ad9f128a9e93ab62724c4f6131683f5b0cc53ad0f7804"
   },
   "classes": [],
   "cli": [
@@ -191,7 +191,7 @@
       "caller": "p_purge",
       "keywords": {
         "action": "store_true",
-        "help": "Bypass confirmation prompt when purging records"
+        "help": "Alias for --yes; bypass confirmation prompt when purging records"
       },
       "method": "add_argument"
     },

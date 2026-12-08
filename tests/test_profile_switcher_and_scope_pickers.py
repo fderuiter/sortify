@@ -384,3 +384,430 @@ async def test_active_rule_manager_scope_selector_switches_and_persists(
         assert "gamma_kw" in settings.for_folder(str(folder_b)).KEYWORD_RULES
         assert "gamma_kw" not in settings.KEYWORD_RULES
         assert "gamma_kw" not in settings.for_folder(str(folder_a)).KEYWORD_RULES
+
+
+@pytest.mark.anyio
+async def test_profile_switcher_pins_and_highlights_custom_settings_file(
+    tmp_path: Path,
+) -> None:
+    """Requirement 1 & AC 1: Custom --settings-file session is pinned at index 0 and highlighted on mount."""
+    work_fp = resolve_profile_settings_path("work")
+    work_fp.parent.mkdir(parents=True, exist_ok=True)
+    work_fp.write_text("{}", encoding="utf-8")
+
+    custom_fp = tmp_path / "custom-rules.json"
+    custom_settings = AppSettings(filepath=str(custom_fp))
+    custom_settings._settings_model.AI_CONSENT_GRANTED = True
+
+    app = AutoSorterTUI(settings=custom_settings, skip_wizard=True)
+    async with app.run_test(size=(110, 32)) as pilot:
+        await pilot.pause()
+        app.action_switch_profile()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        modal = app.screen
+        opt_list = modal.query_one("#profile-option-list", OptionList)
+        assert opt_list.highlighted == 0
+        first_opt = opt_list.get_option_at_index(0)
+        assert first_opt.id == "__custom__"
+        assert "custom-rules.json (Custom · active)" in str(first_opt.prompt)
+        assert modal.query_one("#btn-rename-profile", Button).disabled is True
+        assert modal.query_one("#btn-delete-profile", Button).disabled is True
+        assert modal.query_one("#btn-clone-profile", Button).disabled is False
+
+        # Highlighting saved profile 'work' enables Rename and Delete
+        work_idx = next(
+            i
+            for i in range(opt_list.option_count)
+            if opt_list.get_option_at_index(i).id == "profile:work"
+        )
+        opt_list.highlighted = work_idx
+        await pilot.pause()
+        assert modal.query_one("#btn-rename-profile", Button).disabled is False
+        assert modal.query_one("#btn-delete-profile", Button).disabled is False
+
+
+@pytest.mark.anyio
+async def test_profile_switcher_clone_rename_and_delete_atomic_and_in_place(
+    tmp_path: Path,
+) -> None:
+    """Requirement 2 & AC 2: Clone, Rename, and Delete update ~/.autosorter/profiles/ atomically without closing modal."""
+    import json
+
+    from app.ui.modals.profile import (
+        ProfileDeleteConfirmModal,
+        ProfileNamePromptModal,
+    )
+
+    work_fp = resolve_profile_settings_path("work")
+    work_fp.parent.mkdir(parents=True, exist_ok=True)
+    work_fp.write_text(
+        json.dumps({"KEYWORD_RULES": {"invoice": "Finance/Work"}}), encoding="utf-8"
+    )
+
+    default_settings = AppSettings()
+    default_settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=default_settings, skip_wizard=True)
+
+    async with app.run_test(size=(110, 32)) as pilot:
+        await pilot.pause()
+        app.action_switch_profile()
+        await pilot.pause()
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        modal = app.screen
+        opt_list = modal.query_one("#profile-option-list", OptionList)
+
+        # Default is protected from rename and delete
+        assert opt_list.highlighted == 0
+        assert modal.query_one("#btn-rename-profile", Button).disabled is True
+        assert modal.query_one("#btn-delete-profile", Button).disabled is True
+
+        # Select 'work' and Clone -> 'work-clone'
+        work_idx = next(
+            i
+            for i in range(opt_list.option_count)
+            if opt_list.get_option_at_index(i).id == "profile:work"
+        )
+        opt_list.highlighted = work_idx
+        await pilot.pause()
+        modal.query_one("#btn-clone-profile", Button).press()
+        await pilot.pause()
+        assert isinstance(app.screen, ProfileNamePromptModal)
+        inp = app.screen.query_one("#input-profile-target-name", Input)
+        inp.value = "work-clone"
+        await pilot.pause()
+        app.screen.query_one("#btn-confirm-profile-name", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+
+        # Modal stays open and shows cloned profile with copied contents
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        clone_fp = resolve_profile_settings_path("work-clone")
+        assert clone_fp.is_file()
+        assert json.loads(clone_fp.read_text(encoding="utf-8"))["KEYWORD_RULES"] == {
+            "invoice": "Finance/Work"
+        }
+        assert "work-clone" in list_profile_names()
+
+        # Rename 'work-clone' -> 'work-renamed'
+        clone_idx = next(
+            i
+            for i in range(opt_list.option_count)
+            if opt_list.get_option_at_index(i).id == "profile:work-clone"
+        )
+        opt_list.highlighted = clone_idx
+        await pilot.pause()
+        modal.query_one("#btn-rename-profile", Button).press()
+        await pilot.pause()
+        assert isinstance(app.screen, ProfileNamePromptModal)
+        inp = app.screen.query_one("#input-profile-target-name", Input)
+        inp.value = "work-renamed"
+        await pilot.pause()
+        app.screen.query_one("#btn-confirm-profile-name", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        renamed_fp = resolve_profile_settings_path("work-renamed")
+        assert renamed_fp.is_file()
+        assert not clone_fp.exists()
+        assert "work-renamed" in list_profile_names()
+
+        # Delete 'work-renamed' with confirmation
+        renamed_idx = next(
+            i
+            for i in range(opt_list.option_count)
+            if opt_list.get_option_at_index(i).id == "profile:work-renamed"
+        )
+        opt_list.highlighted = renamed_idx
+        await pilot.pause()
+        modal.query_one("#btn-delete-profile", Button).press()
+        await pilot.pause()
+        assert isinstance(app.screen, ProfileDeleteConfirmModal)
+        app.screen.query_one("#btn-confirm-delete-profile", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        assert not renamed_fp.exists()
+        assert "work-renamed" not in list_profile_names()
+
+
+def test_singleton_rebind_settings_model_registry_and_download_manager(
+    tmp_path: Path,
+) -> None:
+    """Requirement 3 & AC 3: SharedModelRegistry and DownloadManager rebind settings, unload models, and swap PROXY observer."""
+    from unittest.mock import MagicMock
+
+    from app.core.downloader import DownloadManager
+    from app.core.model_registry import SharedModelRegistry
+
+    old_settings = AppSettings(filepath=str(tmp_path / "old.json"))
+    old_settings._settings_model.AI_CONSENT_GRANTED = True
+    old_settings._settings_model.MODEL_THREADS = 4
+
+    new_settings = AppSettings(filepath=str(tmp_path / "new.json"))
+    new_settings._settings_model.AI_CONSENT_GRANTED = False
+    new_settings._settings_model.MODEL_THREADS = 1
+    new_settings._settings_model.PROXY = "http://proxy.internal:8080"
+    new_settings._settings_model.TRUSTED_MODEL_HOSTS = ["models.example.org"]
+
+    registry = SharedModelRegistry.get_instance()
+    dummy_model = MagicMock()
+    registry._cached_settings = old_settings
+    registry._models["dummy_onnx"] = dummy_model
+
+    registry.rebind_settings(new_settings)
+    assert registry._cached_settings is new_settings
+    assert registry.get_thread_limit() == 1
+    assert "dummy_onnx" not in registry._models
+    dummy_model.unload.assert_called_once()
+
+    DownloadManager.reset_instance()
+    dm = DownloadManager(settings=old_settings)
+    assert dm._settings is old_settings
+
+    dm.rebind_settings(new_settings)
+    assert dm._settings is new_settings
+    assert dm._proxy == "http://proxy.internal:8080"
+    assert "models.example.org" in dm._get_trusted_hosts()
+    DownloadManager.reset_instance()
+
+
+@pytest.mark.anyio
+async def test_tui_profile_switch_rebinds_singletons_and_warns_about_active_daemons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 4 & AC 3, AC 4: Switching profiles rebinds singletons, shows amber daemon warning banner, and announces active daemons."""
+    from unittest.mock import MagicMock
+
+    from app.core.downloader import DownloadManager
+    from app.core.model_registry import SharedModelRegistry
+    from app.ui.modals.daemon import DaemonWatchManagerModal
+
+    workspace = tmp_path / "watched_inbox"
+    workspace.mkdir()
+
+    custom_fp = tmp_path / "custom-rules.json"
+    custom_settings = AppSettings(filepath=str(custom_fp))
+    custom_settings._settings_model.AI_CONSENT_GRANTED = True
+    custom_settings.flush()
+
+    target_fp = resolve_profile_settings_path("strict")
+    target_settings = AppSettings(filepath=str(target_fp))
+    target_settings._settings_model.AI_CONSENT_GRANTED = False
+    target_settings._settings_model.PROXY = "http://strict.proxy:3128"
+    target_settings.flush()
+
+    registry = SharedModelRegistry.get_instance()
+    dummy_model = MagicMock()
+    registry._cached_settings = custom_settings
+    registry._models["active_model"] = dummy_model
+
+    DownloadManager.reset_instance()
+    dm = DownloadManager.get_instance()
+    dm.rebind_settings(custom_settings)
+
+    app = AutoSorterTUI(
+        settings=custom_settings, base_dir=str(workspace), skip_wizard=True
+    )
+    monkeypatch.setattr(app, "action_scan_directory", lambda: None)
+    monkeypatch.setattr(app, "_collect_active_daemons", lambda: [str(workspace)])
+
+    announcements: list[str] = []
+    orig_announce = app.announce
+    monkeypatch.setattr(
+        app,
+        "announce",
+        lambda msg, priority="polite": (
+            announcements.append(str(msg)),
+            orig_announce(msg, priority=priority),
+        ),
+    )
+
+    async with app.run_test(size=(110, 34)) as pilot:
+        await pilot.pause()
+        app.action_switch_profile()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        warning_text = str(app.screen.query_one("#lbl-daemon-warning", Static).render())
+        assert "still uses custom-rules.json after switching" in warning_text
+
+        # Clicking 'Open Daemon Manager' closes switcher and opens DaemonWatchManagerModal
+        app.screen.query_one("#btn-open-daemon-manager", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, DaemonWatchManagerModal)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # Re-open switcher and switch to 'strict' (AI_CONSENT_GRANTED=False)
+        app.action_switch_profile()
+        await pilot.pause()
+        assert isinstance(app.screen, ProfileSwitcherModal)
+        opt_list = app.screen.query_one("#profile-option-list", OptionList)
+        strict_idx = next(
+            i
+            for i in range(opt_list.option_count)
+            if opt_list.get_option_at_index(i).id == "profile:strict"
+        )
+        opt_list.highlighted = strict_idx
+        app.screen.query_one("#btn-switch-profile", Button).press()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert resolve_profile_display_label(app.settings) == "strict"
+        assert registry._cached_settings is app.settings
+        assert "active_model" not in registry._models
+        dummy_model.unload.assert_called_once()
+        assert dm._settings is app.settings
+        assert dm._proxy == "http://strict.proxy:3128"
+        assert any(
+            "active daemon(s) still use 'custom-rules.json'" in msg
+            for msg in announcements
+        )
+
+    DownloadManager.reset_instance()
+
+
+def test_cli_missing_profile_exits_2_suggests_close_match_and_config_list_profiles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirements 5, 6 & AC 5: Missing --profile exits 2 with suggestions and zero phantom files; config --list-profiles lists profiles."""
+    import io
+    import json
+    from unittest.mock import MagicMock, patch
+
+    app_dir = tmp_path / "cli_profile_home"
+    app_dir.mkdir(parents=True)
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    work_fp = resolve_profile_settings_path("work", app_dir=app_dir)
+    work_fp.parent.mkdir(parents=True, exist_ok=True)
+    work_fp.write_text("{}", encoding="utf-8")
+
+    def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+        stdout_cap = io.StringIO()
+        stderr_cap = io.StringIO()
+        mock_stdin = MagicMock()
+        mock_stdin.isatty.return_value = False
+        mock_stdin.encoding = "utf-8"
+        code = 0
+        with (
+            patch("sys.argv", ["smart-autosorter", *argv]),
+            patch("sys.stdout", stdout_cap),
+            patch("sys.stderr", stderr_cap),
+            patch("sys.stdin", mock_stdin),
+        ):
+            try:
+                from app.main import main
+
+                main()
+            except SystemExit as exc:
+                code = (
+                    exc.code
+                    if isinstance(exc.code, int)
+                    else (0 if exc.code is None else 1)
+                )
+        return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+
+    # Typo --profile wrk exits 2, suggests 'work', writes zero phantom file
+    code_typo, _, err_typo = _run_cli(["--profile", "wrk", "config", "--show"])
+    assert code_typo == 2
+    assert "wrk" in err_typo
+    assert "Did you mean: work" in err_typo
+    assert not resolve_profile_settings_path("wrk", app_dir=app_dir).exists()
+
+    # Nonexistent profile exits 2 and writes zero phantom file
+    code_missing, _, err_missing = _run_cli(
+        ["--profile", "nonexistent", "config", "--show"]
+    )
+    assert code_missing == 2
+    assert "nonexistent" in err_missing
+    assert not resolve_profile_settings_path("nonexistent", app_dir=app_dir).exists()
+
+    # Explicit --create-profile allows creating a new profile
+    code_create, _, err_create = _run_cli(
+        ["--profile", "sandbox", "--create-profile", "config", "--show"]
+    )
+    assert code_create == 0, err_create
+    assert resolve_profile_settings_path("sandbox", app_dir=app_dir).is_file()
+
+    # Backward compatibility: explicit --settings-file still creates a new file
+    custom_new = tmp_path / "explicit_new.json"
+    code_sf, _, err_sf = _run_cli(
+        ["--settings-file", str(custom_new), "config", "--show"]
+    )
+    assert code_sf == 0, err_sf
+    assert custom_new.is_file()
+
+    # config --list-profiles in text and --json modes
+    code_list, out_list, _ = _run_cli(["config", "--list-profiles"])
+    assert code_list == 0
+    assert "work" in out_list
+    assert "sandbox" in out_list
+
+    code_json, out_json, _ = _run_cli(["config", "--list-profiles", "--json"])
+    assert code_json == 0
+    payload = json.loads(out_json)
+    assert payload["active_profile"] == "Default"
+    assert payload["profiles"] == ["sandbox", "work"]
+
+
+@pytest.mark.anyio
+async def test_active_rule_manager_folder_scope_preview_passes_scoped_workspace(
+    tmp_path: Path,
+) -> None:
+    """Requirement 7 & AC 6: RuleEditModal scans the selected folder scope instead of app.base_dir."""
+    from app.ui.modals.rules import RuleEditModal
+
+    folder_a = tmp_path / "FolderA"
+    folder_b = tmp_path / "FolderB"
+    folder_a.mkdir()
+    folder_b.mkdir()
+    (folder_a / "alpha_invoice.pdf").write_text("alpha", encoding="utf-8")
+    (folder_b / "beta_receipt.pdf").write_text("beta", encoding="utf-8")
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings.for_folder(str(folder_a)).KEYWORD_RULES = {"alpha": "Alpha/Docs"}
+    settings.for_folder(str(folder_b)).KEYWORD_RULES = {"beta": "Beta/Receipts"}
+    settings.flush()
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(folder_a), skip_wizard=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        modal = ActiveRuleManagerModal(app.get_active_settings())
+        app.push_screen(modal)
+        await pilot.pause()
+        await pilot.pause()
+
+        # Switch Target Scope to FolderB
+        key_b = normalize_folder_scope_key(str(folder_b))
+        scope_sel = modal.query_one("#select-rule-scope", Select)
+        scope_sel.value = key_b
+        await pilot.pause()
+        await pilot.pause()
+
+        # Open Add Rule -> RuleEditModal should target FolderB, not FolderA
+        modal.action_add_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        assert os.path.normcase(str(app.screen.base_dir)) == os.path.normcase(key_b)
+        assert app.screen.source_dirs == [key_b]
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # Open Edit Rule -> RuleEditModal should also target FolderB
+        assert isinstance(app.screen, ActiveRuleManagerModal)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        assert os.path.normcase(str(app.screen.base_dir)) == os.path.normcase(key_b)
+        assert app.screen.source_dirs == [key_b]

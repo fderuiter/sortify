@@ -1579,6 +1579,46 @@ class MoveLedger(LifecycleTelemetryMixin):
         )
         return reconciled_count
 
+    def count_purge_session(self, session_id: str) -> int:
+        """Count all move records that ``purge_session`` would delete for ``session_id``."""
+        return self._count_where("session_id = ?", (str(session_id),))
+
+    def count_purge_completed(self, session_id: str | None = None) -> int:
+        """Count completed move records that ``purge_completed`` would delete."""
+        where = "state IN ('done', 'verified', 'exported_to_trash')"
+        params: tuple[Any, ...] = ()
+        if session_id is not None:
+            where += " AND session_id = ?"
+            params = (str(session_id),)
+        return self._count_where(where, params)
+
+    def count_purge_failed(
+        self, session_id: str | None = None, status_filter: str | None = None
+    ) -> int:
+        """Count ``failed`` move records that ``purge_failed`` would delete."""
+        clauses = ["state = 'failed'"]
+        params: list[Any] = []
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(str(session_id))
+        if status_filter:
+            clauses.append("(error = ? OR error LIKE ?)")
+            params.extend([status_filter, f"{status_filter}:%"])
+        return self._count_where(" AND ".join(clauses), tuple(params))
+
+    def count_purge_all(self) -> int:
+        """Count all completed and failed move records that an unfiltered purge would delete."""
+        return self._count_where(
+            "state IN ('done', 'verified', 'exported_to_trash', 'failed')", ()
+        )
+
+    def _count_where(self, where_sql: str, params: tuple[Any, ...]) -> int:
+        conn = get_db_connection(self.db_path)
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM moves WHERE {where_sql}", params
+        ).fetchone()
+        return int(row[0]) if row else 0
+
     def purge_session(self, session_id: str) -> int:
         """Delete all move records for ``session_id``."""
         return self._writer.execute_write(
