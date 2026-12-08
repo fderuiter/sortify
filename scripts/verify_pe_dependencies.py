@@ -100,15 +100,18 @@ def is_system_dll(dll_name: str) -> bool:
 
 
 def extract_pe_imports(pe_path: Path) -> list[str]:
-    """Parse PE header and return list of imported DLL names."""
-    try:
-        with open(pe_path, "rb") as f:
-            magic = f.read(2)
-        if magic != b"MZ":
-            # Not a valid PE binary (e.g. mock/text stub)
-            return []
+    """Parse PE header and return list of imported DLL names.
 
-        pe = pefile.PE(str(pe_path), fast_load=True)
+    Raises ValueError if the file lacks the 'MZ' PE magic header, and propagates
+    pefile/OSError failures so corrupt binaries fail closed.
+    """
+    with open(pe_path, "rb") as f:
+        magic = f.read(2)
+    if magic != b"MZ":
+        raise ValueError(f"Invalid PE header (missing MZ magic) in {pe_path}")
+
+    pe = pefile.PE(str(pe_path), fast_load=True)
+    try:
         pe.parse_data_directories(
             directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]]
         )
@@ -120,13 +123,9 @@ def extract_pe_imports(pe_path: Path) -> list[str]:
                     dll_str = entry.dll.decode("utf-8", errors="ignore").strip().lower()
                     if dll_str:
                         imports.append(dll_str)
-        pe.close()
         return imports
-    except Exception as e:
-        print(
-            f"Warning: Failed to parse PE imports for {pe_path}: {e}", file=sys.stderr
-        )
-        return []
+    finally:
+        pe.close()
 
 
 def verify_pe_dependencies(
@@ -166,7 +165,15 @@ def verify_pe_dependencies(
 
     for pe_file in pe_candidates:
         rel_pe_path = pe_file.relative_to(bundle_dir).as_posix()
-        imported_dlls = extract_pe_imports(pe_file)
+        try:
+            imported_dlls = extract_pe_imports(pe_file)
+        except Exception as e:
+            print(
+                f"Error: Failed to parse PE binary '{rel_pe_path}': {e}",
+                file=sys.stderr,
+            )
+            missing_deps.append((rel_pe_path, f"CORRUPT_PE: {e}"))
+            continue
 
         if verbose:
             print(f"Inspecting {rel_pe_path} ({len(imported_dlls)} imported DLLs)...")
@@ -187,7 +194,7 @@ def verify_pe_dependencies(
         )
     else:
         print(
-            f"\n=== PE DEPENDENCY VERIFICATION FAILURE: Missing dynamic dependencies in {bundle_dir} ===",
+            f"\n=== PE DEPENDENCY VERIFICATION FAILURE: Missing dynamic dependencies or corrupt binaries in {bundle_dir} ===",
             file=sys.stderr,
         )
         seen = set()
@@ -196,10 +203,16 @@ def verify_pe_dependencies(
             if key in seen:
                 continue
             seen.add(key)
-            print(
-                f"  - Binary '{rel_path}' depends on missing dynamic library '{dll}'",
-                file=sys.stderr,
-            )
+            if dll.startswith("CORRUPT_PE: "):
+                print(
+                    f"  - Binary '{rel_path}' is corrupt or unparseable ({dll.removeprefix('CORRUPT_PE: ')})",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"  - Binary '{rel_path}' depends on missing dynamic library '{dll}'",
+                    file=sys.stderr,
+                )
         print(
             "\nPlease ensure all Visual C++ and Universal C Runtime libraries are dynamically harvested during packaging.",
             file=sys.stderr,

@@ -33,22 +33,30 @@ if is_lite:
 elif is_cpu:
     excludes.extend(['nvidia', 'triton'])
 
-if is_lite:
-    lite_stage_dir = (
-        os.path.abspath(workpath)
-        if 'workpath' in locals() and workpath
-        else os.path.join(
-            os.path.dirname(os.path.abspath(SPEC)) if 'SPEC' in locals() else os.getcwd(),
-            "build",
-        )
+stage_dir = (
+    os.path.abspath(workpath)
+    if 'workpath' in locals() and workpath
+    else os.path.join(
+        os.path.dirname(os.path.abspath(SPEC)) if 'SPEC' in locals() else os.getcwd(),
+        "build",
     )
-    os.makedirs(lite_stage_dir, exist_ok=True)
-    lite_marker_path = os.path.join(lite_stage_dir, "LITE_BUILD")
+)
+
+if is_lite:
+    os.makedirs(stage_dir, exist_ok=True)
+    lite_marker_path = os.path.join(stage_dir, "LITE_BUILD")
     with open(lite_marker_path, "w", encoding="utf-8") as f:
         f.write("1\n")
     datas.append((os.path.abspath(lite_marker_path), "."))
     datas.append((os.path.abspath(lite_marker_path), "_internal"))
 else:
+    if is_cpu:
+        os.makedirs(stage_dir, exist_ok=True)
+        cpu_marker_path = os.path.join(stage_dir, "CPU_BUILD")
+        with open(cpu_marker_path, "w", encoding="utf-8") as f:
+            f.write("1\n")
+        datas.append((os.path.abspath(cpu_marker_path), "."))
+        datas.append((os.path.abspath(cpu_marker_path), "_internal"))
     ml_packages = [
         'torch', 'easyocr', 'transformers', 'sklearn', 'llama_cpp',
         'onnxruntime', 'numpy', 'pandas', 'PIL', 'scipy'
@@ -105,7 +113,9 @@ for pkg in ml_packages:
         binaries.extend(pkg_binaries)
         hiddenimports.extend(pkg_hiddenimports)
     except Exception as e:
-        print(f"Warning: Could not collect package {pkg}: {e}")
+        raise RuntimeError(
+            f"Packaging build failure: Could not collect required package '{pkg}': {e}"
+        ) from e
 
 # Preserve runtime .dist-info metadata recursively for smart-autosorter and ML packages
 seen_metadata_dests = {
@@ -120,11 +130,9 @@ for meta_pkg in ['smart-autosorter', *ml_metadata_packages]:
     try:
         meta_entries = copy_metadata(meta_pkg, recursive=True)
     except Exception as e:
-        print(f"Warning: Could not collect metadata for {meta_pkg}: {e}")
-        try:
-            meta_entries = copy_metadata(meta_pkg)
-        except Exception:
-            meta_entries = []
+        raise RuntimeError(
+            f"Packaging build failure: Could not collect metadata for required package '{meta_pkg}': {e}"
+        ) from e
     for entry in meta_entries:
         if not (isinstance(entry, (tuple, list)) and len(entry) >= 2):
             continue
@@ -136,14 +144,32 @@ for meta_pkg in ['smart-autosorter', *ml_metadata_packages]:
             seen_metadata_dests.add(norm_m_dest)
             datas.append(entry)
 
-# Bundle jsonschema and rfc3987 syntax data assets
-for schema_pkg in ('jsonschema', 'jsonschema_specifications', 'referencing', 'rfc3987_syntax', 'rfc3987'):
+# Bundle required jsonschema data assets (fail closed if missing)
+required_schema_packages = ('jsonschema', 'jsonschema_specifications', 'referencing')
+for schema_pkg in required_schema_packages:
     try:
         s_datas = collect_data_files(schema_pkg)
         if s_datas:
             datas.extend(s_datas)
     except Exception as e:
-        print(f"Warning: Could not collect package {schema_pkg}: {e}")
+        raise RuntimeError(
+            f"Packaging build failure: Could not collect data files for required schema package '{schema_pkg}': {e}"
+        ) from e
+
+# Explicitly guard optional legacy rfc3987 aliases so absent aliases do not mask required failures
+optional_schema_packages = ('rfc3987_syntax', 'rfc3987')
+for optional_schema_pkg in optional_schema_packages:
+    if importlib.util.find_spec(optional_schema_pkg) is None:
+        continue
+    try:
+        s_datas = collect_data_files(optional_schema_pkg)
+        if s_datas:
+            datas.extend(s_datas)
+    except Exception as e:
+        raise RuntimeError(
+            f"Packaging build failure: Could not collect data files for installed optional schema package '{optional_schema_pkg}': {e}"
+        ) from e
+
 # Bundle secure database shared libraries directly from the active virtual environment
 sqlcipher_spec = importlib.util.find_spec("sqlcipher3")
 if sqlcipher_spec and sqlcipher_spec.submodule_search_locations:
@@ -165,7 +191,9 @@ if sqlcipher_spec and sqlcipher_spec.submodule_search_locations:
             else:
                 datas.append((abs_file_path, dest_dir))
 else:
-    print("Warning: sqlcipher3 not found in active environment.")
+    raise RuntimeError(
+        "Packaging build failure: sqlcipher3 not found in active environment."
+    )
 
 # Note: offline_bundle model weights are excluded from embedded datas and packaged into sidecar smart-autosorter-models.zip
 

@@ -5,6 +5,7 @@ import argparse
 import concurrent.futures
 import os
 import re
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -303,28 +304,56 @@ def validate_url(
 
 
 def get_all_target_files(extensions=(".py", ".md")):
-    """Get all files with specified extensions in the repository."""
-    import os
+    """Get all files with specified extensions in the repository.
 
+    Prefers git-tracked files outside ``tests/`` so dot-directories such as
+    ``.agents/`` and ``.github/`` match the ``validate-links`` pre-commit hook.
+    Falls back to ``os.walk`` in non-git directories.
+    """
+    try:
+        res = subprocess.run(
+            ["git", "ls-files", "-z"],
+            capture_output=True,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        res = None
+
+    if res is not None and res.returncode == 0:
+        tracked_files = []
+        raw_output = res.stdout.decode("utf-8", errors="surrogateescape")
+        for rel_path in raw_output.split("\0"):
+            if not rel_path:
+                continue
+            posix_path = rel_path.replace("\\", "/")
+            if posix_path == "tests" or posix_path.startswith("tests/"):
+                continue
+            if any(posix_path.endswith(ext) for ext in extensions) and os.path.isfile(
+                rel_path
+            ):
+                tracked_files.append(rel_path)
+        return tracked_files
+
+    excluded_dirs = {
+        ".git",
+        ".venv",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        "venv",
+        "env",
+        "__pycache__",
+        "node_modules",
+        "site-packages",
+        "build",
+        "dist",
+        "htmlcov",
+        "site",
+        "tests",
+    }
     target_files = []
     for root, dirs, files in os.walk("."):
-        dirs[:] = [
-            d
-            for d in dirs
-            if not d.startswith(".")
-            and d
-            not in (
-                "venv",
-                "env",
-                "__pycache__",
-                "node_modules",
-                "site-packages",
-                "build",
-                "dist",
-                "htmlcov",
-                "tests",
-            )
-        ]
+        dirs[:] = [d for d in dirs if d not in excluded_dirs]
         for file in files:
             if any(file.endswith(ext) for ext in extensions):
                 target_files.append(os.path.join(root, file))
