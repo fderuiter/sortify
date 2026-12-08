@@ -3587,7 +3587,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     #rules-table {
         height: auto;
         max-height: 10;
-        min-height: 5;
+        min-height: 6;
         margin-top: 0;
         margin-bottom: 0;
     }
@@ -3665,7 +3665,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         }
         &.compact #rules-table {
             max-height: 7;
-            min-height: 4;
+            min-height: 6;
             margin-top: 0;
             margin-bottom: 0;
         }

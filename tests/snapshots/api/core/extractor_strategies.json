@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "8ea6c1f20cea992d7bf1485641364dcbc1e20bd04cd6e37ac8a4a704cb4c8de8"
+    "checksum": "fc152365ee4f75a94ce7110cd1da90ce56304186bf75dd6c3a25f026ace13d48"
   },
   "classes": [
     {
@@ -735,7 +735,13 @@
       "async": false,
       "decorators": [],
       "name": "get_ocr_reader",
-      "parameters": [],
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
       "returns": null
     }
   ]

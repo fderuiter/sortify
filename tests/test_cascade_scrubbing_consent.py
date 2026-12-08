@@ -152,10 +152,10 @@ async def test_tui_scrub_artifacts_button_and_confirmation_modal(tmp_path, monke
 
         model_dir = tmp_path / "model"
         model_dir.mkdir(parents=True, exist_ok=True)
-        (model_dir / "weights.onnx").write_bytes(b"sample weights")
+        (model_dir / "model.onnx").write_bytes(b"sample weights")
 
         assert db.get_document_vectors_count() == 1
-        assert (model_dir / "weights.onnx").exists()
+        assert (model_dir / "model.onnx").exists()
 
         app = AutoSorterTUI(
             settings=settings, base_dir=str(tmp_path), skip_wizard=True, db=db
@@ -191,12 +191,12 @@ async def test_tui_scrub_artifacts_button_and_confirmation_modal(tmp_path, monke
             )
             confirm_btn.press()
             for _ in range(30):
-                if not (model_dir / "weights.onnx").exists():
+                if not (model_dir / "model.onnx").exists():
                     break
                 await pilot.pause(0.1)
 
             assert db.get_document_vectors_count() == 0
-            assert not (model_dir / "weights.onnx").exists()
+            assert not (model_dir / "model.onnx").exists()
     finally:
         worker.stop()
 
@@ -220,7 +220,7 @@ async def test_tui_toggling_consent_off_presents_revocation_prompt(
 
         model_dir = tmp_path / "model"
         model_dir.mkdir(parents=True, exist_ok=True)
-        (model_dir / "cached_model.bin").write_bytes(b"cached bytes")
+        (model_dir / "model.onnx").write_bytes(b"cached bytes")
 
         assert db.get_document_vectors_count() == 1
 
@@ -264,18 +264,18 @@ async def test_tui_toggling_consent_off_presents_revocation_prompt(
             # Before pressing Save Settings, consent and artifacts remain intact
             assert app.settings.AI_CONSENT_GRANTED is True
             assert db.get_document_vectors_count() == 1
-            assert (model_dir / "cached_model.bin").exists()
+            assert (model_dir / "model.onnx").exists()
 
             save_btn = await _wait_for_widget(modal, "#btn-save", Button, pilot=pilot)
             save_btn.press()
             for _ in range(30):
-                if not (model_dir / "cached_model.bin").exists():
+                if not (model_dir / "model.onnx").exists():
                     break
                 await pilot.pause(0.1)
 
             assert app.settings.AI_CONSENT_GRANTED is False
             assert db.get_document_vectors_count() == 0
-            assert not (model_dir / "cached_model.bin").exists()
+            assert not (model_dir / "model.onnx").exists()
     finally:
         worker.stop()
 
@@ -299,7 +299,7 @@ async def test_tui_confirming_revocation_then_cancelling_settings_preserves_cons
 
         model_dir = tmp_path / "model"
         model_dir.mkdir(parents=True, exist_ok=True)
-        (model_dir / "cached_model.bin").write_bytes(b"cached bytes")
+        (model_dir / "model.onnx").write_bytes(b"cached bytes")
 
         app = AutoSorterTUI(
             settings=settings, base_dir=str(tmp_path), skip_wizard=True, db=db
@@ -342,7 +342,7 @@ async def test_tui_confirming_revocation_then_cancelling_settings_preserves_cons
             assert not isinstance(app.screen, SettingsModal)
             assert app.settings.AI_CONSENT_GRANTED is True
             assert db.get_document_vectors_count() == 1
-            assert (model_dir / "cached_model.bin").exists()
+            assert (model_dir / "model.onnx").exists()
     finally:
         worker.stop()
 
@@ -368,7 +368,7 @@ async def test_tui_staged_revocation_skips_purge_on_save_validation_error_and_re
 
         model_dir = tmp_path / "model"
         model_dir.mkdir(parents=True, exist_ok=True)
-        (model_dir / "cached_model.bin").write_bytes(b"cached bytes")
+        (model_dir / "model.onnx").write_bytes(b"cached bytes")
 
         app = AutoSorterTUI(
             settings=settings, base_dir=str(tmp_path), skip_wizard=True, db=db
@@ -409,7 +409,7 @@ async def test_tui_staged_revocation_skips_purge_on_save_validation_error_and_re
             assert "Settings error:" in modal.get_last_announcement()
             assert app.settings.AI_CONSENT_GRANTED is True
             assert db.get_document_vectors_count() == 1
-            assert (model_dir / "cached_model.bin").exists()
+            assert (model_dir / "model.onnx").exists()
 
             # Re-enable consent switch and fix SCAN_MAX_DEPTH, then save
             sw.value = True
@@ -422,7 +422,7 @@ async def test_tui_staged_revocation_skips_purge_on_save_validation_error_and_re
             assert app.settings.AI_CONSENT_GRANTED is True
             assert app.settings.SCAN_MAX_DEPTH == 2
             assert db.get_document_vectors_count() == 1
-            assert (model_dir / "cached_model.bin").exists()
+            assert (model_dir / "model.onnx").exists()
     finally:
         worker.stop()
 

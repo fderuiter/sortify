@@ -183,11 +183,11 @@ def extract_embedded_date(file_path: str | os.PathLike[str]) -> datetime | None:
     return None
 
 
-def get_ocr_reader():
+def get_ocr_reader(settings: Any = None):
     """Lazily load and return the EasyOCR Reader instance configured for CPU execution."""
     from app.core.shared_registry import SharedModelRegistry
 
-    return SharedModelRegistry.get_instance().get_ocr_reader()
+    return SharedModelRegistry.get_instance().get_ocr_reader(settings=settings)
 
 
 def _emit_progress(
@@ -301,7 +301,7 @@ def extract_text_from_image(
 
     # Fallback to standard OCR (EasyOCR)
     _emit_progress(progress_callback, 0.3, "Initializing EasyOCR model...")
-    reader = get_ocr_reader()
+    reader = get_ocr_reader(settings=settings)
     if reader is None:
         return ""
 

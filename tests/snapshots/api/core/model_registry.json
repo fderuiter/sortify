@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "712fe78b89a4a854cced5c52a75e9820f8ed023933bc7a4c97e3b420fa41499d"
+    "checksum": "1aca1f36c5b69e26d90d536a76ebe5000faa79d1a0d0012daedee2242b0b828b"
   },
   "classes": [
     {
@@ -32,6 +32,37 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "bind_settings",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "settings"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "clear_cached_settings",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,
@@ -191,6 +222,11 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "settings"
             }
           ],
           "returns": null
@@ -227,9 +263,32 @@
               "annotation": null,
               "default": null,
               "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "settings"
             }
           ],
           "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "handle_setting_changed",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "key"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,
