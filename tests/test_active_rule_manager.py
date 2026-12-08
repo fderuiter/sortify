@@ -989,3 +989,90 @@ async def test_rule_edit_modal_extension_validation_and_live_preview(tmp_path):
         editor.action_save()
         await pilot.pause()
         assert not isinstance(app.screen, RuleEditModal)
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_validation_error_toast_and_announce_parity(
+    tmp_path, monkeypatch
+):
+    """RuleEditModal preserves error label, assertive announce, and toast parity across error types."""
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+    announcements: list[tuple[str, str | None]] = []
+    notifications: list[tuple[str, str | None]] = []
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(title="Add Rule")
+        app.push_screen(editor)
+        await pilot.pause()
+
+        monkeypatch.setattr(
+            editor,
+            "announce",
+            lambda msg, priority=None, **_kw: announcements.append((msg, priority)),
+        )
+        monkeypatch.setattr(
+            app,
+            "notify",
+            lambda msg, severity=None, **_kw: notifications.append((msg, severity)),
+        )
+
+        inp_pattern = editor.query_one("#input-rule-pattern", Input)
+        inp_target = editor.query_one("#input-rule-target", Input)
+        err_lbl = editor.query_one("#lbl-rule-error", Label)
+
+        # 1. Empty pattern: label + assertive announce, no toast notification
+        announcements.clear()
+        editor.action_save()
+        await pilot.pause()
+        assert str(err_lbl.render()) == "Rule pattern/keyword cannot be empty."
+        assert err_lbl.has_class("visible")
+        assert announcements[-1] == (
+            "Rule pattern/keyword cannot be empty.",
+            "assertive",
+        )
+        assert notifications == []
+
+        # 2. Invalid path wording split: label vs announce vs raw notify
+        inp_pattern.value = "invoice"
+        inp_target.value = "../escape"
+        await pilot.pause()
+        announcements.clear()
+        editor.action_save()
+        await pilot.pause()
+        label_text = str(err_lbl.render())
+        assert label_text.startswith("Invalid path: ")
+        raw_reason = label_text.removeprefix("Invalid path: ")
+        assert announcements[-1] == (f"Invalid target path: {raw_reason}", "assertive")
+        assert notifications[-1] == (raw_reason, "error")
+
+        # 3. Unsupported policy action: label, assertive announce, and error toast match
+        editor.query_one("#select-rule-kind", Select).value = "policy"
+        await pilot.pause()
+        inp_target.value = "Finance/Invoices"
+        editor.query_one("#input-policy-action", Input).value = "disintegrate"
+        await pilot.pause()
+        announcements.clear()
+        editor.action_save()
+        await pilot.pause()
+        action_msg = str(err_lbl.render())
+        assert "Unsupported policy action 'disintegrate'" in action_msg
+        assert announcements[-1] == (action_msg, "assertive")
+        assert notifications[-1] == (action_msg, "error")
+
+        # 4. Non-integer priority: label + assertive announce, no new toast
+        notify_count = len(notifications)
+        editor.query_one("#input-policy-action", Input).value = ""
+        editor.query_one("#input-policy-priority", Input).value = "abc"
+        await pilot.pause()
+        announcements.clear()
+        editor.action_save()
+        await pilot.pause()
+        assert str(err_lbl.render()) == "Policy priority must be a valid integer."
+        assert announcements[-1] == (
+            "Policy priority must be a valid integer.",
+            "assertive",
+        )
+        assert len(notifications) == notify_count
