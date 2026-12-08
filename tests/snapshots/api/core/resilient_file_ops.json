@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "10fda5889df344dc8a9b7c5e2488ce9000e745f84e4da867cd374785a77dc8cb"
+    "checksum": "4e8d85b214c0e55a39da5500a9d2eacbc4164f8cd292db09316ca65c56985d45"
   },
   "classes": [],
   "functions": [
@@ -244,6 +244,13 @@
         }
       ],
       "returns": "tuple[bool, str | None]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "snapshot_open_write_handles",
+      "parameters": [],
+      "returns": "frozenset[tuple[int, int]] | None"
     }
   ]
 }
