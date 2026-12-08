@@ -14,6 +14,8 @@ from app.core.path_utils import (
 from app.core.session_catalog import find_abandoned_sessions
 from app.core.store import open_store
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_get_sanitized_username_standard():
     """Verify standard OS usernames pass through intact."""

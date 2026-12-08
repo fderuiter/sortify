@@ -7,6 +7,8 @@ import pytest
 from app.core.extractor_strategies import ImageExtractor, XlsxExtractor
 from app.core.verifier import is_ml_available
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_is_ml_available_true():
     with patch("builtins.__import__", return_value=MagicMock()):

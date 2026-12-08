@@ -2682,3 +2682,155 @@ def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
     )
     assert "AssertionError" in emitted
     assert (tmp_path / "pytest_failures.txt").is_file()
+
+
+def test_build_and_test_os_tiered_pytest_linux_only_coverage_and_failure_artifacts() -> (
+    None
+):
+    """Verify build-and-test restricts coverage to ubuntu-latest, runs cross_platform on Windows/macOS, and uploads per-OS failure logs."""
+    workflow = _load_ci_workflow()
+    jobs = workflow["jobs"]
+    build_job = jobs["build-and-test"]
+    assert build_job["strategy"]["matrix"]["os"] == [
+        "ubuntu-latest",
+        "windows-latest",
+        "macos-latest",
+    ]
+    assert _ubuntu_latest_allocations(jobs) == 4
+
+    steps = build_job["steps"]
+    by_name = {s.get("name"): s for s in steps if s.get("name")}
+
+    linux_test = by_name["Fast Smoke Tests"]
+    assert linux_test.get("if") == "matrix.os == 'ubuntu-latest'"
+    linux_run = linux_test.get("run", "")
+    for required_flag in (
+        'uv run pytest -m "not slow"',
+        "--cov=app",
+        "--cov-branch",
+        "--cov-report=xml",
+        "--cov-report=html",
+        "--cov-report=json",
+        "--cov-report=term",
+        "--cov-fail-under=70",
+    ):
+        assert required_flag in linux_run, (
+            f"Missing {required_flag!r} in Linux Fast Smoke Tests step"
+        )
+
+    cross_os_test = by_name["Fast Smoke Tests (Cross-Platform)"]
+    assert cross_os_test.get("if") == "matrix.os != 'ubuntu-latest'"
+    cross_os_run = cross_os_test.get("run", "")
+    assert 'uv run pytest -m "cross_platform and not slow"' in cross_os_run
+    assert "--cov" not in cross_os_run
+
+    floor_step = by_name["Check Data-Safety Coverage Floors"]
+    assert floor_step.get("if") == "matrix.os == 'ubuntu-latest'"
+    assert "scripts/check_coverage_floors.py coverage.json" in floor_step.get("run", "")
+
+    cov_upload = by_name["Upload Test Coverage Artifacts"]
+    assert cov_upload.get("if") == "matrix.os == 'ubuntu-latest'"
+
+    fail_upload = by_name["Upload Pytest Failure Artifacts"]
+    assert fail_upload.get("if") == "failure()"
+    assert "actions/upload-artifact@" in fail_upload.get("uses", "")
+    fail_with = fail_upload.get("with") or {}
+    assert "${{ matrix.os }}" in str(fail_with.get("name", ""))
+    assert fail_with.get("path") == "pytest_failures.txt"
+    assert fail_with.get("if-no-files-found") == "ignore"
+
+    # CLI smoke test, Lite build, and compiled smoke test remain on all 3 OSes
+    for all_os_step in (
+        "CLI Smoke Tests",
+        "Build executable (Lite)",
+        "Verify compiled executable (Smoke Test)",
+    ):
+        assert all_os_step in by_name
+        assert "if" not in by_name[all_os_step]
+
+
+def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_coverage() -> (
+    None
+):
+    """Verify scheduled-cross-os-tests.yml runs full uninstrumented non-slow pytest on Windows and macOS."""
+    path = Path(".github/workflows/scheduled-cross-os-tests.yml")
+    assert path.exists(), "Missing .github/workflows/scheduled-cross-os-tests.yml"
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert "schedule" in triggers and triggers["schedule"]
+    assert "workflow_dispatch" in triggers
+    assert workflow.get("permissions") == {"contents": "read"}
+
+    jobs = workflow.get("jobs") or {}
+    assert "cross-os-full-tests" in jobs
+    job = jobs["cross-os-full-tests"]
+    assert job.get("permissions") == {"contents": "read"}
+    assert job.get("runs-on") == "${{ matrix.os }}"
+    assert job.get("timeout-minutes") is not None
+    strategy = job.get("strategy") or {}
+    assert strategy.get("fail-fast") is False
+    assert (strategy.get("matrix") or {}).get("os") == [
+        "windows-latest",
+        "macos-latest",
+    ]
+
+    steps = job.get("steps") or []
+    sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
+    assert sync_step is not None
+    assert "--frozen" in sync_step.get("run", "")
+
+    test_step = next((s for s in steps if "uv run pytest" in s.get("run", "")), None)
+    assert test_step is not None
+    assert 'uv run pytest -m "not slow"' in test_step.get("run", "")
+    assert "--cov" not in test_step.get("run", "")
+
+    fail_upload = next(
+        (s for s in steps if "actions/upload-artifact@" in s.get("uses", "")),
+        None,
+    )
+    assert fail_upload is not None
+    assert fail_upload.get("if") == "failure()"
+    fail_with = fail_upload.get("with") or {}
+    assert "${{ matrix.os }}" in str(fail_with.get("name", ""))
+    assert fail_with.get("path") == "pytest_failures.txt"
+    assert fail_with.get("if-no-files-found") == "ignore"
+
+
+def test_cross_platform_marker_registered_and_tui_xdist_groups_balanced() -> None:
+    """Verify cross_platform marker is registered, documented in AGENTS.md, and TUI xdist groups are split."""
+    import re
+
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    markers = pyproject["tool"]["pytest"]["ini_options"]["markers"]
+    assert any(m.startswith("cross_platform:") for m in markers), (
+        "pyproject.toml must register the 'cross_platform' pytest marker"
+    )
+
+    agents_md = Path("AGENTS.md").read_text(encoding="utf-8")
+    assert 'pytest -m "cross_platform and not slow"' in agents_md
+
+    monolithic_tui = []
+    tui_groups: set[str] = set()
+    cross_platform_files: list[str] = []
+    monolithic_re = re.compile(r'pytest\.mark\.xdist_group\(name=["\']tui["\']\)')
+    for path in sorted(Path("tests").glob("test_*.py")):
+        if path.name == "test_ci_workflow.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if monolithic_re.search(text):
+            monolithic_tui.append(path.name)
+        for match in re.finditer(r'xdist_group\(name="(tui_[^"]+)"\)', text):
+            tui_groups.add(match.group(1))
+        if "pytest.mark.cross_platform" in text:
+            cross_platform_files.append(path.name)
+
+    assert not monolithic_tui, (
+        f"Monolithic xdist_group(name='tui') must be split into per-area groups: {monolithic_tui}"
+    )
+    assert len(tui_groups) >= 5, (
+        f"Expected at least 5 balanced per-area TUI xdist groups, found {sorted(tui_groups)}"
+    )
+    assert len(cross_platform_files) >= 25, (
+        f"Expected curated OS-sensitive cross_platform modules, found {len(cross_platform_files)}"
+    )

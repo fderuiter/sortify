@@ -11,7 +11,7 @@ from app.ui.a11y import inspect_tui_component
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
 @pytest.fixture(autouse=True)

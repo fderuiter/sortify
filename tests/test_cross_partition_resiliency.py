@@ -9,6 +9,8 @@ import app.core.resilient_file_ops as rfo
 from app.core.db_conn import get_db_connection
 from app.core.mover import execute_moves
 
+pytestmark = pytest.mark.cross_platform
+
 
 @contextmanager
 def _cross_partition_with_locked_source(locked_src, message):

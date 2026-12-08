@@ -28,7 +28,7 @@ from app.ui.modals.daemon import DaemonWatchManagerModal
 from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
 
 def _run_cli(

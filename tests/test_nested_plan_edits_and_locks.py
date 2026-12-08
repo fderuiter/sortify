@@ -26,6 +26,8 @@ from app.core.verifier import VerificationEngine
 from app.ui.modals.edit import NewFolderModal, ReassignModal, RenameModal
 from app.ui.tui import AutoSorterTUI
 
+pytestmark = pytest.mark.cross_platform
+
 
 def _make_settings(tmp_path: Path, **overrides: Any) -> AppSettings:
     defaults: dict[str, Any] = {

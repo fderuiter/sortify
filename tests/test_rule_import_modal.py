@@ -393,16 +393,18 @@ def test_modal_push_immediate_teardown_does_not_raise_no_matches(tmp_path):
         app = AutoSorterTUI(
             settings=settings, base_dir=str(workspace), skip_wizard=True
         )
-        async with app.run_test():
-            app.push_screen(DirectorySelectModal(str(workspace)))
+        async with app.run_test() as pilot:
+            await app.push_screen(DirectorySelectModal(str(workspace)))
+            await pilot.pause()
             assert isinstance(app.screen, DirectorySelectModal)
 
     async def _test_rule_import_modal():
         app = AutoSorterTUI(
             settings=settings, base_dir=str(workspace), skip_wizard=True
         )
-        async with app.run_test():
-            app.push_screen(RuleImportModal(settings))
+        async with app.run_test() as pilot:
+            await app.push_screen(RuleImportModal(settings))
+            await pilot.pause()
             assert isinstance(app.screen, RuleImportModal)
 
     asyncio.run(_test_dir_modal())

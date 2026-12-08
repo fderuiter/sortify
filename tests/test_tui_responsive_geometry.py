@@ -52,7 +52,7 @@ from app.ui.modals.settings import (
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_snapshots_layout")
 
 
 class _ModalHostApp(App[None]):
