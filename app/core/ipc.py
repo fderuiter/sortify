@@ -313,41 +313,16 @@ class DaemonIPCServer:
         if dest_dir is not None and not isinstance(dest_dir, str):
             raise ValueError("Parameter 'dest_dir' must be a string")
 
-        from app.core.pipeline import DropBatchCoordinator
+        from app.core.daemon import ContinuousWatchdogDaemon
 
-        ignore_predicate = (
-            self.daemon.should_ignore_path
-            if hasattr(self.daemon, "should_ignore_path")
-            else None
-        )
-        coordinator = DropBatchCoordinator(getattr(self.daemon, "settings", None))
-        validated_paths, issues, resolved_dest, dest_err = coordinator.validate(
-            path_list,
-            dest_dir=dest_dir,
-            ignore_predicate=ignore_predicate,
-        )
-
-        invalid_reasons = []
-        for issue in issues:
-            if issue.reason == "missing":
-                invalid_reasons.append(f"Path does not exist: {issue.clean_path}")
-            elif issue.reason == "ignored":
-                invalid_reasons.append(f"Ignored path pattern: {issue.clean_path}")
-            elif issue.reason == "protected":
-                invalid_reasons.append(f"Protected path blocked: {issue.clean_path}")
-
-        if not validated_paths:
-            reasons_str = (
-                "; ".join(invalid_reasons)
-                if invalid_reasons
-                else "No valid file paths supplied."
+        validate_fn = getattr(self.daemon, "_validate_drop_batch", None)
+        validated_paths, resolved_dest, _errors, coordinator, _ = (
+            validate_fn(path_list, dest_dir=dest_dir, caller_mode="ipc")
+            if callable(validate_fn)
+            else ContinuousWatchdogDaemon._validate_drop_batch(
+                self.daemon, path_list, dest_dir=dest_dir, caller_mode="ipc"
             )
-            raise ValueError(f"Path validation failed: {reasons_str}")
-
-        if dest_err == "protected":
-            raise ValueError(f"Destination path blocked (protected): {dest_dir}")
-        if dest_err == "not_directory":
-            raise ValueError(f"Destination path is not a directory: {dest_dir}")
+        )
 
         async def _dispatch_drop(fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
             if hasattr(self.daemon, "_in_sort_thread") and callable(
@@ -366,6 +341,10 @@ class DaemonIPCServer:
                 validated_paths,
                 dry_run=dry_run,
                 dest_dir=resolved_dest,
+                errors=None,
+                _resolved_dest=resolved_dest,
+                _dest_validated=True,
+                _coordinator=coordinator,
             )
             res["validated_paths"] = validated_paths
             return res
