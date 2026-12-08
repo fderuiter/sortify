@@ -23,7 +23,7 @@
       "invalid-argument-type": 4
     },
     "tests/test_character_shortcuts_toggle.py": {
-      "not-subscriptable": 5
+      "not-subscriptable": 2
     },
     "tests/test_cli_subcommands.py": {
       "missing-union-attribute": 1,

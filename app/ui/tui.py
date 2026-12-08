@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -264,6 +264,28 @@ class AutoSorterTUI(
     TITLE = "Sortify AI Pro - Terminal UI"
     SUB_TITLE = "Interactive Tree & Modal Controls"
     ENABLE_COMMAND_PALETTE = False
+
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "exclude_selected",
+            "include_selected",
+            "reassign_selected",
+            "visual_range_select",
+            "toggle_select_all",
+            "rate_positive",
+            "rate_negative",
+        }
+    )
+    CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "toggle_daemon",
+            "scan_subfolders",
+            "open_selected_file",
+            "reveal_selected_file",
+            "generate_sample_corpus",
+            "open_cheat_sheet",
+        }
+    )
 
     BINDINGS = [
         Binding("space", "toggle_selection", "Toggle Selection", show=True),
@@ -1047,14 +1069,16 @@ class AutoSorterTUI(
             NotificationManager.get_instance().unregister_tui(self)
         except Exception:
             pass
-        try:
-            from app.config import AppSettings
+        for setting_key, callback in (
+            ("AI_CONSENT_GRANTED", self._on_ai_consent_changed),
+            ("ENABLE_CHARACTER_KEY_SHORTCUTS", self._on_character_shortcuts_changed),
+        ):
+            try:
+                from app.config import AppSettings
 
-            AppSettings.remove_observer(
-                "AI_CONSENT_GRANTED", self._on_ai_consent_changed
-            )
-        except Exception:
-            pass
+                AppSettings.remove_observer(setting_key, callback)
+            except Exception:
+                pass
 
     @work
     async def check_abandoned_sessions(self) -> None:
@@ -1537,32 +1561,17 @@ class AutoSorterTUI(
                 return super().check_action(action, parameters)
             return False
 
-        is_char_action = action in {
-            "toggle_selection",
-            "exclude_selected",
-            "include_selected",
-            "reassign_selected",
-            "visual_range_select",
-            "toggle_select_all",
-            "rate_positive",
-            "rate_negative",
-            "generate_sample_corpus",
-        }
-        if action in {
-            "toggle_daemon",
-            "scan_subfolders",
-            "open_selected_file",
-            "reveal_selected_file",
-        } and (parameters and parameters[0] is True):
-            is_char_action = True
-
-        if is_char_action:
-            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+        if action == "toggle_selection":
+            if not self._tree_has_focus():
                 return False
+            return super().check_action(action, parameters)
 
-        if action == "open_cheat_sheet" and parameters and parameters[0] is True:
-            if not self._character_shortcuts_enabled():
-                return False
+        if (
+            self._is_character_gated_action(action, parameters)
+            and action != "open_cheat_sheet"
+            and not self._tree_has_focus()
+        ):
+            return False
 
         return super().check_action(action, parameters)
 

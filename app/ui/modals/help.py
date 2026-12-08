@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from typing import ClassVar
 
 from textual import on
 from textual.app import ComposeResult
@@ -115,10 +116,12 @@ def extract_troubleshooting_section(
 class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
     """Modal dialog displaying categorized TUI keyboard shortcuts cheat sheet."""
 
+    CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset({"close"})
+
     BINDINGS = [
-        Binding("escape", "close", "Close dialog", show=True),
-        Binding("question_mark", "close", "Close dialog", show=False),
-        Binding("f1", "close", "Close dialog", show=False),
+        Binding("escape", "close(False)", "Close dialog", show=True),
+        Binding("question_mark", "close(True)", "Close dialog", show=False),
+        Binding("f1", "close(False)", "Close dialog", show=False),
     ]
 
     MODAL_CSS = """
@@ -360,8 +363,13 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
         self.announce("Opened keyboard shortcut cheat sheet dialog.")
 
     @on(Button.Pressed, "#btn-close")
-    def action_close(self) -> None:
+    def action_close(self, from_character: object = False) -> None:
         """Close shortcut cheat sheet modal."""
+        if from_character is True and (
+            not self._character_shortcuts_enabled()
+            or self._is_character_input_focused()
+        ):
+            return
         self.announce("Closed keyboard shortcut cheat sheet dialog.")
         self.dismiss(None)
 
@@ -369,10 +377,12 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
 class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     """Offline contextual troubleshooting viewer backed by bundled ``docs/`` guides."""
 
+    CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset({"close"})
+
     BINDINGS = [
-        Binding("escape", "close", "Close dialog", show=True),
-        Binding("question_mark", "close", "Close dialog", show=False),
-        Binding("f1", "close", "Close dialog", show=False),
+        Binding("escape", "close(False)", "Close dialog", show=True),
+        Binding("question_mark", "close(True)", "Close dialog", show=False),
+        Binding("f1", "close(False)", "Close dialog", show=False),
     ]
 
     MODAL_CSS = """
@@ -616,7 +626,12 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         self.announce(f"Opened troubleshooting guide in browser: {self.help_url}")
 
     @on(Button.Pressed, "#btn-close")
-    def action_close(self) -> None:
+    def action_close(self, from_character: object = False) -> None:
         """Close troubleshooting help modal."""
+        if from_character is True and (
+            not self._character_shortcuts_enabled()
+            or self._is_character_input_focused()
+        ):
+            return
         self.announce("Closed troubleshooting help dialog.")
         self.dismiss(None)

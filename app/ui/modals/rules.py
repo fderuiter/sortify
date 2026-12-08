@@ -3,7 +3,7 @@
 import contextlib
 import copy
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from textual import events, on, work
 from textual.app import ComposeResult, ScreenStackError
@@ -3533,17 +3533,25 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
 
     AUTO_FOCUS = "#rules-table"
 
+    CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "import_rules",
+            "export_rules",
+            "browse_templates",
+        }
+    )
+
     BINDINGS = [
         Binding("escape", "cancel", "Close manager", show=True),
         Binding("space", "toggle_rule", "Toggle Rule", show=False),
         Binding("enter", "edit_rule", "Edit Rule", show=False),
         Binding("delete", "delete_rule", "Delete Rule", show=False),
-        Binding("ctrl+i", "import_rules", "Import Rules", show=True),
-        Binding("i", "import_rules", "Import Rules", show=False),
-        Binding("ctrl+e", "export_rules", "Export Rules", show=True),
-        Binding("e", "export_rules", "Export Rules", show=False),
-        Binding("ctrl+b", "browse_templates", "Browse Templates", show=True),
-        Binding("b", "browse_templates", "Browse Templates", show=False),
+        Binding("ctrl+i", "import_rules(False)", "Import Rules", show=True),
+        Binding("i", "import_rules(True)", "Import Rules", show=False),
+        Binding("ctrl+e", "export_rules(False)", "Export Rules", show=True),
+        Binding("e", "export_rules(True)", "Export Rules", show=False),
+        Binding("ctrl+b", "browse_templates(False)", "Browse Templates", show=True),
+        Binding("b", "browse_templates(True)", "Browse Templates", show=False),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
@@ -5213,8 +5221,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             self.announce(msg)
 
     @on(Button.Pressed, "#btn-import-rules")
-    def action_import_rules(self) -> None:
+    def action_import_rules(self, from_character: object = False) -> None:
         """Open external rule importer modal."""
+        if from_character is True and (
+            not self._character_shortcuts_enabled()
+            or self._is_character_input_focused()
+        ):
+            return
         self.announce("Opening external rule importer modal.")
 
         def on_import_closed(result: Any | None = None) -> None:
@@ -5231,8 +5244,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self.app.push_screen(RuleImportModal(self.settings), on_import_closed)
 
     @on(Button.Pressed, "#btn-export-rules")
-    def action_export_rules(self) -> None:
+    def action_export_rules(self, from_character: object = False) -> None:
         """Open export rules modal."""
+        if from_character is True and (
+            not self._character_shortcuts_enabled()
+            or self._is_character_input_focused()
+        ):
+            return
         self.announce("Opening export rules modal.")
 
         def on_export_closed(result: Path | None = None) -> None:
@@ -5241,8 +5259,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self.app.push_screen(ExportRulesModal(self.settings), on_export_closed)
 
     @on(Button.Pressed, "#btn-browse-templates")
-    def action_browse_templates(self) -> None:
+    def action_browse_templates(self, from_character: object = False) -> None:
         """Open starter rule template gallery modal."""
+        if from_character is True and (
+            not self._character_shortcuts_enabled()
+            or self._is_character_input_focused()
+        ):
+            return
         self.announce("Opening starter rule template gallery modal.")
         before_snapshot = (
             dict(getattr(self.settings, "KEYWORD_RULES", {}) or {}),

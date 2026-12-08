@@ -31,41 +31,43 @@ class VimTree(Tree):
             setattr(self.app, "_shift_range_last_target_node", None)
 
         if event.key == "j":
-            anchor = self.cursor_node
-            if (
-                getattr(self.app, "visual_select_active", False)
-                and anchor
-                and callable(reg_fn)
-            ):
-                reg_fn(anchor)
-            self.action_cursor_down()
-            if (
-                getattr(self.app, "visual_select_active", False)
-                and self.cursor_node
-                and callable(reg_fn)
-            ):
-                reg_fn(self.cursor_node)
-                if callable(refresh_fn):
-                    refresh_fn()
+            if char_shortcuts_enabled:
+                anchor = self.cursor_node
+                if (
+                    getattr(self.app, "visual_select_active", False)
+                    and anchor
+                    and callable(reg_fn)
+                ):
+                    reg_fn(anchor)
+                self.action_cursor_down()
+                if (
+                    getattr(self.app, "visual_select_active", False)
+                    and self.cursor_node
+                    and callable(reg_fn)
+                ):
+                    reg_fn(self.cursor_node)
+                    if callable(refresh_fn):
+                        refresh_fn()
             event.stop()
             event.prevent_default()
         elif event.key == "k":
-            anchor = self.cursor_node
-            if (
-                getattr(self.app, "visual_select_active", False)
-                and anchor
-                and callable(reg_fn)
-            ):
-                reg_fn(anchor)
-            self.action_cursor_up()
-            if (
-                getattr(self.app, "visual_select_active", False)
-                and self.cursor_node
-                and callable(reg_fn)
-            ):
-                reg_fn(self.cursor_node)
-                if callable(refresh_fn):
-                    refresh_fn()
+            if char_shortcuts_enabled:
+                anchor = self.cursor_node
+                if (
+                    getattr(self.app, "visual_select_active", False)
+                    and anchor
+                    and callable(reg_fn)
+                ):
+                    reg_fn(anchor)
+                self.action_cursor_up()
+                if (
+                    getattr(self.app, "visual_select_active", False)
+                    and self.cursor_node
+                    and callable(reg_fn)
+                ):
+                    reg_fn(self.cursor_node)
+                    if callable(refresh_fn):
+                        refresh_fn()
             event.stop()
             event.prevent_default()
         elif event.key == "down" and getattr(self.app, "visual_select_active", False):
@@ -105,26 +107,28 @@ class VimTree(Tree):
             event.stop()
             event.prevent_default()
         elif event.key == "h":
-            node = self.cursor_node
-            if node:
-                if node.is_expanded and node.children:
-                    node.collapse()
-                else:
-                    self.action_cursor_parent()
+            if char_shortcuts_enabled:
+                node = self.cursor_node
+                if node:
+                    if node.is_expanded and node.children:
+                        node.collapse()
+                    else:
+                        self.action_cursor_parent()
             event.stop()
             event.prevent_default()
         elif event.key == "l":
-            node = self.cursor_node
-            if node:
-                if not node.is_expanded and (node.children or node.allow_expand):
-                    node.expand()
-                elif node.is_expanded and node.children:
-                    self.action_cursor_down()
+            if char_shortcuts_enabled:
+                node = self.cursor_node
+                if node:
+                    if not node.is_expanded and (node.children or node.allow_expand):
+                        node.expand()
+                    elif node.is_expanded and node.children:
+                        self.action_cursor_down()
             event.stop()
             event.prevent_default()
         elif event.key in ("space", " "):
             action = getattr(self.app, "action_toggle_selection", None)
-            if char_shortcuts_enabled and callable(action):
+            if callable(action):
                 action()
             event.stop()
             event.prevent_default()

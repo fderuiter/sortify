@@ -8,9 +8,11 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 from textual import on
+from textual.actions import ActionError
+from textual.actions import parse as parse_action
 from textual.app import App
 from textual.binding import Binding
 from textual.screen import ModalScreen, Screen
@@ -23,9 +25,73 @@ from app.ui.notifications import TROUBLESHOOTING_URL
 
 logger = logging.getLogger(__name__)
 
+_NAMED_CHARACTER_KEYS: frozenset[str] = frozenset(
+    {
+        "question_mark",
+        "slash",
+        "backslash",
+        "plus",
+        "minus",
+        "equals_sign",
+        "asterisk",
+        "exclamation_mark",
+        "at",
+        "number_sign",
+        "dollar_sign",
+        "percent_sign",
+        "circumflex_accent",
+        "ampersand",
+        "comma",
+        "full_stop",
+        "colon",
+        "semicolon",
+        "less_than_sign",
+        "greater_than_sign",
+        "underscore",
+        "grave_accent",
+        "tilde",
+        "left_square_bracket",
+        "right_square_bracket",
+        "left_curly_bracket",
+        "right_curly_bracket",
+        "vertical_line",
+        "apostrophe",
+        "quotation_mark",
+        "left_parenthesis",
+        "right_parenthesis",
+    }
+)
+
+
+def _is_single_character_key(key: str) -> bool:
+    """Return True if a Textual binding key is a WCAG 2.1.4 single-character shortcut."""
+    token = key.strip()
+    if not token or token == " ":
+        return False
+    lowered = token.lower()
+    if lowered in ("space", "enter", "return", "escape", "tab", "backtab"):
+        return False
+    if any(
+        mod in lowered for mod in ("ctrl+", "alt+", "meta+", "super+", "cmd+", "hyper+")
+    ):
+        return False
+    if lowered.startswith("shift+"):
+        remainder = token[6:]
+        return (
+            len(remainder) == 1 and remainder != " "
+        ) or remainder.lower() in _NAMED_CHARACTER_KEYS
+    if lowered in _NAMED_CHARACTER_KEYS:
+        return True
+    return len(token) == 1
+
 
 class A11yMixin:
     """Mixin providing WCAG 2.1 screen reader announcements, accessibility attributes, and audit hooks."""
+
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset()
+    CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset(
+        {"open_help_overlay"}
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -46,6 +112,10 @@ class A11yMixin:
     def _is_character_input_focused(self) -> bool:
         """Return True if an Input or Select widget (or Select overlay) holds active focus."""
         app_obj = self._resolve_app_instance()
+        if isinstance(self, App) and isinstance(
+            getattr(self, "screen", None), ModalScreen
+        ):
+            return False
         focused = getattr(self, "focused", None) or getattr(app_obj, "focused", None)
         if focused is None:
             return False
@@ -62,10 +132,45 @@ class A11yMixin:
             return True
         return bool(getattr(settings, "ENABLE_CHARACTER_KEY_SHORTCUTS", True))
 
+    def _get_character_only_actions(self) -> frozenset[str]:
+        """Return union of declared character-only action names across the MRO."""
+        actions: set[str] = set()
+        for base in type(self).__mro__:
+            declared = base.__dict__.get("CHARACTER_ONLY_ACTIONS")
+            if declared:
+                actions.update(declared)
+        return frozenset(actions)
+
+    def _get_character_triggered_actions(self) -> frozenset[str]:
+        """Return union of declared character-triggered parameterized action names across the MRO."""
+        actions: set[str] = set()
+        for base in type(self).__mro__:
+            declared = base.__dict__.get("CHARACTER_TRIGGERED_ACTIONS")
+            if declared:
+                actions.update(declared)
+        return frozenset(actions)
+
+    def _is_character_gated_action(
+        self, action: str, parameters: tuple[object, ...]
+    ) -> bool:
+        """Return True if this action invocation is gated as a single-character shortcut."""
+        if action in self._get_character_only_actions():
+            return True
+        if (
+            action in self._get_character_triggered_actions()
+            and bool(parameters)
+            and parameters[0] is True
+        ):
+            return True
+        return False
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Gate character-triggered help overlay bindings on shortcut setting."""
-        if action == "open_help_overlay" and parameters and parameters[0] is True:
-            if not self._character_shortcuts_enabled():
+        """Gate single-character shortcut bindings on shortcut setting and text focus."""
+        if self._is_character_gated_action(action, parameters):
+            if (
+                not self._character_shortcuts_enabled()
+                or self._is_character_input_focused()
+            ):
                 return False
         check_fn = getattr(super(), "check_action", None)
         if callable(check_fn):
@@ -356,6 +461,35 @@ class A11yMixin:
                         "message": f"Modal screen '{type(self).__name__}' lacks Escape key binding for accessibility dismissal.",
                     }
                 )
+
+        component_bindings = getattr(self, "BINDINGS", [])
+        for binding in component_bindings:
+            if isinstance(binding, Binding):
+                raw_key, raw_action = binding.key, binding.action
+            elif isinstance(binding, tuple) and len(binding) >= 2:
+                raw_key, raw_action = str(binding[0]), str(binding[1])
+            else:
+                continue
+            keys = [part.strip() for part in raw_key.split(",") if part.strip()]
+            single_char_keys = [k for k in keys if _is_single_character_key(k)]
+            if not single_char_keys:
+                continue
+            try:
+                _, action_name, action_params = parse_action(raw_action)
+            except ActionError:
+                action_name, action_params = raw_action, ()
+            if not self._is_character_gated_action(action_name, action_params):
+                for char_key in single_char_keys:
+                    violations.append(
+                        {
+                            "rule": "A11Y_UNGUARDED_CHARACTER_BINDING",
+                            "widget_id": f"{type(self).__name__}:{char_key}",
+                            "message": (
+                                f"Component '{type(self).__name__}' binds single-character key "
+                                f"'{char_key}' to '{raw_action}' without a character-shortcut gate."
+                            ),
+                        }
+                    )
 
         if not hasattr(self, "announce") or not hasattr(self, "announcements"):
             violations.append(
