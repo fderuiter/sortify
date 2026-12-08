@@ -73,15 +73,17 @@ def test_context_extractor_filters_high_entropy_secret_tokens():
         assert "a8f93" not in kw
 
 
-def test_file_renamer_engine_generate_contextual_name_scrubs_secrets():
-    """Verify FileRenamerEngine.generate_contextual_name produces clean filenames when document text contains secrets."""
+def test_file_renamer_engine_process_sorting_plan_scrubs_secrets():
+    """Verify FileRenamerEngine.process_sorting_plan produces clean filenames when document text contains secrets."""
     engine = FileRenamerEngine()
     doc_text = (
         "Critical technical notes sk_live_51Nxabc123XYZ4567890abcdef "
         "containing API credentials and financial budget summaries for deployment."
     )
 
-    new_fn = engine.generate_contextual_name("scan_001.pdf", doc_text)
+    plan = {"Docs": {"scan_001.pdf": None}}
+    updated = engine.process_sorting_plan(plan, {"scan_001.pdf": doc_text}, base_dir="")
+    new_fn = updated["Docs"]["scan_001.pdf"]["target_filename"]
     assert "sk_live" not in new_fn
     assert new_fn != "scan_001.pdf"
     assert new_fn.endswith(".pdf")

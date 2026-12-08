@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "ef5db4787ad7ae6ecb0e58d6994f91b075204054a64294a22aacf8cddc4276c4"
+    "checksum": "783f450ac6ef76b4baeee86e1f6c2ca7818276f77dc9a8d587234ac8d096b649"
   },
   "classes": [
     {
@@ -114,54 +114,6 @@
         {
           "async": false,
           "decorators": [],
-          "name": "generate_contextual_name",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            },
-            {
-              "annotation": "str",
-              "default": null,
-              "name": "original_filename"
-            },
-            {
-              "annotation": "str",
-              "default": null,
-              "name": "text"
-            },
-            {
-              "annotation": "set[str] | None",
-              "default": "None",
-              "name": "stop_words"
-            },
-            {
-              "annotation": "str | None",
-              "default": "None",
-              "name": "file_date"
-            },
-            {
-              "annotation": "str",
-              "default": "''",
-              "name": "category"
-            },
-            {
-              "annotation": "int",
-              "default": "1",
-              "name": "seq"
-            },
-            {
-              "annotation": "str | None",
-              "default": "None",
-              "name": "file_path"
-            }
-          ],
-          "returns": "str"
-        },
-        {
-          "async": false,
-          "decorators": [],
           "name": "process_sorting_plan",
           "parameters": [
             {
@@ -208,26 +160,6 @@
           "decorators": [
             "@classmethod"
           ],
-          "name": "evaluate_filename",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "cls"
-            },
-            {
-              "annotation": "str",
-              "default": null,
-              "name": "filename"
-            }
-          ],
-          "returns": "dict"
-        },
-        {
-          "async": false,
-          "decorators": [
-            "@classmethod"
-          ],
           "name": "is_poorly_named",
           "parameters": [
             {
@@ -266,11 +198,6 @@
           "annotation": "list | None",
           "default": "None",
           "name": "protected_paths"
-        },
-        {
-          "annotation": "dict | None",
-          "default": "None",
-          "name": "matched_policies"
         }
       ],
       "returns": "bool"

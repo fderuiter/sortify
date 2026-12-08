@@ -161,20 +161,6 @@ class HeuristicEvaluator:
 
         return False
 
-    @classmethod
-    def evaluate_filename(cls, filename: str) -> dict:
-        """Return structured evaluation report for a filename."""
-        poorly_named = cls.is_poorly_named(filename)
-        return {
-            "filename": filename,
-            "is_poorly_named": poorly_named,
-            "reason": (
-                "Pattern match / numeric suffix or generic term"
-                if poorly_named
-                else "Descriptive filename"
-            ),
-        }
-
 
 _DEFAULT_STOP_WORDS = {
     "the",
@@ -485,7 +471,6 @@ def is_file_protected_or_locked(
     filepath: str,
     locked_files: dict | None = None,
     protected_paths: list | None = None,
-    matched_policies: dict | None = None,
 ) -> bool:
     """Check if a file path is protected or manually locked."""
     # 1. Manual user lock check
@@ -501,12 +486,6 @@ def is_file_protected_or_locked(
                 with contextlib.suppress(OSError, TypeError, ValueError):
                     if is_subpath_or_equal(abs_fp, os.path.abspath(p)):
                         return True
-
-    # 3. Policy match lock check
-    if matched_policies and filepath in matched_policies:
-        pol = matched_policies[filepath]
-        if pol and pol.get("lock_path"):
-            return True
 
     return False
 
@@ -786,35 +765,6 @@ class FileRenamerEngine:
 
         return f"{safe_kw}{ext}", kw_source
 
-    def generate_contextual_name(
-        self,
-        original_filename: str,
-        text: str,
-        stop_words: set[str] | None = None,
-        file_date: str | None = None,
-        category: str = "",
-        seq: int = 1,
-        file_path: str | None = None,
-    ) -> str:
-        """Generate a context-aware descriptive filename for a file.
-
-        Verifies AI consent before using machine learning models.
-        Ranks candidate keyphrases semantically via ONNX embeddings when AI_ASSISTED_NAMING
-        and AI_CONSENT_GRANTED are active, falling back to TF-IDF when offline or withheld,
-        and applies date/rename templates when configured or when assisted naming resolves a date.
-        """
-        proposed_name, _ = self._generate_rename_proposal(
-            original_filename=original_filename,
-            text=text,
-            stop_words=stop_words,
-            file_date=file_date,
-            category=category,
-            seq=seq,
-            file_path=file_path,
-            allow_lazy_read=bool(file_path),
-        )
-        return proposed_name
-
     @staticmethod
     def _is_same_disk_path(path_a: str, path_b: str | None) -> bool:
         """Return True when ``path_a`` and ``path_b`` refer to the exact same filesystem entry."""
@@ -1083,64 +1033,3 @@ class FileRenamerEngine:
             doc_by_base_counts.clear()
             doc_by_base.clear()
             gc.collect()
-
-    def _inject_renames_into_plan(
-        self, plan: dict, renames_map: dict[str, str]
-    ) -> None:
-        """Inject target_filename attributes into sorting plan file leaf nodes."""
-        if not isinstance(plan, dict) or not renames_map:
-            return
-
-        norm_map = {}
-        base_map = {}
-        for path_key, target_name in renames_map.items():
-            norm_key = os.path.normpath(path_key).replace("\\", "/")
-            norm_map[norm_key] = target_name
-            base_map[os.path.basename(path_key).lower()] = target_name
-
-        def _traverse(curr_node):
-            if not isinstance(curr_node, dict):
-                return
-
-            for k, v in list(curr_node.items()):
-                norm_k = os.path.normpath(k).replace("\\", "/")
-                base_k = os.path.basename(k).lower()
-
-                target_fn = norm_map.get(norm_k)
-                if not target_fn and isinstance(v, dict) and "relative_source" in v:
-                    norm_rel = os.path.normpath(v["relative_source"]).replace("\\", "/")
-                    target_fn = norm_map.get(norm_rel)
-
-                if not target_fn:
-                    target_fn = base_map.get(base_k)
-
-                is_file = v is None or (
-                    isinstance(v, dict)
-                    and (
-                        v.get("__type__") == "file"
-                        or "relative_source" in v
-                        or "status" in v
-                        or "routed_by" in v
-                    )
-                )
-
-                if target_fn and is_file:
-                    if v is None:
-                        curr_node[k] = {
-                            "__type__": "file",
-                            "relative_source": k,
-                            "target_filename": target_fn,
-                        }
-                    elif isinstance(v, dict):
-                        if (
-                            not v.get("is_excluded")
-                            and v.get("duplicate_action")
-                            not in ("stage", "trash", "skip")
-                            and v.get("policy_action")
-                            not in ("trash", "quarantine", "unarchive")
-                        ):
-                            v["target_filename"] = target_fn
-                elif isinstance(v, dict) and not is_file:
-                    _traverse(v)
-
-        _traverse(plan)

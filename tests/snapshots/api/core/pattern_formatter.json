@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "ff5ca814233a2007904c991582f4be06e227db56345d0be897ce6cd2ea60d558"
+    "checksum": "998ef37dc3a98a6639db2cb3647b1fc0315e37e6004f1c838fe088361702fa46"
   },
   "classes": [
     {
@@ -111,39 +111,6 @@
     }
   ],
   "functions": [
-    {
-      "async": false,
-      "decorators": [],
-      "name": "format_pattern",
-      "parameters": [
-        {
-          "annotation": "str",
-          "default": null,
-          "name": "pattern"
-        },
-        {
-          "annotation": "dict[str, Any] | None",
-          "default": "None",
-          "name": "metadata"
-        },
-        {
-          "annotation": "int",
-          "default": "1",
-          "name": "seq"
-        },
-        {
-          "annotation": "str",
-          "default": "''",
-          "name": "fallback_original"
-        },
-        {
-          "annotation": "str | None",
-          "default": "None",
-          "name": "file_path"
-        }
-      ],
-      "returns": "str"
-    },
     {
       "async": false,
       "decorators": [],

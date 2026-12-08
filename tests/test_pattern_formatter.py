@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from app.core.pattern_formatter import PatternTokenFormatter, format_pattern
+from app.core.pattern_formatter import PatternTokenFormatter
 
 
 def test_parse_tokens():
@@ -20,7 +20,7 @@ def test_format_pattern_standard():
         "seq": 1,
     }
     pattern = "{date}_{category}_{original}"
-    result = format_pattern(pattern, metadata=meta)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta)
     assert result == "2026-10-07_Invoices_invoice_123.pdf"
 
 
@@ -33,7 +33,7 @@ def test_format_pattern_with_explicit_extension_token():
         "seq": 2,
     }
     pattern = "{date}_{category}_{original}{extension}"
-    result = format_pattern(pattern, metadata=meta)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta)
     assert result == "2026-10-07_Reports_quarterly.docx"
 
 
@@ -45,7 +45,7 @@ def test_format_pattern_missing_metadata_fallback():
         "extension": ".pdf",
     }
     pattern = "{date}_{category}_{original}"
-    result = format_pattern(pattern, metadata=meta)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta)
     assert result == "2026-10-07_uncategorized_document.pdf"
 
 
@@ -56,7 +56,7 @@ def test_format_pattern_unknown_token_fallback():
         "extension": ".txt",
     }
     pattern = "{date}_{unknown}_{original}"
-    result = format_pattern(pattern, metadata=meta)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta)
     assert result == "2026-10-07_unknown_doc.txt"
 
 
@@ -68,7 +68,7 @@ def test_format_pattern_sequence_formatting():
         "extension": ".pdf",
     }
     pattern = "{date}_{category}_{seq}_{original}"
-    result = format_pattern(pattern, metadata=meta, seq=5)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta, seq=5)
     assert result == "2026-10-07_Docs_05_item.pdf"
 
 
@@ -80,7 +80,7 @@ def test_format_pattern_sanitization_special_chars():
         "extension": ".pdf",
     }
     pattern = "{date}_{category}_{original}"
-    result = format_pattern(pattern, metadata=meta)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta)
     # Invalid characters like :, *, <, >, ? should be sanitized to underscores/safe chars
     assert ":" not in result
     assert "*" not in result
@@ -92,14 +92,14 @@ def test_format_pattern_sanitization_special_chars():
 
 def test_format_pattern_fallback_to_original_on_empty_pattern():
     fallback = "original_report.pdf"
-    result = format_pattern("", fallback_original=fallback)
+    result = PatternTokenFormatter.format_pattern("", fallback_original=fallback)
     assert result == "original_report.pdf"
 
 
 def test_format_pattern_fallback_to_original_on_invalid_eval():
     fallback = "fallback_doc.pdf"
     # Even if pattern triggers error or is weird
-    result = format_pattern(None, fallback_original=fallback)
+    result = PatternTokenFormatter.format_pattern(None, fallback_original=fallback)
     assert result == "fallback_doc.pdf"
 
 
@@ -112,5 +112,5 @@ def test_format_pattern_datetime_object():
         "extension": ".csv",
     }
     pattern = "{date}_{category}_{original}"
-    result = format_pattern(pattern, metadata=meta)
+    result = PatternTokenFormatter.format_pattern(pattern, metadata=meta)
     assert result == "2026-10-07_Finance_statement.csv"
