@@ -55,28 +55,16 @@ def _read_select_value(sel: Select[Any], default: str) -> str:
 
 def _get_vector_count(db=None) -> int:
     """Return stored document vector count from database."""
-    try:
-        if db is not None and hasattr(db, "get_document_vectors_count"):
-            return db.get_document_vectors_count()
-        from app.core.services import acquire_services
+    from app.ui.modals.consent_coordinator import get_vector_count
 
-        with acquire_services() as services:
-            return services.db.get_document_vectors_count()
-    except Exception:
-        pass
-    return 0
+    return get_vector_count(db)
 
 
 def _get_model_cache_footprint_mb() -> float:
     """Return tracked ONNX model cache size on disk in MB."""
-    try:
-        from app.core.downloader import inspect_local_model_bundle
+    from app.ui.modals.consent_coordinator import get_model_cache_footprint_mb
 
-        bundle = inspect_local_model_bundle()
-        return float(bundle.get("size_bytes", 0) or 0) / (1024 * 1024)
-    except Exception:
-        pass
-    return 0.0
+    return get_model_cache_footprint_mb()
 
 
 class _ArtifactConfirmModal(ResponsiveModalScreen[bool]):
@@ -1618,28 +1606,26 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         self._set_ai_assisted_switch_enabled(False, value=False)
 
-        db_inst = getattr(self.app, "db", None) if hasattr(self, "app") else None
-        v_count = _get_vector_count(db_inst)
-        footprint_mb = _get_model_cache_footprint_mb()
+        from app.ui.modals.consent_coordinator import prompt_consent_revocation
 
-        def _on_revoke_modal_result(confirmed: bool | None) -> None:
-            if confirmed:
-                self._staged_consent_revocation = True
-                self._set_ai_assisted_switch_enabled(False, value=False)
-                if hasattr(self, "announce"):
-                    self.announce(
-                        "AI consent revocation staged; save settings to apply.",
-                        priority="polite",
-                    )
-            else:
-                self._staged_consent_revocation = False
-                event.switch.value = True
+        def _on_confirm() -> None:
+            self._staged_consent_revocation = True
+            self._set_ai_assisted_switch_enabled(False, value=False)
+            if hasattr(self, "announce"):
+                self.announce(
+                    "AI consent revocation staged; save settings to apply.",
+                    priority="polite",
+                )
 
-        if hasattr(self, "app") and self.app and self.is_current:
-            self.app.push_screen(
-                ConsentRevocationModal(v_count, footprint_mb),
-                _on_revoke_modal_result,
-            )
+        def _on_cancel() -> None:
+            self._staged_consent_revocation = False
+            event.switch.value = True
+
+        prompt_consent_revocation(
+            self,
+            on_confirm=_on_confirm,
+            on_cancel=_on_cancel,
+        )
 
     @on(Switch.Changed, "#switch-character-key-shortcuts")
     def on_character_shortcuts_changed(self, event: Switch.Changed) -> None:
@@ -1659,78 +1645,10 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._announce_switch_toggle("#switch-quarantine-high", bool(event.value))
 
     def _execute_scrub_and_purge(self) -> None:
-        """Execute memory model unload, database vector clearing, and background model cache purging."""
-        try:
-            from app.core.shared_registry import SharedModelRegistry
+        """Execute download cancellation, model unload, vector scrubbing, and cache purging."""
+        from app.ui.modals.consent_coordinator import execute_scrub_and_purge
 
-            SharedModelRegistry.get_instance().unload_all_models()
-        except Exception:
-            pass
-
-        try:
-            app_db = getattr(self.app, "db", None) if hasattr(self, "app") else None
-            if app_db is not None:
-                app_db.clear_all_document_vectors()
-        except Exception:
-            pass
-
-        try:
-            from app.core.db import Database
-
-            Database.scrub_all_vectors()
-        except Exception:
-            pass
-
-        try:
-            from app.core.downloader import (
-                DownloadManager,
-                is_readonly_bundle_dir,
-                resolve_default_model_dir,
-            )
-
-            model_dir = resolve_default_model_dir()
-            if is_readonly_bundle_dir(model_dir):
-                msg = (
-                    f"AI artifacts scrubbed; read-only bundled model directory "
-                    f"'{model_dir}' cannot be deleted."
-                )
-                with contextlib.suppress(ImportError, AttributeError, RuntimeError):
-                    from app.ui.notifications import notify
-
-                    notify(msg, type="warning")
-                if hasattr(self, "announce"):
-                    self.announce(msg, priority="assertive")
-                return
-
-            dm = DownloadManager.get_instance()
-
-            def _on_purge_done(success: bool, err: Exception | None):
-                if success:
-                    if hasattr(self, "announce"):
-                        self.announce(
-                            "AI artifacts scrubbed and model cache purged successfully.",
-                            priority="polite",
-                        )
-                else:
-                    if hasattr(self, "announce"):
-                        self.announce(
-                            f"Model cache purge failed: {err}", priority="assertive"
-                        )
-
-            dm.delete_model_async(model_dir, on_done=_on_purge_done)
-        except Exception as e:
-            logger.error(f"Error purging model cache: {e}")
-
-        try:
-            from app.ui.notifications import notify
-
-            notify(
-                "AI artifacts scrubbed and model cache purging started.", type="info"
-            )
-        except Exception:
-            pass
-        if hasattr(self, "announce"):
-            self.announce("AI artifacts scrubbed and model cache purging started.")
+        execute_scrub_and_purge(self)
 
     def _clear_settings_error(self) -> None:
         """Clear and hide inline settings validation error banner."""

@@ -231,6 +231,57 @@ def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
     }
 
 
+_REGISTRY_OBSERVER_LOCK = threading.Lock()
+_OBSERVED_MODEL_SETTINGS: tuple[str, ...] = (
+    "EASYOCR_MODEL_DIR",
+    "GENERATIVE_MODEL_PATH",
+    "OCR_LANGUAGES",
+    "OCR_GPU_ENABLED",
+    "MODEL_THREADS",
+)
+
+
+def _on_model_registry_setting_changed(key: str, _value: Any) -> None:
+    """Invalidate cached settings and stale models when observed model settings change."""
+    instance = SharedModelRegistry._instance
+    if instance is None:
+        return
+    instance.handle_setting_changed(key)
+
+
+def _register_model_registry_settings_observers() -> None:
+    """Idempotently register AppSettings observers for model-related configuration keys."""
+    with _REGISTRY_OBSERVER_LOCK:
+        try:
+            from app.config import AppSettings
+
+            for setting_key in _OBSERVED_MODEL_SETTINGS:
+                AppSettings.add_observer(
+                    setting_key, _on_model_registry_setting_changed
+                )
+        except Exception:
+            logging.debug(
+                "Could not register SharedModelRegistry AppSettings observers",
+                exc_info=True,
+            )
+
+
+def _easyocr_cache_matches(
+    current_info: Any,
+    langs: list[str],
+    use_gpu: bool,
+    easyocr_dir: str,
+) -> bool:
+    """Return True when cached EasyOCR metadata matches the requested parameters."""
+    if current_info == (langs, use_gpu, easyocr_dir):
+        return True
+    return (
+        isinstance(current_info, tuple)
+        and len(current_info) == 2
+        and current_info == (langs, use_gpu)
+    )
+
+
 class SharedModelRegistry:
     """Centralized registry for caching heavy model references (e.g. generative model, EasyOCR reader)."""
 
@@ -252,7 +303,9 @@ class SharedModelRegistry:
         self._model_health = {}
         self._file_hash_cache: dict[tuple[str, int, int, Any], str] = {}
         self._cached_settings = None
+        self._generative_model_path: str | None = None
         self.apply_onnx_thread_limits()
+        _register_model_registry_settings_observers()
         try:
             from app.core.hashes_registry import HASHES
 
@@ -309,17 +362,44 @@ class SharedModelRegistry:
         with self._lock:
             return {k: dict(v) for k, v in self._model_health.items()}
 
-    def get_thread_limit(self) -> int:
+    def bind_settings(self, settings: Any) -> None:
+        """Bind an active settings object for registry lookups."""
+        with self._lock:
+            self._cached_settings = settings
+
+    def clear_cached_settings(self) -> None:
+        """Clear any bound settings reference so lookups read fresh settings."""
+        with self._lock:
+            self._cached_settings = None
+
+    def handle_setting_changed(self, key: str) -> None:
+        """Clear cached settings and unload models affected by a changed setting key."""
+        self.clear_cached_settings()
+        if key in ("EASYOCR_MODEL_DIR", "OCR_LANGUAGES", "OCR_GPU_ENABLED"):
+            self.unload_model("easyocr")
+        elif key == "GENERATIVE_MODEL_PATH":
+            self.unload_model("generative_naming")
+        elif key == "MODEL_THREADS":
+            self.unload_model("onnx")
+            self.unload_model("easyocr")
+            self.unload_model("generative_naming")
+
+    def _resolve_settings(self, settings: Any = None) -> Any:
+        """Return explicit or bound settings, or a fresh AppSettings without retaining it."""
+        if settings is not None:
+            return settings
+        bound = getattr(self, "_cached_settings", None)
+        if bound is not None:
+            return bound
+        from app.config import AppSettings
+
+        return AppSettings()
+
+    def get_thread_limit(self, settings: Any = None) -> int:
         """Get the current thread limit from configuration, falling back to 2."""
         try:
-            if getattr(self, "_cached_settings", None) is not None:
-                settings = self._cached_settings
-            else:
-                from app.config import AppSettings
-
-                settings = AppSettings()
-                self._cached_settings = settings
-            limit = getattr(settings, "MODEL_THREADS", 2)
+            active_settings = self._resolve_settings(settings)
+            limit = getattr(active_settings, "MODEL_THREADS", 2)
             if not isinstance(limit, int) or limit < 1 or limit > 32:
                 return 2
             return limit
@@ -561,21 +641,18 @@ class SharedModelRegistry:
         self.record_model_health(model_id, status="HEALTHY")
         return True
 
-    def get_ocr_reader(self):
+    def get_ocr_reader(self, settings: Any = None):
         """Lazily load and return the EasyOCR Reader from registry."""
         model_id = "easyocr"
 
-        # Get settings
-        from app.config import AppSettings
+        active_settings = self._resolve_settings(settings)
 
-        settings = getattr(self, "_cached_settings", None) or AppSettings()
-
-        easyocr_dir = resolve_easyocr_model_dir(settings=settings)
+        easyocr_dir = resolve_easyocr_model_dir(settings=active_settings)
         if easyocr_dir is None:
             return None
 
         # Safely retrieve OCR_LANGUAGES and OCR_GPU_ENABLED, handling mocks/missing attributes
-        raw_langs = getattr(settings, "OCR_LANGUAGES", "en")
+        raw_langs = getattr(active_settings, "OCR_LANGUAGES", "en")
         if not isinstance(raw_langs, str):
             raw_langs = "en"
 
@@ -583,7 +660,7 @@ class SharedModelRegistry:
         if not langs:
             langs = ["en"]
 
-        ocr_gpu_enabled = getattr(settings, "OCR_GPU_ENABLED", False)
+        ocr_gpu_enabled = getattr(active_settings, "OCR_GPU_ENABLED", False)
         if not isinstance(ocr_gpu_enabled, bool):
             ocr_gpu_enabled = False
 
@@ -596,35 +673,57 @@ class SharedModelRegistry:
 
         current_reader_info = self._models.get("easyocr_info")
         reader = self._models.get(model_id)
-        if reader is not None and current_reader_info == (langs, use_gpu):
+        if reader is not None and _easyocr_cache_matches(
+            current_reader_info, langs, use_gpu, easyocr_dir
+        ):
             return reader
 
         model_lock = self._get_model_lock(model_id)
         with model_lock:
             current_reader_info = self._models.get("easyocr_info")
             reader = self._models.get(model_id)
-            if reader is not None and current_reader_info == (langs, use_gpu):
+            if reader is not None and _easyocr_cache_matches(
+                current_reader_info, langs, use_gpu, easyocr_dir
+            ):
                 return reader
+
+            if reader is not None:
+                with self._lock:
+                    old_reader = self._models.pop(model_id, None)
+                    self._models.pop("easyocr_info", None)
+                if old_reader is not None:
+                    if hasattr(old_reader, "unload") and callable(
+                        getattr(old_reader, "unload")
+                    ):
+                        try:
+                            old_reader.unload()
+                        except Exception:
+                            logging.debug(
+                                "Unloading previous EasyOCR reader failed",
+                                exc_info=True,
+                            )
+                    self._free_memory()
 
             # Check integrity if expected hashes are registered
             if model_id in self._expected_hashes:
                 self.verify_integrity(model_id, easyocr_dir)
 
             try:
-                import easyocr
-                import torch
+                with block_external_network():
+                    import easyocr
+                    import torch
 
-                torch.set_num_threads(self.get_thread_limit())
-                logging.info(
-                    f"Initializing EasyOCR reader with languages {langs} and gpu={use_gpu}"
-                )
-                reader = easyocr.Reader(
-                    langs,
-                    gpu=use_gpu,
-                    model_storage_directory=easyocr_dir,
-                    download_enabled=False,
-                )
-                info = (langs, use_gpu)
+                    torch.set_num_threads(self.get_thread_limit(active_settings))
+                    logging.info(
+                        f"Initializing EasyOCR reader with languages {langs} and gpu={use_gpu}"
+                    )
+                    reader = easyocr.Reader(
+                        langs,
+                        gpu=use_gpu,
+                        model_storage_directory=easyocr_dir,
+                        download_enabled=False,
+                    )
+                    info = (langs, use_gpu, easyocr_dir)
             except ImportError as imp_err:
                 if not getattr(self, "_easyocr_missing_logged", False):
                     logging.info(
@@ -632,31 +731,32 @@ class SharedModelRegistry:
                     )
                     self._easyocr_missing_logged = True
                 reader = None
-                info = (None, None)
+                info = (None, None, None)
             except Exception as e:
                 logging.error(
                     f"Failed to load EasyOCR reader with languages {langs} and gpu={use_gpu}: {e}. Falling back to 'en' and cpu.",
                     exc_info=True,
                 )
                 try:
-                    import easyocr
-                    import torch
+                    with block_external_network():
+                        import easyocr
+                        import torch
 
-                    torch.set_num_threads(self.get_thread_limit())
-                    reader = easyocr.Reader(
-                        ["en"],
-                        gpu=False,
-                        model_storage_directory=easyocr_dir,
-                        download_enabled=False,
-                    )
-                    info = (["en"], False)
+                        torch.set_num_threads(self.get_thread_limit(active_settings))
+                        reader = easyocr.Reader(
+                            ["en"],
+                            gpu=False,
+                            model_storage_directory=easyocr_dir,
+                            download_enabled=False,
+                        )
+                        info = (["en"], False, easyocr_dir)
                 except Exception as ex:
                     logging.critical(
                         f"Critical: Fallback EasyOCR initialization failed: {ex}",
                         exc_info=True,
                     )
                     reader = None
-                    info = (None, None)
+                    info = (None, None, None)
 
             with self._lock:
                 self._models[model_id] = reader
@@ -667,13 +767,44 @@ class SharedModelRegistry:
     def get_generative_model(self, model_path: str):
         """Lazily load and return the generative naming model from registry."""
         model_id = "generative_naming"
-        if model_id in self._models and self._models[model_id] is not None:
-            return self._models[model_id]
+        normalized_path = (
+            os.path.abspath(os.path.expanduser(model_path)) if model_path else ""
+        )
+        cached = self._models.get(model_id)
+        cached_path = getattr(self, "_generative_model_path", None)
+        if cached is not None and (
+            cached_path is None or cached_path == normalized_path
+        ):
+            return cached
 
         model_lock = self._get_model_lock(model_id)
         with model_lock:
-            if model_id in self._models and self._models[model_id] is not None:
-                return self._models[model_id]
+            cached = self._models.get(model_id)
+            cached_path = getattr(self, "_generative_model_path", None)
+            if cached is not None and (
+                cached_path is None or cached_path == normalized_path
+            ):
+                return cached
+
+            if (
+                cached is not None
+                and cached_path is not None
+                and cached_path != normalized_path
+            ):
+                with self._lock:
+                    old_obj = self._models.pop(model_id, None)
+                    self._generative_model_path = None
+                if old_obj is not None:
+                    if hasattr(old_obj, "unload") and callable(
+                        getattr(old_obj, "unload")
+                    ):
+                        try:
+                            old_obj.unload()
+                        except Exception:
+                            logging.debug(
+                                f"Unloading model '{model_id}' failed", exc_info=True
+                            )
+                    self._free_memory()
 
             if not model_path or not os.path.exists(model_path):
                 logging.warning("Offline model bundle path not found.")
@@ -727,6 +858,7 @@ class SharedModelRegistry:
                     gen_tuple = (generator, task, tokenizer)
                     with self._lock:
                         self._models[model_id] = gen_tuple
+                        self._generative_model_path = normalized_path
             except Exception as e:
                 logging.error(f"Failed to load generative model in registry: {e}")
                 raise e
@@ -837,6 +969,8 @@ class SharedModelRegistry:
                     obj = self._models.pop(lock_key, None)
                     if lock_key == "easyocr":
                         self._models.pop("easyocr_info", None)
+                    elif lock_key == "generative_naming":
+                        self._generative_model_path = None
                     self._per_model_locks.pop(lock_key, None)
 
                 if obj is not None:
@@ -883,5 +1017,6 @@ class SharedModelRegistry:
             self._models.clear()
             self._per_model_locks.clear()
             self._file_hash_cache.clear()
+            self._generative_model_path = None
 
         self._free_memory()

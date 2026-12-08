@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+from typing import Any
 
 from textual import on
 from textual.app import ComposeResult
@@ -33,7 +34,7 @@ def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
     return parts
 
 
-class ModelManagerModal(ResponsiveModalScreen[None]):
+class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     """Modal screen for interactive local ONNX model, mirror, advisory, and offline zip management."""
 
     HELP_URL = f"{TROUBLESHOOTING_URL}#model-download-failures"
@@ -188,6 +189,9 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         self._prev_is_downloading = False
         self._prev_status_text = ""
         self._last_block_reason = ""
+        self._runtime_config_changed = False
+        self._changed_fields: set[str] = set()
+        self._pending_consent_switch_reverts = 0
 
     def _resolve_model_dir(self) -> str:
         """Resolve primary model directory path."""
@@ -673,16 +677,57 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
 
     @on(Switch.Changed, "#switch-ai-consent")
     def _on_ai_consent_toggled(self, event: Switch.Changed) -> None:
-        """Persist AI consent toggle changes directly from ModelManagerModal."""
+        """Handle AI consent toggle changes with confirmation and full revocation when turning off."""
         enabled = bool(event.value)
+        if enabled and self._pending_consent_switch_reverts > 0:
+            self._pending_consent_switch_reverts -= 1
+            return
         self._last_block_reason = ""
-        if self.settings is not None:
-            setattr(self.settings, "AI_CONSENT_GRANTED", enabled)
-            self._persist_settings_now()
-        self._refresh_ui_state()
-        self._refresh_app_status()
-        msg = "AI consent enabled." if enabled else "AI consent disabled."
-        self.announce(msg, priority="polite")
+
+        if enabled:
+            if self.settings is not None:
+                setattr(self.settings, "AI_CONSENT_GRANTED", True)
+                self._persist_settings_now()
+            self._runtime_config_changed = True
+            self._changed_fields.add("AI_CONSENT_GRANTED")
+            self._refresh_ui_state()
+            self._refresh_app_status()
+            self.announce("AI consent enabled.", priority="polite")
+            return
+
+        from app.ui.modals.consent_coordinator import (
+            prompt_consent_revocation,
+            revoke_ai_consent,
+        )
+
+        def _on_confirm_revoke() -> None:
+            def _on_purge_done(_success: bool, _err: Exception | None) -> None:
+                with contextlib.suppress(AttributeError, RuntimeError):
+                    self._refresh_app_status()
+
+            revoke_ai_consent(
+                self,
+                self.settings,
+                persist_settings=self._persist_settings_now,
+                on_purge_done=_on_purge_done,
+            )
+            self._runtime_config_changed = True
+            self._changed_fields.add("AI_CONSENT_GRANTED")
+            self._changed_fields.add("AI_ASSISTED_NAMING")
+            self._refresh_ui_state()
+            self._refresh_app_status()
+
+        def _on_cancel_revoke() -> None:
+            self._pending_consent_switch_reverts += 1
+            event.switch.value = True
+
+        pushed = prompt_consent_revocation(
+            self,
+            on_confirm=_on_confirm_revoke,
+            on_cancel=_on_cancel_revoke,
+        )
+        if not pushed:
+            _on_cancel_revoke()
 
     @on(Checkbox.Changed, "#chk-prefetch-without-runtime")
     def _on_prefetch_toggled(self, _event: Checkbox.Changed) -> None:
@@ -750,10 +795,34 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             self.announce(summary, priority="assertive")
             return
 
+        changed_path_fields: set[str] = set()
         if self.settings is not None:
             for field_name, cleaned_val in validated.items():
+                prior_val = getattr(self.settings, field_name, None)
+                prior_str = (
+                    str(prior_val or "")
+                    if not isinstance(prior_val, list)
+                    else str(prior_val)
+                )
+                if prior_str != cleaned_val:
+                    changed_path_fields.add(field_name)
                 setattr(self.settings, field_name, cleaned_val)
             self._persist_settings_now()
+        else:
+            changed_path_fields.update(k for k, v in validated.items() if v)
+
+        if changed_path_fields:
+            self._runtime_config_changed = True
+            self._changed_fields.update(changed_path_fields)
+            from app.core.model_registry import SharedModelRegistry
+
+            registry = SharedModelRegistry.get_instance()
+            if "EASYOCR_MODEL_DIR" in changed_path_fields:
+                registry.clear_cached_settings()
+                registry.unload_model("easyocr")
+            if "GENERATIVE_MODEL_PATH" in changed_path_fields:
+                registry.clear_cached_settings()
+                registry.unload_model("generative_naming")
 
         self._refresh_ui_state()
         self._refresh_app_status()
@@ -1280,8 +1349,13 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
 
     @on(Button.Pressed, "#btn-close")
     def action_close(self) -> None:
-        """Close model management dialog."""
+        """Close model management dialog and report whether runtime configuration changed."""
         self.announce("Closed Model Management dialog.")
-        self.dismiss(None)
+        self.dismiss(
+            {
+                "changed": self._runtime_config_changed,
+                "fields": sorted(self._changed_fields),
+            }
+        )
 
     action_cancel = action_close

@@ -2451,7 +2451,14 @@ class AutoSorterTUI(
         """Open model manager modal screen."""
         if self._is_text_control_focused(allow_tree_search=True):
             return
-        self.push_screen(ModelManagerModal(self.settings))
+
+        def on_model_manager_closed(result: dict[str, Any] | None = None) -> None:
+            if isinstance(result, dict) and result.get("changed"):
+                self.update_status()
+                if self.base_dir:
+                    self.action_scan_directory()
+
+        self.push_screen(ModelManagerModal(self.settings), on_model_manager_closed)
 
     def action_open_wizard(self) -> None:
         """Open model onboarding wizard modal screen."""
