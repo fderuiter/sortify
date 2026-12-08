@@ -98,13 +98,17 @@ def _default_app_wheel(payload: bytes = b"mock-smart-autosorter-wheel") -> Magic
     return mock_wheel
 
 
+@patch(
+    "scripts.prepare_offline.stage_verified_onnx_model",
+    return_value=Path("offline_bundle/model"),
+)
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
 @patch("scripts.prepare_offline.shutil.make_archive")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_cpu_success(
-    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run
+    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run, mock_stage_model
 ):
     """Test that prepare_offline.py exports from uv.lock via uv export --frozen and succeeds with CPU wheels."""
     with patch("sys.argv", ["prepare_offline.py", "--cpu"]):
@@ -154,13 +158,17 @@ def test_prepare_offline_cpu_success(
                 assert "--no-deps" in download_cmd
 
 
+@patch(
+    "scripts.prepare_offline.stage_verified_onnx_model",
+    return_value=Path("offline_bundle/model"),
+)
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
 @patch("scripts.prepare_offline.shutil.make_archive")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_frozen_skips_compile_and_succeeds(
-    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run
+    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run, mock_stage_model
 ):
     """Test that --frozen skips uv export and validates tracked requirements.txt."""
     with patch("sys.argv", ["prepare_offline.py", "--cpu", "--frozen"]):
@@ -332,12 +340,22 @@ def test_prepare_offline_cpu_fails_on_cuda_wheel(
                 mock_exit.assert_called_once_with(1)
 
 
+@patch(
+    "scripts.prepare_offline.stage_verified_onnx_model",
+    return_value=Path("offline_bundle/model"),
+)
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
 @patch("scripts.prepare_offline.shutil.make_archive")
 @patch("builtins.print")
 def test_prepare_offline_downloads_pep517_build_wheels_for_sdist(
-    mock_print, mock_archive, mock_rmtree, mock_run, tmp_path, monkeypatch
+    mock_print,
+    mock_archive,
+    mock_rmtree,
+    mock_run,
+    mock_stage_model,
+    tmp_path,
+    monkeypatch,
 ):
     """Test that PEP 517 build wheels are downloaded when an sdist like llama-cpp-python is present."""
     monkeypatch.chdir(tmp_path)
@@ -381,13 +399,17 @@ def test_prepare_offline_downloads_pep517_build_wheels_for_sdist(
     assert "ninja>=1.5" in pep517_cmd
 
 
+@patch(
+    "scripts.prepare_offline.stage_verified_onnx_model",
+    return_value=Path("offline_bundle/model"),
+)
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
 @patch("scripts.prepare_offline.shutil.make_archive")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_preserves_models(
-    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run
+    mock_print, mock_mkdir, mock_archive, mock_rmtree, mock_run, mock_stage_model
 ):
     """Test that prepare_offline.py does not delete the model weight subdirectories."""
     with patch("sys.argv", ["prepare_offline.py", "--cpu"]):

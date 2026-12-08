@@ -67,19 +67,12 @@ def _get_vector_count(db=None) -> int:
 
 
 def _get_model_cache_footprint_mb() -> float:
-    """Return model cache size on disk in MB."""
+    """Return tracked ONNX model cache size on disk in MB."""
     try:
-        from app.config import get_app_dir
+        from app.core.downloader import inspect_local_model_bundle
 
-        model_dir = get_app_dir() / "model"
-        if model_dir.exists() and model_dir.is_dir():
-            total_bytes = 0
-            for root, _, files in os.walk(model_dir):
-                for f in files:
-                    fp = os.path.join(root, f)
-                    if os.path.exists(fp):
-                        total_bytes += os.path.getsize(fp)
-            return total_bytes / (1024 * 1024)
+        bundle = inspect_local_model_bundle()
+        return float(bundle.get("size_bytes", 0) or 0) / (1024 * 1024)
     except Exception:
         pass
     return 0.0
@@ -1286,10 +1279,26 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             pass
 
         try:
-            from app.config import get_app_dir
-            from app.core.downloader import DownloadManager
+            from app.core.downloader import (
+                DownloadManager,
+                is_readonly_bundle_dir,
+                resolve_default_model_dir,
+            )
 
-            model_dir = str(get_app_dir() / "model")
+            model_dir = resolve_default_model_dir()
+            if is_readonly_bundle_dir(model_dir):
+                msg = (
+                    f"AI artifacts scrubbed; read-only bundled model directory "
+                    f"'{model_dir}' cannot be deleted."
+                )
+                with contextlib.suppress(ImportError, AttributeError, RuntimeError):
+                    from app.ui.notifications import notify
+
+                    notify(msg, type="warning")
+                if hasattr(self, "announce"):
+                    self.announce(msg, priority="assertive")
+                return
+
             dm = DownloadManager.get_instance()
 
             def _on_purge_done(success: bool, err: Exception | None):

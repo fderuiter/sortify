@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4bb34ac955ddcfa8332c84f827a5c629f785bd34f065384fc158835e601f876e"
+    "checksum": "9dad854cf2900c45716d55abfe2c6d6a2358f7f3072a8acb6a4e02f49b9f3303"
   },
   "classes": [
     {
@@ -102,6 +102,11 @@
               "annotation": "bool",
               "default": "True",
               "name": "raise_on_advisory"
+            },
+            {
+              "annotation": null,
+              "default": "None",
+              "name": "settings"
             }
           ],
           "returns": "SecurityAdvisoryResult"
