@@ -168,10 +168,8 @@ class DownloadManager(LifecycleTelemetryMixin):
                 except Exception:
                     logger.debug("Could not remove proxy observer", exc_info=True)
                 cls._instance = None
-        with _ONNXRUNTIME_PROBE_LOCK:
-            _ONNXRUNTIME_PROBE_CACHE.clear()
-        with _LLAMA_CPP_PROBE_LOCK:
-            _LLAMA_CPP_PROBE_CACHE.clear()
+        with _RUNTIME_PROBE_LOCK:
+            _RUNTIME_PROBE_CACHE.clear()
 
     def __init__(self, settings=None):
         self._status = DownloadState.IDLE
@@ -471,37 +469,12 @@ class DownloadManager(LifecycleTelemetryMixin):
             with unblock_external_network(reason="model deletion execution"):
                 try:
                     resolved_dir = os.path.abspath(model_dir)
-                    if is_readonly_bundle_dir(resolved_dir):
-                        raise PermissionError(
-                            f"Refusing to delete read-only bundled model directory: {resolved_dir}"
-                        )
-
-                    self.cancel_download()
-
-                    try:
-                        from app.core.shared_registry import SharedModelRegistry
-
-                        SharedModelRegistry.get_instance().unload_all_models()
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to unload in-memory model instances during deletion: {e}",
-                            exc_info=True,
-                        )
-
-                    _delete_tracked_model_files(resolved_dir)
-
-                    with _VERIFICATION_CACHE_LOCK:
-                        _VERIFICATION_CACHE.pop(resolved_dir, None)
-
-                    with self._manager_lock:
-                        self.cancel_event.clear()
-                        self._transition_to_locked(DownloadState.IDLE)
-                        self.state["progress"] = 0.0
-                        self.state["status_text"] = "Model deleted."
-                        self.state["success"] = False
-                        self.state["error"] = None
-                        self.state["is_downloading"] = False
-
+                    _delete_local_model_bundle_sync(
+                        self,
+                        resolved_dir,
+                        readonly_error_cls=PermissionError,
+                        log_unload_error=True,
+                    )
                     if on_done:
                         on_done(True, None)
                 except Exception as e:
@@ -1145,10 +1118,44 @@ def run_background_download(
 
 _VERIFICATION_CACHE_LOCK = threading.Lock()
 _VERIFICATION_CACHE: dict[str, tuple[tuple[Any, ...], bool, str, str]] = {}
-_ONNXRUNTIME_PROBE_LOCK = threading.Lock()
-_ONNXRUNTIME_PROBE_CACHE: dict[tuple[tuple[str, ...], int], bool] = {}
-_LLAMA_CPP_PROBE_LOCK = threading.Lock()
-_LLAMA_CPP_PROBE_CACHE: dict[tuple[tuple[str, ...], int], bool] = {}
+_RUNTIME_PROBE_LOCK = threading.Lock()
+_RUNTIME_PROBE_CACHE: dict[tuple[str, tuple[str, ...], int], bool] = {}
+
+
+def _is_optional_runtime_available(module_name: str) -> bool:
+    """Lazily probe whether an optional runtime package can be imported and cache the result."""
+    import importlib
+    import importlib.util
+    import sys
+
+    if module_name in sys.modules:
+        return sys.modules[module_name] is not None
+
+    cache_key = (module_name, tuple(sys.path), id(importlib.util.find_spec))
+    with _RUNTIME_PROBE_LOCK:
+        cached = _RUNTIME_PROBE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    available = False
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except (ImportError, ValueError, AttributeError):
+        spec = None
+
+    if spec is not None:
+        if getattr(spec, "loader", None) is None:
+            available = True
+        else:
+            try:
+                importlib.import_module(module_name)
+                available = True
+            except (ImportError, OSError, RuntimeError, ValueError):
+                available = False
+
+    with _RUNTIME_PROBE_LOCK:
+        _RUNTIME_PROBE_CACHE[cache_key] = available
+    return available
 
 
 def _clear_stale_redownload_health() -> None:
@@ -1171,7 +1178,7 @@ def is_onnxruntime_available() -> bool:
     """Return True when ``onnxruntime`` is importable and ONNX embedding health is not degraded by missing ML extras.
 
     Probes ``onnxruntime`` lazily inside the function body and caches negative/positive
-    lookup results by ``(tuple(sys.path), id(importlib.util.find_spec))`` so repeated
+    lookup results by ``(module_name, tuple(sys.path), id(importlib.util.find_spec))`` so repeated
     idle TUI status polls execute zero filesystem ``stat`` calls.
 
     Returns
@@ -1179,9 +1186,6 @@ def is_onnxruntime_available() -> bool:
     bool
         True when ONNX semantic inference runtime is ready, False when falling back to TF-IDF.
     """
-    import importlib.util
-    import sys
-
     from app.core.shared_registry import SharedModelRegistry
 
     registry = SharedModelRegistry._instance
@@ -1193,35 +1197,7 @@ def is_onnxruntime_available() -> bool:
         ):
             return False
 
-    if "onnxruntime" in sys.modules:
-        return sys.modules["onnxruntime"] is not None
-
-    cache_key = (tuple(sys.path), id(importlib.util.find_spec))
-    with _ONNXRUNTIME_PROBE_LOCK:
-        cached = _ONNXRUNTIME_PROBE_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    available = False
-    try:
-        spec = importlib.util.find_spec("onnxruntime")
-    except (ImportError, ValueError, AttributeError):
-        spec = None
-
-    if spec is not None:
-        if getattr(spec, "loader", None) is None:
-            available = True
-        else:
-            try:
-                import onnxruntime as _ort  # noqa: F401
-
-                available = True
-            except (ImportError, OSError, RuntimeError, ValueError):
-                available = False
-
-    with _ONNXRUNTIME_PROBE_LOCK:
-        _ONNXRUNTIME_PROBE_CACHE[cache_key] = available
-    return available
+    return _is_optional_runtime_available("onnxruntime")
 
 
 def get_user_model_dir() -> str:
@@ -1706,6 +1682,55 @@ def provision_model_cli(
     }
 
 
+def _delete_local_model_bundle_sync(
+    manager: DownloadManager,
+    resolved_dir: str,
+    *,
+    readonly_error_cls: type[Exception],
+    log_unload_error: bool,
+) -> dict[str, Any]:
+    """Unload in-memory models, delete tracked bundle files, evict cache, and reset manager state."""
+    if is_readonly_bundle_dir(resolved_dir):
+        raise readonly_error_cls(
+            f"Refusing to delete read-only bundled model directory: {resolved_dir}"
+        )
+
+    manager.cancel_download()
+
+    try:
+        from app.core.shared_registry import SharedModelRegistry
+
+        SharedModelRegistry.get_instance().unload_all_models()
+    except Exception as e:
+        if log_unload_error:
+            logger.warning(
+                f"Failed to unload in-memory model instances during deletion: {e}",
+                exc_info=True,
+            )
+
+    dir_existed = os.path.exists(resolved_dir)
+    removed_files, freed_bytes = _delete_tracked_model_files(resolved_dir)
+
+    with _VERIFICATION_CACHE_LOCK:
+        _VERIFICATION_CACHE.pop(resolved_dir, None)
+
+    with manager._manager_lock:
+        manager.cancel_event.clear()
+        manager._transition_to_locked(DownloadState.IDLE)
+        manager.state["progress"] = 0.0
+        manager.state["status_text"] = "Model deleted."
+        manager.state["success"] = False
+        manager.state["error"] = None
+        manager.state["is_downloading"] = False
+
+    return {
+        "model_dir": resolved_dir,
+        "removed": bool(removed_files) or not dir_existed,
+        "removed_files": sorted(removed_files),
+        "freed_bytes": freed_bytes,
+    }
+
+
 def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
     """Unload in-memory AI models and remove tracked local model files safely.
 
@@ -1723,47 +1748,20 @@ def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
         Dictionary containing ``model_dir``, ``removed``, ``removed_files``, and ``freed_bytes``.
     """
     resolved_dir = os.path.abspath(model_dir or resolve_default_model_dir())
-    if is_readonly_bundle_dir(resolved_dir):
-        raise DownloadError(
-            f"Refusing to delete read-only bundled model directory: {resolved_dir}"
-        )
-
     dm = DownloadManager.get_instance()
-    dm.cancel_download()
-
-    with contextlib.suppress(Exception):
-        from app.core.shared_registry import SharedModelRegistry
-
-        SharedModelRegistry.get_instance().unload_all_models()
-
-    dir_existed = os.path.exists(resolved_dir)
-    removed_files, freed_bytes = _delete_tracked_model_files(resolved_dir)
-
-    with dm._manager_lock:
-        dm.cancel_event.clear()
-        dm._transition_to_locked(DownloadState.IDLE)
-        dm.state["progress"] = 0.0
-        dm.state["status_text"] = "Model deleted."
-        dm.state["success"] = False
-        dm.state["error"] = None
-        dm.state["is_downloading"] = False
-
-    with _VERIFICATION_CACHE_LOCK:
-        _VERIFICATION_CACHE.pop(resolved_dir, None)
-
-    return {
-        "model_dir": resolved_dir,
-        "removed": bool(removed_files) or not dir_existed,
-        "removed_files": sorted(removed_files),
-        "freed_bytes": freed_bytes,
-    }
+    return _delete_local_model_bundle_sync(
+        dm,
+        resolved_dir,
+        readonly_error_cls=DownloadError,
+        log_unload_error=False,
+    )
 
 
 def is_llama_cpp_available() -> bool:
     """Return True when ``llama_cpp`` (``llama-cpp-python``) is importable.
 
     Probes ``llama_cpp`` lazily inside the function body and caches lookup
-    results by ``(tuple(sys.path), id(importlib.util.find_spec))`` so TUI
+    results by ``(module_name, tuple(sys.path), id(importlib.util.find_spec))`` so TUI
     modals and CLI status checks never import optional ML packages at module
     import time.
 
@@ -1772,38 +1770,7 @@ def is_llama_cpp_available() -> bool:
     bool
         True when ``llama_cpp`` is available for local GGUF inference.
     """
-    import importlib.util
-    import sys
-
-    if "llama_cpp" in sys.modules:
-        return sys.modules["llama_cpp"] is not None
-
-    cache_key = (tuple(sys.path), id(importlib.util.find_spec))
-    with _LLAMA_CPP_PROBE_LOCK:
-        cached = _LLAMA_CPP_PROBE_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    available = False
-    try:
-        spec = importlib.util.find_spec("llama_cpp")
-    except (ImportError, ValueError, AttributeError):
-        spec = None
-
-    if spec is not None:
-        if getattr(spec, "loader", None) is None:
-            available = True
-        else:
-            try:
-                import llama_cpp as _llama_cpp  # noqa: F401
-
-                available = True
-            except (ImportError, OSError, RuntimeError, ValueError):
-                available = False
-
-    with _LLAMA_CPP_PROBE_LOCK:
-        _LLAMA_CPP_PROBE_CACHE[cache_key] = available
-    return available
+    return _is_optional_runtime_available("llama_cpp")
 
 
 def find_first_gguf_file(model_path: str | None) -> str | None:
