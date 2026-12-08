@@ -102,7 +102,7 @@ def test_release_quarantine_batch(test_db_and_dir):
 
 
 def test_dismiss_quarantine_batch(test_db_and_dir):
-    """Test dismiss_quarantine_batch marking items DISMISSED while leaving staged files."""
+    """Test dismiss_quarantine_batch marking items DISMISSED and clearing staged copies."""
     db, tmp_dir = test_db_and_dir
     service = QuarantineInterceptorService(db=db)
 
@@ -122,8 +122,9 @@ def test_dismiss_quarantine_batch(test_db_and_dir):
     rec2_after = db.get_quarantine_record(job2)
     assert rec1_after["status"] == "DISMISSED"
     assert rec2_after["status"] == "DISMISSED"
-    # Staged file remains on disk
-    assert os.path.exists(staged_path1)
+    # Staged copy is cleared (not left stranded) while original file stays intact
+    assert not os.path.exists(staged_path1)
+    assert os.path.exists(os.path.join(tmp_dir, "dismiss1.txt"))
 
     # Re-dismissing should indicate already dismissed
     re_dismiss = service.dismiss_quarantine_batch([job1])

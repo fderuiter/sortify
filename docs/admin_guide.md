@@ -1550,7 +1550,8 @@ positional arguments:
     process             Trigger forensic scanning and policy evaluation for
                         quarantine jobs
     release             Release quarantined items to destination directory
-    dismiss             Dismiss quarantine items without restoring files
+    dismiss             Dismiss quarantine items with explicit file
+                        disposition (restore source or move to OS Trash)
 
 options:
   -h, --help            show this help message and exit
@@ -1753,7 +1754,8 @@ options:
   --dest-dir DEST_DIR   Target destination directory for released file
   --conflict-policy {rename,skip,overwrite}
                         Conflict resolution policy when destination file
-                        exists (rename, skip, overwrite; default: rename)
+                        exists (rename, skip, overwrite; default: configured
+                        CONFLICT_POLICY or rename)
   --allow-external-dest
                         Allow release destination outside base directory
                         boundary
@@ -1771,6 +1773,8 @@ usage: smart-autosorter quarantine dismiss [-h]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
                                            [--job-ids JOB_IDS]
+                                           [--restore-source] [--trash]
+                                           [--yes]
                                            [JOB_ID ...]
 
 positional arguments:
@@ -1801,6 +1805,10 @@ options:
   --db-path DB_PATH     Path to database file
   --job-id JOB_ID       Quarantine job ID
   --job-ids JOB_IDS     Comma-separated list of quarantine job IDs
+  --restore-source      Restore staged file to its original source path before
+                        dismissing (default)
+  --trash               Move staged copy to OS Trash before dismissing
+  --yes, -y             Confirm non-interactive dismissal without prompting
 ```
 
 ##### `rules`
