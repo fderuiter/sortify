@@ -11,6 +11,7 @@ from watchdog.events import FileCreatedEvent
 from app.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
+    DaemonState,
     FileChangeEvent,
 )
 
@@ -57,7 +58,7 @@ def test_watchdog_handler_publishes_to_queue(tmp_path):
     """Verify Watchdog event handlers publish FileChangeEvent directly to asynchronous PriorityQueue."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     loop = asyncio.new_event_loop()
     daemon._event_loop = loop
@@ -85,7 +86,7 @@ def test_event_pipeline_deduplication(tmp_path):
     settings = DummySettings()
     settings.DEDUP_WINDOW = 0.5
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     daemon._event_queue = asyncio.PriorityQueue(maxsize=10)
 
@@ -109,7 +110,7 @@ def test_event_pipeline_max_queue_capacity(tmp_path):
     settings.DEDUP_WINDOW = 0.0
 
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=3)
 
     for i in range(3):
@@ -132,7 +133,7 @@ async def test_per_path_locks_prevent_concurrent_collisions(tmp_path):
     """Verify worker tasks synchronize path locks so independent files run concurrently while same path is locked."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     path_a = str(tmp_path / "a.txt")
     path_b = str(tmp_path / "b.txt")
@@ -153,7 +154,7 @@ async def test_targeted_triage_without_whole_directory_scans(tmp_path, session_d
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     mock_session = mock.MagicMock()
     mock_session.db = session_db
@@ -189,7 +190,7 @@ async def test_background_reconciliation_audit(tmp_path):
     settings = DummySettings()
     settings.RECONCILIATION_INTERVAL = 0.1
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=10)
 
     # Execute reconciliation audit
@@ -231,7 +232,7 @@ async def test_reconciliation_audit_does_not_stall_event_loop_and_preserves_prio
 
     ref_engine = JevClassifierEngine(db_path=str(tmp_path / "ref_jev.db"))
     ref_daemon = ContinuousWatchdogDaemon(settings, str(ws))
-    ref_daemon._is_running = True
+    ref_daemon.state = DaemonState.RUNNING
     ref_daemon._event_queue = asyncio.PriorityQueue(maxsize=file_count + 20)
     with mock.patch.object(ref_daemon, "_load_jev_classifier", return_value=ref_engine):
         for p in sorted(ws.iterdir()):
@@ -251,7 +252,7 @@ async def test_reconciliation_audit_does_not_stall_event_loop_and_preserves_prio
 
     audit_engine = JevClassifierEngine(db_path=str(tmp_path / "audit_jev.db"))
     daemon = ContinuousWatchdogDaemon(settings, str(ws))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=file_count + 20)
 
     max_stall_ms = 0.0
@@ -319,7 +320,7 @@ async def test_reconciliation_audit_cancellation_aborts_within_one_chunk(tmp_pat
     settings.DEDUP_WINDOW = 0.0
 
     daemon = ContinuousWatchdogDaemon(settings, str(ws))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=200)
 
     cancel_token = threading.Event()
@@ -365,7 +366,7 @@ async def test_enqueue_event_async_offloads_to_worker_thread_and_preserves_guard
     settings.DEDUP_WINDOW = 5.0
 
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=1)
 
     f1 = tmp_path / "invoice_1.csv"
@@ -402,7 +403,7 @@ async def test_enqueue_unarchived_children_async(tmp_path):
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=10)
 
     child_ok = tmp_path / "extracted_invoice.txt"
@@ -436,7 +437,7 @@ async def test_schedule_quiescence_requeue_cancels_pending_tasks_on_stop(tmp_pat
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings.DEBOUNCE_DELAY = 0.05
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=10)
 
     target = tmp_path / "active_file.txt"

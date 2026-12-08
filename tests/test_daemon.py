@@ -50,7 +50,7 @@ def test_daemon_should_ignore_path(tmp_path):
 def test_daemon_trigger_recalculation_and_debounce(tmp_path):
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     # We mock _schedule_run to check if it's called
     with mock.patch.object(daemon, "_schedule_run") as mock_schedule:
@@ -73,7 +73,7 @@ def test_daemon_trigger_recalculation_and_debounce(tmp_path):
 def test_daemon_interruption_mid_execution(tmp_path):
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     cancel_event_1 = daemon._cancel_event
     assert cancel_event_1.is_set() is False
@@ -133,7 +133,7 @@ def test_daemon_invalid_state_transitions(tmp_path):
         daemon.state = DaemonState.RECALCULATING
 
     # Transition to RUNNING
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     assert daemon.state == DaemonState.RUNNING
 
     # Pause daemon -> PAUSED
@@ -164,7 +164,7 @@ def test_daemon_execution_flow(tmp_path):
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     # Mock AppSession and its methods to check that the daemon executes the flow correctly
     mock_app_session_class = mock.MagicMock()
@@ -232,7 +232,7 @@ async def test_daemon_triage_file_path_stages_and_redacts(tmp_path):
 
         settings = CustomSettings()
         daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
 
         await daemon._triage_file_path(str(sensitive_file))
 
@@ -288,7 +288,7 @@ async def test_daemon_triage_file_path_quarantine_action(tmp_path):
 
         settings = CustomSettings()
         daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
 
         await daemon._triage_file_path(str(malicious_file))
 
@@ -325,7 +325,7 @@ async def test_daemon_triage_file_path_timeout_to_dlq(tmp_path):
 
         settings = CustomSettings()
         daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
 
         await daemon._triage_file_path(str(heavy_file))
 
@@ -366,7 +366,7 @@ def test_daemon_sorting_sync_logging_no_stderr(tmp_path, caplog, capsys):
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     mock_app_session_class = mock.MagicMock()
     mock_app_session_inst = mock.MagicMock()
@@ -404,7 +404,7 @@ def test_daemon_sorting_sync_error_logging_no_stderr(tmp_path, caplog, capsys):
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     with (
         mock.patch(
@@ -442,7 +442,7 @@ async def test_daemon_triage_file_path_retains_source_and_cleans_staging(tmp_pat
         settings = AppSettings()
         settings.AUTO_QUARANTINE_RATINGS = []
         daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
 
         await daemon._triage_file_path(str(test_doc))
 
@@ -471,7 +471,7 @@ async def test_daemon_triage_uncategorized_file_remains_intact(tmp_path):
         settings = AppSettings()
         settings.AUTO_QUARANTINE_RATINGS = []
         daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
 
         await daemon._triage_file_path(str(uncategorized_doc))
 
@@ -601,7 +601,7 @@ async def test_triage_file_path_records_formatted_sort_result_for_all_branches(
     settings.AUTO_QUARANTINE_RATINGS = []
     settings.POLICIES = []
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     try:
         for is_failure in (False, True):

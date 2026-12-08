@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.text import Text
-from textual import on
+from textual import on, work
 from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -174,6 +174,7 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         self.ocr_state: dict[str, Any] = {}
         self.extraction_status: str | None = None
         self.is_encrypted: bool = False
+        self._preview_busy_token: dict[str, Any] | None = None
 
     def compose(self) -> ComposeResult:
         """Compose modal dialog children widgets."""
@@ -290,16 +291,20 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         else:
             banner.remove_class("diagnostic-banner-error")
 
-    def _load_sanitized_text(self) -> str:
-        """Read and scrub extracted document text without network calls."""
-        from app.core.extractor import _read_preview_text_offline
+    def _preview_disable_selectors(self) -> tuple[str, ...]:
+        """Return controls to disable while extraction preview parsing runs."""
+        if self.is_pdf and not self.read_only:
+            return ("#btn-preview-save",)
+        return ()
 
-        eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
-        eff_base = (
-            self.base_dir
-            if self.base_dir is not None
-            else getattr(self.app, "base_dir", None)
-        )
+    def _compute_sanitized_text(
+        self,
+        *,
+        eff_db: Any,
+        eff_base: Any,
+    ) -> tuple[str, str, str | None, bool]:
+        """Read and scrub extracted document text without touching UI widgets."""
+        from app.core.extractor import _read_preview_text_offline
 
         raw_text, source_kind = _read_preview_text_offline(
             self.file_path,
@@ -307,38 +312,68 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             db=eff_db,
             base_dir=eff_base,
         )
-        self.text_source = source_kind
 
         if raw_text and raw_text.startswith("[STATUS:"):
             tag = raw_text[8:-1] if raw_text.endswith("]") else raw_text[8:]
-            self.extraction_status = tag
             if tag.upper() == "ENCRYPTED":
-                self.is_encrypted = True
                 return (
                     "[ENCRYPTED] This document is password-protected. "
-                    "Unlock or remove the password to extract and preview its text."
+                    "Unlock or remove the password to extract and preview its text.",
+                    source_kind,
+                    tag,
+                    True,
                 )
             scrubbed_status = self._scrub_preview_string(tag)
-            return f"[STATUS: {scrubbed_status}]"
+            return f"[STATUS: {scrubbed_status}]", source_kind, tag, False
 
         if not raw_text or not raw_text.strip():
             if source_kind == "missing" and (
                 not self.file_path or not os.path.isfile(self.file_path)
             ):
-                return "(File is missing or unreadable on disk.)"
+                return (
+                    "(File is missing or unreadable on disk.)",
+                    source_kind,
+                    None,
+                    False,
+                )
             return (
-                "(No extractable text found in document — file may be binary or empty.)"
+                "(No extractable text found in document — file may be binary or empty.)",
+                source_kind,
+                None,
+                False,
             )
 
         scrubbed = self._scrub_preview_string(raw_text)
         if not scrubbed:
             return (
-                "(No extractable text found in document — file may be binary or empty.)"
+                "(No extractable text found in document — file may be binary or empty.)",
+                source_kind,
+                None,
+                False,
             )
 
         if len(scrubbed) > self.MAX_PREVIEW_CHARS:
             scrubbed = scrubbed[: self.MAX_PREVIEW_CHARS] + "\n... [Preview truncated]"
-        return scrubbed
+        return scrubbed, source_kind, None, False
+
+    def _load_sanitized_text(self) -> str:
+        """Read and scrub extracted document text without network calls."""
+        eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
+        eff_base = (
+            self.base_dir
+            if self.base_dir is not None
+            else getattr(self.app, "base_dir", None)
+        )
+        text, source_kind, status_tag, is_enc = self._compute_sanitized_text(
+            eff_db=eff_db,
+            eff_base=eff_base,
+        )
+        self.text_source = source_kind
+        if status_tag is not None:
+            self.extraction_status = status_tag
+        if is_enc:
+            self.is_encrypted = True
+        return text
 
     def _render_pdf_live_preview_text(self) -> str:
         """Build live per-page scrubbed preview text reflecting the current density threshold."""
@@ -392,19 +427,39 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             return
 
     def on_mount(self) -> None:
-        """Handle modal mount event and populate initial preview data."""
+        """Handle modal mount event and start background extraction preview loading."""
         super().on_mount()
+        table = self.query_one("#preview-table", DataTable)
+        table.add_columns("Page", "Embedded Chars", "Vector Paths", "Predicted Status")
+
+        eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
+        eff_base = (
+            self.base_dir
+            if self.base_dir is not None
+            else getattr(self.app, "base_dir", None)
+        )
+        self._preview_busy_token = self.set_busy(
+            True,
+            disable_selectors=self._preview_disable_selectors(),
+            loading_selectors=("#preview-table", "#preview-extracted-text"),
+            announce_message="",
+        )
+        self._load_preview_worker(eff_db, eff_base)
+
+    @work(thread=True, exclusive=True)
+    def _load_preview_worker(self, eff_db: Any, eff_base: Any) -> None:
+        """Parse PDF density and load sanitized document text off the UI thread."""
         from app.core.model_registry import (
             inspect_easyocr_runtime_state,
             inspect_whisper_runtime_state,
         )
 
-        table = self.query_one("#preview-table", DataTable)
-        table.add_columns("Page", "Embedded Chars", "Vector Paths", "Predicted Status")
-
         ext = os.path.splitext(self.file_path)[1].lower()
-        self.ocr_state = inspect_easyocr_runtime_state(self.settings)
-        self.ocr_ready = bool(self.ocr_state.get("ready", False))
+        ocr_state = inspect_easyocr_runtime_state(self.settings)
+        ocr_ready = bool(ocr_state.get("ready", False))
+        page_data: list[dict[str, Any]] = []
+        is_encrypted = False
+        extraction_status: str | None = None
 
         if self.is_pdf:
             import pypdf.errors
@@ -413,19 +468,68 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
 
             extractor = PdfExtractor()
             try:
-                # Light structural analysis without EasyOCR model passes
-                self.page_data = extractor.preview_pdf_density(
+                page_data = extractor.preview_pdf_density(
                     self.file_path, density_threshold=self.current_threshold
                 )
             except pypdf.errors.FileNotDecryptedError:
-                self.is_encrypted = True
-                self.extraction_status = "ENCRYPTED"
-                self.page_data = []
+                is_encrypted = True
+                extraction_status = "ENCRYPTED"
+                page_data = []
             except (OSError, ValueError, RuntimeError):
-                self.page_data = []
+                page_data = []
+
+        sanitized_text, text_source, text_status, text_encrypted = (
+            self._compute_sanitized_text(eff_db=eff_db, eff_base=eff_base)
+        )
+        if text_status is not None:
+            extraction_status = text_status
+        if text_encrypted:
+            is_encrypted = True
+
+        whisper_state: dict[str, Any] | None = None
+        if ext in (".mp3", ".wav", ".m4a"):
+            whisper_state = inspect_whisper_runtime_state(self.settings)
+
+        payload: dict[str, Any] = {
+            "ext": ext,
+            "ocr_state": ocr_state,
+            "ocr_ready": ocr_ready,
+            "page_data": page_data,
+            "is_encrypted": is_encrypted,
+            "extraction_status": extraction_status,
+            "sanitized_text": sanitized_text,
+            "text_source": text_source,
+            "whisper_state": whisper_state,
+        }
+        self.dispatch_to_ui(self._apply_loaded_preview, payload)
+
+    def _apply_loaded_preview(self, payload: dict[str, Any]) -> None:
+        """Populate preview widgets on the UI thread after background parsing completes."""
+        if not self.is_attached:
+            return
+
+        ext = str(payload.get("ext") or "")
+        self.ocr_state = dict(payload.get("ocr_state") or {})
+        self.ocr_ready = bool(payload.get("ocr_ready", False))
+        self.page_data = list(payload.get("page_data") or [])
+        self.is_encrypted = bool(payload.get("is_encrypted", False))
+        self.extraction_status = payload.get("extraction_status")
+        self.sanitized_text = str(payload.get("sanitized_text") or "")
+        self.text_source = str(payload.get("text_source") or "missing")
+        whisper_state = payload.get("whisper_state")
+
+        token = self._preview_busy_token
+        self._preview_busy_token = None
+        self.set_busy(
+            False,
+            disable_selectors=self._preview_disable_selectors(),
+            loading_selectors=("#preview-table", "#preview-extracted-text"),
+            token=token,
+        )
+
+        if self.is_pdf:
             self._update_table()
 
-        self.sanitized_text = self._load_sanitized_text()
         if self.is_encrypted or self.extraction_status == "ENCRYPTED":
             self._set_diagnostic_banner(
                 "ENCRYPTED: This document is password-protected. "
@@ -453,13 +557,15 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 f"WARNING: {self.ocr_state.get('detail', 'EasyOCR is offline.')}",
                 is_error=False,
             )
-        elif ext in (".mp3", ".wav", ".m4a"):
-            whisper_state = inspect_whisper_runtime_state(self.settings)
-            if not whisper_state.get("ready"):
-                self._set_diagnostic_banner(
-                    f"WARNING: {whisper_state.get('detail', 'Whisper audio transcription unavailable.')}",
-                    is_error=False,
-                )
+        elif (
+            ext in (".mp3", ".wav", ".m4a")
+            and isinstance(whisper_state, dict)
+            and not whisper_state.get("ready")
+        ):
+            self._set_diagnostic_banner(
+                f"WARNING: {whisper_state.get('detail', 'Whisper audio transcription unavailable.')}",
+                is_error=False,
+            )
         elif self.extraction_status and self.extraction_status.upper().startswith(
             "ERROR"
         ):
@@ -488,7 +594,8 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
     def _update_table(self) -> None:
         """Re-evaluate page extraction decisions and update table display."""
         table = self.query_one("#preview-table", DataTable)
-        table.clear()
+        table.clear(columns=True)
+        table.add_columns("Page", "Embedded Chars", "Vector Paths", "Predicted Status")
         std_count = 0
         rast_count = 0
 
@@ -511,6 +618,24 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 status_text,
             )
 
+        clear_caches = getattr(table, "_clear_caches", None)
+        if callable(clear_caches):
+            clear_caches()
+        setattr(table, "_require_update_dimensions", True)
+        table.refresh(layout=True)
+
+        def _refresh_table_after_load() -> None:
+            if not self.is_mounted:
+                return
+            with contextlib.suppress(QueryError):
+                dt = self.query_one("#preview-table", DataTable)
+                dt_clear = getattr(dt, "_clear_caches", None)
+                if callable(dt_clear):
+                    dt_clear()
+                setattr(dt, "_require_update_dimensions", True)
+                dt.refresh(layout=True)
+
+        self.call_after_refresh(_refresh_table_after_load)
         summary_label = self.query_one("#preview-summary-label", Label)
         ocr_label = "Rasterized (OCR)" if self.ocr_ready else "OCR Offline"
         suffix = (

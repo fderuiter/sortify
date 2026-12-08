@@ -408,7 +408,7 @@ async def test_phase1_fast_path_bypass_and_content_policy_skip(
     settings._save()
 
     daemon = ContinuousWatchdogDaemon(settings, str(ws))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     triage_calls: list[bool] = []
     orig_triage_phase = daemon._run_triage_phase
 
@@ -673,7 +673,7 @@ def test_worker_crash_sets_health_degraded_and_stop_vs_monitor_raises_zero_value
             self._closed = True
 
     daemon2 = ContinuousWatchdogDaemon(settings, str(ws))
-    daemon2._is_running = True
+    daemon2.state = DaemonState.RUNNING
     crashed: Any = _CrashedProc(exitcode=1)
     daemon2._sorting_process = crashed
     daemon2._monitor_sorting_process(crashed)
@@ -686,7 +686,7 @@ def test_worker_crash_sets_health_degraded_and_stop_vs_monitor_raises_zero_value
     raised_errors: list[BaseException] = []
     for _ in range(40):
         d = ContinuousWatchdogDaemon(settings, str(ws))
-        d._is_running = True
+        d.state = DaemonState.RUNNING
         barrier = threading.Barrier(2)
 
         class _RacyProc(_CrashedProc):
@@ -767,7 +767,7 @@ async def test_ipc_drop_with_dest_dir_validates_runs_on_sort_executor_in_scoped_
     f_con.write_text("Signed contract agreement", encoding="utf-8")
 
     daemon = ContinuousWatchdogDaemon(settings, str(watched))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     server = DaemonIPCServer(daemon)
     await server.start()
     client = DaemonIPCClient(str(watched))

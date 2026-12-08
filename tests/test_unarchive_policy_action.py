@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.db import Database
 from app.core.db_conn import clear_connection_cache
 from app.core.db_worker import DBWorker
@@ -263,7 +263,7 @@ async def test_daemon_unarchive_event_queue_triage(tmp_path):
         settings = CustomSettings()
 
         daemon = ContinuousWatchdogDaemon(settings=settings, base_dir=base_dir)
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
         daemon._event_queue = __import__("asyncio").PriorityQueue()
 
         zip_name = "archive_project.zip"

@@ -6,6 +6,7 @@ from unittest import mock
 from app.config import AppSettings
 from app.core.daemon import (
     ContinuousWatchdogDaemon,
+    DaemonState,
     lower_process_priority,
 )
 
@@ -51,7 +52,7 @@ def test_daemon_spawns_process_isolated_worker(tmp_path):
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     daemon._spawn_sorting_process()
 
@@ -71,7 +72,7 @@ def test_daemon_prevents_concurrent_worker_processes(tmp_path):
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     # Simulate an active sorting process
     mock_proc = mock.MagicMock()
@@ -94,7 +95,7 @@ def test_daemon_stop_cleanly_terminates_worker_process(tmp_path):
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     mock_proc = mock.MagicMock()
     mock_proc.is_alive.return_value = True

@@ -1,7 +1,10 @@
 """Responsive layout behaviour and shared modal base screen for TUI dialogs."""
 
+import contextlib
+import threading
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, ClassVar
 
 from textual import events
@@ -49,6 +52,12 @@ ResponsiveModalScreen {
         min-height: 1;
         border: none;
         padding: 0 1;
+    }
+    &.compact .modal-busy-banner {
+        border: none;
+        padding: 0;
+        margin-top: 0;
+        margin-bottom: 0;
     }
     &.narrow .modal-action-bar.modal-action-flex {
         layout: vertical;
@@ -156,6 +165,19 @@ ResponsiveModalScreen {
     margin-left: 1;
 }
 Button.hidden {
+    display: none;
+}
+.modal-busy-banner {
+    width: 100%;
+    height: auto;
+    padding: 0 1;
+    margin-top: 0;
+    margin-bottom: 0;
+    border: solid $primary;
+    color: $primary;
+    background: $surface;
+}
+.modal-busy-banner.hidden {
     display: none;
 }
 """
@@ -482,6 +504,272 @@ class ResponsiveModalScreen(
     _watched_toggle_values: dict[str, bool] | None = None
     _pending_watched_toggle_events: dict[str, deque[bool]] | None = None
     _in_watched_toggle_dispatch: bool = False
+    _busy_stack: list[dict[str, Any]] | None = None
+
+    @property
+    def is_busy(self) -> bool:
+        """Return True while one or more modal busy-state frames are active."""
+        stack = getattr(self, "_busy_stack", None)
+        return bool(stack)
+
+    def _is_active_modal(self) -> bool:
+        """Return True when this modal screen is attached to an active app screen stack."""
+        return bool(self.is_attached)
+
+    def dispatch_to_ui(
+        self,
+        func: Callable[..., Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> bool:
+        """Invoke ``func`` safely on the Textual main thread when this modal is mounted.
+
+        Never mutates widgets or announces directly from a background worker thread;
+        if the modal has unmounted or the app loop is unavailable, the callback is
+        silently ignored and ``False`` is returned.
+        """
+        if not self._is_active_modal():
+            return False
+
+        try:
+            app_obj = getattr(self, "app", None)
+        except (AppError, ScreenError, RuntimeError, LookupError):
+            return False
+        if app_obj is None:
+            return False
+
+        thread_id = getattr(app_obj, "_thread_id", None)
+        if isinstance(thread_id, int) and thread_id == threading.get_ident():
+            if not self._is_active_modal():
+                return False
+            func(*args, **kwargs)
+            return True
+
+        call_from_thread = getattr(app_obj, "call_from_thread", None)
+        if not callable(call_from_thread):
+            return False
+
+        def _guarded() -> None:
+            if not self._is_active_modal():
+                return
+            func(*args, **kwargs)
+
+        try:
+            call_from_thread(_guarded)
+            return True
+        except (AppError, ScreenError, RuntimeError, LookupError):
+            return False
+
+    def _update_busy_banner(
+        self,
+        banner_selector: str | None,
+        message: str,
+        *,
+        visible: bool,
+        toggle_visibility: bool = True,
+    ) -> None:
+        """Update an optional inline busy banner widget without raising on unmount."""
+        if not banner_selector or not self._is_active_modal():
+            return
+        with contextlib.suppress(NoMatches, QueryError, AppError, ScreenError):
+            banner = self.query_one(banner_selector, Static)
+            banner.update(message)
+            if toggle_visibility:
+                if visible and message:
+                    banner.remove_class("hidden")
+                else:
+                    banner.add_class("hidden")
+
+    def set_busy(
+        self,
+        busy: bool,
+        *,
+        message: str = "",
+        disable_selectors: Sequence[str] = (),
+        loading_selectors: Sequence[str] = (),
+        banner_selector: str | None = None,
+        toggle_banner_visibility: bool = True,
+        announce_message: str | None = None,
+        announce_priority: str = "polite",
+        token: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Toggle modal busy state, disabling controls, activating loading indicators, and updating an inline banner.
+
+        Supports nested calls via an internal busy stack so inner operations do not
+        prematurely re-enable controls or clear indicators owned by an outer operation.
+        """
+        stack: list[dict[str, Any]] | None = getattr(self, "_busy_stack", None)
+        if stack is None:
+            stack = []
+            self._busy_stack = stack
+
+        if busy:
+            prev_disabled: dict[str, bool] = {}
+            prev_loading: dict[str, bool] = {}
+
+            if self._is_active_modal():
+                for selector in disable_selectors:
+                    with contextlib.suppress(
+                        NoMatches, QueryError, AppError, ScreenError
+                    ):
+                        widget = self.query_one(selector, Widget)
+                        prev_disabled[selector] = bool(widget.disabled)
+                        widget.disabled = True
+                for selector in loading_selectors:
+                    with contextlib.suppress(
+                        NoMatches, QueryError, AppError, ScreenError
+                    ):
+                        widget = self.query_one(selector, Widget)
+                        prev_loading[selector] = bool(widget.loading)
+                        widget.loading = True
+
+            frame: dict[str, Any] = {
+                "message": message,
+                "disable_selectors": tuple(disable_selectors),
+                "loading_selectors": tuple(loading_selectors),
+                "prev_disabled": prev_disabled,
+                "prev_loading": prev_loading,
+                "banner_selector": banner_selector,
+                "toggle_banner_visibility": toggle_banner_visibility,
+            }
+            stack.append(frame)
+
+            if banner_selector and message:
+                self._update_busy_banner(
+                    banner_selector,
+                    message,
+                    visible=True,
+                    toggle_visibility=toggle_banner_visibility,
+                )
+
+            announcement = message if announce_message is None else announce_message
+            if announcement and self._is_active_modal():
+                self.announce(announcement, priority=announce_priority)
+
+            return frame
+
+        popped: dict[str, Any] | None = None
+        if token is not None and token in stack:
+            stack.remove(token)
+            popped = token
+        elif stack:
+            popped = stack.pop()
+
+        if not self._is_active_modal():
+            return None
+
+        active_disabled = {
+            sel for entry in stack for sel in entry.get("disable_selectors", ())
+        }
+        active_loading = {
+            sel for entry in stack for sel in entry.get("loading_selectors", ())
+        }
+
+        restore_disabled = (
+            popped.get("disable_selectors", ())
+            if popped is not None
+            else tuple(disable_selectors)
+        )
+        prev_disabled_map: dict[str, bool] = (
+            popped.get("prev_disabled", {}) if popped is not None else {}
+        )
+        for selector in restore_disabled:
+            if selector in active_disabled:
+                continue
+            with contextlib.suppress(NoMatches, QueryError, AppError, ScreenError):
+                widget = self.query_one(selector, Widget)
+                widget.disabled = prev_disabled_map.get(selector, False)
+
+        restore_loading = (
+            popped.get("loading_selectors", ())
+            if popped is not None
+            else tuple(loading_selectors)
+        )
+        prev_loading_map: dict[str, bool] = (
+            popped.get("prev_loading", {}) if popped is not None else {}
+        )
+        for selector in restore_loading:
+            if selector in active_loading:
+                continue
+            with contextlib.suppress(NoMatches, QueryError, AppError, ScreenError):
+                widget = self.query_one(selector, Widget)
+                was_loading = bool(widget.loading)
+                new_loading = prev_loading_map.get(selector, False)
+                widget.loading = new_loading
+                if was_loading and not new_loading and isinstance(widget, DataTable):
+                    clear_caches = getattr(widget, "_clear_caches", None)
+                    if callable(clear_caches):
+                        clear_caches()
+                    setattr(widget, "_require_update_dimensions", True)
+                    widget.refresh(layout=True)
+
+        target_banner = (
+            popped.get("banner_selector") if popped is not None else banner_selector
+        )
+        target_toggle = (
+            bool(popped.get("toggle_banner_visibility", True))
+            if popped is not None
+            else toggle_banner_visibility
+        )
+        if target_banner:
+            outer_msg = ""
+            for entry in reversed(stack):
+                if entry.get("banner_selector") == target_banner and entry.get(
+                    "message"
+                ):
+                    outer_msg = str(entry["message"])
+                    break
+            if outer_msg:
+                self._update_busy_banner(
+                    target_banner,
+                    outer_msg,
+                    visible=True,
+                    toggle_visibility=target_toggle,
+                )
+            elif target_toggle:
+                self._update_busy_banner(
+                    target_banner,
+                    "",
+                    visible=False,
+                    toggle_visibility=True,
+                )
+
+        return None
+
+    @asynccontextmanager
+    async def busy_state(
+        self,
+        message: str = "",
+        *,
+        disable_selectors: Sequence[str] = (),
+        loading_selectors: Sequence[str] = (),
+        banner_selector: str | None = None,
+        toggle_banner_visibility: bool = True,
+        announce_message: str | None = None,
+        announce_priority: str = "polite",
+    ) -> AsyncGenerator[None, None]:
+        """Async context manager that activates modal busy state and always restores controls."""
+        frame = self.set_busy(
+            True,
+            message=message,
+            disable_selectors=disable_selectors,
+            loading_selectors=loading_selectors,
+            banner_selector=banner_selector,
+            toggle_banner_visibility=toggle_banner_visibility,
+            announce_message=announce_message,
+            announce_priority=announce_priority,
+        )
+        try:
+            yield
+        finally:
+            self.set_busy(
+                False,
+                disable_selectors=disable_selectors,
+                loading_selectors=loading_selectors,
+                banner_selector=banner_selector,
+                toggle_banner_visibility=toggle_banner_visibility,
+                token=frame,
+            )
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Compose ``BASE_MODAL_CSS`` and subclass ``MODAL_CSS`` into ``Screen.CSS``.
