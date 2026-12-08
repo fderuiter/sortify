@@ -128,9 +128,9 @@ def test_precommit_config_uses_only_offline_local_hooks():
         assert pc_hook_id in hooks
         assert hooks[pc_hook_id].get("language") == "system"
         entry_parts = hooks[pc_hook_id]["entry"].split()
-        assert entry_parts[:2] == ["uv", "run"] and len(entry_parts) >= 3
-        assert entry_parts[2] in installed_pc_scripts, (
-            f"Hook {pc_hook_id!r} entry {entry_parts[2]!r} not in pre-commit-hooks console_scripts"
+        assert entry_parts[:3] == ["uv", "run", "--no-sync"] and len(entry_parts) >= 4
+        assert entry_parts[3] in installed_pc_scripts, (
+            f"Hook {pc_hook_id!r} entry {entry_parts[3]!r} not in pre-commit-hooks console_scripts"
         )
 
     assert hooks["no-commit-to-branch"].get("args") == ["--branch", "main"]
@@ -161,8 +161,9 @@ def test_precommit_config_uses_only_offline_local_hooks():
     ruleset_hook = hooks["validate-ruleset"]
     assert ruleset_hook.get("language") == "system"
     assert ruleset_hook.get("pass_filenames") is False
-    assert "uv run python scripts/validate_ruleset.py --check" == ruleset_hook.get(
-        "entry"
+    assert (
+        "uv run --no-sync python scripts/validate_ruleset.py --check"
+        == ruleset_hook.get("entry")
     )
 
     lockfile_hook = hooks["verify-offline-lockfile"]
@@ -176,15 +177,37 @@ def test_precommit_config_uses_only_offline_local_hooks():
     catalog_hook = hooks["audit-tui-catalog"]
     assert catalog_hook.get("language") == "system"
     assert catalog_hook.get("pass_filenames") is False
-    assert "uv run python -m app.ui.catalog --audit-only" == catalog_hook.get("entry")
+    assert "uv run --no-sync python -m app.ui.catalog --audit-only" == catalog_hook.get(
+        "entry"
+    )
 
     ty_hook = hooks["ty-check"]
     assert ty_hook.get("language") == "system"
     assert "scripts/check_ty_warnings.py" in ty_hook.get("entry", "")
     assert "--from-pre-commit" in ty_hook.get("entry", "")
     assert ty_hook.get("pass_filenames") is True
-    assert ty_hook.get("always_run") is True
+    assert not ty_hook.get("always_run"), (
+        "ty-check must not set always_run: true so files: filters non-Python commits"
+    )
     assert ty_hook.get("require_serial") is True
+
+    ty_del_hook = hooks["ty-check-deletions"]
+    assert ty_del_hook.get("language") == "system"
+    assert (
+        "uv run --no-sync python scripts/check_ty_warnings.py --from-pre-commit --deleted-only"
+        == ty_del_hook.get("entry")
+    )
+    assert ty_del_hook.get("pass_filenames") is False
+    assert ty_del_hook.get("always_run") is True
+    assert ty_del_hook.get("require_serial") is True
+
+    # All uv run hooks except verify-offline-lockfile must pass --no-sync
+    for hook_id, hook in hooks.items():
+        entry = str(hook.get("entry", ""))
+        if entry.startswith("uv run ") and hook_id != "verify-offline-lockfile":
+            assert entry.startswith("uv run --no-sync "), (
+                f"Hook {hook_id!r} must use 'uv run --no-sync', got {entry!r}"
+            )
 
     # Every local hook must use offline system/fail language and reference existing local scripts/modules
     for hook_id, hook in hooks.items():
@@ -914,7 +937,7 @@ def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_file
     files_re = re.compile(ty_hook["files"])
 
     def _run_precommit_ty(repo_dir: Path) -> int:
-        # Mirror pre-commit's invocation with always_run: true and pass_filenames: true
+        # Mirror pre-commit's invocation of ty-check (files-filtered) + ty-check-deletions (always_run)
         staged_non_deleted = [
             p
             for p in _git(
@@ -922,8 +945,14 @@ def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_file
             ).splitlines()
             if p.strip() and files_re.search(p.strip())
         ]
+        if staged_non_deleted:
+            rc = ty_main(
+                ["prog", "--from-pre-commit", *staged_non_deleted], repo_root=repo_dir
+            )
+            if rc != 0:
+                return rc
         return ty_main(
-            ["prog", "--from-pre-commit", *staged_non_deleted], repo_root=repo_dir
+            ["prog", "--from-pre-commit", "--deleted-only"], repo_root=repo_dir
         )
 
     repo_dir = tmp_path / "ty_hook_repo"
@@ -991,11 +1020,17 @@ def test_ty_check_hook_catches_broken_callers_fixed_diagnostics_and_deleted_file
     _git(repo_dir, "checkout", "HEAD", "--", "tests/test_docs_pipeline.py")
     _git(repo_dir, "reset", "--quiet")
 
-    # 4. Pure `git rm` of baselined test file runs hook (0 passed filenames) and fails stale baseline
+    # 4. Pure `git rm` of baselined test file runs ty-check-deletions and fails stale baseline
     _git(repo_dir, "rm", "--quiet", "tests/test_docs_pipeline.py")
     assert _run_precommit_ty(repo_dir) == 1
     _git(repo_dir, "reset", "--quiet", "HEAD", "tests/test_docs_pipeline.py")
     _git(repo_dir, "checkout", "HEAD", "--", "tests/test_docs_pipeline.py")
+
+    # 5. Pure `git rm` of referenced Python module fails broken callers via ty-check-deletions
+    _git(repo_dir, "rm", "--quiet", "app/log_filter.py")
+    assert _run_precommit_ty(repo_dir) == 1
+    _git(repo_dir, "reset", "--quiet", "HEAD", "app/log_filter.py")
+    _git(repo_dir, "checkout", "HEAD", "--", "app/log_filter.py")
 
 
 @pytest.mark.parametrize(
@@ -1209,3 +1244,133 @@ def test_working_tree_mode_skips_globally_ignored_and_reads_each_file_once(
         assert read_counts.get(expected_rel) == 1, (
             f"Expected {expected_rel!r} to be read exactly once, got {read_counts.get(expected_rel)!r}"
         )
+
+
+def test_secret_scan_cache_reuses_clean_files_catches_new_secrets_and_invalidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify working-tree secret scan cache reuses clean files, detects modified/staged secrets, invalidates on config change, and fails closed on corruption."""
+    import scripts.run_secret_scan as secret_scan_mod
+
+    repo_dir = tmp_path / "cached_secret_repo"
+    _init_temp_repo(repo_dir)
+    cfg = repo_dir / ".gitleaks.toml"
+    cache_file = repo_dir / secret_scan_mod.SECRET_SCAN_CACHE_REL_PATH
+
+    scanned_paths: list[str] = []
+    orig_scan_blob = secret_scan_mod._scan_blob_offline
+
+    def _recording_scan_blob(rel_path: str, payload: bytes, policy):
+        scanned_paths.append(rel_path)
+        return orig_scan_blob(rel_path, payload, policy)
+
+    monkeypatch.setattr(secret_scan_mod, "_scan_blob_offline", _recording_scan_blob)
+
+    # 1. Cold scan scans all non-ignored files and creates cache
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 0
+    )
+    assert cache_file.is_file()
+    assert "app/sample.py" in scanned_paths
+
+    # 2. Warm scan skips unchanged clean files
+    scanned_paths.clear()
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 0
+    )
+    assert scanned_paths == []
+
+    # 3. Synthetic secret in modified file is detected even with warm cache
+    (repo_dir / "app" / "sample.py").write_text(
+        f'TOKEN = "{make_github_pat()}"\n', encoding="utf-8"
+    )
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 1
+    )
+
+    # Restore clean working tree, stage secret only in index (clean on disk)
+    _git(repo_dir, "add", "app/sample.py")
+    (repo_dir / "app" / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 1
+    )
+
+    # Unstage and re-warm clean cache
+    _git(repo_dir, "reset", "--quiet", "HEAD", "app/sample.py")
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 0
+    )
+
+    # 4. Changing .gitleaks.toml invalidates the cache
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8") + "\n# cache-bust\n", encoding="utf-8"
+    )
+    scanned_paths.clear()
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 0
+    )
+    assert "app/sample.py" in scanned_paths
+
+    # 5. Corrupt cache fails closed and falls back to full scan
+    cache_file.write_text("{corrupt-json", encoding="utf-8")
+    scanned_paths.clear()
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+        )
+        == 0
+    )
+    assert "app/sample.py" in scanned_paths
+
+    # 6. use_cache=False (--no-cache) always scans without reusing cache
+    scanned_paths.clear()
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=cfg,
+            force_offline=True,
+            use_cache=False,
+        )
+        == 0
+    )
+    assert "app/sample.py" in scanned_paths
