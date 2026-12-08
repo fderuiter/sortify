@@ -227,6 +227,10 @@ jobs:
         GITHUB_EVENT_NAME: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && 'push' || github.event_name }}
         GITHUB_EVENT_PATH: ${{ steps.scope-gitleaks.outputs.event_path || github.event_path }}
 
+    - name: Offline Secret Scanning Parity
+      run: |
+        uv run python scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml
+
     - name: Workflow Linting
       uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
 
