@@ -165,6 +165,24 @@ def _find_key_for_info(plan: dict[str, Any], target_info: Any) -> tuple[str, str
     return "", ""
 
 
+def _build_info_key_index(plan: dict[str, Any] | None) -> dict[int, tuple[str, str]]:
+    """Walk ``plan`` once and map ``id(node)`` to ``(folder_path, key)``."""
+    index: dict[int, tuple[str, str]] = {}
+    if not isinstance(plan, dict):
+        return index
+
+    def _walk(node: dict[str, Any], prefix: str) -> None:
+        for k, v in node.items():
+            if k:
+                index.setdefault(id(v), (prefix, k))
+            if isinstance(v, dict) and v.get("__type__") != "file":
+                sub_prefix = f"{prefix}/{k}" if prefix else k
+                _walk(v, sub_prefix)
+
+    _walk(plan, "")
+    return index
+
+
 def _collect_plan_folders(plan: dict[str, Any], prefix: str = "") -> list[str]:
     """Recursively collect slash-delimited folder paths present in ``plan``."""
     from app.core.path_utils import collect_plan_folder_paths
@@ -460,8 +478,10 @@ class SelectionActionsMixin:
         if not hasattr(self, "selected_paths") or self.selected_paths is None:
             self.selected_paths = set()
         query = self._get_current_search_query()
+        info_index: dict[int, tuple[str, str]] | None = None
 
         def _collect_node_file_ids(node: TreeNode[Any] | None) -> set[str]:
+            nonlocal info_index
             if node is None:
                 return set()
             data = getattr(node, "data", None)
@@ -479,11 +499,15 @@ class SelectionActionsMixin:
                 )
             pids: set[str] = set()
             for fi in file_infos:
-                _, found_k = _find_key_for_info(self.plan, fi)
+                file_key = str(fi.get("key") or "")
+                if not file_key:
+                    if info_index is None:
+                        info_index = _build_info_key_index(self.plan)
+                    file_key = info_index.get(id(fi), ("", ""))[1]
                 pid = resolve_file_selection_id(
                     self,
                     fi,
-                    str(fi.get("key") or found_k or ""),
+                    file_key,
                     str(fi.get("folder") or ""),
                 )
                 if pid:
@@ -551,11 +575,15 @@ class SelectionActionsMixin:
 
         if isinstance(getattr(self, "plan", None), dict):
             for fi in self._collect_file_nodes_from_dict(self.plan):
-                _, found_k = _find_key_for_info(self.plan, fi)
+                file_key = str(fi.get("key") or "")
+                if not file_key:
+                    if info_index is None:
+                        info_index = _build_info_key_index(self.plan)
+                    file_key = info_index.get(id(fi), ("", ""))[1]
                 pid = resolve_file_selection_id(
                     self,
                     fi,
-                    str(fi.get("key") or found_k or ""),
+                    file_key,
                     str(fi.get("folder") or ""),
                 )
                 fi["is_selected"] = pid in self.selected_paths
@@ -642,12 +670,17 @@ class SelectionActionsMixin:
             return
 
         toggle_pids: list[tuple[dict[str, Any], str]] = []
+        info_index: dict[int, tuple[str, str]] | None = None
         for fi in file_infos_to_toggle:
-            _, found_k = _find_key_for_info(self.plan, fi)
+            file_key = str(fi.get("key") or "")
+            if not file_key:
+                if info_index is None:
+                    info_index = _build_info_key_index(self.plan)
+                file_key = info_index.get(id(fi), ("", ""))[1]
             pid = resolve_file_selection_id(
                 self,
                 fi,
-                str(fi.get("key") or found_k or ""),
+                file_key,
                 str(fi.get("folder") or ""),
             )
             toggle_pids.append((fi, pid))
@@ -677,6 +710,7 @@ class SelectionActionsMixin:
         query = self._get_current_search_query()
         committed: list[dict[str, Any]] = []
         seen_ids: set[int] = set()
+        info_index: dict[int, tuple[str, str]] | None = None
         for n in list(self.visual_selected_nodes):
             data = getattr(n, "data", None)
             if not isinstance(data, dict) or data.get("is_empty_state"):
@@ -694,11 +728,15 @@ class SelectionActionsMixin:
             for fi in candidates:
                 if id(fi) not in seen_ids:
                     seen_ids.add(id(fi))
-                    _, found_k = _find_key_for_info(self.plan, fi)
+                    file_key = str(fi.get("key") or "")
+                    if not file_key:
+                        if info_index is None:
+                            info_index = _build_info_key_index(self.plan)
+                        file_key = info_index.get(id(fi), ("", ""))[1]
                     pid = resolve_file_selection_id(
                         self,
                         fi,
-                        str(fi.get("key") or found_k or ""),
+                        file_key,
                         str(fi.get("folder") or ""),
                     )
                     if pid:
@@ -721,12 +759,17 @@ class SelectionActionsMixin:
 
         if self.selected_paths:
             selected_visible: list[dict[str, Any]] = []
+            info_index: dict[int, tuple[str, str]] | None = None
             for f in visible_files:
-                _, found_k = _find_key_for_info(self.plan, f)
+                file_key = str(f.get("key") or "")
+                if not file_key:
+                    if info_index is None:
+                        info_index = _build_info_key_index(self.plan)
+                    file_key = info_index.get(id(f), ("", ""))[1]
                 pid = resolve_file_selection_id(
                     self,
                     f,
-                    str(f.get("key") or found_k or ""),
+                    file_key,
                     str(f.get("folder") or ""),
                 )
                 if pid in self.selected_paths or bool(f.get("is_selected")):
@@ -797,10 +840,11 @@ class SelectionActionsMixin:
             self.announce("No file items available to exclude.")
             return
 
+        info_index = _build_info_key_index(self.plan)
         for fi in target_files:
             fi["is_checked"] = False
             fi["is_excluded"] = True
-            _, found_k = _find_key_for_info(self.plan, fi)
+            _, found_k = info_index.get(id(fi), ("", ""))
             pid = resolve_file_selection_id(
                 self,
                 fi,
@@ -839,10 +883,11 @@ class SelectionActionsMixin:
             self.announce("No file items available to include.")
             return
 
+        info_index = _build_info_key_index(self.plan)
         for fi in target_files:
             fi["is_checked"] = True
             fi["is_excluded"] = False
-            _, found_k = _find_key_for_info(self.plan, fi)
+            _, found_k = info_index.get(id(fi), ("", ""))
             pid = resolve_file_selection_id(
                 self,
                 fi,
@@ -1138,12 +1183,17 @@ class SelectionActionsMixin:
             return
 
         target_pids: list[tuple[dict[str, Any], str]] = []
+        info_index: dict[int, tuple[str, str]] | None = None
         for f in target_files:
-            _, found_k = _find_key_for_info(self.plan, f)
+            file_key = str(f.get("key") or "")
+            if not file_key:
+                if info_index is None:
+                    info_index = _build_info_key_index(self.plan)
+                file_key = info_index.get(id(f), ("", ""))[1]
             pid = resolve_file_selection_id(
                 self,
                 f,
-                str(f.get("key") or found_k or ""),
+                file_key,
                 str(f.get("folder") or ""),
             )
             target_pids.append((f, pid))
@@ -1197,12 +1247,17 @@ class SelectionActionsMixin:
             return
 
         now_selected = 0
+        info_index: dict[int, tuple[str, str]] | None = None
         for f in target_files:
-            _, found_k = _find_key_for_info(self.plan, f)
+            file_key = str(f.get("key") or "")
+            if not file_key:
+                if info_index is None:
+                    info_index = _build_info_key_index(self.plan)
+                file_key = info_index.get(id(f), ("", ""))[1]
             pid = resolve_file_selection_id(
                 self,
                 f,
-                str(f.get("key") or found_k or ""),
+                file_key,
                 str(f.get("folder") or ""),
             )
             if pid in self.selected_paths:
@@ -1307,8 +1362,10 @@ class SelectionActionsMixin:
             self.announce("Select a file or folder node to toggle lock [Ctrl+L].")
             return
 
+        info_index = _build_info_key_index(self.plan)
+
         def _is_info_locked(fi: dict[str, Any]) -> bool:
-            _, found_k = _find_key_for_info(self.plan, fi)
+            _, found_k = info_index.get(id(fi), ("", ""))
             fkey = str(fi.get("key") or found_k or "")
             fp = str(fi.get("filepath") or "")
             _, d_rel, _ = _resolve_source_identity(
@@ -1335,7 +1392,7 @@ class SelectionActionsMixin:
         last_key = ""
         last_folder = ""
         for fi in target_files:
-            found_folder, found_k = _find_key_for_info(self.plan, fi)
+            found_folder, found_k = info_index.get(id(fi), ("", ""))
             file_key = str(
                 found_k
                 or fi.get("key")
@@ -1780,12 +1837,17 @@ class SelectionActionsMixin:
             folder_path = str(node.data.get("folder") or "")
             if isinstance(folder_info, dict):
                 folder_children = self._collect_file_nodes_from_dict(folder_info)
+                info_index: dict[int, tuple[str, str]] | None = None
                 for cf in folder_children:
-                    _, found_k = _find_key_for_info(self.plan, cf)
+                    file_key = str(cf.get("key") or "")
+                    if not file_key:
+                        if info_index is None:
+                            info_index = _build_info_key_index(self.plan)
+                        file_key = info_index.get(id(cf), ("", ""))[1]
                     pid = resolve_file_selection_id(
                         self,
                         cf,
-                        str(cf.get("key") or found_k or ""),
+                        file_key,
                         str(cf.get("folder") or folder_path),
                     )
                     if pid in selected_set or bool(cf.get("is_selected")):
@@ -2708,10 +2770,12 @@ class SelectionActionsMixin:
 
         from app.core.path_utils import safe_relpath
 
+        info_index = _build_info_key_index(host.plan)
+
         def _resolve_rating_context(
             fi: dict[str, Any],
         ) -> tuple[str, str, str, str, Any]:
-            found_folder, found_k = _find_key_for_info(host.plan, fi)
+            found_folder, found_k = info_index.get(id(fi), ("", ""))
             fkey = str(
                 found_k
                 or fi.get("key")
