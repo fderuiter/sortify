@@ -1261,6 +1261,78 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
     sys.exit(0)
 
 
+def _collect_daemon_forward_args(args: argparse.Namespace) -> list[str]:
+    """Build CLI override flags to forward to a detached daemon child process."""
+    forwarded: list[str] = []
+    str_flags = (
+        ("log_file", "--log-file"),
+        ("conflict_policy", "--conflict-policy"),
+        ("strategy", "--strategy"),
+        ("duplicates", "--duplicates"),
+        ("detect_original_by", "--detect-original-by"),
+    )
+    for attr, flag in str_flags:
+        val = getattr(args, attr, None)
+        if val is not None and str(val).strip():
+            forwarded.extend([flag, str(val)])
+
+    int_flags = (
+        ("max_folders", "--max-folders"),
+        ("max_workers", "--max-workers"),
+        ("max_depth", "--max-depth"),
+    )
+    for attr, flag in int_flags:
+        val = getattr(args, attr, None)
+        if val is not None:
+            forwarded.extend([flag, str(val)])
+
+    if getattr(args, "recursive", False):
+        forwarded.append("--recursive")
+    elif getattr(args, "no_recursive", False):
+        forwarded.append("--no-recursive")
+
+    return forwarded
+
+
+def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
+    """Print human-readable output for a single daemon control RPC response."""
+    import json
+
+    if action == "status":
+        print(f"Daemon Status (PID: {res.get('pid')}):")
+        print(f"  Status: {str(res.get('status', '')).upper()}")
+        print(f"  Base Directory: {res.get('base_dir')}")
+        print(f"  Uptime: {res.get('uptime_seconds')}s")
+        print(
+            f"  Queue Depth: {res.get('queue_depth')} / {res.get('max_queue_capacity')}"
+        )
+        print(f"  Active Workers: {res.get('active_workers')}")
+        print(f"  Relocating Files: {res.get('is_moving')}")
+        print(f"  Active Triage Paths: {res.get('active_triage_paths') or 'None'}")
+    elif action == "health":
+        print("Daemon Health Check:")
+        print(f"  Health Status: {str(res.get('status', '')).upper()}")
+        print(f"  PID: {res.get('pid')}")
+        print(f"  Queue Depth: {res.get('queue_depth')}")
+        print(f"  Queue Full: {res.get('queue_full')}")
+        print(f"  Uptime: {res.get('uptime_seconds')}s")
+    elif action == "metrics":
+        print("Daemon Metrics:")
+        print(f"  Events Enqueued: {res.get('events_enqueued')}")
+        print(f"  Events Processed: {res.get('events_processed')}")
+        print(f"  Queue Depth: {res.get('queue_depth')}")
+        print(f"  Active Workers: {res.get('active_workers')}")
+        print(f"  Uptime: {res.get('uptime_seconds')}s")
+    elif action == "pause":
+        print(f"Daemon paused successfully ({res.get('message')}).")
+    elif action == "resume":
+        print(f"Daemon resumed successfully ({res.get('message')}).")
+    elif action == "stop":
+        print(f"Daemon shutdown initiated ({res.get('message')}).")
+    else:
+        print(json.dumps(_make_json_serializable(res), indent=2))
+
+
 def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     """Launch or send control commands to persistent directory-watching daemon."""
     import asyncio
@@ -1268,76 +1340,226 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     import time
     from pathlib import Path
 
-    from app.core.daemon import start_daemon
-    from app.core.ipc import DaemonIPCClient
+    from app.core.daemon import (
+        spawn_detached_daemon,
+        start_daemon,
+        validate_watch_directory,
+    )
+    from app.core.ipc import DaemonIPCClient, list_active_daemons
 
     apply_config_overrides(settings, args)
     json_output = bool(getattr(args, "json", False))
 
-    known_actions = {"status", "health", "metrics", "pause", "resume", "stop", "start"}
+    known_actions = (
+        "start",
+        "stop",
+        "status",
+        "pause",
+        "resume",
+        "health",
+        "metrics",
+        "list",
+    )
+    known_action_set = set(known_actions)
 
     first_arg = getattr(args, "action", None)
-    second_arg = getattr(args, "directory", None)
+    positional_dir = getattr(args, "directory", None)
+    target_flag = getattr(args, "target", None)
 
-    if first_arg in known_actions:
-        action = first_arg
-        target_dir = second_arg or os.getcwd()
-    elif first_arg is not None:
-        action = "start"
-        target_dir = first_arg
-    else:
-        action = "start"
-        target_dir = second_arg or os.getcwd()
+    if not first_arg:
+        emit_cli_error(
+            f"Error: Missing daemon action. Expected one of: {', '.join(known_actions)}.",
+            json_mode=json_output,
+            exit_code=1,
+        )
+        return
 
-    target_path = Path(target_dir).resolve()
+    if first_arg not in known_action_set:
+        emit_cli_error(
+            f"Error: Unknown daemon action '{first_arg}'. Expected one of: {', '.join(known_actions)}.",
+            json_mode=json_output,
+            exit_code=1,
+        )
+        return
 
-    if action == "start":
-        _validate_headless_duplicate_mode(args, settings)
-        if not target_path.exists() or not target_path.is_dir():
+    action = str(first_arg)
+
+    explicit_dir: str | None = None
+    if target_flag and positional_dir:
+        resolved_flag = Path(os.path.expanduser(str(target_flag))).resolve()
+        resolved_pos = Path(os.path.expanduser(str(positional_dir))).resolve()
+        if resolved_flag != resolved_pos:
             emit_cli_error(
-                f"Error: Target directory '{target_dir}' does not exist or is not a directory.",
+                f"Error: Conflicting target directories '{positional_dir}' and '--target {target_flag}'.",
                 json_mode=json_output,
                 exit_code=1,
             )
-        start_daemon(settings, str(target_path))
-    else:
-        client = DaemonIPCClient(str(target_path))
-        is_watch = getattr(args, "watch", False)
+            return
+        explicit_dir = str(resolved_flag)
+    elif target_flag:
+        explicit_dir = str(target_flag)
+    elif positional_dir:
+        explicit_dir = str(positional_dir)
 
-        if action == "status" and is_watch:
-            if not json_output:
+    if action == "list":
+        active = list_active_daemons(prune_stale=True)
+        if json_output:
+            sys.stdout.write(
+                json.dumps(
+                    _make_json_serializable({"daemons": active, "count": len(active)}),
+                    indent=2,
+                )
+                + "\n"
+            )
+            sys.stdout.flush()
+            return
+        if not active:
+            print("No active watchdog daemons running.")
+            return
+        print(f"Active Watchdog Daemons ({len(active)}):")
+        for entry in active:
+            print(f"  PID {entry.get('pid')} | {entry.get('base_dir')}")
+        return
+
+    if action == "start":
+        _validate_headless_duplicate_mode(args, settings)
+        if not explicit_dir:
+            emit_cli_error(
+                "Error: 'daemon start' requires an explicit target directory (e.g. 'smart-autosorter daemon start ~/Downloads' or '--target ~/Downloads').",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+        try:
+            validated_dir = validate_watch_directory(explicit_dir, settings)
+        except ValueError as err:
+            emit_cli_error(
+                f"Error: {err}",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+
+        if bool(getattr(args, "foreground", False)):
+            if json_output:
+                sys.stdout.write(
+                    json.dumps(
+                        _make_json_serializable(
+                            {
+                                "status": "starting",
+                                "mode": "foreground",
+                                "pid": os.getpid(),
+                                "base_dir": validated_dir,
+                            }
+                        ),
+                        indent=2,
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
+            else:
                 print(
-                    f"Monitoring daemon status telemetry for '{target_path}' (Press Ctrl+C to exit)..."
+                    f"Daemon starting in foreground (PID: {os.getpid()}) watching '{validated_dir}'.",
+                    flush=True,
                 )
             try:
-                while True:
-                    try:
-                        res = asyncio.run(client.send_command("status"))
-                        if json_output:
-                            sys.stdout.write(
-                                json.dumps(_make_json_serializable(res)) + "\n"
-                            )
-                            sys.stdout.flush()
-                        else:
-                            status_str = str(res.get("status", "unknown")).upper()
-                            pid = res.get("pid", "unknown")
-                            qd = res.get("queue_depth", 0)
-                            max_cap = res.get("max_queue_capacity", 1000)
-                            workers = res.get("active_workers", 0)
-                            uptime = res.get("uptime_seconds", 0)
-                            triages = res.get("active_triage_paths", [])
-                            print(
-                                f"[{time.strftime('%H:%M:%S')}] Status: {status_str} (PID {pid}) | Queue: {qd}/{max_cap} | Workers: {workers} | Uptime: {uptime}s | Active Triage: {len(triages)}"
-                            )
-                    except Exception as err:
-                        print(f"Error querying daemon status: {err}", file=sys.stderr)
-                    time.sleep(1.0)
-            except KeyboardInterrupt:
-                if not json_output:
-                    print("\nStopped watch monitoring.")
-                sys.exit(0)
+                start_daemon(settings, validated_dir)
+            except (ValueError, RuntimeError, OSError) as err:
+                emit_cli_error(
+                    f"Error: {err}",
+                    json_mode=json_output,
+                    exit_code=1,
+                )
+            return
 
         try:
+            forwarded = _collect_daemon_forward_args(args)
+            started_info = spawn_detached_daemon(
+                validated_dir, settings, extra_args=forwarded
+            )
+        except (ValueError, RuntimeError, OSError) as err:
+            emit_cli_error(
+                f"Error: {err}",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+
+        if json_output:
+            sys.stdout.write(
+                json.dumps(_make_json_serializable(started_info), indent=2) + "\n"
+            )
+            sys.stdout.flush()
+        else:
+            print(
+                f"Daemon started (PID: {started_info.get('pid')}) watching '{started_info.get('base_dir')}'."
+            )
+        return
+
+    is_watch = bool(getattr(args, "watch", False))
+
+    if explicit_dir:
+        target_paths = [Path(os.path.expanduser(explicit_dir)).resolve()]
+    else:
+        active = list_active_daemons(prune_stale=True)
+        if not active:
+            emit_cli_error(
+                "No active watchdog daemons found.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+        if len(active) == 1:
+            target_paths = [Path(str(active[0]["base_dir"]))]
+        elif action in {"status", "health", "metrics"} and not is_watch:
+            target_paths = [Path(str(entry["base_dir"])) for entry in active]
+        else:
+            active_dirs = ", ".join(str(entry["base_dir"]) for entry in active)
+            emit_cli_error(
+                f"Multiple active watchdog daemons found ({active_dirs}). Specify one with --target <directory>.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+
+    if action == "status" and is_watch:
+        target_path = target_paths[0]
+        client = DaemonIPCClient(str(target_path))
+        if not json_output:
+            print(
+                f"Monitoring daemon status telemetry for '{target_path}' (Press Ctrl+C to exit)..."
+            )
+        try:
+            while True:
+                try:
+                    res = asyncio.run(client.send_command("status"))
+                    if json_output:
+                        sys.stdout.write(
+                            json.dumps(_make_json_serializable(res)) + "\n"
+                        )
+                        sys.stdout.flush()
+                    else:
+                        status_str = str(res.get("status", "unknown")).upper()
+                        pid = res.get("pid", "unknown")
+                        qd = res.get("queue_depth", 0)
+                        max_cap = res.get("max_queue_capacity", 1000)
+                        workers = res.get("active_workers", 0)
+                        uptime = res.get("uptime_seconds", 0)
+                        triages = res.get("active_triage_paths", [])
+                        print(
+                            f"[{time.strftime('%H:%M:%S')}] Status: {status_str} (PID {pid}) | Queue: {qd}/{max_cap} | Workers: {workers} | Uptime: {uptime}s | Active Triage: {len(triages)}"
+                        )
+                except Exception as err:
+                    print(f"Error querying daemon status: {err}", file=sys.stderr)
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            if not json_output:
+                print("\nStopped watch monitoring.")
+            sys.exit(0)
+
+    try:
+        if len(target_paths) == 1:
+            client = DaemonIPCClient(str(target_paths[0]))
             res = asyncio.run(client.send_command(action))
             if json_output:
                 sys.stdout.write(
@@ -1345,47 +1567,34 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 )
                 sys.stdout.flush()
                 return
-            if action == "status":
-                print(f"Daemon Status (PID: {res.get('pid')}):")
-                print(f"  Status: {str(res.get('status', '')).upper()}")
-                print(f"  Base Directory: {res.get('base_dir')}")
-                print(f"  Uptime: {res.get('uptime_seconds')}s")
-                print(
-                    f"  Queue Depth: {res.get('queue_depth')} / {res.get('max_queue_capacity')}"
+            _print_daemon_control_result(action, res)
+        else:
+            results: list[dict[str, Any]] = []
+            for tp in target_paths:
+                client = DaemonIPCClient(str(tp))
+                results.append(asyncio.run(client.send_command(action)))
+            if json_output:
+                sys.stdout.write(
+                    json.dumps(
+                        _make_json_serializable(
+                            {"daemons": results, "count": len(results)}
+                        ),
+                        indent=2,
+                    )
+                    + "\n"
                 )
-                print(f"  Active Workers: {res.get('active_workers')}")
-                print(f"  Relocating Files: {res.get('is_moving')}")
-                print(
-                    f"  Active Triage Paths: {res.get('active_triage_paths') or 'None'}"
-                )
-            elif action == "health":
-                print("Daemon Health Check:")
-                print(f"  Health Status: {str(res.get('status', '')).upper()}")
-                print(f"  PID: {res.get('pid')}")
-                print(f"  Queue Depth: {res.get('queue_depth')}")
-                print(f"  Queue Full: {res.get('queue_full')}")
-                print(f"  Uptime: {res.get('uptime_seconds')}s")
-            elif action == "metrics":
-                print("Daemon Metrics:")
-                print(f"  Events Enqueued: {res.get('events_enqueued')}")
-                print(f"  Events Processed: {res.get('events_processed')}")
-                print(f"  Queue Depth: {res.get('queue_depth')}")
-                print(f"  Active Workers: {res.get('active_workers')}")
-                print(f"  Uptime: {res.get('uptime_seconds')}s")
-            elif action == "pause":
-                print(f"Daemon paused successfully ({res.get('message')}).")
-            elif action == "resume":
-                print(f"Daemon resumed successfully ({res.get('message')}).")
-            elif action == "stop":
-                print(f"Daemon shutdown initiated ({res.get('message')}).")
-            else:
-                print(json.dumps(_make_json_serializable(res), indent=2))
-        except Exception as e:
-            emit_cli_error(
-                str(e),
-                json_mode=json_output,
-                exit_code=1,
-            )
+                sys.stdout.flush()
+                return
+            for idx, item in enumerate(results):
+                if idx > 0:
+                    print("")
+                _print_daemon_control_result(action, item)
+    except Exception as e:
+        emit_cli_error(
+            str(e),
+            json_mode=json_output,
+            exit_code=1,
+        )
 
 
 def handle_undo_command(args: argparse.Namespace, settings: AppSettings):
@@ -1904,13 +2113,24 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         "action",
         nargs="?",
         default=None,
-        help="Action (start, status, health, metrics, pause, resume, stop) or directory to watch",
+        help="Action (start, stop, status, pause, resume, health, metrics, list)",
     )
     parser_daemon.add_argument(
         "directory",
         nargs="?",
         default=None,
         help="Directory to watch or control",
+    )
+    parser_daemon.add_argument(
+        "--target",
+        type=str,
+        default=None,
+        help="Target directory to watch or control",
+    )
+    parser_daemon.add_argument(
+        "--foreground",
+        action="store_true",
+        help="Run daemon in the foreground instead of detaching into the background",
     )
     parser_daemon.add_argument(
         "--watch",

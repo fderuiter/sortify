@@ -288,7 +288,7 @@ class AutoSorterTUI(
         ),
         Binding("ctrl+w", "open_wizard", "Wizard", show=False),
         Binding("ctrl+d", "open_dropzone", "DropZone", show=False),
-        Binding("ctrl+t", "toggle_daemon(False)", "Toggle Daemon", show=False),
+        Binding("ctrl+t", "open_daemon_manager", "Daemon Manager", show=False),
         Binding("p", "toggle_daemon(True)", "Toggle Daemon", show=False),
         Binding("ctrl+s", "scan_directory", "Scan", show=True),
         Binding("ctrl+y", "open_history", "History View", show=False),
@@ -1173,12 +1173,44 @@ class AutoSorterTUI(
             return "[Daemon: Paused]"
         return "[Daemon: Idle]"
 
+    def _collect_watched_poll_dirs(self) -> list[str]:
+        """Collect deduplicated candidate directories for daemon status polling without stat calls."""
+        from app.core.ipc import normalize_watch_path
+
+        seen: set[str] = set()
+        candidates: list[str] = []
+
+        def _add(raw: Any) -> None:
+            if not isinstance(raw, str) or not raw.strip():
+                return
+            norm = normalize_watch_path(raw)
+            key = os.path.normcase(norm)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(norm)
+
+        _add(getattr(self, "base_dir", None))
+        for src in getattr(self, "source_dirs", None) or ():
+            _add(src)
+        watch_dirs = (
+            getattr(self.settings, "WATCH_DIRECTORIES", None)
+            if getattr(self, "settings", None) is not None
+            else None
+        )
+        if isinstance(watch_dirs, (list, tuple, set)):
+            for wdir in watch_dirs:
+                _add(wdir)
+        return candidates
+
     async def _poll_daemon_status(self) -> None:
-        """Asynchronously poll background daemon lockfile and query IPC status."""
-        base_dir = getattr(self, "base_dir", None)
+        """Asynchronously poll centralized daemon lockfiles across base_dir, source_dirs, and WATCH_DIRECTORIES."""
+        candidate_dirs = self._collect_watched_poll_dirs()
         new_state = "idle"
         is_moving = False
-        if base_dir:
+        has_active = False
+        has_paused = False
+
+        if candidate_dirs:
             try:
                 import asyncio
 
@@ -1188,23 +1220,36 @@ class AutoSorterTUI(
                     read_pid_file,
                 )
 
-                pid_info = await asyncio.to_thread(read_pid_file, base_dir)
-                if pid_info and is_process_alive(pid_info.get("pid", 0)):
-                    client = DaemonIPCClient(base_dir)
-                    res = await client.send_command("status", timeout=1.0)
-                    if res.get("is_paused") is True or res.get("status") == "paused":
-                        new_state = "paused"
-                    elif (
-                        res.get("is_running") is True or res.get("status") == "running"
-                    ):
-                        new_state = "active"
-                    else:
-                        new_state = "idle"
-                    is_moving = bool(res.get("is_moving", False))
+                for folder in candidate_dirs:
+                    pid_info = await asyncio.to_thread(read_pid_file, folder)
+                    if not pid_info or not is_process_alive(pid_info.get("pid", 0)):
+                        continue
+                    try:
+                        client = DaemonIPCClient(folder)
+                        res = await client.send_command("status", timeout=1.0)
+                        if (
+                            res.get("is_paused") is True
+                            or res.get("status") == "paused"
+                        ):
+                            has_paused = True
+                        elif (
+                            res.get("is_running") is True
+                            or res.get("status") == "running"
+                        ):
+                            has_active = True
+                        if bool(res.get("is_moving", False)):
+                            is_moving = True
+                    except (TimeoutError, OSError, RuntimeError, ValueError) as e:
+                        logger.debug(f"Daemon IPC polling error for {folder}: {e}")
             except Exception as e:
                 logger.debug(f"Daemon IPC polling error: {e}")
-                new_state = "idle"
-                is_moving = False
+
+        if has_active:
+            new_state = "active"
+        elif has_paused:
+            new_state = "paused"
+        else:
+            new_state = "idle"
 
         self._daemon_is_moving = is_moving
         prev_state = getattr(self, "_daemon_state", "idle")
@@ -1566,6 +1611,24 @@ class AutoSorterTUI(
             on_selected,
         )
 
+    def action_open_daemon_manager(self) -> None:
+        """Open DaemonWatchManagerModal to add, start, pause, resume, stop, and remove watched folders."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        from app.ui.modals.daemon import DaemonWatchManagerModal
+
+        def _on_dismiss(_res: dict[str, Any] | None = None) -> None:
+            self.run_worker(self._poll_daemon_status(), exclusive=False)
+
+        self.push_screen(
+            DaemonWatchManagerModal(
+                settings=self.settings,
+                current_dir=getattr(self, "base_dir", None),
+            ),
+            _on_dismiss,
+        )
+
     async def action_toggle_daemon(self, from_character: bool = False) -> None:
         """Toggle watchdog daemon pause / resume state."""
         if from_character:
@@ -1703,9 +1766,10 @@ class AutoSorterTUI(
 
             from pydantic import ValidationError
 
-            settings_keys = (
+            settings_keys_list = [
                 "PROTECTED_PATHS",
                 "IGNORED_EXTENSIONS",
+                "WATCH_DIRECTORIES",
                 "MAX_WORKERS",
                 "MAX_FOLDERS",
                 "SORTING_STRATEGY",
@@ -1725,7 +1789,17 @@ class AutoSorterTUI(
                 "QUARANTINE_DIR_NAME",
                 "RENAME_PATTERN",
                 "AI_CONSENT_GRANTED",
-            )
+            ]
+            current_max_deb = float(getattr(self.settings, "MAX_DEBOUNCE_DELAY", 5.0))
+            incoming_max_deb = res.get("MAX_DEBOUNCE_DELAY")
+            if (
+                isinstance(incoming_max_deb, (int, float))
+                and float(incoming_max_deb) >= current_max_deb
+            ):
+                settings_keys_list.extend(["MAX_DEBOUNCE_DELAY", "DEBOUNCE_DELAY"])
+            else:
+                settings_keys_list.extend(["DEBOUNCE_DELAY", "MAX_DEBOUNCE_DELAY"])
+            settings_keys = tuple(settings_keys_list)
             settings_obj: Any = self.settings
             prior_values: dict[str, Any] = {
                 key: copy.deepcopy(getattr(settings_obj, key))
@@ -2463,13 +2537,29 @@ class AutoSorterTUI(
         """Open the Quarantine Vault Modal Screen."""
         db = self.app_session.db if self.app_session else None
         base_dir = self.base_dir
+        active_settings = (
+            self.get_active_settings()
+            if hasattr(self, "get_active_settings")
+            else getattr(self, "settings", None)
+        )
         policies = (
-            getattr(self.settings, "POLICIES", [])
-            if hasattr(self, "settings") and self.settings
+            list(getattr(active_settings, "POLICIES", []) or [])
+            if active_settings is not None
             else []
         )
+
+        def _on_vault_closed(changed: bool | None) -> None:
+            if changed and getattr(self, "base_dir", None):
+                self.action_scan_directory()
+
         self.push_screen(
-            QuarantineVaultModal(db=db, base_dir=base_dir, policies=policies)
+            QuarantineVaultModal(
+                db=db,
+                base_dir=base_dir,
+                policies=policies,
+                runtime_settings=active_settings,
+            ),
+            _on_vault_closed,
         )
 
     @on(Button.Pressed, "#btn-cta-select-dir")

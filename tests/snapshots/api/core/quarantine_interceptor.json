@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "5a6f1324defb98e7c509f3a141c568ed06ef5e47cdc11deb233e3390cd8cb4b1"
+    "checksum": "e213e9873049d8930cdb8ab49212427ccd611a7e74ec9dbb7ce8ecd386e95d5c"
   },
   "classes": [
     {
@@ -64,6 +64,21 @@
               "annotation": "list[str]",
               "default": null,
               "name": "job_ids"
+            },
+            {
+              "annotation": "str",
+              "default": "'restore'",
+              "name": "disposition"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "conflict_policy"
+            },
+            {
+              "annotation": "Callable[[str], Any] | None",
+              "default": "None",
+              "name": "trash_fn"
             }
           ],
           "returns": "list[dict[str, Any]]"
@@ -135,8 +150,8 @@
               "name": "dest_dir"
             },
             {
-              "annotation": "str",
-              "default": "'rename'",
+              "annotation": "str | None",
+              "default": "None",
               "name": "conflict_policy"
             },
             {

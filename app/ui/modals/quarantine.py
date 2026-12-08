@@ -11,7 +11,17 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    Input,
+    Label,
+    RadioButton,
+    RadioSet,
+    Select,
+    Static,
+)
 from textual.widgets.data_table import ColumnKey, RowKey
 
 from app.ui.heading import Heading
@@ -21,11 +31,178 @@ from app.ui.modals.edit import DirectorySelectModal
 logger = logging.getLogger(__name__)
 
 
-class QuarantineVaultModal(ResponsiveModalScreen[None]):
+class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
+    """Confirmation dialog for permanent quarantine dismissal with explicit file disposition."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel dismissal", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+    ]
+
+    MODAL_CSS = """
+    .dismiss-confirm-box {
+        border: thick $warning;
+        width: 72;
+        max-width: 92%;
+        height: auto;
+        max-height: 90%;
+        padding: 1 2;
+        layout: vertical;
+    }
+    .dismiss-confirm-title {
+        text-style: bold;
+        color: $warning;
+        margin-bottom: 1;
+    }
+    .dismiss-warning-banner {
+        border: solid $warning;
+        padding: 0 1;
+        margin-bottom: 1;
+        color: $warning;
+    }
+    .dismiss-target-info {
+        margin-bottom: 1;
+        color: $text;
+    }
+    .dismiss-strategy-label {
+        text-style: bold;
+        color: $text-muted;
+        margin-bottom: 0;
+    }
+    #dismiss-strategy-radioset {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        border: solid $primary;
+        padding: 0 1;
+    }
+    .dismiss-sync-note {
+        color: $text-muted;
+        margin-bottom: 1;
+    }
+    .dismiss-button-row {
+        width: 100%;
+        height: auto;
+        align: right middle;
+        layout: horizontal;
+    }
+    .dismiss-button-row Button {
+        margin-left: 1;
+    }
+    QuarantineDismissConfirmModal {
+        background: rgba(0, 0, 0, 0.75);
+        &.compact .dismiss-confirm-box, &.narrow .dismiss-confirm-box {
+            width: 96%;
+            padding: 0 1;
+        }
+    }
+    """
+
+    def __init__(self, target_records: list[dict[str, Any]] | None = None):
+        super().__init__()
+        self.target_records: list[dict[str, Any]] = list(target_records or [])
+
+    def compose(self) -> ComposeResult:
+        """Compose dismissal confirmation dialog widgets."""
+        count = max(len(self.target_records), 1)
+        noun = "item" if count == 1 else "items"
+        single = self.target_records[0] if len(self.target_records) == 1 else None
+        orig_path = (single.get("original_filepath") or "") if single else ""
+        fname = os.path.basename(orig_path) if orig_path else ""
+        job_id = (single.get("job_id") or "") if single else ""
+
+        with ModalBox(classes="dismiss-confirm-box modal-box"):
+            yield Heading(
+                f"Confirm Quarantine Dismissal ({count} {noun})",
+                level=1,
+                classes="dismiss-confirm-title",
+                id="dismiss-modal-title",
+            )
+            yield Static(
+                "Warning: DISMISSED is permanent. The staged file will be unlinked from the quarantine index and cannot be auto-recovered.",
+                classes="dismiss-warning-banner",
+                id="dismiss-warning-banner",
+            )
+            if single:
+                target_text = f"Target file: {fname or job_id} ({job_id})"
+            else:
+                target_text = f"Target selection: {count} quarantined items"
+            yield Label(
+                target_text,
+                classes="dismiss-target-info",
+                id="dismiss-target-info",
+            )
+            yield Label(
+                "Select file disposition:",
+                classes="dismiss-strategy-label",
+            )
+            restore_label = (
+                f"Restore file to original path ({orig_path})"
+                if orig_path
+                else "Restore file(s) to original path"
+            )
+            with RadioSet(id="dismiss-strategy-radioset") as rset:
+                rset.tooltip = "Choose whether to restore staged files to their original path or move them to OS Trash"
+                yield RadioButton(
+                    restore_label,
+                    value=True,
+                    id="radio-dismiss-restore",
+                )
+                yield RadioButton(
+                    "Move staged copy to OS Trash (destructive)",
+                    id="radio-dismiss-trash",
+                )
+            yield Static(
+                "Updates linked sort session undo record so rollback stays clean.",
+                classes="dismiss-sync-note",
+                id="dismiss-sync-note",
+            )
+            with Horizontal(classes="dismiss-button-row"):
+                btn_cancel = Button("Cancel (Esc)", id="btn-dismiss-cancel")
+                btn_cancel.tooltip = "Abort dismissal and return to quarantine vault"
+                yield btn_cancel
+
+                btn_confirm = Button(
+                    "Confirm Dismiss",
+                    id="btn-dismiss-confirm",
+                    variant="warning",
+                )
+                btn_confirm.tooltip = "Permanently dismiss selected quarantine item(s) with the chosen disposition"
+                yield btn_confirm
+
+    def on_mount(self) -> None:
+        """Focus the disposition radio set and announce the confirmation dialog."""
+        super().on_mount()
+        self.query_one("#dismiss-strategy-radioset", RadioSet).focus()
+        count = max(len(self.target_records), 1)
+        self.announce(
+            f"Confirm permanent dismissal of {count} quarantine item(s). Choose restore or OS Trash."
+        )
+
+    def _selected_disposition(self) -> str:
+        rset = self.query_one("#dismiss-strategy-radioset", RadioSet)
+        if rset.pressed_index == 1:
+            return "trash"
+        return "restore"
+
+    @on(Button.Pressed, "#btn-dismiss-cancel")
+    def action_cancel(self) -> None:
+        """Cancel quarantine dismissal."""
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#btn-dismiss-confirm")
+    def action_confirm(self) -> None:
+        """Confirm quarantine dismissal with the selected disposition."""
+        self.dismiss(self._selected_disposition())
+
+
+class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     """Interactive Modal Screen for Compliance Quarantine Vault & Audit Log Review."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Close quarantine vault", show=True),
+        Binding("slash", "focus_search", "Search vault", show=False),
         Binding("r", "release_selected", "Release file", show=True),
         Binding("d", "dismiss_selected", "Dismiss item", show=True),
         Binding("i", "reinspect_selected", "Re-inspect item", show=True),
@@ -120,6 +297,18 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
         margin-top: 1;
         margin-bottom: 1;
     }
+    .quarantine-batch-summary {
+        display: none;
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        padding: 0 1;
+        border: solid $success;
+        color: $text;
+    }
+    .quarantine-batch-summary.has-errors {
+        border: solid $warning;
+    }
     .quarantine-button-row {
         dock: bottom;
         width: 100%;
@@ -138,6 +327,12 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
     Button:focus, Input:focus, Select:focus, DataTable:focus, Checkbox:focus {
         border: heavy $accent;
         text-style: bold;
+    }
+    #quarantine-table-pane:focus-within {
+        border: heavy $accent;
+    }
+    #quarantine-table:focus {
+        border: none;
     }
     QuarantineVaultModal {
         background: rgba(0, 0, 0, 0.7);
@@ -189,16 +384,19 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
         db: Any | None = None,
         base_dir: str = "",
         policies: list[dict[str, Any]] | None = None,
+        runtime_settings: Any | None = None,
     ):
         super().__init__()
         self.db = db
         self.base_dir = base_dir
         self.policies = policies or []
+        self.runtime_settings = runtime_settings
         self.records: list[dict[str, Any]] = []
         self.filtered_records: list[dict[str, Any]] = []
         self.selected_job_ids: set[str] = set()
         self.selected_job_id: str | None = None
         self._updating_select_all: bool = False
+        self.has_mutations: bool = False
 
     def compose(self) -> ComposeResult:
         """Compose quarantine vault modal widgets."""
@@ -217,10 +415,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
             with Vertical(classes="modal-body"):
                 with Horizontal(classes="quarantine-filter-row"):
                     inp = Input(
-                        placeholder="Search by job ID, filename, policy reason...",
+                        placeholder="Search by job ID, filename, policy reason... (/)",
                         id="quarantine-search-input",
                     )
-                    inp.tooltip = "Filter quarantine records by job ID, filename, or policy reason"
+                    inp.tooltip = "Filter quarantine records by job ID, filename, or policy reason (press / to focus)"
                     yield inp
 
                     sel = Select(
@@ -269,6 +467,14 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
                         st.tooltip = "Structured audit log timeline view"
                         yield st
 
+                summary_banner = Static(
+                    "",
+                    id="quarantine-batch-summary",
+                    classes="quarantine-batch-summary",
+                )
+                summary_banner.tooltip = "Summary of the most recent quarantine batch action, including destinations and errors"
+                yield summary_banner
+
             with Horizontal(classes="quarantine-button-row"):
                 lbl_cnt = Label("Selected: 0/0", id="lbl-selection-count")
                 lbl_cnt.tooltip = "Count of currently selected quarantine records"
@@ -286,7 +492,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
                     "Dismiss (d)", id="btn-quarantine-dismiss", variant="warning"
                 )
                 btn_dis.tooltip = (
-                    "Dismiss selected quarantine item(s) without relocating file"
+                    "Confirm dismissal and restore or trash staged quarantine item(s)"
                 )
                 yield btn_dis
 
@@ -316,13 +522,18 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
             "Policy Action",
             "Created",
         )
+        dt.focus()
         self.announce("Opened Quarantine Vault modal.")
         self.action_refresh_records()
+
+    def action_focus_search(self) -> None:
+        """Focus the quarantine search input when '/' is pressed."""
+        self.query_one("#quarantine-search-input", Input).focus()
 
     @on(Button.Pressed, "#btn-quarantine-close")
     def action_cancel(self) -> None:
         """Close quarantine vault modal on Escape key or Close button press."""
-        self.dismiss(None)
+        self.dismiss(True if self.has_mutations else None)
 
     action_close_button = action_cancel
 
@@ -627,22 +838,62 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
             with self._open_db() as db_inst:
                 from app.core.quarantine_interceptor import QuarantineInterceptorService
 
+                runtime_settings = self.runtime_settings or getattr(
+                    getattr(self, "app", None), "settings", None
+                )
                 if include_policies:
-                    runtime_settings = getattr(
-                        getattr(self, "app", None), "settings", None
-                    )
                     service = QuarantineInterceptorService(
                         db=db_inst,
                         policies=self.policies,
                         runtime_settings=runtime_settings,
                     )
                 else:
-                    service = QuarantineInterceptorService(db=db_inst)
+                    service = QuarantineInterceptorService(
+                        db=db_inst,
+                        runtime_settings=runtime_settings,
+                    )
                 results = action_fn(service, clean_job_ids)
                 self._call_ui(on_complete, results)
         except Exception as e:
             logger.error(f"Failed {error_log_label}: {e}", exc_info=True)
             self._call_ui(self.announce, f"{error_announce_label} failed: {e}")
+
+    @staticmethod
+    def _format_batch_item_details(
+        results: list[Any],
+        is_success: Callable[[dict[str, Any]], bool],
+        max_items: int = 3,
+    ) -> str:
+        """Format concise per-item destination paths and error reasons for batch summaries."""
+        parts: list[str] = []
+        for raw in results:
+            item = raw if isinstance(raw, dict) else {}
+            jid = str(item.get("job_id") or "")
+            if is_success(item):
+                dest = item.get("destination")
+                trashed = item.get("trashed_path")
+                if dest:
+                    parts.append(f"{os.path.basename(str(dest))} -> {dest}")
+                elif trashed:
+                    parts.append(f"{jid or os.path.basename(str(trashed))} -> OS Trash")
+                elif item.get("details"):
+                    parts.append(f"{jid}: {item['details']}")
+            else:
+                reason = (
+                    item.get("error")
+                    or item.get("details")
+                    or item.get("status")
+                    or "failed"
+                )
+                parts.append(f"{jid}: {reason}" if jid else str(reason))
+        if not parts:
+            return ""
+        shown = parts[:max_items]
+        extra = len(parts) - len(shown)
+        detail_str = "; ".join(shown)
+        if extra > 0:
+            detail_str = f"{detail_str} (+{extra} more)"
+        return detail_str
 
     def _complete_batch_operation(
         self,
@@ -655,7 +906,18 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
         """Announce batch completion summary, notify user, clear selection, and refresh."""
         success_count = sum(1 for r in results if is_success(r))
         fail_count = len(results) - success_count
+        if success_count > 0:
+            self.has_mutations = True
+        details = self._format_batch_item_details(results, is_success)
         msg = f"{title}: {success_count} succeeded, {fail_count} failed."
+        if details:
+            msg = f"{msg} {details}"
+        summary_matches = self.query("#quarantine-batch-summary")
+        if summary_matches:
+            summary_widget = summary_matches.first(Static)
+            summary_widget.update(msg)
+            summary_widget.set_class(fail_count > 0, "has-errors")
+            summary_widget.styles.display = "block"
         self.announce(msg)
         try:
             from app.ui.notifications import notify
@@ -699,30 +961,51 @@ class QuarantineVaultModal(ResponsiveModalScreen[None]):
 
     @on(Button.Pressed, "#btn-quarantine-dismiss")
     def action_dismiss_selected(self) -> None:
-        """Dismiss selected quarantine items without restoring files."""
+        """Prompt user to confirm permanent dismissal and choose file disposition."""
         job_ids = self._get_target_job_ids()
         if not job_ids:
             self.announce("No quarantine item selected for dismissal.")
             return
 
-        self.announce(f"Dismissing {len(job_ids)} quarantine item(s)...")
-        self.execute_batch_dismiss_async(job_ids)
+        target_records = [
+            rec
+            for jid in job_ids
+            if (rec := self._get_selected_record(jid)) is not None
+        ]
+        if not target_records:
+            target_records = [{"job_id": jid} for jid in job_ids]
+
+        def _dismiss_confirmed_callback(choice: str | None) -> None:
+            if choice not in ("restore", "trash"):
+                self.announce("Dismiss operation cancelled.")
+                return
+            self.announce(f"Dismissing {len(job_ids)} quarantine item(s)...")
+            self.execute_batch_dismiss_async(job_ids, disposition=choice)
+
+        self.app.push_screen(
+            QuarantineDismissConfirmModal(target_records),
+            _dismiss_confirmed_callback,
+        )
 
     @work(thread=True)
-    def execute_batch_dismiss_async(self, job_ids: Any) -> None:
-        """Asynchronously mark quarantine items as dismissed on background worker thread."""
+    def execute_batch_dismiss_async(
+        self, job_ids: Any, disposition: str = "restore"
+    ) -> None:
+        """Asynchronously dismiss quarantine items with explicit file disposition on background worker thread."""
         self._run_batch_operation(
             job_ids,
-            action_fn=lambda service, ids: service.dismiss_quarantine_batch(ids),
+            action_fn=lambda service, ids: service.dismiss_quarantine_batch(
+                ids, disposition=disposition
+            ),
             on_complete=self._on_batch_dismiss_complete,
             error_log_label="batch quarantine dismiss",
             error_announce_label="Batch dismiss",
             include_policies=False,
         )
 
-    def execute_dismiss_async(self, job_id: Any) -> None:
+    def execute_dismiss_async(self, job_id: Any, disposition: str = "restore") -> None:
         """Compatibility helper for single item dismissal."""
-        self.execute_batch_dismiss_async([job_id])
+        self.execute_batch_dismiss_async([job_id], disposition=disposition)
 
     def _on_batch_dismiss_complete(self, results: list[dict[str, Any]]) -> None:
         self._complete_batch_operation(

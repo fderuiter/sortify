@@ -22,6 +22,7 @@ from app.config import AppSettings
 from app.plugins.clinical_compliance.tui_views import CROForensicModal
 from app.ui.a11y import A11yViolation, inspect_tui_component
 from app.ui.modals.command_palette import CommandPaletteModal
+from app.ui.modals.daemon import DaemonWatchManagerModal
 from app.ui.modals.drop_zone import DropPlanConfirmModal, DropZoneModal
 from app.ui.modals.edit import (
     DirectorySelectModal,
@@ -301,6 +302,15 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
         "factory": lambda settings=None: DropPlanConfirmModal(
             summary="Proposed drop action for 3 items",
             plan_lines=["/tmp/a.pdf -> /sorted/a.pdf"],
+        ),
+    },
+    {
+        "id": "daemon_watch_manager_modal",
+        "name": "Daemon Watch Manager Modal",
+        "category": "modal",
+        "description": "Modal dialog for adding, starting, pausing, resuming, stopping, and configuring background folder watchers.",
+        "factory": lambda settings=None: DaemonWatchManagerModal(
+            settings=settings or _build_default_settings()
         ),
     },
     {
