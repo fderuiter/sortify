@@ -338,6 +338,12 @@ Whether clinical multi-study ingestion skips copying byte-verified duplicate art
 
 Minimum semantic similarity coherence score (float from 0.0 to 1.0) required to group documents into a topic cluster before falling back to Miscellaneous.
 
+### `WATCH_DIRECTORIES`
+- **Type**: `list[str]`
+- **Default**: `[]`
+
+List of absolute literal directory paths configured for background watchdog daemon monitoring. Relative paths and wildcard or glob characters ('*', '?', '[', ']') are rejected.
+
 ### `DEBOUNCE_DELAY`
 - **Type**: `float`
 - **Default**: `0.6`
@@ -871,12 +877,13 @@ usage: smart-autosorter daemon [-h]
                                [--contextual-renaming]
                                [--no-contextual-renaming]
                                [--export-report EXPORT_REPORT]
-                               [--report-format {html,json}] [--watch]
+                               [--report-format {html,json}] [--target TARGET]
+                               [--foreground] [--watch]
                                [action] [directory]
 
 positional arguments:
-  action                Action (start, status, health, metrics, pause, resume,
-                        stop) or directory to watch
+  action                Action (start, stop, status, pause, resume, health,
+                        metrics, list)
   directory             Directory to watch or control
 
 options:
@@ -933,6 +940,9 @@ options:
                         Export dry-run simulation report to output file path
   --report-format {html,json}
                         Format for exported simulation report (html or json)
+  --target TARGET       Target directory to watch or control
+  --foreground          Run daemon in the foreground instead of detaching into
+                        the background
   --watch               Continuously monitor status telemetry in real time
 ```
 
@@ -1556,7 +1566,8 @@ positional arguments:
     process             Trigger forensic scanning and policy evaluation for
                         quarantine jobs
     release             Release quarantined items to destination directory
-    dismiss             Dismiss quarantine items without restoring files
+    dismiss             Dismiss quarantine items with explicit file
+                        disposition (restore source or move to OS Trash)
 
 options:
   -h, --help            show this help message and exit
@@ -1759,7 +1770,8 @@ options:
   --dest-dir DEST_DIR   Target destination directory for released file
   --conflict-policy {rename,skip,overwrite}
                         Conflict resolution policy when destination file
-                        exists (rename, skip, overwrite; default: rename)
+                        exists (rename, skip, overwrite; default: configured
+                        CONFLICT_POLICY or rename)
   --allow-external-dest
                         Allow release destination outside base directory
                         boundary
@@ -1777,6 +1789,8 @@ usage: smart-autosorter quarantine dismiss [-h]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
                                            [--job-ids JOB_IDS]
+                                           [--restore-source] [--trash]
+                                           [--yes]
                                            [JOB_ID ...]
 
 positional arguments:
@@ -1807,6 +1821,10 @@ options:
   --db-path DB_PATH     Path to database file
   --job-id JOB_ID       Quarantine job ID
   --job-ids JOB_IDS     Comma-separated list of quarantine job IDs
+  --restore-source      Restore staged file to its original source path before
+                        dismissing (default)
+  --trash               Move staged copy to OS Trash before dismissing
+  --yes, -y             Confirm non-interactive dismissal without prompting
 ```
 
 ##### `rules`

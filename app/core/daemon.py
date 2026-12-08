@@ -258,6 +258,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._lock = threading.RLock()
         self._debounce_timer = None
         self._cancel_event = threading.Event()
+        self._shutdown_event = threading.Event()
         self._scoped_run_token: threading.Event | None = None
         self._move_ref_count = 0
         self._pending_dirty = False
@@ -2016,6 +2017,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._pending_dirty = False
             self._active_move_paths.clear()
             self._cancel_event.clear()
+            self._shutdown_event.clear()
             self._scoped_run_token = None
             self._recent_events.clear()
             self._active_path_locks.clear()
@@ -2069,6 +2071,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._deferred_requeue_handles.clear()
             self._quiescence_retries.clear()
             self._cancel_event.set()
+            self._shutdown_event.set()
             if self._scoped_run_token is not None:
                 self._scoped_run_token.set()
             if self._proc_cancel_event is not None:
@@ -2165,7 +2168,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     logger.debug("Failed to close daemon app session", exc_info=True)
                 self._app_session = None
 
+        self._shutdown_event.set()
         logger.info("Watchdog daemon stopped.")
+
+    def wait_until_stopped(self, timeout: float | None = None) -> bool:
+        """Wait until the daemon shutdown event is signaled."""
+        return self._shutdown_event.wait(timeout=timeout)
 
     def trigger_recalculation(self):
         """Thread-safe and debounced trigger for sorting run."""
@@ -2480,17 +2488,214 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 app_session.close()
 
 
+_PROTECTED_SYSTEM_ROOTS_POSIX: frozenset[str] = frozenset(
+    {
+        "/",
+        "/bin",
+        "/boot",
+        "/dev",
+        "/etc",
+        "/lib",
+        "/lib64",
+        "/proc",
+        "/sbin",
+        "/sys",
+        "/usr",
+        "/system",
+        "/library",
+    }
+)
+
+
+def _is_same_or_subpath(candidate: str, root: str) -> bool:
+    """Return True if candidate equals root or is located inside root."""
+    norm_cand = os.path.normcase(os.path.abspath(candidate))
+    norm_root = os.path.normcase(os.path.abspath(root))
+    try:
+        return os.path.commonpath([norm_cand, norm_root]) == norm_root
+    except ValueError:
+        return False
+
+
+def validate_watch_directory(path: str, settings: Any | None = None) -> str:
+    """Validate and resolve a directory path for watchdog daemon monitoring.
+
+    Rejects missing paths, non-directories, filesystem roots, protected OS roots,
+    and any path equal to or nested inside ``settings.PROTECTED_PATHS``.
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Target directory path cannot be empty.")
+    raw = path.strip()
+    if "\x00" in raw:
+        raise ValueError("Target directory path cannot contain null bytes.")
+    if any(ch in raw for ch in ("*", "?", "[", "]")):
+        raise ValueError(
+            f"Wildcard characters are not allowed in watched directory path: '{raw}'"
+        )
+
+    from pathlib import Path
+
+    resolved_path = Path(os.path.expanduser(raw)).resolve()
+    if not resolved_path.exists() or not resolved_path.is_dir():
+        raise ValueError(
+            f"Target directory '{raw}' does not exist or is not a directory."
+        )
+
+    if resolved_path == resolved_path.parent:
+        raise ValueError(f"Refusing to watch filesystem root '{resolved_path}'.")
+
+    resolved_str = str(resolved_path)
+    norm_lower = os.path.normcase(resolved_str).rstrip("\\/")
+    if sys.platform == "win32":
+        win_sys = os.environ.get("SystemRoot", r"C:\Windows")
+        win_prog = os.environ.get("ProgramFiles", r"C:\Program Files")
+        win_prog86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        for sys_root in (win_sys, win_prog, win_prog86):
+            if sys_root and _is_same_or_subpath(resolved_str, sys_root):
+                raise ValueError(
+                    f"Refusing to watch protected system directory '{resolved_str}'."
+                )
+    else:
+        for sys_root in _PROTECTED_SYSTEM_ROOTS_POSIX:
+            if sys_root == "/":
+                continue
+            if norm_lower == sys_root or norm_lower.startswith(sys_root + "/"):
+                raise ValueError(
+                    f"Refusing to watch protected system directory '{resolved_str}'."
+                )
+
+    protected_paths = (
+        getattr(settings, "PROTECTED_PATHS", None) if settings is not None else None
+    )
+    if isinstance(protected_paths, (list, tuple, set)):
+        for prot in protected_paths:
+            if not isinstance(prot, str) or not prot.strip():
+                continue
+            prot_resolved = str(Path(os.path.expanduser(prot.strip())).resolve())
+            if _is_same_or_subpath(resolved_str, prot_resolved):
+                raise ValueError(
+                    f"Refusing to watch protected path '{resolved_str}' (matched PROTECTED_PATHS entry '{prot}')."
+                )
+
+    return resolved_str
+
+
+def spawn_detached_daemon(
+    target_dir: str,
+    settings: Any | None = None,
+    *,
+    extra_args: list[str] | None = None,
+    startup_timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Spawn an isolated detached ContinuousWatchdogDaemon process for target_dir."""
+    import subprocess
+
+    from app.core.ipc import is_process_alive, read_pid_file
+    from app.core.path_utils import is_packaged
+
+    resolved_dir = validate_watch_directory(target_dir, settings)
+
+    existing_info = read_pid_file(resolved_dir)
+    if existing_info:
+        existing_pid = existing_info.get("pid")
+        if isinstance(existing_pid, int) and is_process_alive(existing_pid):
+            raise RuntimeError(
+                f"Daemon is already running for directory '{resolved_dir}' (PID: {existing_pid})."
+            )
+
+    if is_packaged():
+        cmd: list[str] = [sys.executable]
+    else:
+        cmd = [sys.executable, "-m", "app.main"]
+
+    cmd.extend(["daemon", "start", "--foreground", resolved_dir])
+
+    if settings is not None:
+        settings_fp = getattr(settings, "filepath", None)
+        if isinstance(settings_fp, str) and settings_fp and os.path.isfile(settings_fp):
+            cmd.extend(["--config", settings_fp])
+
+    if extra_args:
+        cmd.extend(extra_args)
+
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        popen_kwargs["creationflags"] = detached | new_group
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+
+    deadline = time.monotonic() + max(1.0, float(startup_timeout))
+    while time.monotonic() < deadline:
+        exit_code = proc.poll()
+        if exit_code is not None:
+            raise RuntimeError(
+                f"Detached daemon process exited prematurely (exit code {exit_code}) for '{resolved_dir}'."
+            )
+        pid_info = read_pid_file(resolved_dir)
+        if pid_info:
+            pid = pid_info.get("pid")
+            if isinstance(pid, int) and is_process_alive(pid):
+                return {
+                    "status": "started",
+                    "pid": pid,
+                    "base_dir": resolved_dir,
+                    "socket_path": pid_info.get("socket_path"),
+                }
+        time.sleep(0.05)
+
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    raise RuntimeError(
+        f"Timed out waiting for detached daemon to start for '{resolved_dir}'."
+    )
+
+
 def start_daemon(settings: AppSettings, base_dir: str | None = None):
     """Start the persistent directory-watching daemon service."""
-    if not base_dir:
-        base_dir = os.getcwd()
+    import signal
 
-    daemon = ContinuousWatchdogDaemon(settings, base_dir)
+    if not base_dir or not str(base_dir).strip():
+        raise ValueError(
+            "An explicit target directory is required to start the daemon."
+        )
+
+    validated_dir = validate_watch_directory(str(base_dir), settings)
+    daemon = ContinuousWatchdogDaemon(settings, validated_dir)
+
+    prev_sigterm = None
+    installed_sigterm = False
+    if threading.current_thread() is threading.main_thread() and hasattr(
+        signal, "SIGTERM"
+    ):
+
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            daemon.stop()
+
+        with contextlib.suppress(ValueError, OSError):
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+            installed_sigterm = True
+
     daemon.start()
 
-    # Keep the main thread alive while monitoring
+    # Wait cleanly on the shutdown event so IPC stop / SIGTERM exits immediately.
     try:
-        while True:
-            time.sleep(1)
+        while not daemon.wait_until_stopped(timeout=0.5):
+            if not daemon.is_running:
+                break
     except (KeyboardInterrupt, SystemExit):
         daemon.stop()
+    finally:
+        if daemon.is_running:
+            daemon.stop()
+        if installed_sigterm and prev_sigterm is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGTERM, prev_sigterm)

@@ -10,7 +10,7 @@ from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select
+from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
@@ -1131,7 +1131,11 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
 
             dt_pol = self.query_one("#dt-imported-policies", DataTable)
             dt_pol.add_columns(
-                "Type", "Expression / Pattern", "Target Path", "Priority"
+                "Type",
+                "Expression / Pattern",
+                "Target Path",
+                "Rename Pattern",
+                "Priority",
             )
 
             dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
@@ -1331,6 +1335,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 pol_type_label,
                 pol.get("expression", ""),
                 pol.get("target_path", ""),
+                str(pol.get("rename_pattern") or ""),
                 str(pol.get("priority", 75)),
             )
 
@@ -3336,9 +3341,10 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
 
     MODAL_CSS = """
     .rule-manager-box {
-        max-width: 112;
+        width: 96%;
+        max-width: 118;
         min-width: 35;
-        max-height: 92%;
+        max-height: 94%;
     }
     #rule-toolbar {
         height: auto;
@@ -3381,10 +3387,29 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     }
     #rules-table {
         height: auto;
-        max-height: 11;
-        min-height: 6;
+        max-height: 10;
+        min-height: 5;
         margin-top: 0;
         margin-bottom: 0;
+    }
+    #rule-detail-pane {
+        height: auto;
+        padding: 0 1;
+        margin-top: 1;
+        margin-bottom: 0;
+        border: round $primary-darken-2;
+        background: $surface-darken-1;
+    }
+    #lbl-rule-detail-title {
+        text-style: bold;
+        color: $accent;
+    }
+    #rule-detail-step, #rule-detail-rename, #rule-detail-masking {
+        height: auto;
+    }
+    #rule-detail-masking.detail-warning {
+        color: $warning;
+        text-style: bold;
     }
     .button-row {
         layout: grid;
@@ -3430,8 +3455,15 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             min-width: 0;
         }
         &.compact #rules-table {
+            max-height: 7;
+            min-height: 4;
             margin-top: 0;
             margin-bottom: 0;
+        }
+        &.compact #rule-detail-pane {
+            margin-bottom: 0;
+            padding: 0 1;
+            border: none;
         }
         &.compact .button-row, &.narrow .button-row {
             margin-top: 0;
@@ -3527,28 +3559,191 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         table.cursor_type = "row"
         if not table.columns:
             table.add_columns(
-                "Status", "Type", "Action", "Pattern", "Target Folder", "Priority"
+                "Order",
+                "Status",
+                "Type",
+                "Action",
+                "Pattern",
+                "Target Folder",
+                "Precedence",
             )
 
+    @staticmethod
+    def _sample_filename_for_rule(rule: dict[str, Any]) -> str:
+        """Choose a representative sample filename for previewing ``rename_pattern``."""
+        pattern = str(rule.get("pattern", "") or "").strip()
+        if pattern.startswith("*.") and len(pattern) > 2:
+            ext = pattern[1:]
+            return f"sample_document{ext}"
+        if pattern.startswith(".") and " " not in pattern and len(pattern) > 1:
+            return f"sample_document{pattern}"
+        clean = "".join(
+            ch if (ch.isalnum() or ch in ("_", "-", ".")) else "_"
+            for ch in pattern.replace("*", "").replace("?", "")
+        ).strip("_")
+        if clean:
+            if "." in clean and not clean.endswith("."):
+                return clean
+            return f"vendor_{clean}_2026.txt"
+        return "sample_document_2026.txt"
+
+    @classmethod
+    def _format_rule_detail(
+        cls, rule: dict[str, Any] | None
+    ) -> tuple[str, str, str, bool]:
+        """Format docked detail pane strings ``(step, rename, masking, is_warning)``."""
+        if not rule:
+            return (
+                "Evaluation Step: No rule selected.",
+                "",
+                "Masking Impact: None",
+                False,
+            )
+
+        stage = str(rule.get("precedence_stage", "Disabled"))
+        prio = rule.get("priority", 0)
+        order = rule.get("execution_order")
+        active_count = int(rule.get("active_count", 0) or 0)
+        if not rule.get("enabled", True) or order is None:
+            step_text = "Evaluation Step: Disabled (not evaluated at runtime)"
+        elif stage == "Pre-Policy":
+            step_text = (
+                f"Evaluation Step: #{order} of {active_count} active rules "
+                f"(Pre-Learned Policy, Priority {prio} — runs ahead of Learned & Keyword rules)"
+            )
+        elif stage == "Learned":
+            step_text = (
+                f"Evaluation Step: #{order} of {active_count} active rules "
+                "(Learned Rule, Priority 90 — runs ahead of Post-Learned Policies & Keyword rules)"
+            )
+        elif stage == "Policy":
+            step_text = (
+                f"Evaluation Step: #{order} of {active_count} active rules "
+                f"(Post-Learned Policy, Priority {prio} — runs ahead of Keyword rules)"
+            )
+        elif stage == "Extension":
+            step_text = (
+                f"Evaluation Step: #{order} of {active_count} active rules "
+                f"(Extension Rule, Priority {prio} — runs after Keyword rules)"
+            )
+        else:
+            step_text = (
+                f"Evaluation Step: #{order} of {active_count} active rules "
+                "(Keyword Rule, Priority 80 — runs after Policies)"
+            )
+
+        rename_pat = str(rule.get("rename_pattern") or "").strip()
+        rename_text = ""
+        if rename_pat:
+            sample_out = ""
+            try:
+                import os
+
+                from app.core.pattern_formatter import PatternTokenFormatter
+
+                sample_name = cls._sample_filename_for_rule(rule)
+                stem_val, ext_val = os.path.splitext(sample_name)
+                target_fld = str(rule.get("target_folder") or "")
+                cat_leaf = (
+                    target_fld.replace("\\", "/").strip("/").split("/")[-1]
+                    if target_fld
+                    else "uncategorized"
+                )
+                sample_out = PatternTokenFormatter.format_pattern(
+                    rename_pat,
+                    metadata={
+                        "date": "2026-01-15",
+                        "category": cat_leaf or "uncategorized",
+                        "original": stem_val,
+                        "stem": stem_val,
+                        "extension": ext_val,
+                    },
+                    seq=1,
+                    fallback_original=sample_name,
+                )
+            except (ValueError, KeyError, TypeError, OSError):
+                sample_out = ""
+            if sample_out:
+                rename_text = (
+                    f"Rename Template: {rename_pat}   Sample Output: {sample_out}"
+                )
+            else:
+                rename_text = f"Rename Template: {rename_pat}"
+
+        masked_by = rule.get("masked_by")
+        shadows = rule.get("shadows") or []
+        if masked_by:
+            mask_text = (
+                f"Masking Impact: Masked by higher-precedence rule '{masked_by}'"
+            )
+            is_warning = True
+        elif shadows:
+            first = shadows[0]
+            first_stage = first.get("precedence_stage", first.get("kind", "rule"))
+            first_pat = first.get("pattern", "")
+            first_tgt = first.get("target_folder") or "(none)"
+            extra = f" (+{len(shadows) - 1} more)" if len(shadows) > 1 else ""
+            mask_text = (
+                f"Masking Impact: Shadows active {first_stage} rule "
+                f"'{first_pat}' -> {first_tgt}{extra}"
+            )
+            is_warning = True
+        else:
+            mask_text = "Masking Impact: None"
+            is_warning = False
+
+        return step_text, rename_text, mask_text, is_warning
+
+    def _update_detail_pane(self, rule: dict[str, Any] | None) -> None:
+        """Refresh the docked Selected Rule Details pane for ``rule``."""
+        step_text, rename_text, mask_text, is_warning = self._format_rule_detail(rule)
+        try:
+            self.query_one("#rule-detail-step", Static).update(step_text)
+            rename_widget = self.query_one("#rule-detail-rename", Static)
+            rename_widget.update(rename_text)
+            rename_widget.display = bool(rename_text)
+            mask_widget = self.query_one("#rule-detail-masking", Static)
+            mask_widget.update(mask_text)
+            mask_widget.set_class(is_warning, "detail-warning")
+        except NoMatches:
+            pass
+
     def _populate_rules_table(self, table: DataTable, prev_cursor: int = 0) -> None:
-        """Populate rules table rows from current settings using active filters."""
+        """Populate rules table rows from current settings in runtime evaluation order using active filters."""
         self._ensure_rules_table_columns(table)
         self._rules_data = self._load_rules_data()
         self._filtered_rules_data = self._filter_rules_data(self._rules_data)
         table.clear()
         for idx, r in enumerate(self._filtered_rules_data):
+            order_disp = (
+                str(r["execution_order"])
+                if r.get("execution_order") is not None
+                else "—"
+            )
+            target_disp: Any = r["target_folder"]
+            if r.get("rename_pattern"):
+                from rich.text import Text
+
+                raw_target = r["target_folder"]
+                target_disp = Text(
+                    f"{raw_target} [rename]" if raw_target else "[rename]"
+                )
             table.add_row(
+                order_disp,
                 r["status"],
                 r["type"],
                 r.get("action", "move"),
                 r["pattern"],
-                r["target_folder"],
-                str(r["priority"]),
+                target_disp,
+                r["precedence_label"],
                 key=f"rule_row_{idx}",
             )
+        selected_rule: dict[str, Any] | None = None
         if self._filtered_rules_data:
             target_row = max(0, min(prev_cursor, len(self._filtered_rules_data) - 1))
             table.move_cursor(row=target_row)
+            selected_rule = self._filtered_rules_data[target_row]
+        self._update_detail_pane(selected_rule)
 
     def compose(self) -> ComposeResult:
         """Compose active rule manager children."""
@@ -3628,6 +3823,22 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 table = DataTable(id="rules-table")
                 self._populate_rules_table(table)
                 yield table
+                initial_rule = (
+                    self._filtered_rules_data[0] if self._filtered_rules_data else None
+                )
+                step_text, rename_text, mask_text, is_warning = (
+                    self._format_rule_detail(initial_rule)
+                )
+                with Vertical(id="rule-detail-pane"):
+                    yield Label("# Selected Rule Details", id="lbl-rule-detail-title")
+                    yield Static(step_text, id="rule-detail-step")
+                    rename_widget = Static(rename_text, id="rule-detail-rename")
+                    rename_widget.display = bool(rename_text)
+                    yield rename_widget
+                    mask_widget = Static(mask_text, id="rule-detail-masking")
+                    if is_warning:
+                        mask_widget.add_class("detail-warning")
+                    yield mask_widget
             with Vertical(classes="modal-footer"):
                 with Horizontal(classes="button-row"):
                     btn_toggle = Button(
@@ -3689,137 +3900,195 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._update_toolbar_state()
         if self.focused is None:
             table.focus()
+        self._update_detail_pane(self._get_selected_rule())
         masked_rows = [r for r in self._rules_data if r.get("masked_by")]
         if masked_rows:
             self.announce(
-                f"Opened active rule manager. Warning: {len(masked_rows)} policy rule(s) masked by higher-priority rules."
+                f"Opened active rule manager. Warning: {len(masked_rows)} rule(s) masked by higher-precedence rules."
             )
         else:
             self.announce("Opened active rule manager.")
 
     def _load_rules_data(self) -> list[dict]:
-        """Aggregate active keyword rules, disabled keyword rules, learned rules, and policies with masking detection."""
-        from app.core.policy_engine import compute_active_rule_masking
+        """Aggregate active and disabled rules in exact runtime evaluation order with masking details."""
+        from app.core.policy_engine import (
+            compute_active_rule_masking,
+            is_masked_by,
+            is_pre_learned_policy,
+        )
 
         masked_map = compute_active_rule_masking(self.settings)
-        rules = []
+
+        active_pre_policies: list[tuple[int, int, dict[str, Any]]] = []
+        active_learned: list[dict[str, Any]] = []
+        active_post_policies: list[tuple[int, int, dict[str, Any]]] = []
+        active_keyword: list[dict[str, Any]] = []
+        disabled_rules: list[dict[str, Any]] = []
+
+        policies = getattr(self.settings, "POLICIES", []) or []
+        for idx, pol in enumerate(policies):
+            if not isinstance(pol, dict):
+                continue
+            is_enabled = pol.get("enabled", True) is not False
+            prio = int(pol.get("priority", 0) or 0)
+            pre_learned = is_pre_learned_policy(pol)
+            masker = masked_map.get(("policy", idx)) if is_enabled else None
+            if not is_enabled:
+                status_str = "Disabled"
+            elif masker is not None:
+                status_str = f"⚠ Masked by '{masker}'"
+            else:
+                status_str = "Active"
+            pol_type_raw = str(pol.get("type", "policy"))
+            raw_action = str(pol.get("action") or "").strip()
+            display_action = raw_action or (
+                "unarchive"
+                if pol_type_raw.lower() == "unarchive"
+                else (
+                    "trash"
+                    if pol_type_raw.lower() == "duplicate"
+                    and not str(pol.get("target_path", ""))
+                    else "move"
+                )
+            )
+            stage = (
+                ("Pre-Policy" if pre_learned else "Policy")
+                if is_enabled
+                else "Disabled"
+            )
+            prec_label = f"{stage} ({prio})" if is_enabled else "Disabled"
+            entry: dict[str, Any] = {
+                "kind": "policy",
+                "status": status_str,
+                "enabled": is_enabled,
+                "masked_by": masker,
+                "shadows": [],
+                "type": _format_policy_type_badge(pol),
+                "pattern": str(pol.get("expression", "")),
+                "target_folder": str(pol.get("target_path", "")),
+                "rename_pattern": str(pol.get("rename_pattern", "") or ""),
+                "priority": prio,
+                "precedence_stage": stage,
+                "precedence_label": prec_label,
+                "halting": bool(pol.get("halting", False)),
+                "action": display_action,
+                "policy_idx": idx,
+                "original": copy.deepcopy(pol),
+                "_mask_rule": pol,
+            }
+            if not is_enabled:
+                disabled_rules.append(entry)
+            elif pre_learned:
+                active_pre_policies.append((-prio, idx, entry))
+            else:
+                active_post_policies.append((-prio, idx, entry))
+
+        learned_rules = getattr(self.settings, "LEARNED_RULES", {}) or {}
+        for kw, target in learned_rules.items():
+            masker = masked_map.get(("learned", kw))
+            status_str = f"⚠ Masked by '{masker}'" if masker is not None else "Active"
+            active_learned.append(
+                {
+                    "kind": "learned",
+                    "status": status_str,
+                    "enabled": True,
+                    "masked_by": masker,
+                    "shadows": [],
+                    "type": "learned",
+                    "action": "move",
+                    "pattern": str(kw),
+                    "target_folder": str(target),
+                    "rename_pattern": "",
+                    "priority": 90,
+                    "precedence_stage": "Learned",
+                    "precedence_label": "Learned",
+                    "original_key": kw,
+                    "_mask_rule": {
+                        "type": "learned",
+                        "expression": str(kw),
+                        "priority": 90,
+                    },
+                }
+            )
+
         kw_rules = getattr(self.settings, "KEYWORD_RULES", {}) or {}
-        for kw, target in sorted(kw_rules.items()):
+        for kw, target in kw_rules.items():
             masker = masked_map.get(("keyword", kw))
             status_str = f"⚠ Masked by '{masker}'" if masker is not None else "Active"
-            rules.append(
+            active_keyword.append(
                 {
                     "kind": "keyword",
                     "status": status_str,
                     "enabled": True,
                     "masked_by": masker,
+                    "shadows": [],
                     "type": "keyword",
                     "action": "move",
                     "pattern": str(kw),
                     "target_folder": str(target),
+                    "rename_pattern": "",
                     "priority": 80,
+                    "precedence_stage": "Keyword",
+                    "precedence_label": "Keyword",
+                    "original_key": kw,
+                    "_mask_rule": {
+                        "type": "keyword",
+                        "expression": str(kw),
+                        "priority": 80,
+                    },
+                }
+            )
+
+        dis_learned_rules = getattr(self.settings, "DISABLED_LEARNED_RULES", {}) or {}
+        for kw, target in sorted(dis_learned_rules.items()):
+            disabled_rules.append(
+                {
+                    "kind": "learned",
+                    "status": "Disabled",
+                    "enabled": False,
+                    "masked_by": None,
+                    "shadows": [],
+                    "type": "learned",
+                    "action": "move",
+                    "pattern": str(kw),
+                    "target_folder": str(target),
+                    "rename_pattern": "",
+                    "priority": 90,
+                    "precedence_stage": "Disabled",
+                    "precedence_label": "Disabled",
                     "original_key": kw,
                 }
             )
 
         dis_rules = getattr(self.settings, "DISABLED_KEYWORD_RULES", {}) or {}
         for kw, target in sorted(dis_rules.items()):
-            rules.append(
+            disabled_rules.append(
                 {
                     "kind": "keyword",
                     "status": "Disabled",
                     "enabled": False,
                     "masked_by": None,
+                    "shadows": [],
                     "type": "keyword",
                     "action": "move",
                     "pattern": str(kw),
                     "target_folder": str(target),
+                    "rename_pattern": "",
                     "priority": 80,
+                    "precedence_stage": "Disabled",
+                    "precedence_label": "Disabled",
                     "original_key": kw,
                 }
             )
 
-        learned_rules = getattr(self.settings, "LEARNED_RULES", {}) or {}
-        for kw, target in sorted(learned_rules.items()):
-            masker = masked_map.get(("learned", kw))
-            status_str = f"⚠ Masked by '{masker}'" if masker is not None else "Active"
-            rules.append(
-                {
-                    "kind": "learned",
-                    "status": status_str,
-                    "enabled": True,
-                    "masked_by": masker,
-                    "type": "learned",
-                    "action": "move",
-                    "pattern": str(kw),
-                    "target_folder": str(target),
-                    "priority": 90,
-                    "original_key": kw,
-                }
-            )
-
-        dis_learned_rules = getattr(self.settings, "DISABLED_LEARNED_RULES", {}) or {}
-        for kw, target in sorted(dis_learned_rules.items()):
-            rules.append(
-                {
-                    "kind": "learned",
-                    "status": "Disabled",
-                    "enabled": False,
-                    "masked_by": None,
-                    "type": "learned",
-                    "action": "move",
-                    "pattern": str(kw),
-                    "target_folder": str(target),
-                    "priority": 90,
-                    "original_key": kw,
-                }
-            )
-
-        policies = getattr(self.settings, "POLICIES", []) or []
-        for idx, pol in enumerate(policies):
-            if isinstance(pol, dict):
-                is_enabled = bool(pol.get("enabled", True))
-                masker = masked_map.get(("policy", idx)) if is_enabled else None
-                if not is_enabled:
-                    status_str = "Disabled"
-                elif masker is not None:
-                    status_str = f"⚠ Masked by '{masker}'"
-                else:
-                    status_str = "Active"
-                pol_type_raw = str(pol.get("type", "policy"))
-                raw_action = str(pol.get("action") or "").strip()
-                display_action = raw_action or (
-                    "unarchive"
-                    if pol_type_raw.lower() == "unarchive"
-                    else (
-                        "trash"
-                        if pol_type_raw.lower() == "duplicate"
-                        and not str(pol.get("target_path", ""))
-                        else "move"
-                    )
-                )
-                rules.append(
-                    {
-                        "kind": "policy",
-                        "status": status_str,
-                        "enabled": is_enabled,
-                        "masked_by": masker,
-                        "type": _format_policy_type_badge(pol),
-                        "pattern": str(pol.get("expression", "")),
-                        "target_folder": str(pol.get("target_path", "")),
-                        "rename_pattern": str(pol.get("rename_pattern", "") or ""),
-                        "priority": pol.get("priority", 0),
-                        "halting": bool(pol.get("halting", False)),
-                        "action": display_action,
-                        "policy_idx": idx,
-                        "original": copy.deepcopy(pol),
-                    }
-                )
+        active_extension: list[dict[str, Any]] = []
 
         def _append_extension_rows(
             ext_map: dict[str, Any], *, is_enabled: bool
         ) -> None:
             status_label = "Active" if is_enabled else "Disabled"
+            stage_label = "Extension" if is_enabled else "Disabled"
+            target_list = active_extension if is_enabled else disabled_rules
             for ext_key, ext_val in sorted(ext_map.items()):
                 if isinstance(ext_val, (list, tuple, set)):
                     pattern_str = ", ".join(str(e) for e in ext_val)
@@ -3831,17 +4100,21 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     ext_shape = "flat"
                 else:
                     continue
-                rules.append(
+                target_list.append(
                     {
                         "kind": "extension",
                         "status": status_label,
                         "enabled": is_enabled,
                         "masked_by": None,
+                        "shadows": [],
                         "type": "Extension",
                         "action": "map",
                         "pattern": pattern_str,
                         "target_folder": target_str,
-                        "priority": 60,
+                        "rename_pattern": "",
+                        "priority": 50,
+                        "precedence_stage": stage_label,
+                        "precedence_label": stage_label,
                         "original_key": ext_key,
                         "original_value": copy.deepcopy(ext_val),
                         "ext_shape": ext_shape,
@@ -3856,7 +4129,49 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             getattr(self.settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {},
             is_enabled=False,
         )
-        return rules
+
+        active_pre_policies.sort(key=lambda item: (item[0], item[1]))
+        active_post_policies.sort(key=lambda item: (item[0], item[1]))
+
+        ordered_active: list[dict[str, Any]] = [
+            *(entry for _, _, entry in active_pre_policies),
+            *active_learned,
+            *(entry for _, _, entry in active_post_policies),
+            *active_keyword,
+            *active_extension,
+        ]
+
+        active_total = len(ordered_active)
+        for pos, row in enumerate(ordered_active):
+            row["execution_order"] = pos + 1
+            row["active_count"] = active_total
+            if row.get("masked_by") is not None:
+                low_rule = row.get("_mask_rule")
+                for high_row in ordered_active[:pos]:
+                    high_rule = high_row.get("_mask_rule")
+                    if high_row.get("halting") or (
+                        high_rule is not None
+                        and low_rule is not None
+                        and is_masked_by(high_rule, low_rule)
+                    ):
+                        high_row["shadows"].append(
+                            {
+                                "kind": row["kind"],
+                                "precedence_stage": row["precedence_stage"],
+                                "pattern": row["pattern"],
+                                "target_folder": row["target_folder"],
+                            }
+                        )
+                        break
+
+        for row in ordered_active:
+            row.pop("_mask_rule", None)
+        for row in disabled_rules:
+            row.pop("_mask_rule", None)
+            row["execution_order"] = None
+            row["active_count"] = active_total
+
+        return [*ordered_active, *disabled_rules]
 
     def _refresh_table(self, preserve_focus: bool = True) -> None:
         """Re-populate rules table from settings while preserving cursor and focus."""
@@ -3993,10 +4308,57 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         if hasattr(self.app, "notify"):
             self.app.notify(msg)
 
+    @on(DataTable.RowHighlighted, "#rules-table")
+    def on_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        """Update docked detail pane when the highlighted rule row changes."""
+        row_idx = event.cursor_row
+        if 0 <= row_idx < len(self._filtered_rules_data):
+            self._update_detail_pane(self._filtered_rules_data[row_idx])
+        else:
+            self._update_detail_pane(None)
+
     @on(DataTable.RowSelected, "#rules-table")
     def on_row_selected(self, event: DataTable.RowSelected) -> None:
         """Trigger editing when pressing Enter on a rule row."""
         self.action_edit_rule()
+
+    @staticmethod
+    def _pop_case_insensitive_keys(mapping: dict[str, str], query: str) -> str | None:
+        """Remove exact and case-insensitive matches of ``query`` from ``mapping`` and return first value."""
+        found_val: str | None = None
+        if query in mapping:
+            found_val = mapping.pop(query)
+        q_lower = str(query).lower()
+        for existing_key in [k for k in mapping if str(k).lower() == q_lower]:
+            val = mapping.pop(existing_key)
+            if found_val is None:
+                found_val = val
+        return found_val
+
+    def _upsert_deduped_rule_map(
+        self,
+        active_attr: str,
+        disabled_attr: str,
+        *,
+        new_key: str,
+        target: str,
+        is_active: bool,
+        old_key: str | None = None,
+    ) -> None:
+        """Write ``new_key -> target`` while clearing duplicates across active and disabled maps."""
+        active_map = dict(getattr(self.settings, active_attr, {}) or {})
+        disabled_map = dict(getattr(self.settings, disabled_attr, {}) or {})
+        if old_key is not None and old_key != new_key:
+            active_map.pop(old_key, None)
+            disabled_map.pop(old_key, None)
+        self._pop_case_insensitive_keys(active_map, new_key)
+        self._pop_case_insensitive_keys(disabled_map, new_key)
+        if is_active:
+            active_map[new_key] = target
+        else:
+            disabled_map[new_key] = target
+        setattr(self.settings, active_attr, active_map)
+        setattr(self.settings, disabled_attr, disabled_map)
 
     @on(Button.Pressed, "#btn-toggle-rule")
     def action_toggle_rule(self) -> None:
@@ -4012,11 +4374,17 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             dis_rules = dict(getattr(self.settings, "DISABLED_KEYWORD_RULES", {}) or {})
 
             if rule.get("enabled", rule["status"] == "Active"):
-                target = kw_rules.pop(kw, rule["target_folder"])
+                target = self._pop_case_insensitive_keys(kw_rules, kw)
+                if target is None:
+                    target = rule["target_folder"]
+                self._pop_case_insensitive_keys(dis_rules, kw)
                 dis_rules[kw] = target
                 new_status = "Disabled"
             else:
-                target = dis_rules.pop(kw, rule["target_folder"])
+                target = self._pop_case_insensitive_keys(dis_rules, kw)
+                if target is None:
+                    target = rule["target_folder"]
+                self._pop_case_insensitive_keys(kw_rules, kw)
                 kw_rules[kw] = target
                 new_status = "Active"
 
@@ -4032,11 +4400,17 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 getattr(self.settings, "DISABLED_LEARNED_RULES", {}) or {}
             )
             if rule.get("enabled", rule["status"] == "Active"):
-                target = learned_rules.pop(kw, rule["target_folder"])
+                target = self._pop_case_insensitive_keys(learned_rules, kw)
+                if target is None:
+                    target = rule["target_folder"]
+                self._pop_case_insensitive_keys(dis_learned, kw)
                 dis_learned[kw] = target
                 new_status = "Disabled"
             else:
-                target = dis_learned.pop(kw, rule["target_folder"])
+                target = self._pop_case_insensitive_keys(dis_learned, kw)
+                if target is None:
+                    target = rule["target_folder"]
+                self._pop_case_insensitive_keys(learned_rules, kw)
                 learned_rules[kw] = target
                 new_status = "Active"
             self.settings.LEARNED_RULES = learned_rules
@@ -4146,9 +4520,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     self.settings.flush()
                 msg = f"Added policy '{pattern}' (priority {pol_payload.get('priority', 0)})."
             else:
-                kw_rules = dict(getattr(self.settings, "KEYWORD_RULES", {}) or {})
-                kw_rules[pattern] = target
-                self.settings.KEYWORD_RULES = kw_rules
+                self._upsert_deduped_rule_map(
+                    "KEYWORD_RULES",
+                    "DISABLED_KEYWORD_RULES",
+                    new_key=pattern,
+                    target=target,
+                    is_active=True,
+                )
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
                 msg = f"Added rule '{pattern}' routing to '{target}'."
@@ -4259,12 +4637,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     was_enabled = bool(policies[idx].get("enabled", True))
                     policies.pop(idx)
                     self.settings.POLICIES = policies
-                    d_name = (
-                        "KEYWORD_RULES" if was_enabled else "DISABLED_KEYWORD_RULES"
+                    self._upsert_deduped_rule_map(
+                        "KEYWORD_RULES",
+                        "DISABLED_KEYWORD_RULES",
+                        new_key=new_pattern,
+                        target=new_target,
+                        is_active=was_enabled,
                     )
-                    r_dict = dict(getattr(self.settings, d_name, {}) or {})
-                    r_dict[new_pattern] = new_target
-                    setattr(self.settings, d_name, r_dict)
                     if hasattr(self.settings, "flush"):
                         self.settings.flush()
                     msg = f"Converted policy '{new_pattern}' into a keyword rule."
@@ -4273,12 +4652,14 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             elif rule["kind"] == "keyword":
                 old_key = rule["original_key"]
                 is_active = bool(rule.get("enabled", rule["status"] == "Active"))
-                dict_name = "KEYWORD_RULES" if is_active else "DISABLED_KEYWORD_RULES"
-                rules_dict = dict(getattr(self.settings, dict_name, {}) or {})
-                if old_key in rules_dict and old_key != new_pattern:
-                    del rules_dict[old_key]
-                rules_dict[new_pattern] = new_target
-                setattr(self.settings, dict_name, rules_dict)
+                self._upsert_deduped_rule_map(
+                    "KEYWORD_RULES",
+                    "DISABLED_KEYWORD_RULES",
+                    new_key=new_pattern,
+                    target=new_target,
+                    is_active=is_active,
+                    old_key=old_key,
+                )
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
                 msg = f"Updated rule '{new_pattern}' target folder to '{new_target}'."
@@ -4288,22 +4669,27 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 src_dict_name = (
                     "LEARNED_RULES" if is_active else "DISABLED_LEARNED_RULES"
                 )
-                learned_dict = dict(getattr(self.settings, src_dict_name, {}) or {})
                 if res_kind == "keyword":
+                    learned_dict = dict(getattr(self.settings, src_dict_name, {}) or {})
                     learned_dict.pop(old_key, None)
                     setattr(self.settings, src_dict_name, learned_dict)
-                    dst_dict_name = (
-                        "KEYWORD_RULES" if is_active else "DISABLED_KEYWORD_RULES"
+                    self._upsert_deduped_rule_map(
+                        "KEYWORD_RULES",
+                        "DISABLED_KEYWORD_RULES",
+                        new_key=new_pattern,
+                        target=new_target,
+                        is_active=is_active,
                     )
-                    kw_dict = dict(getattr(self.settings, dst_dict_name, {}) or {})
-                    kw_dict[new_pattern] = new_target
-                    setattr(self.settings, dst_dict_name, kw_dict)
                     msg = f"Converted learned rule '{new_pattern}' into a keyword rule."
                 else:
-                    if old_key in learned_dict and old_key != new_pattern:
-                        del learned_dict[old_key]
-                    learned_dict[new_pattern] = new_target
-                    setattr(self.settings, src_dict_name, learned_dict)
+                    self._upsert_deduped_rule_map(
+                        "LEARNED_RULES",
+                        "DISABLED_LEARNED_RULES",
+                        new_key=new_pattern,
+                        target=new_target,
+                        is_active=is_active,
+                        old_key=old_key,
+                    )
                     msg = f"Updated learned rule '{new_pattern}' target folder to '{new_target}'."
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()

@@ -621,6 +621,14 @@
       "title": "Coherence Threshold",
       "type": "number"
     },
+    "WATCH_DIRECTORIES": {
+      "description": "List of absolute literal directory paths configured for background watchdog daemon monitoring. Relative paths and wildcard or glob characters ('*', '?', '[', ']') are rejected.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Watch Directories",
+      "type": "array"
+    },
     "DEBOUNCE_DELAY": {
       "default": 0.6,
       "description": "Initial filesystem event debounce delay in seconds (> 0.0 and must be <= MAX_DEBOUNCE_DELAY) before the background daemon processes newly modified files.",

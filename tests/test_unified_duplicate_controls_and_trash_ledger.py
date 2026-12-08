@@ -908,20 +908,22 @@ async def test_active_rule_manager_shows_action_column_and_saves_empty_target_di
         table = manager.query_one("#rules-table", DataTable)
         col_labels = [str(col.label) for col in table.columns.values()]
         assert col_labels == [
+            "Order",
             "Status",
             "Type",
             "Action",
             "Pattern",
             "Target Folder",
-            "Priority",
+            "Precedence",
         ]
         row0 = [str(cell) for cell in table.get_row_at(0)]
         row1 = [str(cell) for cell in table.get_row_at(1)]
         row2 = [str(cell) for cell in table.get_row_at(2)]
-        assert row0[2] == "trash"
-        assert row1[2] == "quarantine"
-        assert row2[1] == "pattern [all]"
-        assert row2[2] == "trash"
+        # Execution order: priority 3 (trash compound) -> priority 2 (quarantine) -> priority 1 (trash)
+        assert row0[2] == "pattern [all]"
+        assert row0[3] == "trash"
+        assert row1[3] == "quarantine"
+        assert row2[3] == "trash"
 
         # Open RuleEditModal for simple trash, duplicate, and compound trash policy rules with empty target_path
         saved_results: list[dict[str, object] | None] = []

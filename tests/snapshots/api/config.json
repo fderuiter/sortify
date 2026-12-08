@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "dada07c0ab84c27fb57a33c4c2973fe10275f443d5a24c6c2db1b6209658b673"
+    "checksum": "e9f1db0f1972bd8c9579c5020ab27f23a51f067ad26dea104a3e4ee3af983bb0"
   },
   "classes": [
     {
@@ -611,6 +611,27 @@
             }
           ],
           "returns": "str"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@field_validator('WATCH_DIRECTORIES')",
+            "@classmethod"
+          ],
+          "name": "validate_watch_directories",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "list[str]",
+              "default": null,
+              "name": "v"
+            }
+          ],
+          "returns": "list[str]"
         }
       ]
     }

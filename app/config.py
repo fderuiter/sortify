@@ -1016,6 +1016,13 @@ class Settings(BaseSettings):
             "required to group documents into a topic cluster before falling back to Miscellaneous."
         ),
     )
+    WATCH_DIRECTORIES: list[str] = Field(
+        default_factory=list,
+        description=(
+            "List of absolute literal directory paths configured for background watchdog "
+            "daemon monitoring. Relative paths and wildcard or glob characters ('*', '?', '[', ']') are rejected."
+        ),
+    )
     DEBOUNCE_DELAY: float = Field(
         default=0.6,
         gt=0.0,
@@ -1222,6 +1229,36 @@ class Settings(BaseSettings):
                     f"Wildcard patterns or glob characters are not allowed in protected path: '{path}'"
                 )
         return v
+
+    @field_validator("WATCH_DIRECTORIES")
+    @classmethod
+    def validate_watch_directories(cls, v: list[str]) -> list[str]:
+        """Validate that each watched directory is a normalized absolute literal path."""
+        validated: list[str] = []
+        seen: set[str] = set()
+        for path in v:
+            if not isinstance(path, str):
+                raise ValueError("Each watched directory must be a string.")
+            stripped = path.strip()
+            if not stripped:
+                continue
+            if "\x00" in stripped:
+                raise ValueError("Watched directory path cannot contain null bytes.")
+            if any(char in stripped for char in ("*", "?", "[", "]")):
+                raise ValueError(
+                    f"Wildcard patterns or glob characters are not allowed in watched directory: '{stripped}'"
+                )
+            expanded = os.path.expanduser(stripped)
+            if not os.path.isabs(expanded):
+                raise ValueError(
+                    f"Watched directory must be an absolute path: '{stripped}'"
+                )
+            norm = os.path.abspath(expanded)
+            key = os.path.normcase(norm)
+            if key not in seen:
+                seen.add(key)
+                validated.append(norm)
+        return validated
 
     @field_validator("IGNORED_DIRS", mode="before")
     @classmethod

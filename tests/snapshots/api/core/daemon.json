@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "967b668d47001064ac9c35a1232978ff222e0bcbc91b930bc952cc4e32f4c51e"
+    "checksum": "f03f68656a14eba7a4cb68d580e4b5dc9e8d421422dcfa60f7601c917e05c180"
   },
   "classes": [
     {
@@ -348,6 +348,24 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "wait_until_stopped",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "float | None",
+              "default": "None",
+              "name": "timeout"
+            }
+          ],
+          "returns": "bool"
         }
       ]
     },
@@ -422,6 +440,34 @@
     {
       "async": false,
       "decorators": [],
+      "name": "spawn_detached_daemon",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "target_dir"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "list[str] | None",
+          "default": "None",
+          "name": "extra_args"
+        },
+        {
+          "annotation": "float",
+          "default": "10.0",
+          "name": "startup_timeout"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "start_daemon",
       "parameters": [
         {
@@ -436,6 +482,24 @@
         }
       ],
       "returns": null
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "validate_watch_directory",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "path"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
+      "returns": "str"
     }
   ]
 }
