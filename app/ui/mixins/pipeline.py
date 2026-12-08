@@ -628,7 +628,7 @@ class SortPipelineMixin:
             if duplicate_groups:
 
                 def handle_duplicate_modal_result(
-                    selections: dict[str, str] | None,
+                    selections: dict[str, Any] | None,
                 ) -> None:
                     if selections is None:
                         self.announce(
@@ -636,15 +636,19 @@ class SortPipelineMixin:
                         )
                         return
 
-                    if any(val == "trash" for val in selections.values()):
+                    action_map, primary_overrides = (
+                        VerificationEngine.extract_selection_payload(selections)
+                    )
+                    if any(val == "trash" for val in action_map.values()):
                         self._pending_flush_trash = True
 
                     VerificationEngine.apply_deduplication_selections(
                         base_dir,
                         self.plan,
-                        selections,
+                        action_map,
                         groups=duplicate_groups,
                         detect_original_by=detect_original_by,
+                        primary_overrides=primary_overrides or None,
                     )
                     _continue_with_collision_check()
 

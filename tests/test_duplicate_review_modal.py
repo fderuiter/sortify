@@ -614,3 +614,442 @@ def test_action_execute_sort_normalizes_nested_exec_plan_before_duplicate_and_co
             session.close()
 
     asyncio.run(_test())
+
+
+def test_collision_and_duplicate_groups_include_size_and_mtime(tmp_path):
+    """get_collision_groups and get_duplicate_groups populate size and mtime for incoming and disk files."""
+    base_dir = str(tmp_path)
+    incoming_a = tmp_path / "incoming_a.txt"
+    incoming_a.write_text("alpha payload")
+    os.utime(incoming_a, (1_700_000_100, 1_700_000_100))
+
+    dest_dir = tmp_path / "Archive"
+    dest_dir.mkdir()
+    existing_disk = dest_dir / "target.txt"
+    existing_disk.write_text("existing disk payload 12345")
+    os.utime(existing_disk, (1_700_000_200, 1_700_000_200))
+
+    col_plan = {
+        "Archive": {
+            "incoming_a.txt": {
+                "__type__": "file",
+                "filepath": str(incoming_a),
+                "relative_source": "incoming_a.txt",
+                "target_filename": "target.txt",
+                "is_checked": True,
+            }
+        }
+    }
+    col_groups = VerificationEngine.get_collision_groups(base_dir, col_plan)
+    assert len(col_groups) == 1
+    cg = col_groups[0]
+    assert cg["existing_file_on_disk"] is True
+    assert cg["existing_file_size"] == existing_disk.stat().st_size
+    assert cg["existing_file_mtime"] == pytest.approx(1_700_000_200.0, abs=1.0)
+    assert len(cg["items"]) == 1
+    assert cg["items"][0]["byte_size"] == incoming_a.stat().st_size
+    assert cg["items"][0]["mtime"] == pytest.approx(1_700_000_100.0, abs=1.0)
+
+    # Duplicate groups include mtime on members and stationary disk original
+    dup_a = tmp_path / "dup_a.txt"
+    dup_b = tmp_path / "dup_b.txt"
+    dup_a.write_bytes(b"identical-dup-content")
+    dup_b.write_bytes(b"identical-dup-content")
+    os.utime(dup_a, (1_700_000_300, 1_700_000_300))
+    os.utime(dup_b, (1_700_000_400, 1_700_000_400))
+
+    dup_plan = {
+        "dup_a.txt": {
+            "__type__": "file",
+            "filepath": str(dup_a),
+            "relative_source": "dup_a.txt",
+            "target_filename": "dup_a.txt",
+            "is_checked": True,
+        },
+        "dup_b.txt": {
+            "__type__": "file",
+            "filepath": str(dup_b),
+            "relative_source": "dup_b.txt",
+            "target_filename": "dup_b.txt",
+            "is_checked": True,
+        },
+    }
+    dup_groups = VerificationEngine.get_duplicate_groups(base_dir, dup_plan)
+    assert len(dup_groups) == 1
+    mtimes = {
+        os.path.basename(it["source_path"]): it["mtime"]
+        for it in dup_groups[0]["items"]
+    }
+    assert mtimes["dup_a.txt"] == pytest.approx(1_700_000_300.0, abs=1.0)
+    assert mtimes["dup_b.txt"] == pytest.approx(1_700_000_400.0, abs=1.0)
+
+
+@pytest.mark.parametrize("action", ["stage", "trash", "keep"])
+def test_apply_deduplication_selections_respects_primary_overrides(tmp_path, action):
+    """Per-cluster original override marks the chosen copy as is_duplicate_primary=True and applies cleanup to others."""
+    base_dir = str(tmp_path)
+    f1 = tmp_path / "copy_first.txt"
+    f2 = tmp_path / "copy_second.txt"
+    f1.write_bytes(b"same-bytes-for-override")
+    f2.write_bytes(b"same-bytes-for-override")
+
+    plan = {
+        "copy_first.txt": {
+            "__type__": "file",
+            "filepath": str(f1),
+            "relative_source": "copy_first.txt",
+            "target_filename": "copy_first.txt",
+            "is_checked": True,
+        },
+        "copy_second.txt": {
+            "__type__": "file",
+            "filepath": str(f2),
+            "relative_source": "copy_second.txt",
+            "target_filename": "copy_second.txt",
+            "is_checked": True,
+        },
+    }
+
+    groups = VerificationEngine.get_duplicate_groups(
+        base_dir, plan, detect_original_by="first_seen"
+    )
+    assert len(groups) == 1
+    gid = groups[0]["group_id"]
+    assert groups[0]["primary_source_path"] == os.path.normpath(str(f1))
+
+    # Override surviving original to copy_second.txt using structured payload
+    VerificationEngine.apply_deduplication_selections(
+        base_dir,
+        plan,
+        {"actions": {gid: action}, "primary_overrides": {gid: str(f2)}},
+        groups=groups,
+    )
+
+    assert plan["copy_second.txt"]["is_duplicate_primary"] is True
+    assert plan["copy_second.txt"]["is_duplicate"] is False
+    assert plan["copy_second.txt"]["duplicate_action"] is None
+    assert plan["copy_second.txt"]["confirmed"] is True
+
+    assert plan["copy_first.txt"]["is_duplicate_primary"] is False
+    assert plan["copy_first.txt"]["is_duplicate"] is True
+    assert plan["copy_first.txt"]["duplicate_of"] == os.path.normpath(str(f2))
+    expected_dup_action = "skip" if action == "keep" else action
+    assert plan["copy_first.txt"]["duplicate_action"] == expected_dup_action
+
+
+@pytest.mark.anyio
+async def test_collision_modal_disk_entry_brackets_and_overwrite_warning(tmp_path):
+    """InteractiveCollisionResolverModal renders [Existing on Disk], accurate wording, escaped brackets, and overwrite warnings."""
+    from textual.widgets import Label
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+
+    src = tmp_path / "draft [v2].txt"
+    src.write_text("new draft text")
+    os.utime(src, (1_700_000_100, 1_700_000_100))
+
+    dest_dir = tmp_path / "Reports [2026]"
+    dest_dir.mkdir()
+    existing = dest_dir / "summary [final].txt"
+    existing.write_text("older existing disk file content")
+    os.utime(existing, (1_700_000_200, 1_700_000_200))
+
+    plan = {
+        "Reports [2026]": {
+            "draft [v2].txt": {
+                "__type__": "file",
+                "filepath": str(src),
+                "relative_source": "draft [v2].txt",
+                "target_filename": "summary [final].txt",
+                "is_checked": True,
+            }
+        }
+    }
+    groups = VerificationEngine.get_collision_groups(str(tmp_path), plan)
+    assert len(groups) == 1
+    gid = groups[0]["group_id"]
+
+    modal = InteractiveCollisionResolverModal(collision_groups=groups)
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+    announcements: list[str] = []
+
+    def _record_announce(
+        message: str, priority: str = "polite", help_url: str | None = None
+    ) -> str:
+        announcements.append(str(message))
+        return str(message)
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(modal, "announce", side_effect=_record_announce):
+            await app.push_screen(modal)
+            await pilot.pause()
+
+            # Verify [Existing on Disk] row renders path, size, and formatted mtime
+            disk_lbl = modal.query_one(f"#lbl-disk-{gid}", Label)
+            disk_text = str(disk_lbl.render())
+            assert "[Existing on Disk]" in disk_text
+            assert "summary [final].txt" in disk_text
+            assert "modified " in disk_text
+            assert "Unknown" not in disk_text
+
+            # Verify misleading wording is replaced
+            card_labels = [
+                str(lbl.render()) for lbl in modal.query(f"#card-{gid} Label")
+            ]
+            assert not any(
+                "Colliding distinct source files (1):" in t for t in card_labels
+            )
+            assert any(
+                "Destination file already exists on disk (1 incoming file):" in t
+                for t in card_labels
+            )
+
+            # Overwrite warning starts hidden
+            warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
+            assert "hidden" in warn_lbl.classes
+
+            # Selecting overwrite reveals warning banner and emits announcement
+            modal.query_one(f"#select-action-{gid}", Select).value = "overwrite"
+            await pilot.pause()
+            assert "hidden" not in warn_lbl.classes
+            assert any("Overwriting replaces" in msg for msg in announcements)
+
+            # Switching back to rename hides warning banner
+            modal.query_one(f"#select-action-{gid}", Select).value = "rename"
+            await pilot.pause()
+            assert "hidden" in warn_lbl.classes
+
+
+@pytest.mark.anyio
+async def test_duplicate_modal_mtime_original_selector_and_pipeline_override(tmp_path):
+    """DuplicateReviewModal renders mtimes, updates [Original]/[Duplicate] live, and passes overrides through pipeline."""
+    from textual.widgets import Label
+
+    f1 = tmp_path / "alpha.txt"
+    f2 = tmp_path / "beta.txt"
+    f1.write_text("identical duplicate document content")
+    f2.write_text("identical duplicate document content")
+    os.utime(f1, (1_700_000_100, 1_700_000_100))
+    os.utime(f2, (1_700_000_500, 1_700_000_500))
+
+    plan = {
+        "alpha.txt": {
+            "__type__": "file",
+            "filepath": str(f1),
+            "relative_source": "alpha.txt",
+            "target_filename": "alpha.txt",
+            "is_checked": True,
+        },
+        "beta.txt": {
+            "__type__": "file",
+            "filepath": str(f2),
+            "relative_source": "beta.txt",
+            "target_filename": "beta.txt",
+            "is_checked": True,
+        },
+    }
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings.override("DUPLICATE_ACTION", "review")
+    settings.override("DETECT_ORIGINAL_BY", "first_seen")
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+    mock_session = mock.MagicMock()
+    mock_session.base_dir = str(tmp_path)
+    app.app_session = mock_session
+    app.plan = plan
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app, "run_execute_worker") as mock_worker:
+            app.action_execute_sort()
+            await pilot.pause()
+
+            assert isinstance(app.screen, DuplicateReviewModal)
+            modal = app.screen
+            gid = modal.duplicate_groups[0]["group_id"]
+
+            lbl0 = modal.query_one(f"#lbl-item-{gid}-0", Label)
+            lbl1 = modal.query_one(f"#lbl-item-{gid}-1", Label)
+            assert "[Original]" in str(lbl0.render())
+            assert "modified " in str(lbl0.render())
+            assert "[Duplicate]" in str(lbl1.render())
+            assert "modified " in str(lbl1.render())
+
+            # Switch surviving original to beta.txt and select trash
+            orig_sel = modal.query_one(f"#select-original-{gid}", Select)
+            orig_sel.value = os.path.normpath(str(f2))
+            modal.query_one(f"#select-action-{gid}", Select).value = "trash"
+            await pilot.pause()
+
+            assert "[Duplicate]" in str(lbl0.render())
+            assert "[Original]" in str(lbl1.render())
+            assert modal.primary_overrides == {gid: os.path.normpath(str(f2))}
+
+            modal.action_confirm()
+            await pilot.pause()
+
+            assert plan["beta.txt"]["is_duplicate_primary"] is True
+            assert plan["beta.txt"]["duplicate_action"] is None
+            assert plan["alpha.txt"]["is_duplicate_primary"] is False
+            assert plan["alpha.txt"]["duplicate_action"] == "trash"
+            assert app._pending_flush_trash is True
+            mock_worker.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_review_modals_preview_read_only_and_no_rescan(tmp_path):
+    """Preview button in review modals opens read-only ExtractionPreviewModal and never triggers action_scan_directory."""
+    from textual.widgets import Static
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+    from app.ui.modals.reports import ExtractionPreviewModal
+
+    src = tmp_path / "incoming.txt"
+    src.write_text("Sanitized preview body for incoming source file.")
+    dest = tmp_path / "existing.txt"
+    dest.write_text("Sanitized preview body for existing disk file.")
+    bin_file = tmp_path / "blob.bin"
+    bin_file.write_bytes(b"\x00\x01\x02\x03\xff\xfe")
+
+    groups = [
+        {
+            "group_id": "group_1",
+            "group_kind": "collision",
+            "target_path": str(dest),
+            "target_filename": "existing.txt",
+            "target_dir": str(tmp_path),
+            "existing_file_on_disk": True,
+            "items": [
+                {
+                    "node_key": "incoming.txt",
+                    "source_path": str(src),
+                    "relative_source": "incoming.txt",
+                },
+                {
+                    "node_key": "blob.bin",
+                    "source_path": str(bin_file),
+                    "relative_source": "blob.bin",
+                },
+            ],
+            "default_action": "rename",
+        }
+    ]
+
+    modal = InteractiveCollisionResolverModal(collision_groups=groups)
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app, "action_scan_directory") as mock_rescan:
+            await app.push_screen(modal)
+            await pilot.pause()
+
+            # Preview existing disk file
+            disk_btn = modal.query_one("#btn-preview-disk-group_1", Button)
+            disk_btn.press()
+            await pilot.pause()
+
+            assert isinstance(app.screen, ExtractionPreviewModal)
+            preview = app.screen
+            assert preview.read_only is True
+            assert len(preview.query("#btn-preview-save")) == 0
+            preview_text = str(
+                preview.query_one("#preview-extracted-text", Static).render()
+            )
+            assert "existing disk file" in preview_text
+
+            preview.action_cancel()
+            await pilot.pause()
+            assert app.screen is modal
+            mock_rescan.assert_not_called()
+
+            # Preview binary file gracefully without crashing
+            bin_btn = modal.query_one("#btn-preview-src-group_1-1", Button)
+            bin_btn.press()
+            await pilot.pause()
+            assert isinstance(app.screen, ExtractionPreviewModal)
+            app.screen.action_cancel()
+            await pilot.pause()
+            assert app.screen is modal
+            mock_rescan.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_group_modal_live_filter_preserves_hidden_selections():
+    """Filtering hides non-matching cards, updates count, scopes Apply to Visible, and preserves hidden selections."""
+    from textual.widgets import Input, Label
+
+    groups = [
+        {
+            "group_id": "dup_1",
+            "target_filename": "invoice_q1.pdf",
+            "target_dir": "/workspace/Finance",
+            "items": [
+                {
+                    "source_path": "/workspace/a/inv1.pdf",
+                    "relative_source": "a/inv1.pdf",
+                },
+                {
+                    "source_path": "/workspace/b/inv1.pdf",
+                    "relative_source": "b/inv1.pdf",
+                },
+            ],
+            "default_action": "stage",
+        },
+        {
+            "group_id": "dup_2",
+            "target_filename": "vacation_photo.jpg",
+            "target_dir": "/workspace/Photos",
+            "items": [
+                {"source_path": "/workspace/a/pic.jpg", "relative_source": "a/pic.jpg"},
+                {"source_path": "/workspace/b/pic.jpg", "relative_source": "b/pic.jpg"},
+            ],
+            "default_action": "stage",
+        },
+    ]
+
+    modal = DuplicateReviewModal(duplicate_groups=groups)
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings)
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        await app.push_screen(modal)
+        await pilot.pause()
+
+        # Choose 'keep' on dup_2 before filtering it out
+        modal.query_one("#select-action-dup_2", Select).value = "keep"
+        await pilot.pause()
+        assert modal.user_selections == {"dup_1": "stage", "dup_2": "keep"}
+
+        # Filter to Finance / invoice
+        flt = modal.query_one("#group-filter-input", Input)
+        flt.value = "finance"
+        await pilot.pause()
+
+        assert "hidden" not in modal.query_one("#card-dup_1").classes
+        assert "hidden" in modal.query_one("#card-dup_2").classes
+        assert "Showing 1 of 2" in str(
+            modal.query_one("#lbl-filter-count", Label).render()
+        )
+        assert modal.user_selections["dup_2"] == "keep"
+
+        # Apply 'skip' to visible only -> dup_1 updates, hidden dup_2 stays 'keep'
+        modal.query_one("#batch-action-select", Select).value = "skip"
+        modal.query_one("#btn-apply-all", Button).press()
+        await pilot.pause()
+        assert modal.user_selections == {"dup_1": "skip", "dup_2": "keep"}
+
+        # Clearing filter restores all cards and keeps both selections
+        flt.value = ""
+        await pilot.pause()
+        assert "hidden" not in modal.query_one("#card-dup_1").classes
+        assert "hidden" not in modal.query_one("#card-dup_2").classes
+        assert "Showing 2 of 2" in str(
+            modal.query_one("#lbl-filter-count", Label).render()
+        )
+        assert modal.user_selections == {"dup_1": "skip", "dup_2": "keep"}

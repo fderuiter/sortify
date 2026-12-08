@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "93abbcc00c06c230f636435d39f2925aed996c40bbaf60b775567e0d0e24a5a0"
+    "checksum": "d83b0e762d5e8609e7c394f267e608c92bfdf1f3ad62e947a46abcb279ece05f"
   },
   "classes": [
     {
@@ -55,7 +55,7 @@
               "name": "plan"
             },
             {
-              "annotation": "dict[str, str]",
+              "annotation": "dict[str, Any]",
               "default": null,
               "name": "selections"
             },
@@ -68,9 +68,34 @@
               "annotation": "str",
               "default": "'first_seen'",
               "name": "detect_original_by"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "primary_overrides"
             }
           ],
           "returns": "Any"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@staticmethod"
+          ],
+          "name": "extract_selection_payload",
+          "parameters": [
+            {
+              "annotation": "Mapping[str, Any] | None",
+              "default": null,
+              "name": "selections"
+            },
+            {
+              "annotation": "Mapping[str, str] | None",
+              "default": "None",
+              "name": "primary_overrides"
+            }
+          ],
+          "returns": "tuple[dict[str, str], dict[str, str]]"
         },
         {
           "async": false,
