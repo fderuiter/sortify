@@ -238,6 +238,29 @@ class ScopedSettingsView:
                 continue
         return {}
 
+    def _merge_active_disabled_table(
+        self,
+        scope_entry: dict[str, Any],
+        *,
+        name: str,
+        active_key: str,
+        disabled_key: str,
+    ) -> dict[str, Any]:
+        """Merge global and folder-scoped active/disabled rule tables for a paired key."""
+        g_act = dict(getattr(self._root_settings, active_key, {}) or {})
+        g_dis = dict(getattr(self._root_settings, disabled_key, {}) or {})
+        s_act = dict(scope_entry.get(active_key, {}) or {})
+        s_dis = dict(scope_entry.get(disabled_key, {}) or {})
+        if name == active_key:
+            for k in s_dis:
+                g_act.pop(k, None)
+            g_act.update(s_act)
+            return g_act
+        for k in s_act:
+            g_dis.pop(k, None)
+        g_dis.update(s_dis)
+        return g_dis
+
     def _read_scoped_rule_table(self, name: str) -> Any:
         scope_entry = self._get_raw_scope_entry()
         if not self._fallback_to_global:
@@ -248,38 +271,20 @@ class ScopedSettingsView:
             return copy.deepcopy(dict(scope_entry.get(name, {}) or {}))
 
         if name in ("KEYWORD_RULES", "DISABLED_KEYWORD_RULES"):
-            active_key = "KEYWORD_RULES"
-            disabled_key = "DISABLED_KEYWORD_RULES"
-            g_act = dict(getattr(self._root_settings, active_key, {}) or {})
-            g_dis = dict(getattr(self._root_settings, disabled_key, {}) or {})
-            s_act = dict(scope_entry.get(active_key, {}) or {})
-            s_dis = dict(scope_entry.get(disabled_key, {}) or {})
-            if name == active_key:
-                for k in s_dis:
-                    g_act.pop(k, None)
-                g_act.update(s_act)
-                return g_act
-            for k in s_act:
-                g_dis.pop(k, None)
-            g_dis.update(s_dis)
-            return g_dis
+            return self._merge_active_disabled_table(
+                scope_entry,
+                name=name,
+                active_key="KEYWORD_RULES",
+                disabled_key="DISABLED_KEYWORD_RULES",
+            )
 
         if name in ("LEARNED_RULES", "DISABLED_LEARNED_RULES"):
-            active_key = "LEARNED_RULES"
-            disabled_key = "DISABLED_LEARNED_RULES"
-            g_act = dict(getattr(self._root_settings, active_key, {}) or {})
-            g_dis = dict(getattr(self._root_settings, disabled_key, {}) or {})
-            s_act = dict(scope_entry.get(active_key, {}) or {})
-            s_dis = dict(scope_entry.get(disabled_key, {}) or {})
-            if name == active_key:
-                for k in s_dis:
-                    g_act.pop(k, None)
-                g_act.update(s_act)
-                return g_act
-            for k in s_act:
-                g_dis.pop(k, None)
-            g_dis.update(s_dis)
-            return g_dis
+            return self._merge_active_disabled_table(
+                scope_entry,
+                name=name,
+                active_key="LEARNED_RULES",
+                disabled_key="DISABLED_LEARNED_RULES",
+            )
 
         if name == "EXTENSION_CATEGORIES":
             merged_ext = copy.deepcopy(
