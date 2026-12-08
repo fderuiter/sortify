@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "bc46ba07788c303679b6fc26389f9a8acbfccb352f48c19ded3a2504255a7b4a"
+    "checksum": "38e7ed9079a9c604888ca0ab466b32dedb2da12323fd6c141a814c2999f19b0f"
   },
   "classes": [
     {
@@ -772,6 +772,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "policy_action"
+            },
+            {
+              "annotation": "int | None",
+              "default": "None",
+              "name": "original_mode"
             }
           ],
           "returns": null

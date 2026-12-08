@@ -1338,6 +1338,7 @@ class HistoryManager:
         restored = 0
         conflicts: list[str] = []
         missing_targets: list[str] = []
+        unwound_quarantine_moves: list[tuple[str, str, str]] = []
         unwound_seqs: list[int] = []
         failures: list[Exception] = []
         doc_path_updates: list[dict[str, Any]] = []
@@ -1464,6 +1465,7 @@ class HistoryManager:
                             dirs_to_prune.add(os.path.dirname(move.dst))
                         restored += 1
                         unwound_seqs.append(move.seq)
+                        unwound_quarantine_moves.append((moved, restored_to, move.dst))
                         doc_root = _best_root_for(restored_to) or _best_root_for(moved)
                         if db and doc_root:
                             doc_path_updates.append(
@@ -1559,10 +1561,70 @@ class HistoryManager:
             ).fetchone()
             return int(rem_row[0]) if rem_row else 0
 
+        def _sync_quarantine_records(wconn) -> None:
+            if not unwound_quarantine_moves:
+                return
+            path_to_restored: dict[str, str] = {}
+            for moved_p, restored_p, orig_dst in unwound_quarantine_moves:
+                if moved_p:
+                    path_to_restored[os.path.normcase(os.path.abspath(moved_p))] = (
+                        restored_p
+                    )
+                if orig_dst:
+                    path_to_restored[os.path.normcase(os.path.abspath(orig_dst))] = (
+                        restored_p
+                    )
+            if not path_to_restored:
+                return
+            try:
+                q_rows = wconn.execute(
+                    "SELECT job_id, base_dir, staged_filepath, status, audit_log "
+                    "FROM quarantine_records WHERE status NOT IN ('RELEASED', 'DISMISSED')"
+                ).fetchall()
+            except DB_ERRORS:
+                return
+            now = time.time()
+            for q_job_id, q_base_dir, q_staged, q_status, q_audit_raw in q_rows:
+                if not q_staged:
+                    continue
+                q_staged_abs = (
+                    os.path.abspath(q_staged)
+                    if os.path.isabs(q_staged)
+                    else os.path.normpath(
+                        os.path.join(os.path.abspath(q_base_dir or ""), q_staged)
+                    )
+                )
+                restored_to = path_to_restored.get(os.path.normcase(q_staged_abs))
+                if not restored_to:
+                    continue
+                try:
+                    audit_entries = json.loads(q_audit_raw) if q_audit_raw else []
+                    if not isinstance(audit_entries, list):
+                        audit_entries = []
+                except (ValueError, TypeError):
+                    audit_entries = []
+                audit_entries.append(
+                    {
+                        "timestamp": now,
+                        "status": "RELEASED",
+                        "previous_status": q_status,
+                        "policy_action": "session_undo",
+                        "details": f"Restored to {restored_to} by session undo ({session_id})",
+                    }
+                )
+                wconn.execute(
+                    "UPDATE quarantine_records "
+                    "SET status = 'RELEASED', policy_action = 'session_undo', "
+                    "audit_log = ?, updated_at = ?, error_message = NULL "
+                    "WHERE job_id = ?",
+                    (json.dumps(audit_entries), now, q_job_id),
+                )
+
         if failures:
 
             def _fail_ops(wconn) -> None:
                 _delete_unwound_rows(wconn)
+                _sync_quarantine_records(wconn)
                 try:
                     self._transition_session_status(
                         session_id,
@@ -1594,6 +1656,7 @@ class HistoryManager:
 
             def _conflict_ops(wconn) -> None:
                 _delete_unwound_rows(wconn)
+                _sync_quarantine_records(wconn)
                 try:
                     self._transition_session_status(
                         session_id,
@@ -1619,6 +1682,7 @@ class HistoryManager:
 
         def _finish_session_status(wconn) -> None:
             remaining_active = _delete_unwound_rows(wconn)
+            _sync_quarantine_records(wconn)
             must_stay_partial = bool(
                 has_remaining_missing or (is_partial and remaining_active > 0)
             )

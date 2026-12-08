@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "45b9dfb18b15db206c8d48586d70753a1ea9fb429b53087a39d4205cdfbf9e80"
+    "checksum": "1e7d8e92b17219319a90a04c3bc608d51e9d8ff024c9f6582d1ee421a13c4e71"
   },
   "classes": [],
   "cli": [
@@ -217,8 +217,8 @@
           "skip",
           "overwrite"
         ],
-        "default": "rename",
-        "help": "Conflict resolution policy when destination file exists (rename, skip, overwrite; default: rename)",
+        "default": null,
+        "help": "Conflict resolution policy when destination file exists (rename, skip, overwrite; default: configured CONFLICT_POLICY or rename)",
         "type": "str"
       },
       "method": "add_argument"
@@ -241,7 +241,7 @@
       ],
       "caller": "quarantine_subparsers",
       "keywords": {
-        "help": "Dismiss quarantine items without restoring files",
+        "help": "Dismiss quarantine items with explicit file disposition (restore source or move to OS Trash)",
         "parents": "[build_global_subparser_parent()]"
       },
       "method": "add_parser"
@@ -280,6 +280,43 @@
         "default": null,
         "help": "Comma-separated list of quarantine job IDs",
         "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--restore-source"
+      ],
+      "caller": "p_dismiss",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Restore staged file to its original source path before dismissing (default)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--trash"
+      ],
+      "caller": "p_dismiss",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Move staged copy to OS Trash before dismissing"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--yes",
+        "-y"
+      ],
+      "caller": "p_dismiss",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Confirm non-interactive dismissal without prompting"
       },
       "method": "add_argument"
     },
