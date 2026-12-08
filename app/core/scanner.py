@@ -6,7 +6,8 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
 from typing import Any
 
@@ -402,6 +403,23 @@ def _is_transient_lock_name(name: str) -> bool:
     return name.startswith("~$") or (name.startswith(".~lock.") and name.endswith("#"))
 
 
+def _lock_companion_candidates(
+    filename_lower: str,
+    stem_lower: str,
+    suffix_lower: str,
+    *,
+    allow_any_word_slice: bool,
+) -> tuple[str, ...]:
+    """Return lowercased Office or LibreOffice lock filenames corresponding to filename_lower."""
+    candidates = [f"~${filename_lower}", f".~lock.{filename_lower}#"]
+    if allow_any_word_slice or suffix_lower in _OFFICE_LOCK_SUFFIXES:
+        if len(stem_lower) == 7:
+            candidates.append(f"~${stem_lower[1:]}{suffix_lower}")
+        elif len(stem_lower) >= 8:
+            candidates.append(f"~${stem_lower[2:]}{suffix_lower}")
+    return tuple(candidates)
+
+
 def _matches_lock_companion(
     entry_lower: str,
     filename_lower: str,
@@ -411,13 +429,69 @@ def _matches_lock_companion(
     allow_any_word_slice: bool,
 ) -> bool:
     """Return True when entry_lower is an Office or LibreOffice lock file for filename_lower."""
-    if entry_lower in (f"~${filename_lower}", f".~lock.{filename_lower}#"):
-        return True
-    if allow_any_word_slice or suffix_lower in _OFFICE_LOCK_SUFFIXES:
-        if len(stem_lower) == 7 and entry_lower == f"~${stem_lower[1:]}{suffix_lower}":
+    return entry_lower in _lock_companion_candidates(
+        filename_lower,
+        stem_lower,
+        suffix_lower,
+        allow_any_word_slice=allow_any_word_slice,
+    )
+
+
+def _build_dir_sibling_index(
+    entry_names: Iterable[str],
+) -> tuple[frozenset[str], tuple[str, ...]]:
+    """Build a per-directory lowercased name set and active-download companion tuple."""
+    lower_names: set[str] = set()
+    download_companions: list[str] = []
+    for name in entry_names:
+        lower = name.lower()
+        if lower in lower_names:
+            continue
+        lower_names.add(lower)
+        if any(lower.endswith(ext) for ext in _ACTIVE_COMPANION_DOWNLOAD_EXTS):
+            download_companions.append(lower)
+    return (frozenset(lower_names), tuple(download_companions))
+
+
+def _matches_companion_in_index(
+    filename: str,
+    is_zero_byte: bool,
+    companion_all_exts: Sequence[str],
+    sibling_index: tuple[frozenset[str], tuple[str, ...]],
+) -> bool:
+    """Match companion download and Office lock files against a cached directory sibling index."""
+    lower_names, download_companions = sibling_index
+    filename_lower = filename.lower()
+    stem, suffix = os.path.splitext(filename)
+    stem_lower = stem.lower()
+    suffix_lower = suffix.lower()
+
+    direct_exts = (
+        companion_all_exts if is_zero_byte else _ACTIVE_COMPANION_DOWNLOAD_EXTS
+    )
+    for ext in direct_exts:
+        cand = f"{filename_lower}{ext}"
+        if cand != filename_lower and cand in lower_names:
             return True
-        if len(stem_lower) >= 8 and entry_lower == f"~${stem_lower[2:]}{suffix_lower}":
+
+    for cand in _lock_companion_candidates(
+        filename_lower,
+        stem_lower,
+        suffix_lower,
+        allow_any_word_slice=is_zero_byte,
+    ):
+        if cand != filename_lower and cand in lower_names:
             return True
+
+    if is_zero_byte and stem_lower:
+        for ext in _ACTIVE_COMPANION_DOWNLOAD_EXTS:
+            cand = f"{stem_lower}{ext}"
+            if cand != filename_lower and cand in lower_names:
+                return True
+        stem_prefix = f"{stem_lower}."
+        for entry_lower in download_companions:
+            if entry_lower != filename_lower and entry_lower.startswith(stem_prefix):
+                return True
     return False
 
 
@@ -720,6 +794,11 @@ class ScanFilter:
             if cleaned not in norm_exts:
                 norm_exts.append(cleaned)
         self.ignored_extensions: tuple[str, ...] = tuple(norm_exts)
+        companion_exts: list[str] = list(_ACTIVE_COMPANION_DOWNLOAD_EXTS)
+        for ext in self.ignored_extensions or DEFAULT_IGNORED_EXTENSIONS:
+            if ext not in companion_exts:
+                companion_exts.append(ext)
+        self._companion_all_exts: tuple[str, ...] = tuple(companion_exts)
 
         resolved_protected: list[str] = []
         for raw_p in protected_paths or ():
@@ -765,6 +844,10 @@ class ScanFilter:
         self._sortifyignore_cache: dict[
             str, tuple[tuple[bool, bool, bool, re.Pattern[str]], ...]
         ] = {}
+        self._snapshot_lock = threading.Lock()
+        self._dir_sibling_cache: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {}
+        self._open_write_snapshot: frozenset[tuple[int, int]] | None = None
+        self._open_write_snapshot_loaded: bool = False
 
     @classmethod
     def from_settings(
@@ -1278,11 +1361,84 @@ class ScanFilter:
         name = os.path.basename(str(path_str).rstrip("/\\"))
         return _is_transient_lock_name(name)
 
+    def refresh_active_write_snapshots(self) -> None:
+        """Clear cached directory sibling indices and open write handle snapshots."""
+        with self._snapshot_lock:
+            self._dir_sibling_cache.clear()
+            self._open_write_snapshot = None
+            self._open_write_snapshot_loaded = False
+
+    def _seed_dir_siblings(self, dir_abs: str, entry_names: Iterable[str]) -> None:
+        """Seed the per-directory sibling index cache from an already-completed scandir."""
+        norm_key = _norm_boundary_path(dir_abs)
+        sibling_index = _build_dir_sibling_index(entry_names)
+        with self._snapshot_lock:
+            self._dir_sibling_cache[norm_key] = sibling_index
+
+    def _get_dir_siblings(
+        self, parent_dir: str
+    ) -> tuple[frozenset[str], tuple[str, ...]] | None:
+        """Return the cached sibling index for parent_dir, scanning lazily on cache miss."""
+        norm_key = _norm_boundary_path(parent_dir)
+        with self._snapshot_lock:
+            cached = self._dir_sibling_cache.get(norm_key)
+            if cached is not None:
+                return cached
+            try:
+                with os.scandir(parent_dir) as entries:
+                    sibling_index = _build_dir_sibling_index(e.name for e in entries)
+            except OSError:
+                return None
+            self._dir_sibling_cache[norm_key] = sibling_index
+            return sibling_index
+
+    def _get_open_write_snapshot(self) -> frozenset[tuple[int, int]] | None:
+        """Lazily build and cache the open write handle (st_dev, st_ino) snapshot."""
+        from app.core.resilient_file_ops import snapshot_open_write_handles
+
+        with self._snapshot_lock:
+            if not self._open_write_snapshot_loaded:
+                self._open_write_snapshot = snapshot_open_write_handles()
+                self._open_write_snapshot_loaded = True
+            return self._open_write_snapshot
+
+    def _has_active_companion_for_stat(self, abs_p: str, st: os.stat_result) -> bool:
+        filename = os.path.basename(abs_p)
+        if not filename or _is_transient_lock_name(filename):
+            return False
+        parent_dir = os.path.dirname(abs_p) or "."
+        sibling_index = self._get_dir_siblings(parent_dir)
+        if sibling_index is None:
+            return False
+        return _matches_companion_in_index(
+            filename,
+            st.st_size == 0,
+            self._companion_all_exts,
+            sibling_index,
+        )
+
+    def _has_open_write_handle_for_stat(self, abs_p: str, st: os.stat_result) -> bool:
+        import app.core.resilient_file_ops as rfo
+
+        if rfo.has_open_write_handle is not rfo._DEFAULT_HAS_OPEN_WRITE_HANDLE:
+            return rfo.has_open_write_handle(abs_p)
+        snapshot = self._get_open_write_snapshot()
+        if snapshot is None:
+            return rfo.has_open_write_handle(abs_p)
+        return (st.st_dev, st.st_ino) in snapshot
+
     def has_active_companion_file(self, path_str: str) -> bool:
         """Return True when path_str has an active sibling download or lock companion file."""
-        return has_active_companion_file(
-            path_str, ignored_extensions=self.ignored_extensions
-        )
+        if not path_str:
+            return False
+        abs_p = os.path.abspath(os.fspath(path_str))
+        try:
+            st = os.stat(abs_p)
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        return self._has_active_companion_for_stat(abs_p, st)
 
     def has_open_write_handle(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when a regular non-symlink file has an active open write handle."""
@@ -1295,9 +1451,7 @@ class ScanFilter:
             return False
         if not stat.S_ISREG(st.st_mode):
             return False
-        from app.core.resilient_file_ops import has_open_write_handle
-
-        return has_open_write_handle(abs_p)
+        return self._has_open_write_handle_for_stat(abs_p, st)
 
     def is_actively_written(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when a regular non-symlink file has an active companion file or open write handle."""
@@ -1310,9 +1464,9 @@ class ScanFilter:
             return False
         if not stat.S_ISREG(st.st_mode):
             return False
-        if self.has_active_companion_file(abs_p):
+        if self._has_active_companion_for_stat(abs_p, st):
             return True
-        return self.has_open_write_handle(abs_p)
+        return self._has_open_write_handle_for_stat(abs_p, st)
 
     def is_quarantine(self, path_str: str, base_dir: str | None = None) -> bool:
         """Return True when path_str belongs to a staging or compliance quarantine folder."""
@@ -1639,6 +1793,9 @@ def _scan_dir_recursive(
 
         with os.scandir(scan_target) as entries:
             sorted_entries = sorted(entries, key=lambda e: e.name)
+            scan_filter._seed_dir_siblings(
+                scan_target, (entry.name for entry in sorted_entries)
+            )
             for entry in sorted_entries:
                 if (
                     entry.name in _INTERNAL_OWNED_DIRS
@@ -1738,6 +1895,7 @@ def get_files_recursively(
     )
     if rel_path == "":
         active_filter.diagnostics.reset(effective_max_depth=active_filter.max_depth)
+        active_filter.refresh_active_write_snapshots()
 
     start_depth = (
         len([s for s in rel_path.replace("\\", "/").strip("/").split("/") if s])

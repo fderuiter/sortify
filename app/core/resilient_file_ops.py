@@ -531,6 +531,95 @@ def _has_open_write_handle_windows(target_path: str) -> bool:
         return getattr(exc, "winerror", None) in _WIN32_SHARING_VIOLATION_CODES
 
 
+def _collect_open_write_inodes_linux(
+    proc_root: str = "/proc",
+) -> frozenset[tuple[int, int]]:
+    """Collect (st_dev, st_ino) pairs for regular files open for writing under proc_root."""
+    open_inodes: set[tuple[int, int]] = set()
+    try:
+        proc_entries = os.scandir(proc_root)
+    except OSError:
+        return frozenset()
+    with proc_entries:
+        for proc_entry in proc_entries:
+            pid_name = proc_entry.name
+            if not pid_name.isdigit():
+                continue
+            fd_dir = os.path.join(proc_root, pid_name, "fd")
+            try:
+                fd_entries = os.scandir(fd_dir)
+            except OSError:
+                continue
+            with fd_entries:
+                for fd_entry in fd_entries:
+                    try:
+                        fd_st = os.stat(fd_entry.path)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(fd_st.st_mode):
+                        continue
+                    if _linux_fd_has_write_flag(
+                        pid_name, fd_entry.name, fd_entry.path, proc_root=proc_root
+                    ):
+                        open_inodes.add((fd_st.st_dev, fd_st.st_ino))
+    return frozenset(open_inodes)
+
+
+def _collect_open_write_inodes_psutil() -> frozenset[tuple[int, int]]:
+    """Collect (st_dev, st_ino) pairs for regular files open for writing via one psutil pass."""
+    import psutil
+
+    open_inodes: set[tuple[int, int]] = set()
+    try:
+        proc_iter = psutil.process_iter(["pid"])
+    except (psutil.Error, OSError):
+        return frozenset()
+
+    for proc in proc_iter:
+        try:
+            open_files = proc.open_files()
+        except (psutil.Error, OSError):
+            continue
+        for of in open_files:
+            of_path = getattr(of, "path", "")
+            if not of_path:
+                continue
+            is_write = False
+            raw_mode = getattr(of, "mode", None)
+            if isinstance(raw_mode, str) and raw_mode:
+                is_write = any(ch in raw_mode for ch in ("w", "a", "+"))
+            else:
+                fd_num = getattr(of, "fd", -1)
+                proc_pid = int(getattr(proc, "pid", -1))
+                if (
+                    isinstance(fd_num, int)
+                    and fd_num >= 0
+                    and _darwin_fd_has_write_flag(proc_pid, fd_num)
+                ):
+                    is_write = True
+            if not is_write:
+                continue
+            try:
+                of_st = os.stat(of_path)
+            except OSError:
+                continue
+            if stat.S_ISREG(of_st.st_mode):
+                open_inodes.add((of_st.st_dev, of_st.st_ino))
+    return frozenset(open_inodes)
+
+
+def snapshot_open_write_handles() -> frozenset[tuple[int, int]] | None:
+    """Capture a point-in-time set of (st_dev, st_ino) pairs for open write handles.
+
+    Returns None on Windows where per-file CreateFileW share-mode probing is O(1).
+    """
+    if sys.platform == "win32":
+        return None
+    if sys.platform.startswith("linux"):
+        return _collect_open_write_inodes_linux()
+    return _collect_open_write_inodes_psutil()
+
+
 def has_open_write_handle(path: str | os.PathLike[str]) -> bool:
     """Return True when any process currently holds an open write handle on path."""
     if not path:
@@ -548,6 +637,9 @@ def has_open_write_handle(path: str | os.PathLike[str]) -> bool:
     if sys.platform.startswith("linux"):
         return _has_open_write_handle_linux(st.st_dev, st.st_ino)
     return _has_open_write_handle_psutil(target_path, st.st_dev, st.st_ino)
+
+
+_DEFAULT_HAS_OPEN_WRITE_HANDLE = has_open_write_handle
 
 
 @contextmanager

@@ -2019,29 +2019,31 @@ def _prepare_chunk_move_item(
     runtime_settings: Any,
     db_lock: threading.Lock,
     chunk_hash_map: dict[str, str] | None = None,
+    scan_filter: Any = None,
 ) -> dict[str, Any] | None:
     """Pre-compute source metadata, sensitivity routing, and pre-move SHA-256 off-thread without DB writes."""
     source_path = item["source_path"]
     if not os.path.lexists(source_path):
         return None
 
-    if runtime_settings is not None:
+    item_filter = scan_filter
+    if item_filter is None and runtime_settings is not None:
         from app.core.scanner import ScanFilter
 
         item_filter = ScanFilter.from_settings(
             settings=runtime_settings, base_dir=base_dir, max_depth=None
         )
-        if (
-            item_filter.is_protected(source_path)
-            or item_filter.is_package_bundle(source_path)
-            or item_filter.is_project_dir(source_path)
-            or item_filter.is_ignored_dir(source_path)
-            or item_filter.is_sortifyignored(source_path)
-            or item_filter.has_ignored_extension(source_path, base_dir=base_dir)
-            or item_filter.is_transient_lock(source_path, base_dir=base_dir)
-            or item_filter.is_actively_written(source_path, base_dir=base_dir)
-        ):
-            return None
+    if item_filter is not None and (
+        item_filter.is_protected(source_path)
+        or item_filter.is_package_bundle(source_path)
+        or item_filter.is_project_dir(source_path)
+        or item_filter.is_ignored_dir(source_path)
+        or item_filter.is_sortifyignored(source_path)
+        or item_filter.has_ignored_extension(source_path, base_dir=base_dir)
+        or item_filter.is_transient_lock(source_path, base_dir=base_dir)
+        or item_filter.is_actively_written(source_path, base_dir=base_dir)
+    ):
+        return None
 
     content = item["content"]
     filename = item["filename"]
@@ -3925,6 +3927,9 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             )
                     break
 
+                if chunk_idx > 0:
+                    scan_filter.refresh_active_write_snapshots()
+
                 self.transition_to(
                     MoveEngineState.MOVING_CHUNK,
                     context={"chunk_index": chunk_idx, "total_chunks": total_chunks},
@@ -4029,6 +4034,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 runtime_settings,
                                 db_lock,
                                 chunk_hash_map,
+                                scan_filter,
                             )
                             for item in chunk
                         ],

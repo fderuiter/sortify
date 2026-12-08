@@ -5,6 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from app.core.resilient_file_ops import (
+    _collect_open_write_inodes_linux,
+    _collect_open_write_inodes_psutil,
     _darwin_fd_has_write_flag,
     _has_open_write_handle_linux,
     _has_open_write_handle_psutil,
@@ -14,6 +16,7 @@ from app.core.resilient_file_ops import (
     resilient_move,
     resilient_remove,
     resilient_rmtree,
+    snapshot_open_write_handles,
 )
 
 pytestmark = pytest.mark.cross_platform
@@ -641,3 +644,113 @@ def test_has_open_write_handle_windows_share_checks(tmp_path):
     ):
         assert _has_open_write_handle_windows(target) is True
     assert all(mode == (0x00000001 | 0x00000004) for mode in seen_share_modes)
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Tests Linux /proc/<pid>/fd symlink snapshot semantics",
+)
+def test_collect_open_write_inodes_linux_snapshot(tmp_path):
+    ro_file = tmp_path / "readonly.bin"
+    ro_file.write_bytes(b"ro")
+    rw_file = tmp_path / "writing.bin"
+    rw_file.write_bytes(b"rw")
+    sub_dir = tmp_path / "subdir"
+    sub_dir.mkdir()
+
+    ro_st = os.stat(ro_file)
+    rw_st = os.stat(rw_file)
+
+    assert (
+        _collect_open_write_inodes_linux(str(tmp_path / "missing_proc")) == frozenset()
+    )
+
+    fake_proc = tmp_path / "proc"
+    (fake_proc / "self").mkdir(parents=True)
+
+    pid_ro = fake_proc / "201"
+    (pid_ro / "fd").mkdir(parents=True)
+    (pid_ro / "fdinfo").mkdir(parents=True)
+    os.symlink(ro_file, pid_ro / "fd" / "3")
+    (pid_ro / "fdinfo" / "3").write_text("flags:\t0100000\n", encoding="utf-8")
+    os.symlink(sub_dir, pid_ro / "fd" / "4")
+    (pid_ro / "fdinfo" / "4").write_text("flags:\t0100001\n", encoding="utf-8")
+
+    pid_rw = fake_proc / "202"
+    (pid_rw / "fd").mkdir(parents=True)
+    (pid_rw / "fdinfo").mkdir(parents=True)
+    os.symlink(rw_file, pid_rw / "fd" / "5")
+    (pid_rw / "fdinfo" / "5").write_text("flags:\t0100002\n", encoding="utf-8")
+
+    snap = _collect_open_write_inodes_linux(str(fake_proc))
+    assert (rw_st.st_dev, rw_st.st_ino) in snap
+    assert (ro_st.st_dev, ro_st.st_ino) not in snap
+
+
+def test_collect_open_write_inodes_psutil_and_dispatch(tmp_path):
+    from types import SimpleNamespace
+
+    import psutil
+
+    ro_file = tmp_path / "ro.txt"
+    ro_file.write_text("ro", encoding="utf-8")
+    rw_file = tmp_path / "rw.txt"
+    rw_file.write_text("rw", encoding="utf-8")
+    darwin_file = tmp_path / "darwin_rw.txt"
+    darwin_file.write_text("drw", encoding="utf-8")
+
+    ro_st = os.stat(ro_file)
+    rw_st = os.stat(rw_file)
+    darwin_st = os.stat(darwin_file)
+
+    class _FakeProc:
+        def __init__(self, pid, files, err=None):
+            self.pid = pid
+            self._files = files
+            self._err = err
+
+        def open_files(self):
+            if self._err is not None:
+                raise self._err
+            return self._files
+
+    procs = [
+        _FakeProc(10, [], err=psutil.AccessDenied(pid=10)),
+        _FakeProc(11, [SimpleNamespace(path=str(ro_file), fd=3, mode="r")]),
+        _FakeProc(12, [SimpleNamespace(path=str(rw_file), fd=4, mode="w")]),
+        _FakeProc(13, [SimpleNamespace(path=str(darwin_file), fd=5)]),
+    ]
+    with (
+        patch("psutil.process_iter", return_value=procs),
+        patch(
+            "app.core.resilient_file_ops._darwin_fd_has_write_flag",
+            return_value=True,
+        ),
+    ):
+        snap = _collect_open_write_inodes_psutil()
+    assert (rw_st.st_dev, rw_st.st_ino) in snap
+    assert (darwin_st.st_dev, darwin_st.st_ino) in snap
+    assert (ro_st.st_dev, ro_st.st_ino) not in snap
+
+    with patch("app.core.resilient_file_ops.sys.platform", "win32"):
+        assert snapshot_open_write_handles() is None
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "linux"),
+        patch(
+            "app.core.resilient_file_ops._collect_open_write_inodes_linux",
+            return_value=frozenset({(1, 2)}),
+        ) as mock_linux,
+    ):
+        assert snapshot_open_write_handles() == frozenset({(1, 2)})
+        mock_linux.assert_called_once()
+
+    with (
+        patch("app.core.resilient_file_ops.sys.platform", "darwin"),
+        patch(
+            "app.core.resilient_file_ops._collect_open_write_inodes_psutil",
+            return_value=frozenset({(3, 4)}),
+        ) as mock_psutil,
+    ):
+        assert snapshot_open_write_handles() == frozenset({(3, 4)})
+        mock_psutil.assert_called_once()

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "329a5be33752a8f8041264ec8544b0c93781930a92349f4240ee17d607f67a83"
+    "checksum": "93d8f644c69565e9dd790989c99fb6e564a3ae740263352e955e8269344a3c54"
   },
   "classes": [
     {
@@ -654,6 +654,19 @@
             }
           ],
           "returns": "str | None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "refresh_active_write_snapshots",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,
