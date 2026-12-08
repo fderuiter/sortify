@@ -720,3 +720,49 @@ def test_spec_file_fails_closed_on_missing_required_packages_and_sqlcipher(
         return real_find_spec(name, *args, **kwargs)
 
     _exec_spec(find_spec_side_effect=hide_optional_aliases)
+
+
+def test_spec_collects_textual_widget_submodules(tmp_path, monkeypatch):
+    """Verify smart-autosorter.spec bundles lazily-imported textual.widgets submodules."""
+    spec_path = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "smart-autosorter.spec"
+    )
+    with open(spec_path, encoding="utf-8") as f:
+        spec_content = f.read()
+
+    monkeypatch.chdir(tmp_path)
+    mock_analysis = MagicMock()
+    mock_globals = {
+        "Analysis": mock_analysis,
+        "PYZ": MagicMock(),
+        "EXE": MagicMock(),
+        "COLLECT": MagicMock(),
+        "SPEC": os.path.join(str(tmp_path), "smart-autosorter.spec"),
+        "__file__": spec_path,
+    }
+    mock_hooks = MagicMock()
+    mock_hooks.collect_all.return_value = ([], [], [])
+    mock_hooks.copy_metadata.return_value = []
+    mock_hooks.collect_data_files.return_value = []
+    mock_hooks.collect_submodules.return_value = [
+        "textual.widgets._tab_pane",
+        "textual.widgets._switch",
+    ]
+
+    with (
+        patch.dict("os.environ", {"LITE_BUILD": "1", "CPU_BUILD": "0"}),
+        patch.dict(
+            sys.modules,
+            {
+                "PyInstaller": MagicMock(),
+                "PyInstaller.utils": MagicMock(),
+                "PyInstaller.utils.hooks": mock_hooks,
+            },
+        ),
+    ):
+        exec(spec_content, mock_globals)
+
+    mock_hooks.collect_submodules.assert_called_once_with("textual.widgets")
+    hiddenimports = mock_analysis.call_args.kwargs["hiddenimports"]
+    assert "textual.widgets._tab_pane" in hiddenimports
+    assert "textual.widgets._switch" in hiddenimports

@@ -557,3 +557,59 @@ def test_normalize_archive_timestamps_and_extract_preserves_mtime(tmp_path):
     extracted_sdist = extracted / "wheels" / "llama_cpp_python-0.3.37.tar.gz"
     assert extracted_sdist.read_bytes() == b"deterministic-sdist-bytes"
     assert int(extracted_sdist.stat().st_mtime) == NORMALIZED_ARCHIVE_EPOCH
+
+
+def test_stage_verified_onnx_model_delegates_to_uv_on_import_error(tmp_path):
+    """When host Python lacks project deps (uv --no-project), delegate ONNX staging via uv run --isolated --frozen --no-dev."""
+    import builtins
+
+    from scripts.prepare_offline import stage_verified_onnx_model
+
+    bundle_dir = tmp_path / "offline_bundle"
+    bundle_dir.mkdir(parents=True)
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "app.core.downloader":
+            raise ModuleNotFoundError("No module named 'pydantic'")
+        return real_import(name, *args, **kwargs)
+
+    # 1. Successful delegation returns bundle_dir / "model"
+    with (
+        patch("builtins.__import__", side_effect=fake_import),
+        patch("scripts.prepare_offline.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = MagicMock(returncode=0)
+        result = stage_verified_onnx_model(bundle_dir)
+        assert result == bundle_dir / "model"
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args[0][0]
+        assert cmd[:6] == [
+            "uv",
+            "run",
+            "--isolated",
+            "--frozen",
+            "--no-dev",
+            "python",
+        ]
+        assert "_allow_uv_delegate=False" in cmd[7]
+        assert mock_run.call_args.kwargs["cwd"] == str(REPO_ROOT)
+
+    # 2. Subprocess failure fails closed with RuntimeError
+    with (
+        patch("builtins.__import__", side_effect=fake_import),
+        patch("scripts.prepare_offline.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = MagicMock(returncode=1)
+        with pytest.raises(RuntimeError, match="exit code 1"):
+            stage_verified_onnx_model(bundle_dir)
+
+    # 3. _allow_uv_delegate=False re-raises ImportError without recursing
+    with (
+        patch("builtins.__import__", side_effect=fake_import),
+        patch("scripts.prepare_offline.subprocess.run") as mock_run,
+    ):
+        with pytest.raises(ModuleNotFoundError, match="pydantic"):
+            stage_verified_onnx_model(bundle_dir, _allow_uv_delegate=False)
+        mock_run.assert_not_called()

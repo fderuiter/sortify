@@ -8,7 +8,7 @@ import re
 import sys
 
 # Removed customtkinter
-from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metadata
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 # Core machine learning and NLP dependencies required for offline processing
 is_lite = os.environ.get("LITE_BUILD") == "1"
@@ -17,7 +17,7 @@ ml_packages = []
 ml_metadata_packages = []
 datas = []
 binaries = []
-hiddenimports = []
+hiddenimports = list(collect_submodules("textual.widgets"))
 
 excludes = [
     'tkinter', 'tcl', 'tk', '_tkinter', 'sqlite3', '_sqlite3',
