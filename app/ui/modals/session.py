@@ -22,7 +22,7 @@ from app.core.resilient_file_ops import _set_posix_mode
 from app.core.text_utils import sanitize_secret_patterns
 from app.log_filter import scrub_diagnostic_text
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.notifications import TROUBLESHOOTING_URL, notify
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
     """Modal dialog for recovering interrupted file sorting sessions."""
 
     HELP_URL = f"{TROUBLESHOOTING_URL}#session-recovery"
+    SAFE_INITIAL_FOCUS = "#btn-cancel"
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
@@ -51,39 +52,9 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
         margin-top: 0;
         margin-bottom: 0;
     }
-    .button-row {
-        layout: grid;
-        grid-size: 4;
-        grid-columns: 1fr 1fr 1fr 1fr;
-        grid-gutter: 0 1;
-    }
-    .button-row.no-resume {
-        grid-size: 3;
-        grid-columns: 1fr 1fr 1fr;
-    }
-    .button-row Button {
-        width: 100%;
-        min-width: 0;
-        margin: 0;
-    }
     Button:focus {
         border: heavy $accent;
         text-style: bold;
-    }
-    SessionRecoveryModal {
-        &.compact .button-row, &.narrow .button-row {
-            grid-size: 2;
-            grid-columns: 1fr 1fr;
-        }
-        &.narrow .button-row.no-resume {
-            grid-size: 3;
-            grid-columns: 1fr 1fr 1fr;
-        }
-        &.compact .button-row Button {
-            height: 1;
-            min-height: 1;
-            border: none;
-        }
     }
     """
 
@@ -112,7 +83,7 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
             else "Interrupted Session Detected"
         )
         conflict_summary = self.session_info.get("conflict_summary")
-        btn_row_classes = "button-row" if can_resume else "button-row no-resume"
+        btn_row_classes = None if can_resume else "no-resume"
 
         with ModalBox(classes="modal-box"):
             yield Heading(
@@ -137,47 +108,49 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
                     )
                 yield Heading("Select session recovery action:", level=2)
 
-            with Horizontal(classes=btn_row_classes):
-                btn_clean = Button("Clean", id="btn-clean", variant="error")
-                btn_clean.tooltip = "Discard session files and clean workspace"
-                yield btn_clean
+            btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
+            btn_cancel.tooltip = "Cancel recovery dialog without modifying files"
 
-                btn_rollback = Button(
-                    "Rollback",
-                    id="btn-rollback",
-                    variant="primary" if not can_resume else "warning",
-                )
-                btn_rollback.tooltip = (
-                    "Retry rolling back remaining unmodified files"
-                    if not can_resume
-                    else "Rollback partial file moves from interrupted run"
-                )
-                yield btn_rollback
+            btn_help = Button("Help", id="btn-help", variant="default")
+            btn_help.tooltip = "Open session recovery troubleshooting guide"
 
-                btn_help = Button("Help", id="btn-help", variant="default")
-                btn_help.tooltip = "Open session recovery troubleshooting guide"
-                yield btn_help
+            btn_clean = Button("Clean", id="btn-clean", variant="error")
+            btn_clean.tooltip = "Discard session files and clean workspace"
 
-                btn_resume = Button("Resume", id="btn-resume", variant="primary")
-                btn_resume.tooltip = "Resume pending file moves for interrupted run"
-                if not can_resume:
-                    btn_resume.disabled = True
-                    btn_resume.display = False
-                yield btn_resume
+            btn_rollback = Button(
+                "Rollback",
+                id="btn-rollback",
+                variant="primary" if not can_resume else "warning",
+            )
+            btn_rollback.tooltip = (
+                "Retry rolling back remaining unmodified files"
+                if not can_resume
+                else "Rollback partial file moves from interrupted run"
+            )
+
+            btn_resume = Button("Resume", id="btn-resume", variant="primary")
+            btn_resume.tooltip = "Resume pending file moves for interrupted run"
+            if not can_resume:
+                btn_resume.disabled = True
+                btn_resume.display = False
+
+            yield ModalActionBar(
+                left=[btn_cancel, btn_help],
+                right=[btn_clean, btn_rollback, btn_resume],
+                classes=btn_row_classes,
+            )
 
     def on_mount(self) -> None:
-        """Focus primary recovery action on mount and emit screen reader announcement."""
+        """Focus Cancel safely on mount and emit screen reader announcement."""
         super().on_mount()
         can_resume = self._can_resume()
         conflict_summary = self.session_info.get("conflict_summary")
         if can_resume:
-            self.query_one("#btn-resume", Button).focus()
             msg = "Opened interrupted session recovery dialog."
             if conflict_summary:
                 msg = f"{msg} {conflict_summary}"
             self.announce(msg)
         else:
-            self.query_one("#btn-rollback", Button).focus()
             cause = (
                 conflict_summary
                 or "Undo stopped due to file conflicts. Resume is unavailable; choose Rollback or Clean."
@@ -239,6 +212,7 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
     """Modal dialog for recovering multiple interrupted file sorting sessions."""
 
     HELP_URL = f"{TROUBLESHOOTING_URL}#multi-session-recovery"
+    SAFE_INITIAL_FOCUS = ("#sessions-table", "#btn-cancel")
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
@@ -381,37 +355,32 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
                     level=2,
                     classes="actions-heading",
                 )
-                with Horizontal(classes="button-row item-button-row"):
-                    btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
-                    btn_cancel.tooltip = "Cancel recovery dialog"
-                    yield btn_cancel
+                btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
+                btn_cancel.tooltip = "Cancel recovery dialog"
 
-                    btn_help = Button("Help", id="btn-help", variant="default")
-                    btn_help.tooltip = "Open session recovery troubleshooting guide"
-                    yield btn_help
+                btn_help = Button("Help", id="btn-help", variant="default")
+                btn_help.tooltip = "Open session recovery troubleshooting guide"
 
-                    btn_clean = Button("Clean", id="btn-clean", variant="error")
-                    btn_clean.tooltip = (
-                        "Discard selected session files and clean record"
-                    )
-                    yield btn_clean
+                btn_clean = Button("Clean", id="btn-clean", variant="error")
+                btn_clean.tooltip = "Discard selected session files and clean record"
 
-                    btn_rollback = Button(
-                        "Rollback", id="btn-rollback", variant="warning"
-                    )
-                    btn_rollback.tooltip = (
-                        "Rollback partial file moves for selected session"
-                    )
-                    yield btn_rollback
+                btn_rollback = Button("Rollback", id="btn-rollback", variant="warning")
+                btn_rollback.tooltip = (
+                    "Rollback partial file moves for selected session"
+                )
 
-                    btn_resume = Button("Resume", id="btn-resume", variant="primary")
-                    btn_resume.tooltip = (
-                        "Resume pending file moves for selected session"
-                    )
-                    yield btn_resume
+                btn_resume = Button("Resume", id="btn-resume", variant="primary")
+                btn_resume.tooltip = "Resume pending file moves for selected session"
+
+                yield ModalActionBar(
+                    left=[btn_cancel, btn_help],
+                    right=[btn_clean, btn_rollback, btn_resume],
+                    grid=True,
+                    classes="item-button-row",
+                )
 
     def on_mount(self) -> None:
-        """Initialize table columns, populate rows, and announce session count."""
+        """Initialize table columns, populate rows, announce session count, and focus safely."""
         super().on_mount()
         table = self.query_one("#sessions-table", DataTable)
         table.cursor_type = "row"
@@ -427,12 +396,7 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         self.announce(
             f"Opened multi-session recovery dialog. Detected {count} abandoned sessions.{conflict_note}"
         )
-        with contextlib.suppress(QueryError, AppError, ScreenError):
-            btn_resume = self.query_one("#btn-resume", Button)
-            if btn_resume.display and not btn_resume.disabled:
-                btn_resume.focus()
-            else:
-                self.query_one("#btn-rollback", Button).focus()
+        self._apply_safe_initial_focus()
 
     def _refresh_table(self) -> None:
         """Refresh DataTable rows from self.sessions."""
@@ -636,6 +600,8 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
 
 class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     """Consolidated pre-flight review and confirmation dialog before executing session undo."""
+
+    SAFE_INITIAL_FOCUS = "#btn-cancel-rollback"
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel rollback dialog", show=True),
@@ -1002,20 +968,17 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     chk.tooltip = "When enabled, missing sorted files are skipped and the session transitions to Rolled Back"
                     yield chk
 
-            with Horizontal(classes="button-row"):
-                btn_cancel = Button(
-                    "Cancel", id="btn-cancel-rollback", variant="default"
-                )
-                btn_cancel.tooltip = "Cancel and close pre-flight undo review"
-                yield btn_cancel
+            btn_cancel = Button("Cancel", id="btn-cancel-rollback", variant="default")
+            btn_cancel.tooltip = "Cancel and close pre-flight undo review"
 
-                btn_confirm = Button(
-                    "Execute Undo",
-                    id="btn-confirm-rollback",
-                    variant="error",
-                )
-                btn_confirm.tooltip = "Execute undo for the selected steps"
-                yield btn_confirm
+            btn_confirm = Button(
+                "Execute Undo",
+                id="btn-confirm-rollback",
+                variant="error",
+            )
+            btn_confirm.tooltip = "Execute undo for the selected steps"
+
+            yield ModalActionBar(left=[btn_cancel], right=[btn_confirm], grid=True)
 
     def on_mount(self) -> None:
         """Initialize items, run pre-flight simulation, populate table and focus controls."""
@@ -1071,12 +1034,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._run_full_preflight()
         self._refresh_table()
 
-        if self.history_error:
-            with contextlib.suppress(QueryError, AppError, ScreenError):
-                self.query_one("#btn-cancel-rollback", Button).focus()
-        else:
-            with contextlib.suppress(QueryError, AppError, ScreenError):
-                self.query_one("#btn-confirm-rollback", Button).focus()
+        self._apply_safe_initial_focus()
 
         raw_mount_summ = (self.preview_data or {}).get("summary")
         summ = raw_mount_summ if isinstance(raw_mount_summ, dict) else {}

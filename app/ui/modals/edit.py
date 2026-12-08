@@ -26,7 +26,7 @@ from app.core.path_utils import (
 )
 from app.core.rule_scopes import resolve_scoped_settings
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 
 logger = logging.getLogger(__name__)
 
@@ -3315,10 +3315,10 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     self.query_one(f"#select-action-{first_gid}", Select).focus()
                 except (LookupError, AttributeError):
                     with contextlib.suppress(LookupError, AttributeError):
-                        self.query_one("#btn-confirm-duplicates", Button).focus()
+                        self.query_one("#btn-cancel-duplicates", Button).focus()
             else:
                 with contextlib.suppress(LookupError, AttributeError):
-                    self.query_one("#btn-confirm-duplicates", Button).focus()
+                    self.query_one("#btn-cancel-duplicates", Button).focus()
         if self.OPEN_ANNOUNCEMENT:
             self.announce(self.OPEN_ANNOUNCEMENT)
 
@@ -3601,30 +3601,29 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                             )
                             yield sel
 
-            with Horizontal(classes="button-row"):
-                btn_confirm = Button(
-                    "Apply & Execute Moves",
-                    variant="primary",
-                    id="btn-confirm-duplicates",
-                )
-                btn_confirm.tooltip = (
-                    "Confirm collision resolution selections and continue execution"
-                )
-                setattr(
-                    btn_confirm,
-                    "aria_label",
-                    "Confirm collision resolution selections and continue execution",
-                )
-                yield btn_confirm
+            btn_cancel = Button("Cancel", id="btn-cancel-duplicates")
+            btn_cancel.tooltip = "Cancel collision resolution and abort execution"
+            setattr(
+                btn_cancel,
+                "aria_label",
+                "Cancel collision resolution and abort execution",
+            )
 
-                btn_cancel = Button("Cancel", id="btn-cancel-duplicates")
-                btn_cancel.tooltip = "Cancel collision resolution and abort execution"
-                setattr(
-                    btn_cancel,
-                    "aria_label",
-                    "Cancel collision resolution and abort execution",
-                )
-                yield btn_cancel
+            btn_confirm = Button(
+                "Apply & Execute Moves",
+                variant="primary",
+                id="btn-confirm-duplicates",
+            )
+            btn_confirm.tooltip = (
+                "Confirm collision resolution selections and continue execution"
+            )
+            setattr(
+                btn_confirm,
+                "aria_label",
+                "Confirm collision resolution selections and continue execution",
+            )
+
+            yield ModalActionBar(left=[btn_cancel], right=[btn_confirm])
 
     def _sync_overwrite_warning(self, announce_warning: bool = False) -> None:
         """Toggle the overwrite warning banner and optionally announce it."""
@@ -3953,30 +3952,29 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                             )
                             yield sel
 
-            with Horizontal(classes="button-row"):
-                btn_confirm = Button(
-                    "Confirm Duplicate Cleanup",
-                    variant="primary",
-                    id="btn-confirm-duplicates",
-                )
-                btn_confirm.tooltip = (
-                    "Confirm duplicate cleanup actions and continue execution"
-                )
-                setattr(
-                    btn_confirm,
-                    "aria_label",
-                    "Confirm duplicate cleanup actions and continue execution",
-                )
-                yield btn_confirm
+            btn_cancel = Button("Cancel", id="btn-cancel-duplicates")
+            btn_cancel.tooltip = "Cancel duplicate review and abort execution"
+            setattr(
+                btn_cancel,
+                "aria_label",
+                "Cancel duplicate review and abort execution",
+            )
 
-                btn_cancel = Button("Cancel", id="btn-cancel-duplicates")
-                btn_cancel.tooltip = "Cancel duplicate review and abort execution"
-                setattr(
-                    btn_cancel,
-                    "aria_label",
-                    "Cancel duplicate review and abort execution",
-                )
-                yield btn_cancel
+            btn_confirm = Button(
+                "Confirm Duplicate Cleanup",
+                variant="primary",
+                id="btn-confirm-duplicates",
+            )
+            btn_confirm.tooltip = (
+                "Confirm duplicate cleanup actions and continue execution"
+            )
+            setattr(
+                btn_confirm,
+                "aria_label",
+                "Confirm duplicate cleanup actions and continue execution",
+            )
+
+            yield ModalActionBar(left=[btn_cancel], right=[btn_confirm])
 
     def _refresh_cluster_role_labels(self, gid: str, chosen_orig: str) -> None:
         """Update [Original] and [Duplicate] row labels immediately for a cluster."""
@@ -4114,15 +4112,12 @@ class FilteredExecutionConfirmModal(ResponsiveModalScreen[str | None]):
             padding: 0 1;
             margin-bottom: 0;
         }
-        &.narrow .button-row {
-            layout: grid;
-            grid-size: 1;
-            grid-rows: auto;
+        &.narrow .modal-action-bar.modal-action-flex .modal-action-slot {
+            layout: vertical;
+            width: 100%;
             height: auto;
-            min-height: 0;
-            margin-top: 0;
         }
-        &.narrow .button-row Button {
+        &.narrow .modal-action-bar.modal-action-flex Button {
             width: 100%;
             height: 1;
             min-height: 1;
@@ -4132,6 +4127,8 @@ class FilteredExecutionConfirmModal(ResponsiveModalScreen[str | None]):
         }
     }
     """
+
+    SAFE_INITIAL_FOCUS = "#btn-filtered-exec-cancel"
 
     def __init__(
         self,
@@ -4212,53 +4209,45 @@ class FilteredExecutionConfirmModal(ResponsiveModalScreen[str | None]):
                     classes="filtered-exec-note",
                     markup=False,
                 )
-            with Horizontal(classes="button-row"):
-                btn_cancel = Button(
-                    "Cancel",
-                    id="btn-filtered-exec-cancel",
-                    variant="default",
-                )
-                btn_cancel.tooltip = "Cancel execution and return to filtered plan tree"
-                yield btn_cancel
+            btn_cancel = Button(
+                "Cancel",
+                id="btn-filtered-exec-cancel",
+                variant="default",
+            )
+            btn_cancel.tooltip = "Cancel execution and return to filtered plan tree"
 
-                has_visible_files = self.visible_included_count > 0
+            has_visible_files = self.visible_included_count > 0
 
-                btn_full = Button(
-                    f"Execute Full Plan ({self.total_included_count})",
-                    id="btn-filtered-exec-full",
-                    variant="default" if has_visible_files else "primary",
-                )
-                btn_full.tooltip = f"Execute all {self.total_included_count} included files in the full plan"
-                yield btn_full
+            btn_full = Button(
+                f"Execute Full Plan ({self.total_included_count})",
+                id="btn-filtered-exec-full",
+                variant="default" if has_visible_files else "primary",
+            )
+            btn_full.tooltip = f"Execute all {self.total_included_count} included files in the full plan"
 
-                btn_visible = Button(
-                    f"Execute Visible Only ({self.visible_included_count})",
-                    id="btn-filtered-exec-visible",
-                    variant="primary" if has_visible_files else "default",
-                    disabled=not has_visible_files,
-                )
-                btn_visible.tooltip = (
-                    f"Execute only the {self.visible_included_count} visible included files"
-                    if has_visible_files
-                    else "Disabled: No visible included files match the active search filter"
-                )
-                yield btn_visible
+            btn_visible = Button(
+                f"Execute Visible Only ({self.visible_included_count})",
+                id="btn-filtered-exec-visible",
+                variant="primary" if has_visible_files else "default",
+                disabled=not has_visible_files,
+            )
+            btn_visible.tooltip = (
+                f"Execute only the {self.visible_included_count} visible included files"
+                if has_visible_files
+                else "Disabled: No visible included files match the active search filter"
+            )
+
+            yield ModalActionBar(left=[btn_cancel], right=[btn_full, btn_visible])
 
     def on_mount(self) -> None:
-        """Focus primary action button and announce filtered execution dialog."""
+        """Focus Cancel safely and announce filtered execution dialog."""
         super().on_mount()
         if self.visible_included_count <= 0:
-            full_matches = self.query("#btn-filtered-exec-full")
-            if full_matches:
-                full_matches.first(Button).focus()
             self.announce(
                 f"Confirm Filtered Execution: 0 visible included files match the active filter; "
                 f"Execute Visible Only is disabled. {self.hidden_included_count} included file(s) hidden by search filter."
             )
         else:
-            matches = self.query("#btn-filtered-exec-visible")
-            if matches:
-                matches.first(Button).focus()
             self.announce(
                 f"Confirm Filtered Execution: {self.hidden_included_count} included file(s) hidden by search filter."
             )

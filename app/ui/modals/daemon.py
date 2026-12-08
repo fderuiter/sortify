@@ -14,7 +14,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Input, Label, Static
 
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 
 logger = logging.getLogger(__name__)
 
@@ -393,30 +393,32 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     markup=False,
                 )
 
-            with Horizontal(classes="button-row"):
-                btn_start = Button("Start", id="btn-daemon-start", variant="success")
-                btn_start.tooltip = (
-                    "Start a detached background watcher for the selected folder"
-                )
-                yield btn_start
-                btn_toggle = Button(
-                    "Pause/Resume", id="btn-daemon-toggle", variant="warning"
-                )
-                btn_toggle.tooltip = (
-                    "Pause or resume background watching for the selected folder"
-                )
-                yield btn_toggle
-                btn_stop = Button("Stop", id="btn-daemon-stop", variant="error")
-                btn_stop.tooltip = (
-                    "Stop the running background watcher for the selected folder"
-                )
-                yield btn_stop
-                btn_remove = Button("Remove", id="btn-daemon-remove", variant="default")
-                btn_remove.tooltip = "Stop (if active) and remove the selected folder from WATCH_DIRECTORIES"
-                yield btn_remove
-                btn_close = Button("Close", id="btn-close", variant="primary")
-                btn_close.tooltip = "Close the daemon watch manager dialog"
-                yield btn_close
+            btn_close = Button("Close", id="btn-close", variant="primary")
+            btn_close.tooltip = "Close the daemon watch manager dialog"
+            btn_remove = Button("Remove", id="btn-daemon-remove", variant="default")
+            btn_remove.tooltip = (
+                "Stop (if active) and remove the selected folder from WATCH_DIRECTORIES"
+            )
+            btn_stop = Button("Stop", id="btn-daemon-stop", variant="error")
+            btn_stop.tooltip = (
+                "Stop the running background watcher for the selected folder"
+            )
+            btn_toggle = Button(
+                "Pause/Resume", id="btn-daemon-toggle", variant="warning"
+            )
+            btn_toggle.tooltip = (
+                "Pause or resume background watching for the selected folder"
+            )
+            btn_start = Button("Start", id="btn-daemon-start", variant="success")
+            btn_start.tooltip = (
+                "Start a detached background watcher for the selected folder"
+            )
+            yield ModalActionBar(
+                left=[btn_close],
+                center=[btn_remove, btn_stop, btn_toggle],
+                right=[btn_start],
+                grid=True,
+            )
 
     def on_mount(self) -> None:
         """Populate initial watched folders table and query live watcher status."""

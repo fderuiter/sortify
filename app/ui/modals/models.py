@@ -18,7 +18,7 @@ from textual.widgets import (
 )
 
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
@@ -602,40 +602,39 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                         inp_zip.tooltip = "Optional path to offline_bundle.zip or smart-autosorter-models.zip to hydrate"
                         yield inp_zip
 
-            with Horizontal(classes="button-row"):
-                btn_start = Button("Start Download", id="btn-start", variant="primary")
-                btn_start.tooltip = "Start downloading verified ONNX model weights"
-                yield btn_start
+            btn_close = Button("Close", id="btn-close", variant="default")
+            btn_close.tooltip = "Close Model Management dialog"
 
-                btn_cancel = Button("Cancel", id="btn-cancel-dl", variant="warning")
-                btn_cancel.tooltip = "Cancel active model download thread"
-                yield btn_cancel
+            btn_help = Button("? Help", id="btn-help", variant="default")
+            btn_help.tooltip = (
+                "Open offline troubleshooting guide for model download failures"
+            )
 
-                btn_retry = Button("Retry Download", id="btn-retry", variant="primary")
-                btn_retry.tooltip = "Retry or restart model download"
-                yield btn_retry
+            btn_hydrate = Button(
+                "Hydrate Offline Zip", id="btn-hydrate", variant="default"
+            )
+            btn_hydrate.tooltip = "Extract and verify ONNX weights from an offline zip into canonical storage"
 
-                btn_hydrate = Button(
-                    "Hydrate Offline Zip", id="btn-hydrate", variant="default"
-                )
-                btn_hydrate.tooltip = "Extract and verify ONNX weights from an offline zip into canonical storage"
-                yield btn_hydrate
+            btn_cancel = Button("Cancel", id="btn-cancel-dl", variant="warning")
+            btn_cancel.tooltip = "Cancel active model download thread"
 
-                btn_delete = Button(
-                    "Delete Tracked Weights", id="btn-delete", variant="error"
-                )
-                btn_delete.tooltip = "Unload in-memory models and delete only tracked ONNX weights (preserves untracked files)"
-                yield btn_delete
+            btn_delete = Button(
+                "Delete Tracked Weights", id="btn-delete", variant="error"
+            )
+            btn_delete.tooltip = "Unload in-memory models and delete only tracked ONNX weights (preserves untracked files)"
 
-                btn_help = Button("? Help", id="btn-help", variant="default")
-                btn_help.tooltip = (
-                    "Open offline troubleshooting guide for model download failures"
-                )
-                yield btn_help
+            btn_retry = Button("Retry Download", id="btn-retry", variant="primary")
+            btn_retry.tooltip = "Retry or restart model download"
 
-                btn_close = Button("Close", id="btn-close", variant="default")
-                btn_close.tooltip = "Close Model Management dialog"
-                yield btn_close
+            btn_start = Button("Start Download", id="btn-start", variant="primary")
+            btn_start.tooltip = "Start downloading verified ONNX model weights"
+
+            yield ModalActionBar(
+                left=[btn_close, btn_help],
+                center=[btn_hydrate, btn_cancel, btn_delete],
+                right=[btn_retry, btn_start],
+                grid=True,
+            )
 
     def on_mount(self) -> None:
         """Focus primary AI consent or download control, start polling, and announce launch."""
