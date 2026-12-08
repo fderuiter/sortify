@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4411d289f8b77fe14659503aa0eae5ecee36181a7d1592fa49c95988f3af4058"
+    "checksum": "fe2efdf76b9accd769c40997e1b01dc7d75238bf53c27152fbc1a9020c77fd39"
   },
   "classes": [],
   "functions": [
@@ -29,6 +29,19 @@
         }
       ],
       "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "redact_proxy_url",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "proxy_url"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,

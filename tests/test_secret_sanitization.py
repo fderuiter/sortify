@@ -370,3 +370,96 @@ def test_macos_tmpdir_high_entropy_base_dir_preserved(tmp_path):
     reserved_abs, res_trans = _sanitize_folder_key_with_base("/Volumes/Backup/CON.txt")
     assert reserved_abs == "/Volumes/Backup/CON_safe.txt"
     assert res_trans is True
+
+
+def test_redact_proxy_url_credentials_and_edge_cases():
+    """Verify redact_proxy_url masks embedded credentials while handling edge cases without raising."""
+    from app.core.text_utils import redact_proxy_url
+
+    assert (
+        redact_proxy_url("http://alice:proxy-pass@proxy.example.com:8080")
+        == "http://[REDACTED]@proxy.example.com:8080"
+    )
+    assert (
+        redact_proxy_url("https://alice@proxy.example.com:8443/path?x=1")
+        == "https://[REDACTED]@proxy.example.com:8443/path?x=1"
+    )
+    assert (
+        redact_proxy_url("http://alice:p%40ss%3Aword@proxy.example.com:8080")
+        == "http://[REDACTED]@proxy.example.com:8080"
+    )
+    assert (
+        redact_proxy_url("http://alice:p@ss@proxy.example.com:8080")
+        == "http://[REDACTED]@proxy.example.com:8080"
+    )
+    assert (
+        redact_proxy_url("http://user:pass@[::1]:8080")
+        == "http://[REDACTED]@[::1]:8080"
+    )
+    assert (
+        redact_proxy_url("http://proxy.example.com:8080")
+        == "http://proxy.example.com:8080"
+    )
+    assert redact_proxy_url("") == ""
+    assert redact_proxy_url("   ") == ""
+    assert redact_proxy_url("<DECRYPTION_FAILED>") == "<DECRYPTION_FAILED>"
+    assert redact_proxy_url("enc:ciphertext_payload") == "[REDACTED]"
+    # Malformed IPv6 URL and scheme-less userinfo do not raise and still redact
+    malformed = redact_proxy_url("http://user:pass@[::1")
+    assert "user" not in malformed
+    assert "pass" not in malformed
+    assert "[REDACTED]@" in malformed
+    schemeless = redact_proxy_url("user:pass@proxy.example.com:8080")
+    assert schemeless == "[REDACTED]@proxy.example.com:8080"
+
+
+def test_url_userinfo_secret_detection_sanitization_and_log_scrubbing():
+    """Verify URL userinfo is detected/scrubbed in text_utils and LogScrubbingFilter while preserving emails."""
+    import logging
+
+    from app.log_filter import LogScrubbingFilter, scrub_diagnostic_text
+
+    proxy_with_creds = "http://alice:proxy-pass@proxy.example.com:8080"
+    ipv6_proxy = "http://user:pass@[::1]:8080"
+    unauth_proxy = "http://proxy.example.com:8080"
+    email_text = "Contact alice@example.com for support regarding https://example.com/users/alice@example.com"
+
+    assert contains_secrets(proxy_with_creds) is True
+    assert contains_secrets(ipv6_proxy) is True
+    assert contains_secrets(unauth_proxy) is False
+    assert contains_secrets(email_text) is False
+
+    scrubbed = sanitize_secret_patterns(f"Using proxy {proxy_with_creds} now")
+    assert scrubbed == "Using proxy http://[REDACTED]@proxy.example.com:8080 now"
+    assert contains_secrets(scrubbed) is False
+
+    scrubbed_custom = sanitize_secret_patterns(
+        proxy_with_creds, replacement="[REDACTED_SECRET]"
+    )
+    assert scrubbed_custom == "http://[REDACTED_SECRET]@proxy.example.com:8080"
+    assert contains_secrets(scrubbed_custom) is False
+
+    assert sanitize_secret_patterns(email_text) == email_text
+    assert sanitize_secret_patterns(unauth_proxy) == unauth_proxy
+
+    # LogScrubbingFilter and scrub_diagnostic_text automatically redact URL credentials
+    diag = scrub_diagnostic_text(f"Proxy changed to {proxy_with_creds}")
+    assert "alice" not in diag
+    assert "proxy-pass" not in diag
+    assert "http://[REDACTED]@proxy.example.com:8080" in diag
+
+    log_filter = LogScrubbingFilter(home_dir="/home/tester")
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="Proxy configured: %s",
+        args=(proxy_with_creds,),
+        exc_info=None,
+    )
+    assert log_filter.filter(record) is True
+    formatted = record.getMessage()
+    assert "alice" not in formatted
+    assert "proxy-pass" not in formatted
+    assert "http://[REDACTED]@proxy.example.com:8080" in formatted

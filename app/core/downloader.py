@@ -23,6 +23,7 @@ from app.core.network_guard import (
     _validate_outbound_https_url,
 )
 from app.core.progress import ProgressUpdate, emit_progress
+from app.core.text_utils import redact_proxy_url
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +278,7 @@ class DownloadManager(LifecycleTelemetryMixin):
     def _on_proxy_changed(self, new_proxy: str):
         """Observer callback executed synchronously when PROXY configuration mutates."""
         logger.info(
-            f"DownloadManager notified of proxy setting modification: '{new_proxy}'"
+            f"DownloadManager notified of proxy setting modification: '{redact_proxy_url(new_proxy)}'"
         )
         self.update_proxy(new_proxy)
 

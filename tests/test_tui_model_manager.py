@@ -520,3 +520,39 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
                 )
 
     asyncio.run(_test())
+
+
+def test_model_manager_proxy_input_is_masked(temp_workspace):
+    """Verify #input-proxy renders with password=True while preserving decrypted .value on save."""
+
+    async def _test():
+        raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.PROXY = raw_proxy
+        app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
+
+        async with app.run_test() as pilot:
+            app.action_open_model_manager()
+            await pilot.pause(0.1)
+
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            inp_proxy = modal.query_one("#input-proxy", Input)
+            assert inp_proxy.password is True
+            assert inp_proxy.value == raw_proxy
+
+            with (
+                patch(
+                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                ),
+                patch.object(DownloadManager, "start_download"),
+            ):
+                modal.action_start_download()
+                await pilot.pause(0.1)
+
+                assert settings.PROXY == raw_proxy
+                assert DownloadManager.get_instance()._proxy == raw_proxy
+
+    asyncio.run(_test())

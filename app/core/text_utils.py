@@ -2,6 +2,7 @@
 
 import math
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 # 1. Florence-2/VLM Location Tokens: e.g., <loc_150>, <loc_12>
 # Matches <loc_integer> where integer has 1 to 4 digits
@@ -32,6 +33,9 @@ _SECRET_BOUND_RIGHT = r"(?:$|(?=[^a-zA-Z0-9]))"
 ENC_CREDENTIAL_PATTERN = re.compile(r"\benc:[^\s,;'\"]*|enc:[^\s,;'\"]*")
 KEY_VALUE_SECRET_PATTERN = re.compile(
     r"(?i)\b(password|passwd|secret|api_key|apikey|access_token|auth_token)\s*=\s*[^\s,;'\"]+"
+)
+URL_USERINFO_PATTERN = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://)(?!\[REDACTED(?:_SECRET)?\]@)([^\s/'\"<>?#]+)@"
 )
 
 SECRET_KEY_PATTERNS = [
@@ -150,14 +154,59 @@ def _is_high_entropy_token(token: str) -> bool:
     return _is_high_entropy_single_token(clean_token)
 
 
+def redact_proxy_url(proxy_url: str) -> str:
+    """Redact embedded userinfo credentials from a proxy URI while preserving scheme, host, and port."""
+    if not isinstance(proxy_url, str) or not proxy_url:
+        return ""
+
+    stripped = proxy_url.strip()
+    if not stripped:
+        return ""
+    if stripped == "<DECRYPTION_FAILED>":
+        return stripped
+    if stripped.startswith("enc:"):
+        return "[REDACTED]"
+
+    try:
+        parsed = urlsplit(stripped)
+    except ValueError:
+        redacted = URL_USERINFO_PATTERN.sub(r"\1[REDACTED]@", stripped)
+        if redacted != stripped:
+            return redacted
+        if "@" in stripped:
+            _, _, hostport = stripped.rpartition("@")
+            return f"[REDACTED]@{hostport}"
+        return stripped
+
+    if "@" in parsed.netloc:
+        _, _, hostport = parsed.netloc.rpartition("@")
+        return urlunsplit(
+            (
+                parsed.scheme,
+                f"[REDACTED]@{hostport}",
+                parsed.path,
+                parsed.query,
+                parsed.fragment,
+            )
+        )
+
+    if "://" not in stripped and "@" in stripped:
+        _, _, hostport = stripped.rpartition("@")
+        return f"[REDACTED]@{hostport}"
+
+    return stripped
+
+
 def contains_secrets(text: str) -> bool:
-    """Check if text contains API keys, JWT tokens, Bearer tokens, private keys, SSNs, credit cards, or high-entropy secrets."""
+    """Check if text contains API keys, JWT tokens, Bearer tokens, private keys, SSNs, credit cards, URL credentials, or high-entropy secrets."""
     if not isinstance(text, str) or not text:
         return False
 
     if ENC_CREDENTIAL_PATTERN.search(text):
         return True
     if KEY_VALUE_SECRET_PATTERN.search(text):
+        return True
+    if "://" in text and "@" in text and URL_USERINFO_PATTERN.search(text):
         return True
     for pat in SECRET_KEY_PATTERNS:
         if pat.search(text):
@@ -206,6 +255,14 @@ def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
             result = KEY_VALUE_SECRET_PATTERN.sub(rf"\1={replacement}", result)
         else:
             result = KEY_VALUE_SECRET_PATTERN.sub(r"\1=[REDACTED]", result)
+
+    # Mask URL userinfo credentials (e.g. scheme://user:pass@proxy:8080 -> scheme://[REDACTED]@proxy:8080)
+    if "://" in result and "@" in result:
+        url_mask = replacement or "[REDACTED]"
+        result = URL_USERINFO_PATTERN.sub(
+            lambda m: f"{m.group(1)}{url_mask}@",
+            result,
+        )
 
     if "PRIVATE KEY" in result.upper():
         result = PRIVATE_KEY_PATTERN.sub(replacement, result)
@@ -286,11 +343,18 @@ def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
                     )
                     and not _is_high_entropy_token(st[: -len("DatabaseDecryptionKey")])
                 )
+                is_redacted_placeholder = (
+                    idx >= 2
+                    and sub_tokens[idx - 1] == "_"
+                    and sub_tokens[idx - 2].endswith("[REDACTED")
+                    and st.startswith("SECRET]")
+                )
                 if (
                     st in ("_", "-", "/", "\\")
                     or not st
                     or is_db_key_digest
                     or is_db_key_prefix
+                    or is_redacted_placeholder
                 ):
                     new_sub_tokens.append(st)
                     if st not in ("_", "-", "/", "\\") and st:

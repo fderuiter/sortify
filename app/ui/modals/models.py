@@ -581,6 +581,7 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                         inp_proxy = Input(
                             value=proxy_val,
                             placeholder="http://proxy.example.com:8080",
+                            password=True,
                             id="input-proxy",
                         )
                         inp_proxy.tooltip = (

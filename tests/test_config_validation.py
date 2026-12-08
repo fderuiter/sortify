@@ -1272,3 +1272,90 @@ def test_app_settings_revalidate_fails_closed_on_schema_validator_crash(tmp_path
     finally:
         if app_settings._save_timer:
             app_settings._save_timer.cancel()
+
+
+def test_handle_config_command_redacts_proxy_credentials(tmp_path, capsys):
+    """Verify config --show, --json, unrelated --set, and failed --set PROXY redact proxy credentials."""
+    import argparse
+
+    from app.main import handle_config_command
+
+    raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
+    redacted_proxy = "http://[REDACTED]@proxy.example.com:8080"
+
+    app_settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    try:
+        app_settings.PROXY = raw_proxy
+
+        # 1. Plain-text config --show redacts PROXY without mutating in-memory settings
+        args_show = argparse.Namespace(set=None, json=False, quiet=False)
+        with pytest.raises(SystemExit) as exc_show:
+            handle_config_command(args_show, app_settings)
+        assert exc_show.value.code == 0
+        out_show = capsys.readouterr().out
+        assert f"PROXY: {redacted_proxy}" in out_show
+        assert "alice" not in out_show
+        assert "proxy-pass" not in out_show
+        assert app_settings.PROXY == raw_proxy
+
+        # 2. JSON config --json redacts PROXY without mutating in-memory settings
+        args_json = argparse.Namespace(set=None, json=True, quiet=False)
+        with pytest.raises(SystemExit) as exc_json:
+            handle_config_command(args_json, app_settings)
+        assert exc_json.value.code == 0
+        out_json = capsys.readouterr().out
+        parsed = json.loads(out_json)
+        assert parsed["PROXY"] == redacted_proxy
+        assert "alice" not in out_json
+        assert "proxy-pass" not in out_json
+        assert app_settings.PROXY == raw_proxy
+
+        # 3. Unrelated config --set MAX_WORKERS still redacts PROXY in summary output
+        args_set_other = argparse.Namespace(
+            set=[["MAX_WORKERS", "4"]], json=True, quiet=False
+        )
+        with pytest.raises(SystemExit) as exc_other:
+            handle_config_command(args_set_other, app_settings)
+        assert exc_other.value.code == 0
+        out_other = capsys.readouterr().out
+        parsed_other = json.loads(out_other)
+        assert parsed_other["MAX_WORKERS"] == 4
+        assert parsed_other["PROXY"] == redacted_proxy
+        assert "proxy-pass" not in out_other
+        assert app_settings.PROXY == raw_proxy
+
+        # 4. Failed --set PROXY redacts credentials in emitted CLI error
+        failing_proxy = "http://bob:secret-pw@proxy.corp.local:3128"
+        args_fail = argparse.Namespace(
+            set=[["PROXY", failing_proxy]], json=False, quiet=False
+        )
+        with patch.object(
+            AppSettings,
+            "flush",
+            side_effect=RuntimeError(f"disk error for {failing_proxy}"),
+        ):
+            with pytest.raises(SystemExit) as exc_fail:
+                handle_config_command(args_fail, app_settings)
+        assert exc_fail.value.code == 1
+        err_out = capsys.readouterr().err
+        assert "bob" not in err_out
+        assert "secret-pw" not in err_out
+        assert "http://[REDACTED]@proxy.corp.local:3128" in err_out
+    finally:
+        if app_settings._save_timer:
+            app_settings._save_timer.cancel()
+
+
+def test_download_manager_on_proxy_changed_redacts_log(caplog):
+    """Verify DownloadManager._on_proxy_changed logs redacted proxy URL while storing raw runtime proxy."""
+    from app.core.downloader import DownloadManager
+
+    dm = DownloadManager()
+    raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
+    with caplog.at_level(logging.INFO, logger="app.core.downloader"):
+        dm._on_proxy_changed(raw_proxy)
+
+    assert "http://[REDACTED]@proxy.example.com:8080" in caplog.text
+    assert "alice" not in caplog.text
+    assert "proxy-pass" not in caplog.text
+    assert dm._proxy == raw_proxy
