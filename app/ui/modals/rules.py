@@ -2084,7 +2084,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         ):
             norm_kind = "policy"
         self.initial_kind = (
-            norm_kind if norm_kind in ("keyword", "policy", "learned") else "keyword"
+            norm_kind
+            if norm_kind in ("keyword", "policy", "learned", "extension")
+            else "keyword"
         )
 
         raw_pol_type = (
@@ -2195,6 +2197,8 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         ]
         if self.initial_kind == "learned":
             kind_options.insert(0, ("Learned Rule", "learned"))
+        elif self.initial_kind == "extension":
+            kind_options.insert(0, ("Extension Rule", "extension"))
 
         policy_types: list[tuple[str, str]] = list(self.RULE_TYPE_OPTIONS)
         known_pol_vals = {val for _lbl, val in policy_types}
@@ -2598,6 +2602,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             "halting": halting_val,
         }
 
+    @staticmethod
+    def _parse_extension_patterns(raw: str) -> list[str]:
+        """Parse comma-separated extension entries, trimming whitespace and deduplicating."""
+        items: list[str] = []
+        for part in str(raw or "").split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in items:
+                items.append(cleaned)
+        return items
+
     def _matches_draft(
         self, draft: dict[str, Any], src_root: str, rel_path: str
     ) -> bool:
@@ -2639,11 +2653,20 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 if src_root
                 else os.path.abspath(rel_path)
             )
+            wants_policy = bool(
+                kind == "policy"
+                or is_compound
+                or has_flags
+                or (
+                    kind in ("keyword", "learned", "extension")
+                    and (draft["rename_pattern"] or draft["action"])
+                )
+            )
             if (
                 not is_compound
                 and kind == "policy"
                 and pol_type in METADATA_POLICY_TYPES
-            ):
+            ) or (not wants_policy and kind == "extension"):
                 doc_text = ""
                 status_tag: str | None = None
             else:
@@ -2655,15 +2678,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 )
                 status_tag = status_re.group(1) if status_re else None
 
-            wants_policy = bool(
-                kind == "policy"
-                or is_compound
-                or has_flags
-                or (
-                    kind in ("keyword", "learned")
-                    and (draft["rename_pattern"] or draft["action"])
-                )
-            )
             if wants_policy:
                 try:
                     prio_int = int(draft["priority_raw"] or "0")
@@ -2711,6 +2725,20 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 from app.core.metadata import matches_learned_rule_pattern
 
                 return matches_learned_rule_pattern(pattern, filename_only)
+            if kind == "extension":
+                from app.core.metadata import (
+                    _iter_candidate_extensions,
+                    _match_extension_in_collection,
+                )
+
+                exts = self._parse_extension_patterns(pattern)
+                if not exts:
+                    return False
+                candidate_exts = _iter_candidate_extensions(filename_only)
+                return any(
+                    _match_extension_in_collection(cand_ext, cand_ext.lstrip("."), exts)
+                    for cand_ext in candidate_exts
+                )
             return pattern.lower() in text_to_search
 
     def _refresh_preview(self, announce_change: bool = False) -> None:
@@ -3089,7 +3117,10 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             kind == "policy"
             or is_compound
             or has_policy_flags
-            or (kind in ("keyword", "learned") and (rename_pat or draft["action"]))
+            or (
+                kind in ("keyword", "learned", "extension")
+                and (rename_pat or draft["action"])
+            )
         )
 
         if not wants_policy:
@@ -3101,6 +3132,12 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 )
                 return
 
+            if kind == "extension" and not self._parse_extension_patterns(pattern):
+                err_lbl.update("Extension list cannot be empty.")
+                err_lbl.add_class("visible")
+                self.announce("Extension list cannot be empty.", priority="assertive")
+                return
+
             if not target:
                 err_lbl.update("Target folder cannot be empty.")
                 err_lbl.add_class("visible")
@@ -3109,6 +3146,10 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
             try:
                 if "{" in target and "}" in target:
+                    if kind == "extension":
+                        raise ValueError(
+                            "Extension rules do not support template tokens in target folder paths."
+                        )
                     PatternTokenFormatter.format_target_path(
                         target,
                         metadata={
@@ -4771,14 +4812,23 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     msg = f"Updated policy '{new_pattern}'."
                 else:
                     return
-            elif rule["kind"] in ("keyword", "learned") and res_kind == "policy":
+            elif (
+                rule["kind"] in ("keyword", "learned", "extension")
+                and res_kind == "policy"
+            ):
                 old_key = rule["original_key"]
                 is_active = bool(rule.get("enabled", rule["status"] == "Active"))
                 if rule["kind"] == "learned":
                     d_name = "LEARNED_RULES" if is_active else "DISABLED_LEARNED_RULES"
+                elif rule["kind"] == "extension":
+                    d_name = (
+                        "EXTENSION_CATEGORIES"
+                        if is_active
+                        else "DISABLED_EXTENSION_CATEGORIES"
+                    )
                 else:
                     d_name = "KEYWORD_RULES" if is_active else "DISABLED_KEYWORD_RULES"
-                r_dict = dict(getattr(self.settings, d_name, {}) or {})
+                r_dict = copy.deepcopy(dict(getattr(self.settings, d_name, {}) or {}))
                 r_dict.pop(old_key, None)
                 setattr(self.settings, d_name, r_dict)
                 policies = [
@@ -4856,6 +4906,52 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                         old_key=old_key,
                     )
                     msg = f"Updated learned rule '{new_pattern}' target folder to '{new_target}'."
+                if hasattr(self.settings, "flush"):
+                    self.settings.flush()
+            elif rule["kind"] == "extension":
+                old_key = rule["original_key"]
+                is_active = bool(rule.get("enabled", rule["status"] == "Active"))
+                src_dict_name = (
+                    "EXTENSION_CATEGORIES"
+                    if is_active
+                    else "DISABLED_EXTENSION_CATEGORIES"
+                )
+                ext_dict = copy.deepcopy(
+                    dict(getattr(self.settings, src_dict_name, {}) or {})
+                )
+                ext_dict.pop(old_key, None)
+                if res_kind == "keyword":
+                    setattr(self.settings, src_dict_name, ext_dict)
+                    self._upsert_deduped_rule_map(
+                        "KEYWORD_RULES",
+                        "DISABLED_KEYWORD_RULES",
+                        new_key=new_pattern,
+                        target=new_target,
+                        is_active=is_active,
+                    )
+                    msg = (
+                        f"Converted extension rule '{new_pattern}' into a keyword rule."
+                    )
+                else:
+                    parsed_exts = RuleEditModal._parse_extension_patterns(new_pattern)
+                    if not parsed_exts:
+                        return
+                    if rule.get("ext_shape") == "category":
+                        if new_target in ext_dict and isinstance(
+                            ext_dict[new_target], (list, tuple, set)
+                        ):
+                            merged = list(ext_dict[new_target])
+                            for item in parsed_exts:
+                                if item not in merged:
+                                    merged.append(item)
+                            ext_dict[new_target] = merged
+                        else:
+                            ext_dict[new_target] = parsed_exts
+                    else:
+                        for ext_item in parsed_exts:
+                            ext_dict[ext_item] = new_target
+                    setattr(self.settings, src_dict_name, ext_dict)
+                    msg = f"Updated extension rule '{', '.join(parsed_exts)}' target folder to '{new_target}'."
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
             else:
