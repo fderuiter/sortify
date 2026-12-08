@@ -2719,6 +2719,7 @@ class Database:
         staged_filepath: str,
         file_hash: str | None = None,
         policy_action: str | None = None,
+        original_mode: int | None = None,
     ):
         """Record an incoming document in quarantine staging with status STAGED."""
         import json
@@ -2729,15 +2730,14 @@ class Database:
         validate_quarantine_transition(None, "STAGED", job_id=job_id)
 
         now = time.time()
-        audit_log = json.dumps(
-            [
-                {
-                    "timestamp": now,
-                    "status": "STAGED",
-                    "details": "Initial document placement in quarantine staging",
-                }
-            ]
-        )
+        initial_entry: dict[str, Any] = {
+            "timestamp": now,
+            "status": "STAGED",
+            "details": "Initial document placement in quarantine staging",
+        }
+        if original_mode is not None:
+            initial_entry["original_mode"] = int(original_mode)
+        audit_log = json.dumps([initial_entry])
 
         def _write():
             conn = get_db_connection(self.db_path)
