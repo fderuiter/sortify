@@ -4,7 +4,8 @@ import contextlib
 import logging
 import os
 import weakref
-from collections.abc import Callable
+from collections import defaultdict
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,17 @@ ELIGIBLE_DOCUMENT_EXTENSIONS = (
     ".xls",
     ".pdf",
 )
+
+
+_SQLITE_IN_CHUNK_SIZE = 450
+_TFIDF_DOC_TERMS_INSERT_CHUNK_SIZE = 120
+_TFIDF_VOCAB_UPSERT_CHUNK_SIZE = 150
+_TFIDF_VOCAB_DECREMENT_CHUNK_SIZE = 150
+
+
+def _iter_chunks(items: Sequence[Any], chunk_size: int):
+    for idx in range(0, len(items), chunk_size):
+        yield items[idx : idx + chunk_size]
 
 
 def _normalize_verified_target_folder(folder: str | None) -> str | None:
@@ -1943,22 +1955,253 @@ class Database:
             )
             return {row[0].replace("\\", "/"): row[1] for row in cursor.fetchall()}
 
+    def _decrypt_text_safe(self, enc_text: Any) -> str | None:
+        if not enc_text:
+            return None
+        try:
+            return self.crypto.decrypt_text(enc_text)
+        except Exception:
+            return None
+
+    def _compute_tfidf_from_db_row(
+        self, conn, base_dir: str, filepath: str
+    ) -> dict[str, int] | None:
+        if not self._is_tfidf_eligible_extension(filepath):
+            return None
+        row = conn.execute(
+            "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
+            (base_dir, filepath),
+        ).fetchone()
+        if not row or not row[0]:
+            return None
+        decrypted_text = self._decrypt_text_safe(row[0])
+        if decrypted_text and self._is_tfidf_eligible(filepath, decrypted_text):
+            return self.compute_term_frequencies(decrypted_text)
+        return None
+
+    def _flush_batch_tfidf_updates_on_conn(
+        self,
+        conn,
+        base_dir: str,
+        tfidf_state: dict[str, tuple[str, Any]],
+        db_tfidf_to_remove: set[str],
+    ) -> None:
+        vocab_deltas: dict[str, int] = defaultdict(int)
+
+        if db_tfidf_to_remove:
+            remove_list = sorted(db_tfidf_to_remove)
+            for chunk in _iter_chunks(remove_list, _SQLITE_IN_CHUNK_SIZE):
+                placeholders = ",".join(["?"] * len(chunk))
+                cursor = conn.execute(
+                    f"SELECT term FROM tfidf_doc_terms WHERE base_dir = ? AND filepath IN ({placeholders})",
+                    (base_dir, *chunk),
+                )
+                for (term,) in cursor.fetchall():
+                    vocab_deltas[term] -= 1
+                conn.execute(
+                    f"DELETE FROM tfidf_doc_terms WHERE base_dir = ? AND filepath IN ({placeholders})",
+                    (base_dir, *chunk),
+                )
+
+        renames: list[tuple[str, str]] = [
+            (state[1], final_fp)
+            for final_fp, state in tfidf_state.items()
+            if state[0] == "existing" and state[1] != final_fp
+        ]
+        if renames:
+            src_set = {orig for orig, _ in renames}
+            dst_set = {final for _, final in renames}
+            if src_set & dst_set:
+                staged: list[tuple[str, str]] = []
+                for idx, (orig_fp, final_fp) in enumerate(renames):
+                    tmp_fp = f"__sortify_batch_rename_{idx}__{orig_fp}"
+                    conn.execute(
+                        "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
+                        (tmp_fp, base_dir, orig_fp),
+                    )
+                    staged.append((tmp_fp, final_fp))
+                for tmp_fp, final_fp in staged:
+                    conn.execute(
+                        "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
+                        (final_fp, base_dir, tmp_fp),
+                    )
+            else:
+                for orig_fp, final_fp in renames:
+                    conn.execute(
+                        "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
+                        (final_fp, base_dir, orig_fp),
+                    )
+
+        rows_to_insert: list[tuple[str, str, str, int]] = []
+        for final_fp, state in tfidf_state.items():
+            if state[0] == "new":
+                counts: dict[str, int] = state[1]
+                for term, tf in counts.items():
+                    rows_to_insert.append((base_dir, final_fp, term, tf))
+                    vocab_deltas[term] += 1
+
+        if rows_to_insert:
+            for chunk in _iter_chunks(
+                rows_to_insert, _TFIDF_DOC_TERMS_INSERT_CHUNK_SIZE
+            ):
+                placeholders = ",".join(["(?, ?, ?, ?)"] * len(chunk))
+                params: list[Any] = []
+                for row in chunk:
+                    params.extend(row)
+                conn.execute(
+                    f"INSERT INTO tfidf_doc_terms (base_dir, filepath, term, tf) VALUES {placeholders}",
+                    params,
+                )
+
+        inc_rows = [
+            (base_dir, term, delta) for term, delta in vocab_deltas.items() if delta > 0
+        ]
+        dec_rows = [(term, -delta) for term, delta in vocab_deltas.items() if delta < 0]
+
+        if inc_rows:
+            for chunk in _iter_chunks(inc_rows, _TFIDF_VOCAB_UPSERT_CHUNK_SIZE):
+                placeholders = ",".join(["(?, ?, ?)"] * len(chunk))
+                params = []
+                for row in chunk:
+                    params.extend(row)
+                conn.execute(
+                    f"""
+                    INSERT INTO tfidf_vocab (base_dir, term, df)
+                    VALUES {placeholders}
+                    ON CONFLICT(base_dir, term) DO UPDATE SET df = df + excluded.df
+                    """,
+                    params,
+                )
+
+        if dec_rows:
+            for chunk in _iter_chunks(dec_rows, _TFIDF_VOCAB_DECREMENT_CHUNK_SIZE):
+                when_clauses = " ".join(["WHEN ? THEN ?"] * len(chunk))
+                in_placeholders = ",".join(["?"] * len(chunk))
+                params = []
+                for term, dec in chunk:
+                    params.extend((term, dec))
+                params.append(base_dir)
+                params.extend(term for term, _ in chunk)
+                conn.execute(
+                    f"""
+                    UPDATE tfidf_vocab
+                    SET df = df - CASE term {when_clauses} ELSE 0 END
+                    WHERE base_dir = ? AND term IN ({in_placeholders})
+                    """,
+                    params,
+                )
+            conn.execute(
+                "DELETE FROM tfidf_vocab WHERE base_dir = ? AND df <= 0",
+                (base_dir,),
+            )
+
     def _apply_batch_updates_on_conn(self, conn, updates, precomputed_updates_map=None):
         if precomputed_updates_map is None:
             precomputed_updates_map = {}
+        if not updates:
+            return
+
+        vt_hashes_by_base: dict[str, set[str]] = defaultdict(set)
+        all_paths_by_base: dict[str, set[str]] = defaultdict(set)
+        all_base_dirs: set[str] = set()
+
         for item in updates:
-            if item["type"] == "verified_target":
+            item_type = item["type"]
+            if item_type == "verified_target":
+                base_dir, file_hash, _ = item["args"]
+                all_base_dirs.add(base_dir)
+                if file_hash is not None:
+                    vt_hashes_by_base[base_dir].add(file_hash)
+            elif item_type == "document_path":
+                base_dir, old_fp, new_fp = item["args"]
+                all_base_dirs.add(base_dir)
+                all_paths_by_base[base_dir].add(old_fp.replace("\\", "/"))
+                all_paths_by_base[base_dir].add(new_fp.replace("\\", "/"))
+            elif item_type == "document_delete":
+                base_dir, del_fp = item["args"]
+                all_base_dirs.add(base_dir)
+                all_paths_by_base[base_dir].add(del_fp.replace("\\", "/"))
+
+        doc_vt: dict[str, dict[str, str | None]] = {b: {} for b in all_base_dirs}
+        doc_hash: dict[str, dict[str, str | None]] = {b: {} for b in all_base_dirs}
+        raw_fp_in_db: dict[str, dict[str, str]] = {b: {} for b in all_base_dirs}
+        fps_by_hash: dict[str, dict[str, set[str]]] = {
+            b: defaultdict(set) for b in all_base_dirs
+        }
+        tfidf_state: dict[str, dict[str, tuple[str, Any]]] = {
+            b: {} for b in all_base_dirs
+        }
+        db_tfidf_to_remove: dict[str, set[str]] = {b: set() for b in all_base_dirs}
+        dirty_matrix_base_dirs: set[str] = set()
+
+        for base_dir in all_base_dirs:
+            hashes = vt_hashes_by_base.get(base_dir)
+            if hashes:
+                for chunk in _iter_chunks(list(hashes), _SQLITE_IN_CHUNK_SIZE):
+                    placeholders = ",".join(["?"] * len(chunk))
+                    cursor = conn.execute(
+                        f"SELECT filepath, file_hash, user_verified_target_path FROM documents WHERE base_dir = ? AND file_hash IN ({placeholders})",
+                        (base_dir, *chunk),
+                    )
+                    for raw_fp, f_hash, vt in cursor.fetchall():
+                        norm_fp = raw_fp.replace("\\", "/")
+                        doc_vt[base_dir][norm_fp] = vt
+                        doc_hash[base_dir][norm_fp] = f_hash
+                        raw_fp_in_db[base_dir][norm_fp] = raw_fp
+                        if f_hash is not None:
+                            fps_by_hash[base_dir][f_hash].add(norm_fp)
+
+            remaining_paths = [
+                fp
+                for fp in all_paths_by_base.get(base_dir, ())
+                if fp not in doc_vt[base_dir]
+            ]
+            if remaining_paths:
+                for chunk in _iter_chunks(remaining_paths, _SQLITE_IN_CHUNK_SIZE):
+                    placeholders = ",".join(["?"] * len(chunk))
+                    cursor = conn.execute(
+                        f"SELECT filepath, file_hash, user_verified_target_path FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
+                        (base_dir, *chunk),
+                    )
+                    for raw_fp, f_hash, vt in cursor.fetchall():
+                        norm_fp = raw_fp.replace("\\", "/")
+                        doc_vt[base_dir][norm_fp] = vt
+                        doc_hash[base_dir][norm_fp] = f_hash
+                        raw_fp_in_db[base_dir][norm_fp] = raw_fp
+                        if f_hash is not None:
+                            fps_by_hash[base_dir][f_hash].add(norm_fp)
+
+            tfidf_check_fps: set[str] = set(
+                doc_vt[base_dir].keys()
+            ) | all_paths_by_base.get(base_dir, set())
+            for raw_fp in raw_fp_in_db[base_dir].values():
+                tfidf_check_fps.add(raw_fp)
+
+            if tfidf_check_fps:
+                for chunk in _iter_chunks(list(tfidf_check_fps), _SQLITE_IN_CHUNK_SIZE):
+                    placeholders = ",".join(["?"] * len(chunk))
+                    cursor = conn.execute(
+                        f"SELECT DISTINCT filepath FROM tfidf_doc_terms WHERE base_dir = ? AND filepath IN ({placeholders})",
+                        (base_dir, *chunk),
+                    )
+                    for (t_fp,) in cursor.fetchall():
+                        norm_t_fp = t_fp.replace("\\", "/")
+                        tfidf_state[base_dir][norm_t_fp] = ("existing", t_fp)
+
+        for item in updates:
+            item_type = item["type"]
+            if item_type == "verified_target":
                 base_dir, file_hash, raw_target_path = item["args"]
                 raw_is_clear = raw_target_path is None or (
                     isinstance(raw_target_path, str)
                     and raw_target_path.strip().startswith("!")
                 )
                 target_path = _normalize_verified_target_folder(raw_target_path)
-                cursor = conn.execute(
-                    "SELECT filepath FROM documents WHERE base_dir = ? AND file_hash = ?",
-                    (base_dir, file_hash),
+                filepaths = (
+                    list(fps_by_hash[base_dir].get(file_hash, ()))
+                    if file_hash is not None
+                    else []
                 )
-                filepaths = [row[0] for row in cursor.fetchall()]
 
                 if raw_is_clear:
                     conn.execute(
@@ -1970,16 +2213,30 @@ class Database:
                         "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND file_hash = ?",
                         (target_path, base_dir, file_hash),
                     )
+
+                base_vt = doc_vt[base_dir]
+                base_tfidf = tfidf_state[base_dir]
+                base_remove = db_tfidf_to_remove[base_dir]
                 for fp in filepaths:
-                    counts = precomputed_updates_map.get((base_dir, fp))
-                    self._update_tfidf_on_verified_target_change(
-                        conn,
-                        base_dir,
-                        fp,
-                        target_path,
-                        term_counts=counts,
-                    )
-            elif item["type"] == "document_path":
+                    base_vt[fp] = target_path
+                    if target_path:
+                        if fp not in base_tfidf:
+                            counts = precomputed_updates_map.get((base_dir, fp))
+                            if counts is None:
+                                counts = self._compute_tfidf_from_db_row(
+                                    conn, base_dir, fp
+                                )
+                            if counts is not None:
+                                base_tfidf[fp] = ("new", counts)
+                                dirty_matrix_base_dirs.add(base_dir)
+                    else:
+                        if fp in base_tfidf:
+                            prev_state = base_tfidf.pop(fp)
+                            if prev_state[0] == "existing":
+                                base_remove.add(prev_state[1])
+                            dirty_matrix_base_dirs.add(base_dir)
+
+            elif item_type == "document_path":
                 base_dir, old_filepath, new_filepath = item["args"]
                 clear_vt = bool(item.get("clear_verified_target", False))
                 old_filepath = old_filepath.replace("\\", "/")
@@ -1992,73 +2249,143 @@ class Database:
                         os.path.dirname(new_filepath)
                     )
                 )
-                self._drop_stale_destination_row_conn(
-                    conn, base_dir, old_filepath, new_filepath
-                )
-                upd_cur = conn.execute(
-                    """
-                    UPDATE documents
-                    SET filepath = ?,
-                        user_verified_target_path = CASE
-                            WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
-                            ELSE ?
-                        END,
-                        user_verified_target_name = NULL
-                    WHERE base_dir = ? AND filepath = ?
-                    """,
-                    (new_filepath, new_dir, base_dir, old_filepath),
-                )
-                updated_rows = upd_cur.rowcount
-                if updated_rows == 0:
-                    upd_cur2 = conn.execute(
-                        """
-                        UPDATE documents
-                        SET filepath = ?,
-                            user_verified_target_path = CASE
-                                WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
-                                ELSE ?
-                            END,
-                            user_verified_target_name = NULL
-                        WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
-                        """,
-                        (new_filepath, new_dir, base_dir, old_filepath),
-                    )
-                    updated_rows = upd_cur2.rowcount
-                if updated_rows == 0 and new_dir and base_dir and new_filepath:
-                    f_hash = ephem_hash
-                    if not f_hash:
-                        disk_dst = os.path.join(base_dir, new_filepath)
-                        if os.path.isfile(disk_dst):
-                            from app.core.resilient_file_ops import resilient_file_hash
 
-                            with contextlib.suppress(OSError, ValueError):
-                                f_hash = resilient_file_hash(
-                                    disk_dst, skip_media_tags=True
-                                )
+                base_vt = doc_vt[base_dir]
+                base_hash = doc_hash[base_dir]
+                base_raw = raw_fp_in_db[base_dir]
+                base_by_hash = fps_by_hash[base_dir]
+                base_tfidf = tfidf_state[base_dir]
+                base_remove = db_tfidf_to_remove[base_dir]
+
+                if old_filepath not in base_vt:
+                    bs_row = conn.execute(
+                        "SELECT filepath, file_hash, user_verified_target_path FROM documents WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ? LIMIT 1",
+                        (base_dir, old_filepath),
+                    ).fetchone()
+                    if bs_row is not None:
+                        bs_raw_fp, bs_hash, bs_vt = bs_row
+                        base_vt[old_filepath] = bs_vt
+                        base_hash[old_filepath] = bs_hash
+                        base_raw[old_filepath] = bs_raw_fp
+                        if bs_hash is not None:
+                            base_by_hash[bs_hash].add(old_filepath)
+                        if old_filepath not in base_tfidf:
+                            t_row = conn.execute(
+                                "SELECT filepath FROM tfidf_doc_terms WHERE base_dir = ? AND (filepath = ? OR filepath = ?) LIMIT 1",
+                                (base_dir, old_filepath, bs_raw_fp),
+                            ).fetchone()
+                            if t_row is not None:
+                                base_tfidf[old_filepath] = ("existing", t_row[0])
+
+                has_source = old_filepath in base_vt
+
+                # Set-based stale destination drop: only drop destination if source exists
+                if (
+                    new_filepath != old_filepath
+                    and has_source
+                    and new_filepath in base_vt
+                ):
+                    if new_filepath in base_tfidf:
+                        stale_state = base_tfidf.pop(new_filepath)
+                        if stale_state[0] == "existing":
+                            base_remove.add(stale_state[1])
+                        dirty_matrix_base_dirs.add(base_dir)
                     conn.execute(
-                        """
-                        INSERT OR IGNORE INTO documents (
-                            base_dir, filepath, file_hash, extracted_text, user_verified_target_path
-                        )
-                        VALUES (?, ?, ?, NULL, ?)
-                        """,
-                        (base_dir, new_filepath, f_hash, new_dir),
+                        "DELETE FROM documents WHERE base_dir = ? AND filepath = ?",
+                        (base_dir, new_filepath),
                     )
-                vt_row = conn.execute(
-                    "SELECT user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
-                    (base_dir, new_filepath),
-                ).fetchone()
-                eff_vt = vt_row[0] if vt_row else new_dir
+                    base_vt.pop(new_filepath, None)
+                    stale_hash = base_hash.pop(new_filepath, None)
+                    base_raw.pop(new_filepath, None)
+                    if stale_hash is not None:
+                        base_by_hash[stale_hash].discard(new_filepath)
+
+                updated_rows = 0
+                if has_source:
+                    src_raw_fp = base_raw.get(old_filepath, old_filepath)
+                    if src_raw_fp == old_filepath:
+                        upd_cur = conn.execute(
+                            """
+                            UPDATE documents
+                            SET filepath = ?,
+                                user_verified_target_path = CASE
+                                    WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
+                                    ELSE ?
+                                END,
+                                user_verified_target_name = NULL
+                            WHERE base_dir = ? AND filepath = ?
+                            """,
+                            (new_filepath, new_dir, base_dir, old_filepath),
+                        )
+                        updated_rows = upd_cur.rowcount
+                    if updated_rows == 0:
+                        upd_cur2 = conn.execute(
+                            """
+                            UPDATE documents
+                            SET filepath = ?,
+                                user_verified_target_path = CASE
+                                    WHEN user_verified_target_path LIKE '!%' THEN user_verified_target_path
+                                    ELSE ?
+                                END,
+                                user_verified_target_name = NULL
+                            WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
+                            """,
+                            (new_filepath, new_dir, base_dir, old_filepath),
+                        )
+                        updated_rows = upd_cur2.rowcount
+
+                if updated_rows > 0:
+                    prev_vt = base_vt.pop(old_filepath, None)
+                    prev_hash = base_hash.pop(old_filepath, None)
+                    base_raw.pop(old_filepath, None)
+                    if prev_hash is not None:
+                        base_by_hash[prev_hash].discard(old_filepath)
+                        base_by_hash[prev_hash].add(new_filepath)
+                    eff_vt = (
+                        prev_vt
+                        if isinstance(prev_vt, str) and prev_vt.startswith("!")
+                        else new_dir
+                    )
+                    base_vt[new_filepath] = eff_vt
+                    base_hash[new_filepath] = prev_hash
+                    base_raw[new_filepath] = new_filepath
+                else:
+                    if new_dir and base_dir and new_filepath:
+                        f_hash = ephem_hash
+                        if not f_hash:
+                            disk_dst = os.path.join(base_dir, new_filepath)
+                            if os.path.isfile(disk_dst):
+                                from app.core.resilient_file_ops import (
+                                    resilient_file_hash,
+                                )
+
+                                with contextlib.suppress(OSError, ValueError):
+                                    f_hash = resilient_file_hash(
+                                        disk_dst, skip_media_tags=True
+                                    )
+                        ins_cur = conn.execute(
+                            """
+                            INSERT OR IGNORE INTO documents (
+                                base_dir, filepath, file_hash, extracted_text, user_verified_target_path
+                            )
+                            VALUES (?, ?, ?, NULL, ?)
+                            """,
+                            (base_dir, new_filepath, f_hash, new_dir),
+                        )
+                        if ins_cur.rowcount > 0:
+                            base_vt[new_filepath] = new_dir
+                            base_hash[new_filepath] = f_hash
+                            base_raw[new_filepath] = new_filepath
+                            if f_hash is not None:
+                                base_by_hash[f_hash].add(new_filepath)
+                    eff_vt = base_vt.get(new_filepath, new_dir)
+
                 eff_positive_dir = (
                     None
                     if isinstance(eff_vt, str) and eff_vt.startswith("!")
                     else new_dir
                 )
-                cursor = conn.execute(
-                    "SELECT 1 FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ? LIMIT 1",
-                    (base_dir, old_filepath),
-                )
-                was_in = cursor.fetchone() is not None
+                was_in = old_filepath in base_tfidf
                 if was_in:
                     if not eff_positive_dir or not self._is_tfidf_eligible_extension(
                         new_filepath
@@ -2067,70 +2394,79 @@ class Database:
                     elif self._is_tfidf_eligible_extension(old_filepath):
                         still_eligible = True
                     else:
-                        cursor = conn.execute(
+                        row = conn.execute(
                             "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
                             (base_dir, new_filepath),
+                        ).fetchone()
+                        decrypted_text = (
+                            self._decrypt_text_safe(row[0]) if row and row[0] else None
                         )
-                        row = cursor.fetchone()
-                        decrypted_text = None
-                        if row and row[0]:
-                            try:
-                                decrypted_text = self.crypto.decrypt_text(row[0])
-                            except Exception:
-                                decrypted_text = None
                         still_eligible = self._is_tfidf_eligible(
                             new_filepath, decrypted_text
                         )
+                    prev_state = base_tfidf.pop(old_filepath)
                     if still_eligible:
-                        conn.execute(
-                            "UPDATE tfidf_doc_terms SET filepath = ? WHERE base_dir = ? AND filepath = ?",
-                            (new_filepath, base_dir, old_filepath),
-                        )
-                        self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
+                        prev_dst = base_tfidf.get(new_filepath)
+                        if prev_dst is not None and prev_dst[0] == "existing":
+                            base_remove.add(prev_dst[1])
+                        base_tfidf[new_filepath] = prev_state
+                        dirty_matrix_base_dirs.add(base_dir)
                     else:
-                        self._update_tfidf_for_document_conn(
-                            conn, base_dir, old_filepath, None, False
-                        )
+                        if prev_state[0] == "existing":
+                            base_remove.add(prev_state[1])
+                        dirty_matrix_base_dirs.add(base_dir)
                 else:
                     if eff_positive_dir:
                         counts = precomputed_updates_map.get((base_dir, new_filepath))
                         if counts is None:
-                            cursor = conn.execute(
-                                "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                                (base_dir, new_filepath),
+                            counts = self._compute_tfidf_from_db_row(
+                                conn, base_dir, new_filepath
                             )
-                            row = cursor.fetchone()
-                            if row and row[0]:
-                                try:
-                                    decrypted_text = self.crypto.decrypt_text(row[0])
-                                except Exception:
-                                    decrypted_text = None
-                                if decrypted_text and self._is_tfidf_eligible(
-                                    new_filepath, decrypted_text
-                                ):
-                                    counts = self.compute_term_frequencies(
-                                        decrypted_text
-                                    )
                         if counts is not None:
-                            self._update_tfidf_for_document_conn(
-                                conn,
-                                base_dir,
-                                new_filepath,
-                                None,
-                                True,
-                                term_counts=counts,
-                            )
-            elif item["type"] == "document_delete":
+                            prev_dst = base_tfidf.get(new_filepath)
+                            if prev_dst is not None and prev_dst[0] == "existing":
+                                base_remove.add(prev_dst[1])
+                            base_tfidf[new_filepath] = ("new", counts)
+                            dirty_matrix_base_dirs.add(base_dir)
+
+            elif item_type == "document_delete":
                 base_dir, del_filepath = item["args"]
                 del_filepath = del_filepath.replace("\\", "/")
                 self._pop_ephemeral_bypass_hash(base_dir, del_filepath)
-                self._update_tfidf_for_document_conn(
-                    conn, base_dir, del_filepath, None, False
-                )
+
+                base_vt = doc_vt[base_dir]
+                base_hash = doc_hash[base_dir]
+                base_raw = raw_fp_in_db[base_dir]
+                base_by_hash = fps_by_hash[base_dir]
+                base_tfidf = tfidf_state[base_dir]
+                base_remove = db_tfidf_to_remove[base_dir]
+
+                if del_filepath in base_tfidf:
+                    prev_state = base_tfidf.pop(del_filepath)
+                    if prev_state[0] == "existing":
+                        base_remove.add(prev_state[1])
+                dirty_matrix_base_dirs.add(base_dir)
+
                 conn.execute(
                     "DELETE FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
                     (base_dir, del_filepath, del_filepath),
                 )
+                base_vt.pop(del_filepath, None)
+                del_hash = base_hash.pop(del_filepath, None)
+                base_raw.pop(del_filepath, None)
+                if del_hash is not None:
+                    base_by_hash[del_hash].discard(del_filepath)
+
+        for base_dir in all_base_dirs:
+            self._flush_batch_tfidf_updates_on_conn(
+                conn,
+                base_dir,
+                tfidf_state[base_dir],
+                db_tfidf_to_remove[base_dir],
+            )
+
+        for base_dir in dirty_matrix_base_dirs:
+            self._invalidate_tfidf_matrix_cache_conn(conn, base_dir)
 
     def execute_batch_updates(
         self,
@@ -2142,83 +2478,138 @@ class Database:
         if not updates and extra_conn_ops is None:
             return
 
-        precomputed_updates_map = {}
-        conn_read = None
-        for item in updates or ():
-            if item["type"] == "verified_target":
-                base_dir, file_hash, target_path = item["args"]
-                target_path = _normalize_verified_target_folder(target_path)
-                if target_path:
+        precomputed_updates_map: dict[tuple[str, str], dict[str, int]] = {}
+        if updates:
+            vt_hashes_by_base: dict[str, set[str]] = defaultdict(set)
+            dp_moves_by_base: dict[str, list[tuple[str, str]]] = defaultdict(list)
+            origin_fp_by_base: dict[str, dict[str, str]] = defaultdict(dict)
+
+            for item in updates:
+                item_type = item["type"]
+                if item_type == "verified_target":
+                    base_dir, file_hash, target_path = item["args"]
+                    if file_hash is not None and _normalize_verified_target_folder(
+                        target_path
+                    ):
+                        vt_hashes_by_base[base_dir].add(file_hash)
+                elif item_type == "document_path":
+                    base_dir, old_filepath, new_filepath = item["args"]
+                    clear_vt = bool(item.get("clear_verified_target", False))
+                    old_fp = old_filepath.replace("\\", "/")
+                    new_fp = new_filepath.replace("\\", "/")
+                    origin_map = origin_fp_by_base[base_dir]
+                    src_origin = origin_map.get(old_fp, old_fp)
+                    origin_map[new_fp] = src_origin
+                    new_dir = (
+                        None
+                        if clear_vt
+                        else _normalize_verified_target_folder(os.path.dirname(new_fp))
+                    )
+                    if new_dir and self._is_tfidf_eligible_extension(new_fp):
+                        dp_moves_by_base[base_dir].append((src_origin, new_fp))
+
+            precompute_bases = set(vt_hashes_by_base.keys()) | set(
+                dp_moves_by_base.keys()
+            )
+            conn_read = None
+            _unset = object()
+
+            for base_dir in precompute_bases:
+                cached_text_by_fp: dict[str, str | None] = {}
+                with self._cache_lock:
+                    if (
+                        self._cached_base_dir == base_dir
+                        and self._cached_documents is not None
+                    ):
+                        if hasattr(self._cached_documents, "get") and not isinstance(
+                            self._cached_documents, list
+                        ):
+                            for k, cached_row in self._cached_documents.items():
+                                cached_text_by_fp[k.replace("\\", "/")] = cached_row[1]
+                        elif isinstance(self._cached_documents, list):
+                            for cached_row in self._cached_documents:
+                                cached_text_by_fp[cached_row[0].replace("\\", "/")] = (
+                                    cached_row[1]
+                                )
+
+                enc_text_by_fp: dict[str, Any] = {}
+                fps_by_hash: dict[str, list[str]] = defaultdict(list)
+
+                hashes = vt_hashes_by_base.get(base_dir)
+                if hashes:
                     try:
                         if conn_read is None:
                             conn_read = get_db_connection(self.db_path)
-                        cursor = conn_read.execute(
-                            "SELECT filepath, extracted_text FROM documents WHERE base_dir = ? AND file_hash = ?",
-                            (base_dir, file_hash),
-                        )
-                        rows = cursor.fetchall()
-                        for fp, enc_text in rows:
-                            if enc_text:
-                                try:
-                                    dec_text = self.crypto.decrypt_text(enc_text)
-                                except Exception:
-                                    dec_text = None
-                                if dec_text and self._is_tfidf_eligible(fp, dec_text):
-                                    precomputed_updates_map[(base_dir, fp)] = (
-                                        self.compute_term_frequencies(dec_text)
-                                    )
+                        for chunk in _iter_chunks(list(hashes), _SQLITE_IN_CHUNK_SIZE):
+                            placeholders = ",".join(["?"] * len(chunk))
+                            cursor = conn_read.execute(
+                                f"SELECT filepath, file_hash, extracted_text FROM documents WHERE base_dir = ? AND file_hash IN ({placeholders})",
+                                (base_dir, *chunk),
+                            )
+                            for fp, f_hash, enc_text in cursor.fetchall():
+                                norm_fp = fp.replace("\\", "/")
+                                enc_text_by_fp[norm_fp] = enc_text
+                                fps_by_hash[f_hash].append(norm_fp)
                     except Exception:
                         pass
-            elif item["type"] == "document_path":
-                base_dir, old_filepath, new_filepath = item["args"]
-                clear_vt = bool(item.get("clear_verified_target", False))
-                old_filepath = old_filepath.replace("\\", "/")
-                new_filepath = new_filepath.replace("\\", "/")
-                import os
 
-                new_dir = (
-                    None
-                    if clear_vt
-                    else _normalize_verified_target_folder(
-                        os.path.dirname(new_filepath)
+                dp_moves = dp_moves_by_base.get(base_dir, ())
+                if dp_moves:
+                    missing_src_fps = list(
+                        {
+                            src_fp
+                            for src_fp, _ in dp_moves
+                            if src_fp not in enc_text_by_fp
+                            and src_fp not in cached_text_by_fp
+                        }
                     )
-                )
-                if new_dir:
-                    try:
-                        ext_text = None
-                        with self._cache_lock:
-                            if (
-                                self._cached_base_dir == base_dir
-                                and self._cached_documents is not None
-                            ):
-                                if hasattr(
-                                    self._cached_documents, "get"
-                                ) and not isinstance(self._cached_documents, list):
-                                    cached_row = self._cached_documents.get(
-                                        old_filepath
-                                    )
-                                    if cached_row:
-                                        ext_text = cached_row[1]
-                                elif isinstance(self._cached_documents, list):
-                                    for r in self._cached_documents:
-                                        if r[0] == old_filepath:
-                                            ext_text = r[1]
-                                            break
-                        if ext_text is None:
+                    if missing_src_fps:
+                        try:
                             if conn_read is None:
                                 conn_read = get_db_connection(self.db_path)
-                            row = conn_read.execute(
-                                "SELECT extracted_text FROM documents WHERE base_dir = ? AND filepath = ?",
-                                (base_dir, old_filepath),
-                            ).fetchone()
-                            if row and row[0]:
-                                ext_text = self.crypto.decrypt_text(row[0])
-                        if ext_text and self._is_tfidf_eligible(new_filepath, ext_text):
-                            precomputed_updates_map[(base_dir, new_filepath)] = (
-                                self.compute_term_frequencies(ext_text)
-                            )
-                    except Exception:
-                        pass
+                            for chunk in _iter_chunks(
+                                missing_src_fps, _SQLITE_IN_CHUNK_SIZE
+                            ):
+                                placeholders = ",".join(["?"] * len(chunk))
+                                cursor = conn_read.execute(
+                                    f"SELECT filepath, extracted_text FROM documents WHERE base_dir = ? AND filepath IN ({placeholders})",
+                                    (base_dir, *chunk),
+                                )
+                                for fp, enc_text in cursor.fetchall():
+                                    enc_text_by_fp[fp.replace("\\", "/")] = enc_text
+                        except Exception:
+                            pass
+
+                tf_by_src: dict[str, Any] = {}
+
+                def _get_tf(src_fp: str, target_fp: str) -> dict[str, int] | None:
+                    if not self._is_tfidf_eligible_extension(target_fp):
+                        return None
+                    cached_tf = tf_by_src.get(src_fp, _unset)
+                    if cached_tf is not _unset:
+                        return cached_tf
+                    dec_text: str | None = None
+                    if src_fp in cached_text_by_fp:
+                        dec_text = cached_text_by_fp[src_fp]
+                    else:
+                        dec_text = self._decrypt_text_safe(enc_text_by_fp.get(src_fp))
+                    if dec_text and not dec_text.startswith("[STATUS:"):
+                        counts = self.compute_term_frequencies(dec_text)
+                    else:
+                        counts = None
+                    tf_by_src[src_fp] = counts
+                    return counts
+
+                for f_hash in hashes or ():
+                    for fp in fps_by_hash.get(f_hash, ()):
+                        counts = _get_tf(fp, fp)
+                        if counts is not None:
+                            precomputed_updates_map[(base_dir, fp)] = counts
+
+                for src_fp, new_fp in dp_moves:
+                    counts = _get_tf(src_fp, new_fp)
+                    if counts is not None:
+                        precomputed_updates_map[(base_dir, new_fp)] = counts
 
         def _write():
             conn = get_db_connection(self.db_path)
