@@ -275,7 +275,11 @@ def test_contextual_file_renamer_scrubs_secrets():
         assert not contains_secrets(kw)
 
     renamer = FileRenamerEngine()
-    new_fn = renamer.generate_contextual_name("scan001.pdf", text_with_secrets)
+    plan = {"Docs": {"scan001.pdf": None}}
+    updated = renamer.process_sorting_plan(
+        plan, {"scan001.pdf": text_with_secrets}, base_dir=""
+    )
+    new_fn = updated["Docs"]["scan001.pdf"]["target_filename"]
     assert not contains_secrets(new_fn)
     assert "sk_live_" not in new_fn
     assert "AKIA" not in new_fn
