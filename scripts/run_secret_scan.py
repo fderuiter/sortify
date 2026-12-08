@@ -29,6 +29,20 @@ _MAX_SCAN_WORKERS = 6
 _CREDENTIAL_FILENAME_ASSIGNMENT_RE = re.compile(
     r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<ident>key|node_key|file_key|dest_key|item_key|scoped_key|row_key|api[_-]?key|secret[_-]?key)['"]?[ \t]*[:=][ \t]*(?:(?P<q>['"])(?P<qsecret>[^'"\r\n]*\.(?:key|pem|env|pfx|p12))(?P=q)|(?P<usecret>[^\s'"#;,()\[\]{}`]*\.(?:key|pem|env|pfx|p12))(?=$|[\s,;#`]))"""
 )
+_PYTHON_ATTR_ACCESS_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.key$"
+)
+_SORTIFY_KEY_IDENTS = frozenset(
+    {
+        "key",
+        "node_key",
+        "file_key",
+        "dest_key",
+        "item_key",
+        "scoped_key",
+        "row_key",
+    }
+)
 
 _PUBLIC_KEY_IDENT_RE = re.compile(r"(?:^|[_-])public[_-]?key(?:$|[_-])", re.IGNORECASE)
 
@@ -432,13 +446,25 @@ def _scan_credential_filename_assignments_text(
     text: str,
 ) -> list[SecretFinding]:
     findings: list[SecretFinding] = []
+    is_python_file = rel_path.lower().endswith(".py")
     for match in _CREDENTIAL_FILENAME_ASSIGNMENT_RE.finditer(text):
-        _, line = _line_bounds_and_text(text, match.start(), match.end())
+        line_start, line = _line_bounds_and_text(text, match.start(), match.end())
         if len(line) > 32768:
             continue
         ident = match.group("ident")
-        secret = match.group("qsecret") or match.group("usecret")
+        qsecret = match.group("qsecret")
+        usecret = match.group("usecret")
+        secret = qsecret or usecret
         if not secret:
+            continue
+        if (
+            is_python_file
+            and qsecret is None
+            and usecret is not None
+            and ident.lower() in _SORTIFY_KEY_IDENTS
+            and _PYTHON_ATTR_ACCESS_RE.match(usecret)
+            and "#" not in line[: match.start() - line_start]
+        ):
             continue
         line_no = text.count("\n", 0, match.start()) + 1
         findings.append(

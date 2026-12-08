@@ -575,6 +575,9 @@ def test_sortify_key_document_filenames_allowed_while_credentials_rejected(
             'scoped_key = "workspace::invoice_q4.pdf"',
             'row_key = "study_0042_summary.csv"',
             'fixture = {"key": "statement_q4.pdf", "node_key": "invoice_q4.pdf", "file_key": "scan_01.png"}',
+            "key = item.key",
+            "node_key = binding.key",
+            'mapping = {"key": item.key}',
             "",
         ]
     )
@@ -627,6 +630,34 @@ def test_sortify_key_document_filenames_allowed_while_credentials_rejected(
                 )
                 == 1
             )
+
+    # Unquoted credential filenames in non-Python config files must still fail with exit code 1
+    bad_ext_file = repo_dir / "tests" / "test_bad_ext.py"
+    bad_ext_file.unlink()
+    _git(repo_dir, "rm", "--cached", "tests/test_bad_ext.py")
+    bad_yaml = repo_dir / "config.yml"
+    bad_yaml.write_text("key: secret.key\n", encoding="utf-8")
+    _git(repo_dir, "add", "config.yml")
+    assert (
+        run_secret_scan(
+            mode="staged",
+            repo_root=repo_dir,
+            config_path=repo_dir / ".gitleaks.toml",
+            force_offline=force_offline,
+        )
+        == 1
+    )
+    assert (
+        run_secret_scan(
+            mode="working-tree",
+            repo_root=repo_dir,
+            config_path=repo_dir / ".gitleaks.toml",
+            force_offline=force_offline,
+        )
+        == 1
+    )
+    bad_yaml.unlink()
+    _git(repo_dir, "rm", "--cached", "config.yml")
 
     # Real tokens and high-entropy non-document values assigned to api_key or bare key must fail with exit code 1
     high_entropy_probe = "".join(("Zx9qW3mN8pR2vK7j", "L4bT6yH1cF5dG0sA"))
