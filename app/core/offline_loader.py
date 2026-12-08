@@ -193,6 +193,13 @@ class OfflineModelLoader:
                 os.path.join(base_dir, "dist", "smart-autosorter-models.zip")
             )
 
+        try:
+            from app.config import get_app_dir
+
+            candidates.append(str(get_app_dir() / "smart-autosorter-models.zip"))
+        except (OSError, ValueError, RuntimeError):
+            pass
+
         candidates.append(
             os.path.expanduser("~/.smart-autosorter/smart-autosorter-models.zip")
         )
@@ -216,9 +223,10 @@ class OfflineModelLoader:
         Parameters
         ----------
         sidecar_zip_path : str, optional
-            Path to the smart-autosorter-models.zip file.
+            Path to the ``smart-autosorter-models.zip`` or ``offline_bundle.zip`` archive.
         target_dir : str, optional
-            Destination extraction directory (defaults to ~/.smart-autosorter/offline_bundle).
+            Destination extraction directory (defaults to ``get_app_dir()`` so verified
+            ONNX weights hydrate into ``get_app_dir() / "model"``).
         progress_callback : Callable, optional
             Callback for reporting hydration progress and status updates.
 
@@ -230,7 +238,12 @@ class OfflineModelLoader:
         from app.core.progress import emit_progress
 
         if target_dir is None:
-            target_dir = os.path.expanduser("~/.smart-autosorter/offline_bundle")
+            try:
+                from app.config import get_app_dir
+
+                target_dir = str(get_app_dir())
+            except (OSError, ValueError, RuntimeError):
+                target_dir = os.path.expanduser("~/.autosorter")
 
         target_path = os.path.abspath(target_dir)
         os.makedirs(target_path, exist_ok=True)
@@ -260,13 +273,51 @@ class OfflineModelLoader:
         )
         try:
             cls._extract_and_verify(sidecar_zip_path, staging_path, progress_callback)
-            for item in os.listdir(staging_path):
-                dest = os.path.join(target_path, item)
-                if os.path.isdir(dest) and not os.path.islink(dest):
-                    shutil.rmtree(dest)
-                elif os.path.lexists(dest):
-                    os.remove(dest)
-                os.replace(os.path.join(staging_path, item), dest)
+            staged_items = [
+                item
+                for item in os.listdir(staging_path)
+                if os.path.isdir(os.path.join(staging_path, item))
+            ]
+            # If caller explicitly targeted a ".../model" directory and archive staged "model/",
+            # promote the contents directly into target_path instead of nesting "model/model/".
+            if os.path.basename(target_path) == "model" and staged_items == ["model"]:
+                staged_model_dir = os.path.join(staging_path, "model")
+                for fname in os.listdir(staged_model_dir):
+                    src_f = os.path.join(staged_model_dir, fname)
+                    dst_f = os.path.join(target_path, fname)
+                    if os.path.isdir(dst_f) and not os.path.islink(dst_f):
+                        shutil.rmtree(dst_f)
+                    elif os.path.lexists(dst_f):
+                        os.remove(dst_f)
+                    os.replace(src_f, dst_f)
+            else:
+                for item in staged_items:
+                    src_dir = os.path.join(staging_path, item)
+                    dest = os.path.join(target_path, item)
+                    if os.path.isdir(dest) and not os.path.islink(dest):
+                        # Preserve any untracked files inside existing destination directory
+                        for fname in os.listdir(src_dir):
+                            src_f = os.path.join(src_dir, fname)
+                            dst_f = os.path.join(dest, fname)
+                            if os.path.isdir(dst_f) and not os.path.islink(dst_f):
+                                shutil.rmtree(dst_f)
+                            elif os.path.lexists(dst_f):
+                                os.remove(dst_f)
+                            os.replace(src_f, dst_f)
+                    else:
+                        if os.path.lexists(dest):
+                            os.remove(dest)
+                        os.replace(src_dir, dest)
+
+            # Invalidate downloader verification cache so runtime status immediately reflects hydrated weights
+            with contextlib.suppress(Exception):
+                from app.core.downloader import (
+                    _VERIFICATION_CACHE,
+                    _VERIFICATION_CACHE_LOCK,
+                )
+
+                with _VERIFICATION_CACHE_LOCK:
+                    _VERIFICATION_CACHE.clear()
         finally:
             shutil.rmtree(staging_path, ignore_errors=True)
 
@@ -291,14 +342,54 @@ class OfflineModelLoader:
         from app.core.progress import emit_progress
         from app.core.shared_registry import SharedModelRegistry
 
+        _non_model_top_dirs = {"wheels", "__macosx"}
+        _non_model_root_files = {"requirements.txt", "app_wheel.txt"}
+
         try:
             with zipfile.ZipFile(sidecar_zip_path, "r") as zip_file:
                 file_list = [f for f in zip_file.infolist() if not f.is_dir()]
                 total_files = len(file_list)
 
+                # Detect whether archive has flat ONNX bundle files directly at root
+                root_filenames = {
+                    f.filename.replace("\\", "/").lstrip("/")
+                    for f in file_list
+                    if "/" not in f.filename.replace("\\", "/").strip("/")
+                }
+                is_flat_onnx_archive = "model.onnx" in root_filenames
+
                 for idx, zip_info in enumerate(file_list):
+                    raw_name = zip_info.filename.replace("\\", "/")
+                    # Validate original path against traversal before any remapping
                     safe_extract_path(target_path, zip_info.filename)
-                    zip_file.extract(zip_info, target_path)
+
+                    rel_name = raw_name.lstrip("/")
+                    if rel_name.startswith("offline_bundle/"):
+                        rel_name = rel_name[len("offline_bundle/") :]
+                    if not rel_name:
+                        continue
+
+                    top_segment = rel_name.split("/", 1)[0]
+                    if top_segment.lower() in _non_model_top_dirs:
+                        continue
+                    if "/" not in rel_name:
+                        if rel_name.lower() in _non_model_root_files:
+                            continue
+                        if is_flat_onnx_archive:
+                            rel_name = f"model/{rel_name}"
+
+                    dest_path = safe_extract_path(target_path, rel_name)
+                    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+                    with (
+                        zip_file.open(zip_info, "r") as src_f,
+                        open(dest_path, "wb") as dst_f,
+                    ):
+                        while True:
+                            chunk = src_f.read(65536)
+                            if not chunk:
+                                break
+                            dst_f.write(chunk)
+
                     current_progress = 0.1 + (0.6 * ((idx + 1) / max(total_files, 1)))
                     emit_progress(
                         progress_callback,
@@ -332,11 +423,17 @@ class OfflineModelLoader:
         )
 
         registry = SharedModelRegistry.get_instance()
+        verified_any = False
         try:
             for item in os.listdir(target_path):
                 subpath = os.path.join(target_path, item)
                 if os.path.isdir(subpath):
                     registry.verify_integrity(cls._integrity_id(item), subpath)
+                    verified_any = True
+            if not verified_any:
+                raise HashVerificationError(
+                    "Sidecar archive did not contain any verifiable model directories."
+                )
         except HashVerificationError:
             raise
         except Exception as err:
@@ -410,7 +507,16 @@ class OfflineModelLoader:
         except OSError as e:
             logger.debug(f"Could not resolve base path for model '{model_id}': {e}")
 
-        # Precedence 4: User home directory fallback
+        # Precedence 4: Canonical user app model directory
+        try:
+            from app.config import get_app_dir
+
+            canonical_user_path = str(get_app_dir() / folder_name)
+            searched_paths.append(canonical_user_path)
+        except (OSError, ValueError, RuntimeError):
+            pass
+
+        # Precedence 5: Legacy user home directory fallback
         home_path = os.path.expanduser(
             f"~/.smart-autosorter/offline_bundle/{folder_name}"
         )

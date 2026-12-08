@@ -103,6 +103,86 @@ def get_uv_cmd():
     return uv_cmd
 
 
+def _hydrate_offline_model_bundle(
+    bundle_dir: Path | str = "offline_bundle",
+    zip_path: Path | str = "offline_bundle.zip",
+    target_model_dir: Path | str | None = None,
+) -> bool:
+    """Verify and hydrate bundled ONNX model weights into ``get_app_dir() / 'model'``."""
+    bundle_path = Path(bundle_dir)
+    bundle_model_dir = bundle_path / "model"
+    archive_path = Path(zip_path)
+
+    has_extracted_model = (
+        bundle_model_dir.is_dir() and (bundle_model_dir / "model.onnx").is_file()
+    )
+    has_archive = archive_path.is_file()
+    if not has_extracted_model and not has_archive:
+        return False
+
+    try:
+        from app.core.downloader import (
+            _REQUIRED_BUNDLE_FILES,
+            _VERIFICATION_CACHE,
+            _VERIFICATION_CACHE_LOCK,
+            get_user_model_dir,
+            verify_downloaded_model,
+        )
+        from app.core.offline_loader import OfflineModelLoader
+        from app.core.shared_registry import SharedModelRegistry
+    except ImportError as exc:
+        print(f"Warning: Could not import app modules for model hydration: {exc}")
+        return False
+
+    dest_dir = (
+        Path(target_model_dir) if target_model_dir else Path(get_user_model_dir())
+    )
+
+    if has_extracted_model:
+        if not verify_downloaded_model(str(bundle_model_dir)):
+            raise ValueError(
+                f"Offline bundle model weights at '{bundle_model_dir}' failed SHA-256 verification."
+            )
+        expected_hashes = SharedModelRegistry.get_instance().get_expected_hashes(
+            "model_download"
+        )
+        tracked_names = sorted(
+            set(_REQUIRED_BUNDLE_FILES) | set(expected_hashes.keys())
+        )
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for fname in tracked_names:
+            src_f = bundle_model_dir / fname
+            if src_f.is_file():
+                shutil.copy2(src_f, dest_dir / fname)
+        if not verify_downloaded_model(str(dest_dir)):
+            raise ValueError(
+                f"Hydrated ONNX model weights at '{dest_dir}' failed SHA-256 verification."
+            )
+        with _VERIFICATION_CACHE_LOCK:
+            _VERIFICATION_CACHE.pop(os.path.abspath(str(dest_dir)), None)
+        print(f"Hydrated verified ONNX model weights into {dest_dir}.")
+        return True
+
+    if has_archive:
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            has_model_member = any(
+                m.filename.replace("\\", "/").endswith("model.onnx")
+                for m in zf.infolist()
+                if not m.is_dir()
+            )
+        if not has_model_member:
+            return False
+        hydrated = OfflineModelLoader.hydrate_sidecar_models(
+            sidecar_zip_path=str(archive_path),
+            target_dir=str(dest_dir),
+        )
+        if hydrated:
+            print(f"Hydrated verified ONNX model weights into {dest_dir}.")
+        return hydrated
+
+    return False
+
+
 def _extract_and_install_offline(
     uv_cmd: str, venv_dir: str | os.PathLike[str] | None = None
 ) -> Path:
@@ -154,6 +234,12 @@ def _extract_and_install_offline(
         )
     except subprocess.CalledProcessError as e:
         print(f"Package synchronization failed: {e}")
+        sys.exit(1)
+
+    try:
+        _hydrate_offline_model_bundle("offline_bundle", "offline_bundle.zip")
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
+        print(f"Error hydrating offline ONNX model bundle: {e}")
         sys.exit(1)
 
     return target_venv

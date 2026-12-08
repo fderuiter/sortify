@@ -55,7 +55,7 @@ def test_asynchronous_model_deletion():
     dm.state["success"] = True
 
     temp_dir = tempfile.mkdtemp()
-    dummy_file = os.path.join(temp_dir, "dummy_model.onnx")
+    dummy_file = os.path.join(temp_dir, "model.onnx")
     with open(dummy_file, "w") as f:
         f.write("dummy model content")
 

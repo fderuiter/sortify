@@ -431,11 +431,12 @@ class SecurityAdvisoryClient:
 
         return None
 
-    def _build_opener(self) -> urllib.request.OpenerDirector:
+    def _build_opener(self, settings=None) -> urllib.request.OpenerDirector:
         """Build an independent urllib opener configured with active proxy settings."""
         from app.core.downloader import NetworkError
 
-        proxy_val = getattr(self._settings, "PROXY", None)
+        active_settings = settings if settings is not None else self._settings
+        proxy_val = getattr(active_settings, "PROXY", None)
         if proxy_val is None:
             try:
                 from app.config import AppSettings
@@ -458,6 +459,7 @@ class SecurityAdvisoryClient:
         timeout: float = MAX_API_TIMEOUT,
         fallback_policy: str | None = None,
         raise_on_advisory: bool = True,
+        settings=None,
     ) -> SecurityAdvisoryResult:
         """Verify remote security advisories for repository identifier and/or file SHA-256 hash.
 
@@ -473,6 +475,8 @@ class SecurityAdvisoryClient:
             Override policy on network timeout/failure ('strict' or 'permissive').
         raise_on_advisory : bool
             If True, raises ModelVerificationError when an active advisory is detected.
+        settings : Any, optional
+            Optional active AppSettings instance overriding cached singleton settings.
 
         Returns
         -------
@@ -507,12 +511,44 @@ class SecurityAdvisoryClient:
 
         # Resolved only on a cache miss: the default policy loads AppSettings
         # from disk, which a cached lookup has no use for.
-        eff_fallback = (
-            fallback_policy.strip().lower() if fallback_policy else self.fallback_policy
-        )
+        if fallback_policy:
+            eff_fallback = fallback_policy.strip().lower()
+        elif self._fallback_policy:
+            eff_fallback = self._fallback_policy.strip().lower()
+        elif settings is not None and hasattr(
+            settings, "SECURITY_ADVISORY_FALLBACK_POLICY"
+        ):
+            eff_fallback = (
+                str(getattr(settings, "SECURITY_ADVISORY_FALLBACK_POLICY", "strict"))
+                .strip()
+                .lower()
+            )
+        else:
+            eff_fallback = self.fallback_policy
 
-        base_endpoint = self.endpoint
-        trusted_hosts = self._get_trusted_hosts()
+        if self._endpoint:
+            base_endpoint = self._endpoint
+        elif settings is not None and hasattr(settings, "SECURITY_ADVISORY_ENDPOINT"):
+            base_endpoint = (
+                str(
+                    getattr(
+                        settings,
+                        "SECURITY_ADVISORY_ENDPOINT",
+                        DEFAULT_ADVISORY_ENDPOINT,
+                    )
+                    or DEFAULT_ADVISORY_ENDPOINT
+                ).strip()
+                or DEFAULT_ADVISORY_ENDPOINT
+            )
+        else:
+            base_endpoint = self.endpoint
+
+        if settings is not None:
+            trusted_hosts = _resolve_trusted_hosts(
+                settings, default_hosts=ALLOWED_ADVISORY_HOSTS
+            )
+        else:
+            trusted_hosts = self._get_trusted_hosts()
         _validate_advisory_url(base_endpoint, trusted_hosts=trusted_hosts)
 
         endpoint_url = _build_advisory_query_url(base_endpoint, norm_repo, norm_hash)
@@ -532,7 +568,7 @@ class SecurityAdvisoryClient:
                     },
                 )
 
-                opener = self._build_opener()
+                opener = self._build_opener(settings=settings)
 
                 with opener.open(req, timeout=eff_timeout) as resp:
                     raw_data = resp.read()
