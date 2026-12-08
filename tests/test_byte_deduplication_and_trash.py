@@ -914,3 +914,134 @@ def test_resilient_file_ops_verifier_and_history_edge_branches(tmp_path: Path):
             assert len(flushed["exported"]) == 1
         finally:
             sess.close()
+
+
+def test_group_byte_identical_files_hardlinks_symlinks_and_repeated_paths(
+    tmp_path: Path,
+):
+    """Hard links and repeated paths collapse to one file; symlinks, broken links, and dirs are skipped."""
+    orig = tmp_path / "orig.bin"
+    copy = tmp_path / "copy.bin"
+    payload = b"dedup-hardlink-symlink-payload"
+    orig.write_bytes(payload)
+    copy.write_bytes(payload)
+
+    hardlink = tmp_path / "hardlink.bin"
+    os.link(orig, hardlink)
+
+    symlink = tmp_path / "symlink.bin"
+    symlink.symlink_to(orig)
+
+    broken_link = tmp_path / "broken_link.bin"
+    broken_link.symlink_to(tmp_path / "does_not_exist.bin")
+
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+
+    # Hard links to the same inode must not be treated as duplicates of each other
+    assert group_byte_identical_files([str(orig), str(hardlink)]) == []
+
+    # Mixed candidates: repeated/non-normalized path, hard link, symlinks, dir, missing file, and true copy
+    repeated_unnormalized = str(subdir / ".." / "orig.bin")
+    clusters = group_byte_identical_files(
+        [
+            "",
+            str(orig),
+            str(hardlink),
+            repeated_unnormalized,
+            str(symlink),
+            str(broken_link),
+            str(subdir),
+            str(tmp_path / "missing.bin"),
+            str(copy),
+        ],
+        detect_original_by="first_seen",
+    )
+    assert len(clusters) == 1
+    assert clusters[0]["original"] == os.path.abspath(str(orig))
+    assert clusters[0]["duplicates"] == [os.path.abspath(str(copy))]
+    assert clusters[0]["paths"] == [
+        os.path.abspath(str(orig)),
+        os.path.abspath(str(copy)),
+    ]
+
+
+def test_group_byte_identical_files_zero_inode_fallback(tmp_path: Path):
+    """When a filesystem reports st_ino == 0, fallback deduplicates by normcase path without collapsing distinct files."""
+    file_a = tmp_path / "file_a.bin"
+    file_b = tmp_path / "file_b.bin"
+    file_a.write_bytes(b"zero-inode-identical-payload")
+    file_b.write_bytes(b"zero-inode-identical-payload")
+
+    real_lstat = os.lstat
+
+    def _zero_ino_lstat(path: str | os.PathLike[str]) -> os.stat_result:
+        st = real_lstat(path)
+        return os.stat_result(
+            (
+                st.st_mode,
+                0,
+                42,
+                st.st_nlink,
+                st.st_uid,
+                st.st_gid,
+                st.st_size,
+                st.st_atime,
+                st.st_mtime,
+                st.st_mtime,
+            )
+        )
+
+    with mock.patch(
+        "app.core.resilient_file_ops.os.lstat", side_effect=_zero_ino_lstat
+    ):
+        clusters = group_byte_identical_files(
+            [
+                str(file_a),
+                str(file_a),
+                str(tmp_path / "." / "file_a.bin"),
+                str(file_b),
+            ],
+            detect_original_by="first_seen",
+        )
+
+    assert len(clusters) == 1
+    assert clusters[0]["original"] == os.path.abspath(str(file_a))
+    assert clusters[0]["duplicates"] == [os.path.abspath(str(file_b))]
+
+
+def test_group_byte_identical_files_linear_lstat_without_samefile(tmp_path: Path):
+    """Size bucketing performs O(N) os.lstat calls and zero os.path.samefile calls."""
+    candidate_paths: list[str] = []
+    for i in range(50):
+        f = tmp_path / f"unique_{i:03d}.bin"
+        f.write_bytes(b"x" * (i + 1))
+        candidate_paths.append(str(f))
+
+    subdir = tmp_path / "folder"
+    subdir.mkdir()
+    symlink = tmp_path / "link_to_0.bin"
+    symlink.symlink_to(tmp_path / "unique_000.bin")
+    candidate_paths.extend(
+        [str(subdir), str(symlink), str(tmp_path / "missing_file.bin")]
+    )
+
+    real_lstat = os.lstat
+    lstat_calls = 0
+
+    def _counting_lstat(path: str | os.PathLike[str]) -> os.stat_result:
+        nonlocal lstat_calls
+        lstat_calls += 1
+        return real_lstat(path)
+
+    with (
+        mock.patch("app.core.resilient_file_ops.os.lstat", side_effect=_counting_lstat),
+        mock.patch(
+            "app.core.resilient_file_ops.os.path.samefile",
+            side_effect=AssertionError("os.path.samefile must not be called"),
+        ),
+    ):
+        clusters = group_byte_identical_files(candidate_paths)
+
+    assert clusters == []
+    assert lstat_calls == len(candidate_paths)
