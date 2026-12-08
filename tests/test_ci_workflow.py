@@ -1441,7 +1441,7 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
 
 
 def test_ci_workflow_branch_concurrency_and_main_protection():
-    """Verify pull_request, push, and workflow_dispatch share branch concurrency and cancel superseded runs."""
+    """Verify pull_request, push, and workflow_dispatch share branch concurrency and cancel superseded runs only off main."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
@@ -1454,7 +1454,10 @@ def test_ci_workflow_branch_concurrency_and_main_protection():
     # Fork PRs cannot collide with same-named branches (e.g. 'main') in the base repository
     assert "github.event.pull_request.head.repo.full_name != github.repository" in group
 
-    assert concurrency.get("cancel-in-progress") is True
+    assert (
+        concurrency.get("cancel-in-progress")
+        == "${{ github.ref != 'refs/heads/main' }}"
+    )
 
 
 def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path):
