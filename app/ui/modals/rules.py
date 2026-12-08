@@ -8,7 +8,7 @@ from typing import Any
 from textual import events, on, work
 from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
@@ -733,8 +733,42 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         text-style: bold;
     }
     .summary-text {
+        color: $text;
+        background: $panel;
+        border: solid $primary-darken-2;
+        padding: 0 1;
+        margin-top: 1;
+        width: 100%;
+        height: auto;
+    }
+    .skipped-callout {
+        background: $surface-darken-1;
+        border-left: thick $warning;
+        border-top: solid $panel-lighten-1;
+        border-right: solid $panel-lighten-1;
+        border-bottom: solid $panel-lighten-1;
+        padding: 0 1;
+        margin-top: 1;
+        width: 100%;
+        height: auto;
+        max-height: 8;
+    }
+    .skipped-callout-header {
+        color: $warning;
+        text-style: bold;
+        width: 100%;
+        height: auto;
+    }
+    .skipped-callout-list {
+        color: $text-muted;
+        width: 100%;
+        height: auto;
+    }
+    .export-hint {
         color: $text-muted;
         margin-top: 1;
+        width: 100%;
+        height: auto;
     }
     Button:focus, Input:focus, Select:focus {
         border: heavy $accent;
@@ -747,20 +781,111 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         &.compact .field-label,
         &.compact .status-text,
         &.compact .error-text,
-        &.compact .summary-text {
+        &.compact .summary-text,
+        &.compact .skipped-callout,
+        &.compact .export-hint {
             margin-top: 0;
         }
     }
     """
 
+    _FORMAT_LABELS = {
+        "sortify_json": "Sortify JSON (*.json)",
+        "hazel": "Hazel (.hazelrules)",
+        "dropit_ini": "DropIt (.ini)",
+    }
+
     def __init__(self, settings: Any):
         super().__init__()
         self.settings = settings
 
+    @staticmethod
+    def _format_preflight_summary(plan: Any) -> str:
+        """Build a concise human-readable preflight summary from a ``RuleExportPlan``."""
+        parts: list[str] = []
+        if plan.keyword_count:
+            parts.append(f"{plan.keyword_count} keyword")
+        if plan.learned_count:
+            parts.append(f"{plan.learned_count} learned")
+        if plan.extension_count:
+            ext_noun = (
+                "extension group" if plan.extension_count == 1 else "extension groups"
+            )
+            parts.append(f"{plan.extension_count} {ext_noun}")
+        if plan.policy_count:
+            parts.append(f"{plan.policy_count} policy")
+        disabled_total = (
+            plan.disabled_keyword_count
+            + plan.disabled_learned_count
+            + plan.disabled_extension_count
+        )
+        if disabled_total:
+            parts.append(f"{disabled_total} disabled")
+        if plan.folder_scope_count:
+            scope_noun = "scope" if plan.folder_scope_count == 1 else "scopes"
+            parts.append(f"{plan.folder_scope_count} folder {scope_noun}")
+
+        rule_noun = "rule" if plan.written_count == 1 else "rules"
+        breakdown = f" ({', '.join(parts)})" if parts else ""
+        if plan.target_format == "sortify_json":
+            return f"Will write {plan.written_count} {rule_noun}{breakdown}."
+        if plan.skipped_count > 0:
+            skip_noun = "rule" if plan.skipped_count == 1 else "rules"
+            return (
+                f"Will write {plan.written_count} active {rule_noun}{breakdown} "
+                f"and skip {plan.skipped_count} {skip_noun}."
+            )
+        return f"Will write {plan.written_count} active {rule_noun}{breakdown}."
+
+    def _compute_export_plan(self, fmt: str) -> Any:
+        """Compute a ``RuleExportPlan`` for ``fmt`` without writing to disk."""
+        from app.core.rule_templates import plan_rule_export
+
+        return plan_rule_export(self.settings, fmt)
+
+    def _refresh_preflight_display(self, fmt: str) -> Any:
+        """Refresh preflight summary, skipped-rules callout, helper hint, and primary button."""
+        plan = self._compute_export_plan(fmt)
+        fmt_label = self._FORMAT_LABELS.get(fmt, fmt)
+
+        with contextlib.suppress(NoMatches):
+            self.query_one("#lbl-export-summary", Label).update(
+                self._format_preflight_summary(plan)
+            )
+
+        with contextlib.suppress(NoMatches):
+            skipped_box = self.query_one("#export-skipped-box", VerticalScroll)
+            if plan.skipped_count > 0:
+                skipped_box.display = True
+                self.query_one("#lbl-export-skipped-header", Label).update(
+                    f"⚠ Skipped for {fmt_label} — fail-closed safety"
+                )
+                rows = [
+                    f"✕ {item.label} — Skipped: {item.reason}"
+                    for item in plan.skipped_rules
+                ]
+                self.query_one("#lbl-export-skipped-list", Static).update(
+                    "\n".join(rows)
+                )
+            else:
+                skipped_box.display = False
+                self.query_one("#lbl-export-skipped-list", Static).update("")
+
+        with contextlib.suppress(NoMatches):
+            hint_lbl = self.query_one("#lbl-export-hint", Label)
+            hint_lbl.display = fmt != "sortify_json"
+
+        with contextlib.suppress(NoMatches):
+            btn = self.query_one("#btn-do-export", Button)
+            rule_noun = "Rule" if plan.written_count == 1 else "Rules"
+            btn.label = f"Export {plan.written_count} {rule_noun}"
+
+        return plan
+
     def compose(self) -> ComposeResult:
         """Compose export rules modal children."""
-        kw_count = len(getattr(self.settings, "KEYWORD_RULES", {}) or {})
-        pol_count = len(getattr(self.settings, "POLICIES", []) or [])
+        initial_plan = self._compute_export_plan("sortify_json")
+        initial_noun = "Rule" if initial_plan.written_count == 1 else "Rules"
 
         with ModalBox(classes="modal-box"):
             yield Heading(
@@ -770,12 +895,6 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
                 id="modal-title",
             )
             with Vertical(classes="modal-body"):
-                yield Label(
-                    f"Export {kw_count} active keyword rule(s) and {pol_count} policy rule(s) to disk:",
-                    id="lbl-export-summary",
-                    classes="summary-text",
-                )
-
                 yield Label("Export Format:", classes="field-label")
                 yield Select(
                     [
@@ -788,12 +907,43 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
                     allow_blank=False,
                 )
 
+                yield Label(
+                    self._format_preflight_summary(initial_plan),
+                    id="lbl-export-summary",
+                    classes="summary-text",
+                )
+
+                skipped_box = VerticalScroll(
+                    Label(
+                        "",
+                        id="lbl-export-skipped-header",
+                        classes="skipped-callout-header",
+                    ),
+                    Static(
+                        "",
+                        id="lbl-export-skipped-list",
+                        classes="skipped-callout-list",
+                    ),
+                    id="export-skipped-box",
+                    classes="skipped-callout",
+                )
+                skipped_box.display = False
+                yield skipped_box
+
                 yield Label("Destination File Path:", classes="field-label")
                 yield Input(
                     placeholder="/path/to/exported_rules.json",
                     value="exported_rules.json",
                     id="input-export-path",
                 )
+
+                hint_lbl = Label(
+                    "Need a lossless full backup? Switch format to Sortify JSON (*.json).",
+                    id="lbl-export-hint",
+                    classes="export-hint",
+                )
+                hint_lbl.display = False
+                yield hint_lbl
 
                 yield Label(
                     "",
@@ -807,7 +957,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
                 yield btn_cancel
 
                 btn_export = Button(
-                    "Export Rules",
+                    f"Export {initial_plan.written_count} {initial_noun}",
                     id="btn-do-export",
                     variant="primary",
                 )
@@ -817,6 +967,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
     def on_mount(self) -> None:
         """Focus initial widget on mount and emit accessibility announcement."""
         super().on_mount()
+        self._refresh_preflight_display("sortify_json")
         try:
             self.query_one("#input-export-path", Input).focus()
         except Exception:
@@ -825,7 +976,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
 
     @on(Select.Changed, "#select-export-format")
     def on_format_changed(self, event: Select.Changed) -> None:
-        """Update destination filename placeholder and value when format changes."""
+        """Update destination filename, preflight counts, and skipped-rules callout on format change."""
         if _is_select_blank(event.value):
             return
         fmt = str(event.value)
@@ -834,14 +985,17 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
             "hazel": ".hazelrules",
             "dropit_ini": ".ini",
         }
-        name_map = {
-            "sortify_json": "Sortify JSON",
-            "hazel": "Hazel (.hazelrules)",
-            "dropit_ini": "DropIt (.ini)",
-        }
         new_ext = ext_map.get(fmt, ".json")
-        fmt_label = name_map.get(fmt, fmt)
-        self.announce(f"Selected export format: {fmt_label}")
+        fmt_label = self._FORMAT_LABELS.get(fmt, fmt)
+        plan = self._refresh_preflight_display(fmt)
+        if plan.skipped_count > 0:
+            self.announce(
+                f"Selected export format: {fmt_label}. Will write {plan.written_count} and skip {plan.skipped_count}."
+            )
+        else:
+            self.announce(
+                f"Selected export format: {fmt_label}. Will write {plan.written_count}."
+            )
 
         try:
             inp = self.query_one("#input-export-path", Input)
@@ -886,8 +1040,19 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
             pass
 
         try:
+            plan = self._compute_export_plan(fmt)
             saved_path = export_active_rules(self.settings, fmt, path_str)
-            success_msg = f"Successfully exported active rules to {saved_path}"
+            if plan.skipped_count > 0:
+                success_msg = (
+                    f"Successfully exported active rules "
+                    f"({plan.written_count} written, {plan.skipped_count} skipped) "
+                    f"to {saved_path}"
+                )
+            else:
+                success_msg = (
+                    f"Successfully exported active rules "
+                    f"({plan.written_count} written) to {saved_path}"
+                )
             lbl_status.update(success_msg)
             lbl_status.remove_class("error-text")
             lbl_status.add_class("status-text")

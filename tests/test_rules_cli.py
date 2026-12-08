@@ -882,3 +882,95 @@ def test_rules_staging_schemas_extension_order_scope_fallback_and_errors(
         "Error saving imported rules: simulated disk write error"
         in json.loads(out_err_imp)["message"]
     )
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_export_cli_reports_exact_written_and_skipped_counts(tmp_path):
+    """Verify `rules export` CLI dry-run and live output report exact written counts and skipped_rules."""
+    settings_path = tmp_path / "cli_fail_closed.json"
+    seed = AppSettings(filepath=str(settings_path))
+    seed.KEYWORD_RULES = {}
+    seed.LEARNED_RULES = {}
+    seed.EXTENSION_CATEGORIES = {}
+    seed.POLICIES = [
+        {
+            "type": "duplicate",
+            "action": "trash",
+            "expression": "*",
+            "target_path": "",
+            "priority": 80,
+        },
+        {
+            "type": "age",
+            "expression": "older than 30d",
+            "target_path": "Archive/Old",
+            "priority": 75,
+        },
+        {
+            "type": "pattern",
+            "expression": "*.tmp",
+            "target_path": "Temp",
+            "enabled": False,
+            "priority": 75,
+        },
+    ]
+    seed._save()
+    seed.flush()
+
+    dry_ini = tmp_path / "preview_dropit.ini"
+    code_dry, out_dry, err_dry = run_cli(
+        [
+            "rules",
+            "export",
+            str(dry_ini),
+            "--settings-file",
+            str(settings_path),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    assert code_dry == 0, err_dry
+    dry_payload = json.loads(out_dry)
+    assert dry_payload["format"] == "dropit_ini"
+    assert dry_payload["written_count"] == 0
+    assert dry_payload["policy_count"] == 0
+    assert dry_payload["skipped_count"] == 3
+    assert len(dry_payload["skipped_rules"]) == 3
+    assert not dry_ini.exists()
+
+    live_ini = tmp_path / "live_dropit.ini"
+    code_live, out_live, err_live = run_cli(
+        [
+            "rules",
+            "export",
+            str(live_ini),
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_live == 0, err_live
+    live_payload = json.loads(out_live)
+    assert live_payload["status"] == "exported"
+    assert live_payload["written_count"] == 0
+    assert live_payload["skipped_count"] == 3
+    assert live_ini.exists()
+    ini_text = live_ini.read_text(encoding="utf-8")
+    assert "[DropIt]" in ini_text
+    assert "[Association_" not in ini_text
+
+    # Human-readable output also surfaces skipped rules
+    code_txt, out_txt, err_txt = run_cli(
+        [
+            "rules",
+            "export",
+            str(tmp_path / "human_dropit.ini"),
+            "--settings-file",
+            str(settings_path),
+            "--dry-run",
+        ]
+    )
+    assert code_txt == 0, err_txt
+    assert "Would export 0 rule(s)" in out_txt
+    assert "Skipped 3 incompatible rule(s)" in out_txt
+    assert "DropIt INI has no byte-duplicate check" in out_txt

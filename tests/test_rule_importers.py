@@ -1468,3 +1468,122 @@ def test_import_disabled_staging_and_disabled_conflict_detection(tmp_path):
     assert zip_pol["target_path"] == "Imported/Unpacked"
     assert zip_pol["action"] == "unarchive"
     assert zip_pol["enabled"] is False
+
+
+def test_dropit_wildcard_delete_and_relative_age_fail_closed(tmp_path):
+    """Verify DropIt Rules=* with Action=Delete and relative age phrases fail closed."""
+    ini_content = """[DropIt]
+Profile = Legacy Unsafe Export
+Version = 8.5
+
+[Association_1]
+Name = Duplicate Trash
+Rules = *
+Action = Delete
+Destination =
+
+[Association_2]
+Name = Stale Archive
+Rules = older than 30d
+Action = Move
+Destination = Archive/Old
+
+[Association_3]
+Name = Recent Window
+Rules = in the last 14 days
+Action = Move
+Destination = Recent/Files
+
+[Association_4]
+Name = Safe Invoice
+Rules = invoice
+Action = Move
+Destination = Finance/Invoices
+"""
+    ini_file = tmp_path / "unsafe_dropit.ini"
+    ini_file.write_text(ini_content, encoding="utf-8")
+
+    res = DropItRuleImporter().parse_file(ini_file)
+    assert res.keyword_rules == {"invoice": "Finance/Invoices"}
+    assert res.policies == []
+    assert len(res.unsupported) == 3
+    assert any("wildcard" in w.lower() for w in res.warnings)
+    assert any("older than 30d" in w.lower() for w in res.warnings)
+    assert any("in the last 14 days" in w.lower() for w in res.warnings)
+
+
+def test_external_hazel_and_dropit_without_sortify_meta_keep_defaults(tmp_path):
+    """Verify external Hazel/DropIt files without Sortify* metadata default to priority=75 and halting=False."""
+    hazel_file = tmp_path / "external.hazelrules"
+    plist_data = {
+        "Rules": [
+            {
+                "NSRuleName": "PDFs",
+                "NSRuleIsEnabled": True,
+                "NSRuleConditions": [
+                    {"target": "Extension", "operator": "is", "value": "pdf"}
+                ],
+                "NSRuleActions": [
+                    {
+                        "NSRuleActionType": "NSRuleActionMove",
+                        "DestinationPath": "Documents/PDFs",
+                    }
+                ],
+            }
+        ]
+    }
+    with open(hazel_file, "wb") as f:
+        plistlib.dump(plist_data, f)
+
+    res_hz = HazelRuleImporter().parse_file(hazel_file)
+    assert len(res_hz.policies) == 1
+    assert res_hz.policies[0]["priority"] == 75
+    assert res_hz.policies[0]["halting"] is False
+
+    ini_file = tmp_path / "external.ini"
+    ini_file.write_text(
+        "[DropIt]\nProfile = External\n\n[Association_1]\nName = Logs\nRules = *.log\nAction = Move\nDestination = Logs/Archive\n",
+        encoding="utf-8",
+    )
+    res_di = DropItRuleImporter().parse_file(ini_file)
+    assert len(res_di.policies) == 1
+    assert res_di.policies[0]["priority"] == 75
+    assert res_di.policies[0]["halting"] is False
+
+
+def test_conflict_analyzer_detects_learned_disabled_learned_and_extension_collisions(
+    tmp_path,
+):
+    """Verify RuleConflictAnalyzer detects collisions against LEARNED_RULES, DISABLED_LEARNED_RULES, and EXTENSION_CATEGORIES."""
+    settings = AppSettings(filepath=str(tmp_path / "conflict_stores.json"))
+    settings.LEARNED_RULES = {"tax_statement": "Finance/Taxes"}
+    settings.DISABLED_LEARNED_RULES = {"legacy_memo": "Archive/Memos"}
+    settings.EXTENSION_CATEGORIES = {"Documents/PDFs": [".pdf", ".xps"]}
+
+    import_res = ImportResult(
+        keyword_rules={
+            "tax_statement": "Other/Taxes",
+            "legacy_memo": "Other/Memos",
+        },
+        learned_rules={"tax_statement": "Imported/Taxes"},
+        extension_categories={"Imported/Docs": [".pdf"]},
+        policies=[
+            {
+                "type": "pattern",
+                "expression": "*.xps",
+                "target_path": "Imported/XPS",
+                "priority": 75,
+            }
+        ],
+    )
+
+    conflicts = RuleConflictAnalyzer.analyze(import_res, settings)
+    pairs = {
+        (c.rule_type, c.identifier, c.existing_target, c.imported_target)
+        for c in conflicts
+    }
+    assert ("keyword", "tax_statement", "Finance/Taxes", "Other/Taxes") in pairs
+    assert ("keyword", "legacy_memo", "Archive/Memos", "Other/Memos") in pairs
+    assert ("learned", "tax_statement", "Finance/Taxes", "Imported/Taxes") in pairs
+    assert ("extension", ".pdf", "Documents/PDFs", "Imported/Docs") in pairs
+    assert ("policy", "*.xps (pattern)", "Documents/PDFs", "Imported/XPS") in pairs
