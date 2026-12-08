@@ -438,9 +438,13 @@ def _ubuntu_latest_allocations(jobs: dict[str, dict]) -> int:
 def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     """Verify consolidated Stage 1 static-checks runs once on ubuntu-latest with least privilege."""
     workflow = _load_ci_workflow()
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
 
     jobs = workflow.get("jobs", {})
+    assert jobs["build-and-test"].get("permissions") == {"contents": "read"}
+    assert jobs["heavy-tests"].get("permissions") == {"contents": "read"}
+    assert jobs["verify-offline-bundle"].get("permissions") == {"contents": "read"}
+    assert jobs["required-ci"].get("permissions") == {}
     assert "security-and-audit" not in jobs, (
         "Legacy 'security-and-audit' job must be merged into 'static-checks'"
     )
@@ -518,8 +522,11 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
         "Missing actions/github-script gate step in required-ci"
     )
 
+    step_env = gate_step.get("env") or {}
+    assert step_env.get("NEEDS_RESULTS_JSON") == "${{ toJson(needs) }}"
     script = (gate_step.get("with") or {}).get("script", "")
-    assert "${{ toJson(needs) }}" in script
+    assert "${{" not in script
+    assert "process.env.NEEDS_RESULTS_JSON" in script
     assert "jobData.result !== 'success'" in script
     assert "core.setFailed(" in script
 

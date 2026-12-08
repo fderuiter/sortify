@@ -67,6 +67,7 @@ ml = [
 
 [tool.uv]
 override-dependencies = ["torchvision"]
+exclude-dependencies = ["triton"]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
