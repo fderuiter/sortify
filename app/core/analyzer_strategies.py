@@ -412,6 +412,95 @@ def block_external_network():
         yield
 
 
+_NON_TEXT_MEDIA_EXTS: frozenset[str] = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".bmp",
+        ".tiff",
+        ".webp",
+        ".mp3",
+        ".wav",
+        ".m4a",
+    }
+)
+
+
+def _is_supported_text_filepath(filepath: str, registry_obj: Any = None) -> bool:
+    """Return True if ``filepath`` has a supported non-media text extension."""
+    if not filepath:
+        return False
+    dot_idx = filepath.rfind(".")
+    ext = filepath[dot_idx:].lower() if dot_idx != -1 else ""
+    if ext in _NON_TEXT_MEDIA_EXTS:
+        return False
+    if registry_obj is None:
+        from app.core.extractor_strategies import registry as registry_obj
+    return bool(registry_obj.is_supported(ext))
+
+
+def _unpack_worker_ipc_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Unpack and validate the decrypted worker IPC payload dictionary."""
+    stop_words_data = payload.get("stop_words")
+    if isinstance(stop_words_data, (list, tuple)):
+        stop_words = set(stop_words_data)
+    else:
+        stop_words = stop_words_data or set()
+    raw_corpus = payload.get("pre_fetched_corpus")
+    pre_fetched_corpus = (
+        validate_corpus_prefetch_batch(raw_corpus) if raw_corpus is not None else None
+    )
+    return {
+        "filenames": payload["filenames"],
+        "documents": payload["documents"],
+        "max_folders": payload["max_folders"],
+        "stop_words": stop_words,
+        "max_depth": payload.get("max_depth", 5),
+        "max_features": payload.get("max_features", 3),
+        "pre_fetched_vectors": payload.get("pre_fetched_vectors"),
+        "strategy_class_name": payload.get(
+            "strategy_class_name", "RecursiveKMeansStrategy"
+        ),
+        "thread_limit": payload.get("thread_limit"),
+        "has_model_path": payload.get("has_model_path", False),
+        "worker_model_path": payload.get("model_path"),
+        "pre_fetched_corpus": pre_fetched_corpus,
+    }
+
+
+def _send_worker_ipc_response(
+    data: dict[str, Any],
+    *,
+    conn: Any = None,
+    out_q: Any = None,
+    key: bytes | str | None = None,
+    suppress_send_errors: bool = False,
+) -> None:
+    """Send an encrypted or plaintext IPC response over a pipe connection or queue."""
+    if conn is not None:
+        if suppress_send_errors:
+            try:
+                if key is not None:
+                    conn.send_bytes(encrypt_ipc_payload(data, key))
+                else:
+                    conn.send(data)
+            except Exception:
+                pass
+        elif key is not None:
+            conn.send_bytes(encrypt_ipc_payload(data, key))
+        else:
+            conn.send(data)
+        try:
+            conn.close()
+        except Exception:
+            pass
+    elif key is not None and out_q is not None:
+        out_q.put(encrypt_ipc_payload(data, key))
+    elif out_q is not None:
+        out_q.put(data)
+
+
 def recursive_kmeans_worker_main(
     filenames_or_input_queue,
     documents_or_output_queue=None,
@@ -454,44 +543,26 @@ def recursive_kmeans_worker_main(
                     "status": "error",
                     "message": f"Failed receiving IPC payload: {e}",
                 }
-                try:
-                    if key is not None:
-                        conn.send_bytes(encrypt_ipc_payload(err_data, key))
-                    else:
-                        conn.send(err_data)
-                except Exception:
-                    pass
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                _send_worker_ipc_response(
+                    err_data, conn=conn, key=key, suppress_send_errors=True
+                )
                 if is_ipc or is_pipe:
                     os._exit(0)
                 return
 
-            filenames = payload["filenames"]
-            documents = payload["documents"]
-            max_folders = payload["max_folders"]
-            stop_words_data = payload.get("stop_words")
-            if isinstance(stop_words_data, (list, tuple)):
-                stop_words = set(stop_words_data)
-            else:
-                stop_words = stop_words_data or set()
-            max_depth = payload.get("max_depth", 5)
-            max_features = payload.get("max_features", 3)
-            pre_fetched_vectors = payload.get("pre_fetched_vectors")
-            strategy_class_name = payload.get(
-                "strategy_class_name", "RecursiveKMeansStrategy"
-            )
-            thread_limit = payload.get("thread_limit")
-            has_model_path = payload.get("has_model_path", False)
-            worker_model_path = payload.get("model_path")
-            raw_corpus = payload.get("pre_fetched_corpus")
-            pre_fetched_corpus = (
-                validate_corpus_prefetch_batch(raw_corpus)
-                if raw_corpus is not None
-                else None
-            )
+            unpacked = _unpack_worker_ipc_payload(payload)
+            filenames = unpacked["filenames"]
+            documents = unpacked["documents"]
+            max_folders = unpacked["max_folders"]
+            stop_words = unpacked["stop_words"]
+            max_depth = unpacked["max_depth"]
+            max_features = unpacked["max_features"]
+            pre_fetched_vectors = unpacked["pre_fetched_vectors"]
+            strategy_class_name = unpacked["strategy_class_name"]
+            thread_limit = unpacked["thread_limit"]
+            has_model_path = unpacked["has_model_path"]
+            worker_model_path = unpacked["worker_model_path"]
+            pre_fetched_corpus = unpacked["pre_fetched_corpus"]
         elif is_ipc:
             input_q = filenames_or_input_queue
             out_q = documents_or_output_queue
@@ -499,29 +570,19 @@ def recursive_kmeans_worker_main(
             raw_encrypted = input_q.get()
             payload = decrypt_ipc_payload(raw_encrypted, cast("bytes | str", key))
 
-            filenames = payload["filenames"]
-            documents = payload["documents"]
-            max_folders = payload["max_folders"]
-            stop_words_data = payload.get("stop_words")
-            if isinstance(stop_words_data, (list, tuple)):
-                stop_words = set(stop_words_data)
-            else:
-                stop_words = stop_words_data or set()
-            max_depth = payload.get("max_depth", 5)
-            max_features = payload.get("max_features", 3)
-            pre_fetched_vectors = payload.get("pre_fetched_vectors")
-            strategy_class_name = payload.get(
-                "strategy_class_name", "RecursiveKMeansStrategy"
-            )
-            thread_limit = payload.get("thread_limit")
-            has_model_path = payload.get("has_model_path", False)
-            worker_model_path = payload.get("model_path")
-            raw_corpus_ipc = payload.get("pre_fetched_corpus")
-            pre_fetched_corpus = (
-                validate_corpus_prefetch_batch(raw_corpus_ipc)
-                if raw_corpus_ipc is not None
-                else None
-            )
+            unpacked = _unpack_worker_ipc_payload(payload)
+            filenames = unpacked["filenames"]
+            documents = unpacked["documents"]
+            max_folders = unpacked["max_folders"]
+            stop_words = unpacked["stop_words"]
+            max_depth = unpacked["max_depth"]
+            max_features = unpacked["max_features"]
+            pre_fetched_vectors = unpacked["pre_fetched_vectors"]
+            strategy_class_name = unpacked["strategy_class_name"]
+            thread_limit = unpacked["thread_limit"]
+            has_model_path = unpacked["has_model_path"]
+            worker_model_path = unpacked["worker_model_path"]
+            pre_fetched_corpus = unpacked["pre_fetched_corpus"]
         else:
             filenames = filenames_or_input_queue
             documents = documents_or_output_queue
@@ -605,19 +666,13 @@ def recursive_kmeans_worker_main(
                 strategy, "suggested_recovery_action", None
             ),
         }
-        if conn is not None:
-            if key is not None:
-                conn.send_bytes(encrypt_ipc_payload(res_data, key))
-            else:
-                conn.send(res_data)
-            try:
-                conn.close()
-            except Exception:
-                pass
-        elif key is not None and out_q is not None:
-            out_q.put(encrypt_ipc_payload(res_data, key))
-        elif out_q is not None:
-            out_q.put(res_data)
+        _send_worker_ipc_response(
+            res_data,
+            conn=conn,
+            out_q=out_q,
+            key=key,
+            suppress_send_errors=False,
+        )
     except Exception as e:
         import traceback
 
@@ -625,25 +680,13 @@ def recursive_kmeans_worker_main(
             f"Error inside clustering child process: {e}\n{traceback.format_exc()}"
         )
         err_data = {"status": "error", "message": str(e)}
-        if conn is not None:
-            if key is not None:
-                try:
-                    conn.send_bytes(encrypt_ipc_payload(err_data, key))
-                except Exception:
-                    pass
-            else:
-                try:
-                    conn.send(err_data)
-                except Exception:
-                    pass
-            try:
-                conn.close()
-            except Exception:
-                pass
-        elif key is not None and out_q is not None:
-            out_q.put(encrypt_ipc_payload(err_data, key))
-        elif out_q is not None:
-            out_q.put(err_data)
+        _send_worker_ipc_response(
+            err_data,
+            conn=conn,
+            out_q=out_q,
+            key=key,
+            suppress_send_errors=True,
+        )
     finally:
         # Guarantee memory zeroing of vector byte buffers on completion or failure
         try:
@@ -954,40 +997,17 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 pre_fetched_vectors,
             )
 
-    def _get_cluster_keywords(self, documents: list) -> str:
+    def _score_cluster_tfidf_terms(
+        self,
+        documents: list,
+        *,
+        top_n: int,
+        skip_status_docs: bool = False,
+        require_positive_score: bool = False,
+    ) -> list[str]:
+        """Compute ranked sanitized TF-IDF terms for a document cluster."""
         if not documents:
-            return "Miscellaneous"
-        try:
-            from sklearn.feature_extraction.text import TfidfVectorizer
-
-            from app.core.text_utils import sanitize_secret_patterns
-
-            sanitized_docs = [
-                sanitize_secret_patterns(sanitize_text(doc)) if doc else ""
-                for doc in documents
-            ]
-
-            vectorizer = TfidfVectorizer(
-                stop_words=list(self.stop_words), max_features=self.max_features
-            )
-            X = vectorizer.fit_transform(sanitized_docs)
-            feature_names = vectorizer.get_feature_names_out()
-            if len(feature_names) == 0:
-                return "Miscellaneous"
-
-            import numpy as np
-
-            scores = np.asarray(X.sum(axis=0)).ravel()
-            top_indices = scores.argsort()[::-1][:2]
-            top_terms = [feature_names[i].capitalize() for i in top_indices]
-            return "-".join(top_terms)
-        except Exception:
-            return "Miscellaneous"
-
-    def _get_cluster_top_terms(self, documents: list, top_n: int = 4) -> str:
-        """Extract sanitized top TF-IDF keywords representing a document cluster."""
-        if not documents:
-            return ""
+            return []
         try:
             import numpy as np
             from sklearn.feature_extraction.text import TfidfVectorizer
@@ -996,12 +1016,12 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
 
             sanitized_docs = [
                 sanitize_secret_patterns(sanitize_text(doc))
-                if doc and not str(doc).startswith("[STATUS:")
+                if doc and (not skip_status_docs or not str(doc).startswith("[STATUS:"))
                 else ""
                 for doc in documents
             ]
-            if not any(d.strip() for d in sanitized_docs):
-                return ""
+            if skip_status_docs and not any(d.strip() for d in sanitized_docs):
+                return []
 
             vectorizer = TfidfVectorizer(
                 stop_words=list(self.stop_words), max_features=self.max_features
@@ -1009,31 +1029,60 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             X = vectorizer.fit_transform(sanitized_docs)
             feature_names = vectorizer.get_feature_names_out()
             if len(feature_names) == 0:
-                return ""
+                return []
 
             scores = np.asarray(X.sum(axis=0)).ravel()
-            nonzero_indices = [
-                idx for idx in scores.argsort()[::-1] if scores[idx] > 0
-            ][:top_n]
-            if not nonzero_indices:
-                return ""
-            return ", ".join(str(feature_names[i]) for i in nonzero_indices)
+            ranked_indices = scores.argsort()[::-1]
+            if require_positive_score:
+                selected_indices = [idx for idx in ranked_indices if scores[idx] > 0][
+                    :top_n
+                ]
+            else:
+                selected_indices = list(ranked_indices[:top_n])
+            return [str(feature_names[i]) for i in selected_indices]
         except Exception:
-            return ""
+            return []
+
+    def _get_cluster_keywords(self, documents: list) -> str:
+        terms = self._score_cluster_tfidf_terms(
+            documents,
+            top_n=2,
+            skip_status_docs=False,
+            require_positive_score=False,
+        )
+        if not terms:
+            return "Miscellaneous"
+        return "-".join(term.capitalize() for term in terms)
+
+    def _get_cluster_top_terms(self, documents: list, top_n: int = 4) -> str:
+        """Extract sanitized top TF-IDF keywords representing a document cluster."""
+        terms = self._score_cluster_tfidf_terms(
+            documents,
+            top_n=top_n,
+            skip_status_docs=True,
+            require_positive_score=True,
+        )
+        return ", ".join(terms)
+
+    def _populate_cluster_leaf_nodes(
+        self, target: dict, filenames: list, documents: list
+    ) -> None:
+        """Populate leaf file entries in ``target`` with cluster TF-IDF metadata."""
+        cluster_terms = self._get_cluster_top_terms(documents)
+        for f in filenames:
+            target[f] = {
+                "__type__": "file",
+                "relative_source": f,
+                "source_path": f,
+                "routed_by": "clustering",
+                "match": cluster_terms or "none",
+            }
 
     def _cluster_recursive(self, filenames: list, documents: list, depth: int) -> dict:
         plan = {}
 
         if depth >= self.max_depth or len(documents) < 3:
-            cluster_terms = self._get_cluster_top_terms(documents)
-            for f in filenames:
-                plan[f] = {
-                    "__type__": "file",
-                    "relative_source": f,
-                    "source_path": f,
-                    "routed_by": "clustering",
-                    "match": cluster_terms or "none",
-                }
+            self._populate_cluster_leaf_nodes(plan, filenames, documents)
             return {"Miscellaneous": plan} if depth == 1 else plan
 
         use_dense_vectors = False
@@ -1086,15 +1135,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 )
                 X = vectorizer.fit_transform(sanitized_docs)
             except Exception:
-                cluster_terms = self._get_cluster_top_terms(documents)
-                for f in filenames:
-                    plan[f] = {
-                        "__type__": "file",
-                        "relative_source": f,
-                        "source_path": f,
-                        "routed_by": "clustering",
-                        "match": cluster_terms or "none",
-                    }
+                self._populate_cluster_leaf_nodes(plan, filenames, documents)
                 return {"Miscellaneous": plan} if depth == 1 else plan
 
         actual_k = min(self.max_folders, len(documents) // 2)
@@ -1125,16 +1166,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 # The partition can't be split any further. Below the top
                 # level the caller already named this folder, so add the
                 # files directly instead of nesting a same-named folder.
-                cluster_terms = self._get_cluster_top_terms(sub_documents)
                 target = plan.setdefault(folder_name, {}) if depth == 1 else plan
-                for f in sub_filenames:
-                    target[f] = {
-                        "__type__": "file",
-                        "relative_source": f,
-                        "source_path": f,
-                        "routed_by": "clustering",
-                        "match": cluster_terms or "none",
-                    }
+                self._populate_cluster_leaf_nodes(target, sub_filenames, sub_documents)
             else:
                 sub_plan = self._cluster_recursive(
                     sub_filenames, sub_documents, depth + 1
@@ -1644,15 +1677,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         base_dir = getattr(self, "base_dir", None)
         if not use_dense and db and base_dir:
             try:
-                from app.core.semantic_embeddings import SemanticEmbeddingManager
-
-                embedding_manager = SemanticEmbeddingManager(
-                    db, model_path=getattr(self, "model_path", None)
+                embedding_manager = self._create_ready_embedding_manager(
+                    db,
+                    error_message="Failed to fetch vectors in GenerativeNamingStrategy",
                 )
-                if (
-                    not embedding_manager.is_mock
-                    and not embedding_manager.is_reconstruction_active()
-                ):
+                if embedding_manager is not None:
                     fetched = embedding_manager.get_vectors_batch(
                         base_dir, filenames, regenerate=False
                     )
@@ -1850,39 +1879,56 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self.suggested_recovery_action = None
 
     @staticmethod
+    def _iter_generative_bundle_paths(
+        *,
+        include_model_bundles: bool = False,
+        use_executable_when_packaged: bool = False,
+    ) -> list[str]:
+        """Return ordered candidate directories for local generative model bundles."""
+        from app.config import get_app_dir
+        from app.core.path_utils import get_base_path, get_meipass_dir, is_packaged
+
+        if use_executable_when_packaged:
+            if is_packaged():
+                base_path = os.path.dirname(sys.executable)
+            else:
+                base_path = os.path.dirname(
+                    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                )
+        else:
+            base_path = get_base_path(__file__)
+
+        local_gen_path = os.path.join(base_path, "offline_bundle", "generative_naming")
+        app_dir = get_app_dir()
+        user_gen_path = str(app_dir / "generative_naming")
+        user_models_gen_path = str(app_dir / "models" / "generative_naming")
+
+        mei_dir = get_meipass_dir()
+        candidates: list[str] = []
+        if mei_dir:
+            candidates.append(
+                os.path.join(mei_dir, "offline_bundle", "generative_naming")
+            )
+        candidates.extend([local_gen_path, user_gen_path, user_models_gen_path])
+
+        if include_model_bundles:
+            if mei_dir:
+                candidates.append(os.path.join(mei_dir, "offline_bundle", "model"))
+            candidates.append(os.path.join(base_path, "offline_bundle", "model"))
+            candidates.append(str(app_dir / "model"))
+
+        return candidates
+
+    @staticmethod
     def _resolve_default_model_path() -> str | None:
         """Resolve the default local generative model path from env, bundle, or app dir."""
         env_gen_path = os.environ.get("GENERATIVE_NAMING_PATH")
         if env_gen_path and os.path.exists(env_gen_path):
             return env_gen_path
 
-        from app.config import get_app_dir
-        from app.core.path_utils import get_base_path, get_meipass_dir
-
-        base_path = get_base_path(__file__)
-        local_gen_path = os.path.join(base_path, "offline_bundle", "generative_naming")
-        local_bundle_path = os.path.join(base_path, "offline_bundle", "model")
-
-        app_dir = get_app_dir()
-        user_gen_path = str(app_dir / "generative_naming")
-        user_models_gen_path = str(app_dir / "models" / "generative_naming")
-        user_bundle_path = str(app_dir / "model")
-
-        mei_dir = get_meipass_dir()
-        mei_bundle_path = None
-        if mei_dir:
-            mei_gen_path = os.path.join(mei_dir, "offline_bundle", "generative_naming")
-            mei_bundle_path = os.path.join(mei_dir, "offline_bundle", "model")
-            if os.path.exists(mei_gen_path):
-                return mei_gen_path
-
-        for candidate in (
-            local_gen_path,
-            user_gen_path,
-            user_models_gen_path,
-            mei_bundle_path,
-            local_bundle_path,
-            user_bundle_path,
+        for candidate in GenerativeNamingStrategy._iter_generative_bundle_paths(
+            include_model_bundles=True,
+            use_executable_when_packaged=False,
         ):
             if candidate and os.path.exists(candidate):
                 return candidate
@@ -1968,48 +2014,75 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self._generator = value
         self._explicit_generator = value is not None
 
-    def unload(self):
-        """Unload generative naming strategy model references and worker processes."""
+    def _teardown_gguf_worker(
+        self,
+        *,
+        clear_session_keys: bool = False,
+        suppressed_exceptions: tuple[type[BaseException], ...] = (
+            OSError,
+            RuntimeError,
+            ValueError,
+            AttributeError,
+        ),
+        log_failures: bool = False,
+    ) -> None:
+        """Tear down GGUF IPC queues, worker process, and optional session keys."""
         self._gguf_active = False
-        self._gguf_failed = False
-        self._gguf_session_crypto = None
-        self._gguf_session_key = None
-        input_queue = getattr(self, "_gguf_input_queue", None)
-        if input_queue:
-            try:
-                input_queue.cancel_join_thread()
-                input_queue.close()
-            except (OSError, RuntimeError, ValueError, AttributeError):
-                logging.debug(
-                    "Closing GGUF input queue during unload failed", exc_info=True
-                )
-            self._gguf_input_queue = None
+        if clear_session_keys:
+            self._gguf_session_crypto = None
+            self._gguf_session_key = None
 
-        output_queue = getattr(self, "_gguf_output_queue", None)
-        if output_queue:
-            try:
-                output_queue.cancel_join_thread()
-                output_queue.close()
-            except (OSError, RuntimeError, ValueError, AttributeError):
-                logging.debug(
-                    "Closing GGUF output queue during unload failed", exc_info=True
-                )
-            self._gguf_output_queue = None
+        for attr_name, label in (
+            ("_gguf_input_queue", "input"),
+            ("_gguf_output_queue", "output"),
+        ):
+            queue = getattr(self, attr_name, None)
+            if queue:
+                try:
+                    cancel_join = getattr(queue, "cancel_join_thread", None)
+                    if callable(cancel_join):
+                        cancel_join()
+                    close_fn = getattr(queue, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                except suppressed_exceptions:
+                    if log_failures:
+                        logging.debug(
+                            f"Closing GGUF {label} queue during unload failed",
+                            exc_info=True,
+                        )
+                setattr(self, attr_name, None)
 
         gguf_proc = getattr(self, "_gguf_process", None)
         if gguf_proc:
             try:
-                gguf_proc.terminate()
+                terminate_fn = getattr(gguf_proc, "terminate", None)
+                if callable(terminate_fn):
+                    terminate_fn()
                 cooperative_join(gguf_proc, timeout=1.0)
-                if gguf_proc.is_alive():
-                    gguf_proc.kill()
-                gguf_proc.close()
-            except (OSError, RuntimeError, ValueError, AttributeError):
-                logging.debug(
-                    "Terminating GGUF process during unload failed", exc_info=True
-                )
+                is_alive_fn = getattr(gguf_proc, "is_alive", None)
+                if callable(is_alive_fn) and is_alive_fn():
+                    kill_fn = getattr(gguf_proc, "kill", None)
+                    if callable(kill_fn):
+                        kill_fn()
+                close_fn = getattr(gguf_proc, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except suppressed_exceptions:
+                if log_failures:
+                    logging.debug(
+                        "Terminating GGUF process during unload failed", exc_info=True
+                    )
             self._gguf_process = None
 
+    def unload(self):
+        """Unload generative naming strategy model references and worker processes."""
+        self._gguf_failed = False
+        self._teardown_gguf_worker(
+            clear_session_keys=True,
+            suppressed_exceptions=(OSError, RuntimeError, ValueError, AttributeError),
+            log_failures=True,
+        )
         self._generator = None
         self._model_initialized = False
 
@@ -2064,13 +2137,62 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 return "INSTALL_ML_EXTRA"
         return "CONFIGURE_GENERATIVE_MODEL"
 
-    def _validate_generative_runtime_before_plan(self) -> None:
-        """Pre-validate local GGUF weights and runtime dependencies before plan generation."""
+    def _verify_gguf_weights_and_runtime(
+        self, *, check_integrity: bool, raise_on_invalid: bool = False
+    ) -> bool:
+        """Validate local GGUF weights, optional registry integrity, and llama_cpp availability."""
         from app.core.downloader import (
             find_first_gguf_file,
             is_llama_cpp_available,
             validate_gguf_file,
         )
+        from app.core.exceptions import ModelVerificationError
+
+        gguf_file = find_first_gguf_file(self.model_path)
+        valid_gguf, detail = validate_gguf_file(gguf_file)
+        if not valid_gguf:
+            if raise_on_invalid:
+                raise ValueError(detail)
+            self._record_degraded_fallback(detail, "CONFIGURE_GENERATIVE_MODEL")
+            return False
+
+        if check_integrity:
+            from app.core.shared_registry import SharedModelRegistry
+
+            if raise_on_invalid:
+                SharedModelRegistry.get_instance().verify_integrity(
+                    "generative_naming", str(self.model_path)
+                )
+            else:
+                try:
+                    SharedModelRegistry.get_instance().verify_integrity(
+                        "generative_naming", self.model_path
+                    )
+                except (
+                    ModelVerificationError,
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                ) as exc:
+                    self._record_degraded_fallback(
+                        str(exc), "CONFIGURE_GENERATIVE_MODEL"
+                    )
+                    return False
+
+        if not is_llama_cpp_available():
+            if raise_on_invalid:
+                self._gguf_failed = True
+            self._record_degraded_fallback(
+                "Local GGUF weights verified, but llama-cpp-python is not installed. "
+                "Install 'smart-autosorter[ml]'.",
+                "INSTALL_ML_EXTRA",
+            )
+            return False
+
+        return True
+
+    def _validate_generative_runtime_before_plan(self) -> None:
+        """Pre-validate local GGUF weights and runtime dependencies before plan generation."""
         from app.core.exceptions import ModelVerificationError
 
         self._refresh_implicit_model_path()
@@ -2085,39 +2207,14 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             return
 
         if self._is_custom_generative_path():
-            gguf_file = find_first_gguf_file(self.model_path)
-            valid_gguf, detail = validate_gguf_file(gguf_file)
-            if not valid_gguf:
-                self._record_degraded_fallback(detail, "CONFIGURE_GENERATIVE_MODEL")
-                return
-            if not is_llama_cpp_available():
-                self._record_degraded_fallback(
-                    "Local GGUF weights verified, but llama-cpp-python is not installed. "
-                    "Install 'smart-autosorter[ml]'.",
-                    "INSTALL_ML_EXTRA",
-                )
+            if not self._verify_gguf_weights_and_runtime(
+                check_integrity=False, raise_on_invalid=False
+            ):
                 return
         elif is_gguf_model_dir(self.model_path):
-            gguf_file = find_first_gguf_file(self.model_path)
-            valid_gguf, detail = validate_gguf_file(gguf_file)
-            if not valid_gguf:
-                self._record_degraded_fallback(detail, "CONFIGURE_GENERATIVE_MODEL")
-                return
-            try:
-                from app.core.shared_registry import SharedModelRegistry
-
-                SharedModelRegistry.get_instance().verify_integrity(
-                    "generative_naming", self.model_path
-                )
-            except (ModelVerificationError, OSError, ValueError, RuntimeError) as exc:
-                self._record_degraded_fallback(str(exc), "CONFIGURE_GENERATIVE_MODEL")
-                return
-            if not is_llama_cpp_available():
-                self._record_degraded_fallback(
-                    "Local GGUF weights verified, but llama-cpp-python is not installed. "
-                    "Install 'smart-autosorter[ml]'.",
-                    "INSTALL_ML_EXTRA",
-                )
+            if not self._verify_gguf_weights_and_runtime(
+                check_integrity=True, raise_on_invalid=False
+            ):
                 return
         else:
             try:
@@ -2170,30 +2267,12 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
         if not self._gguf_failed and is_gguf_model_dir(self.model_path):
             try:
-                from app.core.downloader import (
-                    find_first_gguf_file,
-                    is_llama_cpp_available,
-                    validate_gguf_file,
-                )
                 from app.core.shared_registry import SharedModelRegistry
 
-                gguf_file = find_first_gguf_file(self.model_path)
-                valid_gguf, gguf_detail = validate_gguf_file(gguf_file)
-                if not valid_gguf:
-                    raise ValueError(gguf_detail)
-
-                if not self._is_custom_generative_path():
-                    SharedModelRegistry.get_instance().verify_integrity(
-                        "generative_naming", str(self.model_path)
-                    )
-
-                if not is_llama_cpp_available():
-                    self._gguf_failed = True
-                    self._record_degraded_fallback(
-                        "Local GGUF weights verified, but llama-cpp-python is not installed. "
-                        "Install 'smart-autosorter[ml]'.",
-                        "INSTALL_ML_EXTRA",
-                    )
+                if not self._verify_gguf_weights_and_runtime(
+                    check_integrity=not self._is_custom_generative_path(),
+                    raise_on_invalid=True,
+                ):
                     return
 
                 self._gguf_active = True
@@ -2252,50 +2331,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
     def _fallback_to_pytorch(self):
         self._gguf_failed = True
-        self._gguf_active = False
-        input_queue = getattr(self, "_gguf_input_queue", None)
-        if input_queue:
-            try:
-                input_queue.cancel_join_thread()
-                input_queue.close()
-            except Exception:
-                pass
-            self._gguf_input_queue = None
-
-        output_queue = getattr(self, "_gguf_output_queue", None)
-        if output_queue:
-            try:
-                output_queue.cancel_join_thread()
-                output_queue.close()
-            except Exception:
-                pass
-            self._gguf_output_queue = None
-
-        if self._gguf_process:
-            try:
-                self._gguf_process.terminate()
-                cooperative_join(self._gguf_process, timeout=1.0)
-                if self._gguf_process.is_alive():
-                    self._gguf_process.kill()
-                self._gguf_process.close()
-            except Exception:
-                pass
-            self._gguf_process = None
-
-        from app.core.path_utils import is_packaged
-
-        if is_packaged():
-            base_path = os.path.dirname(sys.executable)
-        else:
-            base_path = os.path.dirname(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            )
-
-        local_gen_path = os.path.join(base_path, "offline_bundle", "generative_naming")
-        from app.config import get_app_dir
-
-        user_gen_path = str(get_app_dir() / "generative_naming")
-        user_models_gen_path = str(get_app_dir() / "models" / "generative_naming")
+        self._teardown_gguf_worker(
+            clear_session_keys=False,
+            suppressed_exceptions=(Exception,),
+            log_failures=False,
+        )
 
         if (
             not self.model_path
@@ -2307,29 +2347,171 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         ):
             from app.core.path_utils import get_meipass_dir
 
-            mei_dir = get_meipass_dir()
-            if mei_dir:
-                mei_gen_path = os.path.join(
-                    mei_dir, "offline_bundle", "generative_naming"
-                )
-                if os.path.exists(mei_gen_path):
-                    self.model_path = mei_gen_path
+            candidates = self._iter_generative_bundle_paths(
+                include_model_bundles=False,
+                use_executable_when_packaged=True,
+            )
+            has_mei = bool(get_meipass_dir())
+            if has_mei and candidates and os.path.exists(candidates[0]):
+                self.model_path = candidates[0]
 
+            fallback_candidates = candidates[1:] if has_mei else candidates
             if (
                 not self.model_path
                 or os.path.isfile(self.model_path)
                 or not os.path.exists(os.path.join(self.model_path, "config.json"))
             ):
-                if os.path.exists(local_gen_path):
-                    self.model_path = local_gen_path
-                elif os.path.exists(user_gen_path):
-                    self.model_path = user_gen_path
-                elif os.path.exists(user_models_gen_path):
-                    self.model_path = user_models_gen_path
-                elif not self._gguf_failed:
-                    self.model_path = None
+                for candidate in fallback_candidates:
+                    if os.path.exists(candidate):
+                        self.model_path = candidate
+                        break
+                else:
+                    if not self._gguf_failed:
+                        self.model_path = None
 
         self._init_pytorch_model()
+
+    def _create_ready_embedding_manager(
+        self,
+        db: Any,
+        *,
+        error_message: str = "Failed to initialize SemanticEmbeddingManager for strategy",
+    ) -> Any | None:
+        """Create a SemanticEmbeddingManager if non-mock and not reconstructing."""
+        try:
+            from app.core.semantic_embeddings import SemanticEmbeddingManager
+
+            embedding_manager = SemanticEmbeddingManager(
+                db, model_path=getattr(self, "model_path", None)
+            )
+            if (
+                not embedding_manager.is_mock
+                and not embedding_manager.is_reconstruction_active()
+            ):
+                return embedding_manager
+        except Exception as e:
+            logging.error(f"{error_message}: {e}")
+        return None
+
+    @staticmethod
+    def _filter_cluster_documents(documents: list, *, sanitize: bool = False) -> list:
+        """Filter out empty and ``[STATUS:`` documents, optionally sanitizing text."""
+        if sanitize:
+            filtered = [
+                cleaned
+                for doc in documents
+                if doc
+                and not doc.startswith("[STATUS:")
+                and (cleaned := sanitize_text(doc)).strip()
+            ]
+            if not filtered:
+                return [sanitize_text(doc) for doc in documents if doc]
+            return filtered
+        filtered = [
+            doc
+            for doc in documents
+            if doc and not doc.startswith("[STATUS:") and doc.strip()
+        ]
+        return filtered if filtered else documents
+
+    def _rank_tfidf_historical_examples(
+        self,
+        historical_examples: list[dict[str, Any]],
+        filtered_documents: list,
+        *,
+        error_context: str = "fallback",
+    ) -> list[tuple[dict[str, Any], Any]]:
+        """Rank historical examples against ``filtered_documents`` via sublinear TF-IDF cosine similarity."""
+        if not historical_examples:
+            return []
+        try:
+            from sklearn.feature_extraction.text import TfidfVectorizer
+            from sklearn.metrics.pairwise import cosine_similarity
+
+            # Limit vocabulary features to 1,000 to keep CPU search speeds fast and minimize latency
+            stop_words_list = (
+                list(self.stop_words)
+                if getattr(self, "stop_words", None)
+                else "english"
+            )
+            # Apply sublinear (logarithmic) term-frequency scaling to dampen highly repetitive terms
+            vectorizer = TfidfVectorizer(
+                stop_words=stop_words_list,
+                max_features=1000,
+                sublinear_tf=True,
+            )
+
+            hist_texts = [sanitize_text(ex["text"] or "") for ex in historical_examples]
+            target_text = sanitize_text(" ".join(filtered_documents or []))
+
+            # Fit vocabulary and IDF weights exclusively using historical document data to prevent target-driven weight warping
+            hist_vectors = vectorizer.fit_transform(hist_texts)
+            target_vector = vectorizer.transform([target_text])
+
+            similarities = cosine_similarity(target_vector, hist_vectors).flatten()
+            sorted_indices = similarities.argsort()[::-1]
+
+            top_examples: list[tuple[dict[str, Any], Any]] = []
+            for idx in sorted_indices:
+                if similarities[idx] >= 0.1:
+                    top_examples.append((historical_examples[idx], similarities[idx]))
+                    if len(top_examples) >= 3:
+                        break
+            return top_examples
+        except Exception as e:
+            logging.error(
+                f"Error querying TF-IDF historical examples in {error_context}: {e}"
+            )
+            return []
+
+    @staticmethod
+    def _format_few_shot_context(
+        examples: list[tuple[dict[str, Any], Any]],
+        *,
+        fallback_to_basename: bool = False,
+        folder_key: str = "target_path",
+        doc_snippets: dict[str, Any] | None = None,
+    ) -> str:
+        """Format ranked historical exemplars into a few-shot prompt context block."""
+        if not examples:
+            return ""
+        few_shot_lines = [
+            "Here are some historical examples of documents and their corresponding user-corrected folder names:"
+        ]
+        for ex_idx, (ex, _sim) in enumerate(examples):
+            if doc_snippets is not None:
+                fp = ex["filepath"].replace("\\", "/")
+                raw_snippet = doc_snippets.get(fp)
+                snippet = (
+                    raw_snippet[:500].replace("\n", " ").strip() if raw_snippet else ""
+                )
+            else:
+                # Language model prompt context safety: truncate to 500 characters
+                snippet = (ex.get("text") or "")[:500].replace("\n", " ").strip()
+            if fallback_to_basename and not snippet:
+                snippet = os.path.basename(ex["filepath"])
+
+            folder_name = ex[folder_key]
+            few_shot_lines.append(
+                f"Example {ex_idx + 1}:\nDocument: {snippet}\nFolder Name: {folder_name}"
+            )
+        return "\n\n".join(few_shot_lines) + "\n\n"
+
+    def _sanitize_or_fallback_folder_name(self, candidate: str, documents: list) -> str:
+        """Sanitize secrets, PII, and OS path characters, or fall back to TF-IDF keywords."""
+        import string
+
+        from app.core.path_utils import sanitize_name, scrub_pii_from_filename
+        from app.core.text_utils import sanitize_secret_patterns
+
+        cleaned = sanitize_secret_patterns(candidate)
+        cleaned = scrub_pii_from_filename(cleaned)
+        cleaned = " ".join(cleaned.split()).strip(string.punctuation).strip()
+        if cleaned and len(cleaned) >= 2:
+            safe_name = sanitize_name(cleaned)
+            if safe_name and len(safe_name) >= 2 and safe_name != "Unnamed_safe":
+                return safe_name
+        return super()._get_cluster_keywords(documents)
 
     def _init_pytorch_model(self):
         self._model_initialized = True
@@ -2537,7 +2719,6 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         self.base_dir = base_dir
 
     def _get_cluster_keywords(self, documents: list) -> str:
-        import os
         from collections import defaultdict
 
         import numpy as np
@@ -2557,48 +2738,22 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             if pre_fetched_corpus is not None:
                 model_metadata = pre_fetched_corpus.get("model_metadata")
                 if model_metadata and getattr(self, "model_path", None):
-                    try:
-                        from app.core.semantic_embeddings import (
-                            SemanticEmbeddingManager,
-                        )
-
-                        dummy_db = InMemoryDBMock(model_metadata)
-                        embedding_manager = SemanticEmbeddingManager(
-                            dummy_db, model_path=self.model_path
-                        )
-                        if (
-                            not embedding_manager.is_mock
-                            and not embedding_manager.is_reconstruction_active()
-                        ):
-                            use_semantic = True
-                    except Exception as e:
-                        logging.error(
-                            f"Failed to initialize SemanticEmbeddingManager in child process: {e}"
-                        )
+                    dummy_db = InMemoryDBMock(model_metadata)
+                    embedding_manager = self._create_ready_embedding_manager(
+                        dummy_db,
+                        error_message="Failed to initialize SemanticEmbeddingManager in child process",
+                    )
+                    use_semantic = embedding_manager is not None
             elif db:
-                try:
-                    from app.core.semantic_embeddings import SemanticEmbeddingManager
+                embedding_manager = self._create_ready_embedding_manager(
+                    db,
+                    error_message="Failed to initialize SemanticEmbeddingManager for strategy",
+                )
+                use_semantic = embedding_manager is not None
 
-                    embedding_manager = SemanticEmbeddingManager(
-                        db, model_path=getattr(self, "model_path", None)
-                    )
-                    if (
-                        not embedding_manager.is_mock
-                        and not embedding_manager.is_reconstruction_active()
-                    ):
-                        use_semantic = True
-                except Exception as e:
-                    logging.error(
-                        f"Failed to initialize SemanticEmbeddingManager for strategy: {e}"
-                    )
-
-            filtered_documents = [
-                sanitize_text(doc)
-                for doc in documents
-                if doc and not doc.startswith("[STATUS:") and sanitize_text(doc).strip()
-            ]
-            if not filtered_documents:
-                filtered_documents = [sanitize_text(doc) for doc in documents if doc]
+            filtered_documents = self._filter_cluster_documents(
+                documents, sanitize=True
+            )
 
             cluster_vectors = []
             if use_semantic and embedding_manager:
@@ -2812,32 +2967,9 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             logging.info(
                                 f"High-confidence match: {best_match_folder} (similarity {best_match_similarity:.4f} >= 0.85). Bypassing generative."
                             )
-                            import string
-
-                            from app.core.path_utils import (
-                                sanitize_name,
-                                scrub_pii_from_filename,
+                            return self._sanitize_or_fallback_folder_name(
+                                cast(str, best_match_folder), documents
                             )
-                            from app.core.text_utils import sanitize_secret_patterns
-
-                            clean_match = sanitize_secret_patterns(
-                                cast(str, best_match_folder)
-                            )
-                            clean_match = scrub_pii_from_filename(clean_match)
-                            clean_match = (
-                                " ".join(clean_match.split())
-                                .strip(string.punctuation)
-                                .strip()
-                            )
-                            if clean_match and len(clean_match) >= 2:
-                                safe_match = sanitize_name(clean_match)
-                                if (
-                                    safe_match
-                                    and len(safe_match) >= 2
-                                    and safe_match != "Unnamed_safe"
-                                ):
-                                    return safe_match
-                            return super()._get_cluster_keywords(documents)
 
                         if best_match_similarity < 0.3:
                             logging.info(
@@ -2872,36 +3004,19 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         top_examples = []
         few_shot_context = ""
         # Filter out non-textual attachments and skipped/unsupported files from target documents
-        filtered_documents = [
-            doc
-            for doc in documents
-            if doc and not doc.startswith("[STATUS:") and doc.strip()
-        ]
-        if not filtered_documents:
-            filtered_documents = documents
+        filtered_documents = self._filter_cluster_documents(documents, sanitize=False)
 
         pre_fetched_corpus = getattr(self, "pre_fetched_corpus", None)
         if pre_fetched_corpus is not None:
             # In-memory pre-fetched few-shot logic
             model_metadata = pre_fetched_corpus.get("model_metadata")
             if model_metadata and getattr(self, "model_path", None):
-                try:
-                    from app.core.semantic_embeddings import SemanticEmbeddingManager
-
-                    dummy_db = InMemoryDBMock(model_metadata)
-                    embedding_manager = SemanticEmbeddingManager(
-                        dummy_db, model_path=self.model_path
-                    )
-                    if (
-                        not embedding_manager.is_mock
-                        and not embedding_manager.is_reconstruction_active()
-                    ):
-                        use_semantic = True
-                except Exception as e:
-                    logging.error(
-                        f"Failed to initialize SemanticEmbeddingManager in child process: {e}"
-                    )
-                    use_semantic = False
+                dummy_db = InMemoryDBMock(model_metadata)
+                embedding_manager = self._create_ready_embedding_manager(
+                    dummy_db,
+                    error_message="Failed to initialize SemanticEmbeddingManager in child process",
+                )
+                use_semantic = embedding_manager is not None
 
                 if use_semantic and embedding_manager is not None:
                     try:
@@ -2917,31 +3032,13 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             hist_meta = []
                             from app.core.extractor_strategies import registry
 
-                            non_text_media_exts = {
-                                ".png",
-                                ".jpg",
-                                ".jpeg",
-                                ".bmp",
-                                ".tiff",
-                                ".webp",
-                                ".mp3",
-                                ".wav",
-                                ".m4a",
-                            }
                             for ex in pre_fetched_corpus.get("examples", []):
                                 filepath = ex["filepath"]
                                 user_verified_target = ex["user_verified_target_path"]
                                 v = ex.get("vector")
                                 if v:
-                                    dot_idx = filepath.rfind(".")
-                                    ext = (
-                                        filepath[dot_idx:].lower()
-                                        if dot_idx != -1
-                                        else ""
-                                    )
-                                    if (
-                                        ext in non_text_media_exts
-                                        or not registry.is_supported(ext)
+                                    if not _is_supported_text_filepath(
+                                        filepath, registry
                                     ):
                                         continue
                                     if embedding_manager.validate_vector_dimension(v):
@@ -2975,25 +3072,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                             break
 
                                 if top_examples:
-                                    few_shot_lines = []
-                                    few_shot_lines.append(
-                                        "Here are some historical examples of documents and their corresponding user-corrected folder names:"
-                                    )
-                                    for ex_idx, (ex, sim) in enumerate(top_examples):
-                                        snippet = (
-                                            ex.get("text", "")[:500]
-                                            .replace("\n", " ")
-                                            .strip()
-                                        )
-                                        if not snippet:
-                                            snippet = os.path.basename(ex["filepath"])
-
-                                        folder_name = ex["user_verified_target_path"]
-                                        few_shot_lines.append(
-                                            f"Example {ex_idx + 1}:\nDocument: {snippet}\nFolder Name: {folder_name}"
-                                        )
-                                    few_shot_context = (
-                                        "\n\n".join(few_shot_lines) + "\n\n"
+                                    few_shot_context = self._format_few_shot_context(
+                                        top_examples,
+                                        fallback_to_basename=True,
+                                        folder_key="user_verified_target_path",
                                     )
                     except Exception as e:
                         logging.error(
@@ -3003,28 +3085,12 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         few_shot_context = ""
 
             if not use_semantic or not top_examples:
-                fallback_top_examples = []
                 historical_examples = []
                 from app.core.extractor_strategies import registry
 
-                non_text_media_exts = {
-                    ".png",
-                    ".jpg",
-                    ".jpeg",
-                    ".bmp",
-                    ".tiff",
-                    ".webp",
-                    ".mp3",
-                    ".wav",
-                    ".m4a",
-                }
                 for ex in pre_fetched_corpus.get("examples", []):
                     filepath = ex["filepath"]
-                    ext_dot = filepath.rfind(".")
-                    ext_check = filepath[ext_dot:].lower() if ext_dot != -1 else ""
-                    if ext_check in non_text_media_exts or not registry.is_supported(
-                        ext_check
-                    ):
+                    if not _is_supported_text_filepath(filepath, registry):
                         continue
                     decrypted_text = ex.get("text", "")
                     if decrypted_text.startswith("[STATUS:"):
@@ -3037,84 +3103,30 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         }
                     )
 
-                if historical_examples:
-                    try:
-                        from sklearn.feature_extraction.text import TfidfVectorizer
-                        from sklearn.metrics.pairwise import cosine_similarity
-
-                        stop_words_list = (
-                            list(self.stop_words)
-                            if getattr(self, "stop_words", None)
-                            else "english"
-                        )
-                        vectorizer = TfidfVectorizer(
-                            stop_words=stop_words_list,
-                            max_features=1000,
-                            sublinear_tf=True,
-                        )
-
-                        hist_texts = [
-                            sanitize_text(ex["text"] or "")
-                            for ex in historical_examples
-                        ]
-                        target_text = sanitize_text(" ".join(filtered_documents or []))
-
-                        hist_vectors = vectorizer.fit_transform(hist_texts)
-                        target_vector = vectorizer.transform([target_text])
-
-                        similarities = cosine_similarity(
-                            target_vector, hist_vectors
-                        ).flatten()
-
-                        sorted_indices = similarities.argsort()[::-1]
-
-                        for idx in sorted_indices:
-                            if similarities[idx] >= 0.1:
-                                fallback_top_examples.append(
-                                    (historical_examples[idx], similarities[idx])
-                                )
-                                if len(fallback_top_examples) >= 3:
-                                    break
-                    except Exception as e:
-                        logging.error(
-                            f"Error querying TF-IDF historical examples in child process fallback: {e}"
-                        )
+                fallback_top_examples = self._rank_tfidf_historical_examples(
+                    historical_examples,
+                    filtered_documents,
+                    error_context="child process fallback",
+                )
 
                 if fallback_top_examples:
                     try:
-                        few_shot_lines = []
-                        few_shot_lines.append(
-                            "Here are some historical examples of documents and their corresponding user-corrected folder names:"
+                        few_shot_context = self._format_few_shot_context(
+                            fallback_top_examples,
+                            fallback_to_basename=False,
+                            folder_key="target_path",
                         )
-                        for ex_idx, (ex, sim) in enumerate(fallback_top_examples):
-                            snippet = ex["text"][:500].replace("\n", " ").strip()
-                            folder_name = ex["target_path"]
-                            few_shot_lines.append(
-                                f"Example {ex_idx + 1}:\nDocument: {snippet}\nFolder Name: {folder_name}"
-                            )
-                        few_shot_context = "\n\n".join(few_shot_lines) + "\n\n"
                     except Exception as e:
                         logging.error(
                             f"Error formatting few_shot_context in child process fallback: {e}"
                         )
 
         elif db and base_dir:
-            try:
-                from app.core.semantic_embeddings import SemanticEmbeddingManager
-
-                embedding_manager = SemanticEmbeddingManager(
-                    db, model_path=getattr(self, "model_path", None)
-                )
-                if (
-                    not embedding_manager.is_mock
-                    and not embedding_manager.is_reconstruction_active()
-                ):
-                    use_semantic = True
-            except Exception as e:
-                logging.error(
-                    f"Failed to initialize SemanticEmbeddingManager for strategy: {e}"
-                )
-                use_semantic = False
+            embedding_manager = self._create_ready_embedding_manager(
+                db,
+                error_message="Failed to initialize SemanticEmbeddingManager for strategy",
+            )
+            use_semantic = embedding_manager is not None
 
             if use_semantic and embedding_manager is not None:
                 try:
@@ -3128,21 +3140,10 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         hist_meta = []
                         from app.core.extractor_strategies import registry
 
-                        non_text_media_exts = {
-                            ".png",
-                            ".jpg",
-                            ".jpeg",
-                            ".bmp",
-                            ".tiff",
-                            ".webp",
-                            ".mp3",
-                            ".wav",
-                            ".m4a",
-                        }
                         allowed_text_exts = {
                             ext
                             for ext in registry._extractors
-                            if ext not in non_text_media_exts
+                            if ext not in _NON_TEXT_MEDIA_EXTS
                             and registry.is_supported(ext)
                         }
 
@@ -3219,10 +3220,6 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                             break
 
                                 if top_examples:
-                                    few_shot_lines = []
-                                    few_shot_lines.append(
-                                        "Here are some historical examples of documents and their corresponding user-corrected folder names:"
-                                    )
                                     # Fetch top exemplar texts efficiently in batch
                                     doc_snippets: dict[str, Any] = {}
                                     if db and base_dir and top_examples:
@@ -3316,25 +3313,11 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                                 f"Failed to fetch decrypted document snippets for semantic exemplars: {e}"
                                             )
 
-                                    for ex_idx, (ex, sim) in enumerate(top_examples):
-                                        import os
-
-                                        fp = ex["filepath"].replace("\\", "/")
-                                        raw_snippet = doc_snippets.get(fp)
-                                        snippet = (
-                                            raw_snippet[:500].replace("\n", " ").strip()
-                                            if raw_snippet
-                                            else None
-                                        )
-                                        if not snippet:
-                                            snippet = os.path.basename(ex["filepath"])
-
-                                        folder_name = ex["user_verified_target_path"]
-                                        few_shot_lines.append(
-                                            f"Example {ex_idx + 1}:\nDocument: {snippet}\nFolder Name: {folder_name}"
-                                        )
-                                    few_shot_context = (
-                                        "\n\n".join(few_shot_lines) + "\n\n"
+                                    few_shot_context = self._format_few_shot_context(
+                                        top_examples,
+                                        fallback_to_basename=True,
+                                        folder_key="user_verified_target_path",
+                                        doc_snippets=doc_snippets,
                                     )
                 except Exception as e:
                     logging.error(f"Semantic historical matching failed: {e}")
@@ -3510,34 +3493,14 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                 historical_examples = []
                 if db and base_dir:
                     try:
-                        import os
-
                         from app.core.extractor_strategies import registry
 
-                        non_text_media_exts = {
-                            ".png",
-                            ".jpg",
-                            ".jpeg",
-                            ".bmp",
-                            ".tiff",
-                            ".webp",
-                            ".mp3",
-                            ".wav",
-                            ".m4a",
-                        }
                         all_docs = db.get_all_documents(base_dir)
                         for doc in all_docs:
                             # doc is (filepath, decrypted_text, file_hash, user_verified_target_path)
                             if len(doc) > 3 and doc[1] and doc[3]:
                                 filepath = doc[0]
-                                ext_dot = filepath.rfind(".")
-                                ext_check = (
-                                    filepath[ext_dot:].lower() if ext_dot != -1 else ""
-                                )
-                                if (
-                                    ext_check in non_text_media_exts
-                                    or not registry.is_supported(ext_check)
-                                ):
+                                if not _is_supported_text_filepath(filepath, registry):
                                     continue
                                 decrypted_text = doc[1]
                                 if decrypted_text.startswith("[STATUS:"):
@@ -3551,68 +3514,19 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             f"Error reading historical documents from DB for fallback: {e}"
                         )
 
-                if historical_examples:
-                    try:
-                        from sklearn.feature_extraction.text import TfidfVectorizer
-                        from sklearn.metrics.pairwise import cosine_similarity
-
-                        # Limit vocabulary features to 1,000 to keep CPU search speeds fast and minimize latency
-                        stop_words_list = (
-                            list(self.stop_words)
-                            if getattr(self, "stop_words", None)
-                            else "english"
-                        )
-                        # Apply sublinear (logarithmic) term-frequency scaling to dampen highly repetitive terms
-                        vectorizer = TfidfVectorizer(
-                            stop_words=stop_words_list,
-                            max_features=1000,
-                            sublinear_tf=True,
-                        )
-
-                        hist_texts = [
-                            sanitize_text(ex["text"] or "")
-                            for ex in historical_examples
-                        ]
-                        target_text = sanitize_text(" ".join(filtered_documents or []))
-
-                        # Fit vocabulary and IDF weights exclusively using historical document data to prevent target-driven weight warping
-                        hist_vectors = vectorizer.fit_transform(hist_texts)
-                        target_vector = vectorizer.transform([target_text])
-
-                        similarities = cosine_similarity(
-                            target_vector, hist_vectors
-                        ).flatten()
-
-                        # Get indices sorted by similarity descending
-                        sorted_indices = similarities.argsort()[::-1]
-
-                        # Retrieve top matching examples (up to 3) with similarity >= 0.1
-                        for idx in sorted_indices:
-                            if similarities[idx] >= 0.1:
-                                fallback_top_examples.append(
-                                    (historical_examples[idx], similarities[idx])
-                                )
-                                if len(fallback_top_examples) >= 3:
-                                    break
-                    except Exception as e:
-                        logging.error(
-                            f"Error querying TF-IDF historical examples in fallback: {e}"
-                        )
+                fallback_top_examples = self._rank_tfidf_historical_examples(
+                    historical_examples,
+                    filtered_documents,
+                    error_context="fallback",
+                )
 
             if fallback_top_examples:
                 try:
-                    few_shot_lines = []
-                    few_shot_lines.append(
-                        "Here are some historical examples of documents and their corresponding user-corrected folder names:"
+                    few_shot_context = self._format_few_shot_context(
+                        fallback_top_examples,
+                        fallback_to_basename=False,
+                        folder_key="target_path",
                     )
-                    for ex_idx, (ex, sim) in enumerate(fallback_top_examples):
-                        # Language model prompt context safety: truncate to 500 characters
-                        snippet = ex["text"][:500].replace("\n", " ").strip()
-                        folder_name = ex["target_path"]
-                        few_shot_lines.append(
-                            f"Example {ex_idx + 1}:\nDocument: {snippet}\nFolder Name: {folder_name}"
-                        )
-                    few_shot_context = "\n\n".join(few_shot_lines) + "\n\n"
                 except Exception as e:
                     logging.error(f"Error formatting few_shot_context: {e}")
 
@@ -3730,24 +3644,8 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                 name = name.strip(string.punctuation).strip()
 
-                # Centralized secret pattern sanitization before final OS path sanitization
-                from app.core.path_utils import sanitize_name, scrub_pii_from_filename
-                from app.core.text_utils import sanitize_secret_patterns
-
-                name = sanitize_secret_patterns(name)
-                name = scrub_pii_from_filename(name)
-                name = " ".join(name.split()).strip(string.punctuation).strip()
-
-                if not name or len(name) < 2:
-                    return super()._get_cluster_keywords(documents)
-
-                # Final OS-level path sanitization
-                name = sanitize_name(name)
-
-                if not name or len(name) < 2 or name == "Unnamed_safe":
-                    return super()._get_cluster_keywords(documents)
-
-                return name
+                # Centralized secret, PII, and OS-level path sanitization
+                return self._sanitize_or_fallback_folder_name(name, documents)
         except Exception as e:
             logging.error(f"Generative naming failed: {e}")
             return super()._get_cluster_keywords(documents)
