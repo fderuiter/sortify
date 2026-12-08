@@ -278,14 +278,32 @@ class SortPipelineMixin:
                                 )
                                 if not rel_c.startswith(".."):
                                     active_plan_paths.add(rel_c)
-                docs = self.app_session.db.get_all_documents(
-                    self.base_dir, source_dirs=s_dirs
+                use_metadata_query = False
+                docs = []
+                meta_fn = getattr(
+                    self.app_session.db, "get_all_document_metadata", None
                 )
+                if callable(meta_fn):
+                    candidate_docs = meta_fn(
+                        self.base_dir, source_dirs=s_dirs, verified_only=True
+                    )
+                    if isinstance(candidate_docs, (list, tuple)):
+                        docs = candidate_docs
+                        use_metadata_query = True
+                if not use_metadata_query:
+                    docs = self.app_session.db.get_all_documents(
+                        self.base_dir, source_dirs=s_dirs
+                    )
                 for d in docs:
-                    if len(d) > 3 and d[3] and not str(d[3]).startswith("!"):
+                    target = (
+                        d[2]
+                        if use_metadata_query and len(d) > 2
+                        else (d[3] if not use_metadata_query and len(d) > 3 else None)
+                    )
+                    if target and not str(target).startswith("!"):
                         doc_path = str(d[0]).replace("\\", "/").lstrip("/")
                         if doc_path in active_plan_paths:
-                            self.locked_files[d[0]] = d[3]
+                            self.locked_files[d[0]] = target
             except Exception:
                 pass
 

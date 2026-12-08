@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "38e7ed9079a9c604888ca0ab466b32dedb2da12323fd6c141a814c2999f19b0f"
+    "checksum": "e902c45bf9a7e341efd8223e29c271a48ae609fbc1e3c431cc55c0e762f707a2"
   },
   "classes": [
     {
@@ -108,6 +108,39 @@
               "annotation": "Callable[[Any], None] | None",
               "default": "None",
               "name": "extra_conn_ops"
+            }
+          ],
+          "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "get_all_document_metadata",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": null,
+              "default": null,
+              "name": "base_dir"
+            },
+            {
+              "annotation": null,
+              "default": "None",
+              "name": "target_paths"
+            },
+            {
+              "annotation": null,
+              "default": "None",
+              "name": "source_dirs"
+            },
+            {
+              "annotation": null,
+              "default": "False",
+              "name": "verified_only"
             }
           ],
           "returns": null
