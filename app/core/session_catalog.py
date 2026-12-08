@@ -3,9 +3,13 @@
 import logging
 import os
 from collections.abc import Collection, Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
+
+# Minimum prefix length accepted when resolving truncated session IDs.
+MIN_SESSION_PREFIX_LENGTH = 6
 
 # Statuses of a session whose moves never finished.
 UNFINISHED_STATUSES = ("active", "uncommitted", "failed")
@@ -18,6 +22,16 @@ UNDOABLE_SESSION_STATUSES = (
     "failed",
     "uncommitted",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionResolution:
+    """Outcome of resolving a full or prefix session identifier."""
+
+    status: Literal["exact", "prefix", "ambiguous", "not_found"]
+    query: str
+    session: dict[str, Any] | None = None
+    matches: tuple[dict[str, Any], ...] = ()
 
 
 def _count(conn, table: str, session_id: str) -> int:
@@ -43,6 +57,82 @@ def list_sessions(store=None) -> list:
     store = store or open_store()
     store_path = str(store.path)
     return session_summary_dicts(store_path, history_db_path=store_path)
+
+
+def resolve_session_id(
+    session_id_query: str,
+    sessions: Sequence[dict[str, Any]] | None = None,
+    *,
+    store: Any = None,
+    min_prefix_length: int = MIN_SESSION_PREFIX_LENGTH,
+) -> SessionResolution:
+    """Resolve an exact ``session_id`` or unique case-insensitive prefix.
+
+    Returns a :class:`SessionResolution` with ``status`` set to ``"exact"``,
+    ``"prefix"``, ``"ambiguous"``, or ``"not_found"``.
+    """
+    query = (session_id_query or "").strip()
+    if not query:
+        return SessionResolution(status="not_found", query=query)
+
+    catalog = list_sessions(store=store) if sessions is None else sessions
+    query_lower = query.lower()
+
+    ci_exact_matches: list[dict[str, Any]] = []
+    for entry in catalog:
+        sid = str(entry.get("session_id") or "").strip()
+        if not sid:
+            continue
+        if sid == query:
+            return SessionResolution(
+                status="exact",
+                query=query,
+                session=entry,
+                matches=(entry,),
+            )
+        if sid.lower() == query_lower:
+            ci_exact_matches.append(entry)
+
+    if len(ci_exact_matches) == 1:
+        matched = ci_exact_matches[0]
+        return SessionResolution(
+            status="exact",
+            query=query,
+            session=matched,
+            matches=(matched,),
+        )
+    if len(ci_exact_matches) > 1:
+        return SessionResolution(
+            status="ambiguous",
+            query=query,
+            session=None,
+            matches=tuple(ci_exact_matches),
+        )
+
+    if len(query) < min_prefix_length:
+        return SessionResolution(status="not_found", query=query)
+
+    prefix_matches: list[dict[str, Any]] = [
+        entry
+        for entry in catalog
+        if str(entry.get("session_id") or "").strip().lower().startswith(query_lower)
+    ]
+    if len(prefix_matches) == 1:
+        matched = prefix_matches[0]
+        return SessionResolution(
+            status="prefix",
+            query=query,
+            session=matched,
+            matches=(matched,),
+        )
+    if len(prefix_matches) > 1:
+        return SessionResolution(
+            status="ambiguous",
+            query=query,
+            session=None,
+            matches=tuple(prefix_matches),
+        )
+    return SessionResolution(status="not_found", query=query)
 
 
 def _session_has_moves_in_states(

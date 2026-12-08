@@ -990,3 +990,155 @@ def test_daemon_watch_manager_modal_browse_button_selects_and_handles_error(
                 assert "No GUI available" in str(err_lbl.render())
 
     asyncio.run(_test())
+
+
+def test_daemon_watch_manager_modal_surfaces_partial_ipc_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Modal surfaces metrics and recent_events IPC errors inline when health succeeds."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    dir_events_err = tmp_path / "events_timeout"
+    dir_metrics_err = tmp_path / "metrics_timeout"
+    dir_bad_payloads = tmp_path / "bad_payloads"
+    for d in (base_dir, dir_events_err, dir_metrics_err, dir_bad_payloads):
+        d.mkdir()
+
+    events_err_norm = os.path.normcase(str(dir_events_err.resolve()))
+    metrics_err_norm = os.path.normcase(str(dir_metrics_err.resolve()))
+    bad_payloads_norm = os.path.normcase(str(dir_bad_payloads.resolve()))
+
+    def fake_read_pid(path: str):
+        key = os.path.normcase(os.path.abspath(path))
+        if key in (events_err_norm, metrics_err_norm, bad_payloads_norm):
+            return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+        return None
+
+    async def fake_send(
+        self_client: DaemonIPCClient,
+        cmd: str,
+        params: dict | None = None,
+        timeout: float = 2.0,
+    ):
+        key = os.path.normcase(os.path.abspath(self_client.base_dir))
+        if cmd == "health":
+            return {
+                "status": "ok",
+                "uptime_seconds": 95.0,
+                "queue_full": False,
+                "queue_depth": 1,
+                "pid": os.getpid(),
+                "last_error": None,
+            }
+        if key == events_err_norm:
+            if cmd == "metrics":
+                return {
+                    "events_enqueued": 12,
+                    "events_processed": 11,
+                    "queue_depth": 1,
+                    "max_queue_capacity": 1000,
+                    "active_workers": 2,
+                    "uptime_seconds": 95.0,
+                }
+            if cmd == "recent_events":
+                raise TimeoutError("recent_events IPC timed out")
+        if key == metrics_err_norm:
+            if cmd == "metrics":
+                raise TimeoutError("metrics [red]IPC[/red] timed out")
+            if cmd == "recent_events":
+                return {
+                    "events": [
+                        {
+                            "timestamp": "2026-12-08T08:00:00+00:00",
+                            "outcome": "failed",
+                            "file_path": str(dir_metrics_err / "locked.pdf"),
+                            "reason": "Slow-path: 0 moved, 1 failed (PermissionError: file locked).",
+                        }
+                    ],
+                    "count": 1,
+                    "total_buffered": 1,
+                    "capacity": 200,
+                }
+        if key == bad_payloads_norm:
+            if cmd == "metrics":
+                return "unexpected-string"
+            if cmd == "recent_events":
+                return {"unexpected": True}
+        return {}
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.WATCH_DIRECTORIES = [
+            str(dir_events_err.resolve()),
+            str(dir_metrics_err.resolve()),
+            str(dir_bad_payloads.resolve()),
+        ]
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        with (
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                autospec=True,
+                side_effect=fake_send,
+            ),
+        ):
+            async with app.run_test(size=(100, 36)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app.screen, DaemonWatchManagerModal)
+                modal = app.screen
+                table = modal.query_one("#watch-dirs-table", DataTable)
+
+                # Row 0: recent_events timeout while health & metrics succeed
+                summary_0 = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                activity_0 = str(
+                    modal.query_one("#watcher-activity-log", Static).render()
+                )
+                assert "Status: Active" in summary_0
+                assert "Processed: 11" in summary_0
+                assert "Metrics notice:" not in summary_0
+                assert "Could not load recent file activity" in activity_0
+                assert "recent_events IPC timed out" in activity_0
+                assert "Refresh" in activity_0
+                assert "No recent file activity recorded yet." not in activity_0
+
+                # Row 1: metrics timeout while health & recent_events succeed
+                table.move_cursor(row=1)
+                await pilot.pause()
+                summary_1 = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                activity_1 = str(
+                    modal.query_one("#watcher-activity-log", Static).render()
+                )
+                assert "Status: Active" in summary_1
+                assert "1m 35s" in summary_1
+                assert "Metrics notice:" in summary_1
+                assert "metrics [red]IPC[/red] timed out" in summary_1
+                assert "Refresh" in summary_1
+                assert "[FAILED]" in activity_1
+                assert "PermissionError: file locked" in activity_1
+
+                # Row 2: unexpected payloads for both metrics and recent_events
+                table.move_cursor(row=2)
+                await pilot.pause()
+                summary_2 = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                activity_2 = str(
+                    modal.query_one("#watcher-activity-log", Static).render()
+                )
+                assert "Metrics notice:" in summary_2
+                assert "Unexpected metrics payload" in summary_2
+                assert "Could not load recent file activity" in activity_2
+                assert "Unexpected recent_events payload" in activity_2
+                assert "No recent file activity recorded yet." not in activity_2
+
+    asyncio.run(_test())

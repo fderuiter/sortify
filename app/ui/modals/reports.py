@@ -26,7 +26,7 @@ from textual.widgets import (
 from textual.worker import WorkerError
 
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import literal_content
 from app.ui.widgets.density_slider import DensitySlider
 
@@ -984,44 +984,42 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                         failed_table.tooltip = "Dedicated Failed Items queue table"
                         yield failed_table
 
-            with Horizontal(classes="button-row"):
-                btn_retry_sel = Button(
-                    "Retry Selected", id="btn-retry-selected", variant="warning"
-                )
-                btn_retry_sel.tooltip = (
-                    "Re-attempt file move operation for selected failed item"
-                )
-                yield btn_retry_sel
+            btn_close = Button("Close", id="btn-close", variant="default")
+            btn_close.tooltip = "Close verification audit report dialog"
 
-                btn_retry_all = Button("Retry All", id="btn-retry-all", variant="error")
-                btn_retry_all.tooltip = (
-                    "Re-attempt file move operations for all failed items in queue"
-                )
-                yield btn_retry_all
+            btn_vault = Button(
+                "Quarantine Vault",
+                id="btn-open-quarantine-vault",
+                variant="warning",
+            )
+            btn_vault.tooltip = (
+                "Open the Quarantine Vault to review or release held files [Ctrl+U]"
+            )
 
-                btn_json = Button(
-                    "Export JSON", id="btn-export-json", variant="primary"
-                )
-                btn_json.tooltip = "Export audit report to an external JSON file"
-                yield btn_json
+            btn_retry_sel = Button(
+                "Retry Selected", id="btn-retry-selected", variant="warning"
+            )
+            btn_retry_sel.tooltip = (
+                "Re-attempt file move operation for selected failed item"
+            )
 
-                btn_csv = Button("Export CSV", id="btn-export-csv", variant="success")
-                btn_csv.tooltip = "Export audit report to an external CSV file"
-                yield btn_csv
+            btn_retry_all = Button("Retry All", id="btn-retry-all", variant="error")
+            btn_retry_all.tooltip = (
+                "Re-attempt file move operations for all failed items in queue"
+            )
 
-                btn_vault = Button(
-                    "Quarantine Vault",
-                    id="btn-open-quarantine-vault",
-                    variant="warning",
-                )
-                btn_vault.tooltip = (
-                    "Open the Quarantine Vault to review or release held files [Ctrl+U]"
-                )
-                yield btn_vault
+            btn_csv = Button("Export CSV", id="btn-export-csv", variant="success")
+            btn_csv.tooltip = "Export audit report to an external CSV file"
 
-                btn_close = Button("Close", id="btn-close", variant="default")
-                btn_close.tooltip = "Close verification audit report dialog"
-                yield btn_close
+            btn_json = Button("Export JSON", id="btn-export-json", variant="primary")
+            btn_json.tooltip = "Export audit report to an external JSON file"
+
+            yield ModalActionBar(
+                left=[btn_close],
+                center=[btn_vault, btn_retry_sel, btn_retry_all],
+                right=[btn_csv, btn_json],
+                grid=True,
+            )
 
     def on_mount(self) -> None:
         """Initialize table rows, accessibility announcement, and initial focus."""

@@ -529,10 +529,12 @@ def test_filtered_exec_modal_disables_zero_visible_and_focuses_full(
             app.push_screen(modal)
             await pilot.pause(0.05)
 
+            btn_cancel = modal.query_one("#btn-filtered-exec-cancel", Button)
             btn_vis = modal.query_one("#btn-filtered-exec-visible", Button)
             btn_full = modal.query_one("#btn-filtered-exec-full", Button)
             assert btn_vis.disabled is True
-            assert btn_full.has_focus is True
+            assert btn_cancel.has_focus is True
+            assert btn_full.has_focus is False
             assert btn_full.variant == "primary"
             assert any("Execute Visible Only is disabled" in m for m in announced)
 

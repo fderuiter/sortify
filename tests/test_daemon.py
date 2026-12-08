@@ -513,3 +513,152 @@ def test_daemon_reads_pipeline_limits_from_settings_file(tmp_path, monkeypatch):
     assert daemon.dedup_window == 1.5
     assert daemon.reconciliation_interval == 12.0
     assert settings.WORKER_TIMEOUT == 42.0
+
+
+def test_format_sort_activity_derives_outcomes_and_plain_reasons():
+    """_format_sort_activity maps SortResult states to clean outcomes and describe()-based reasons."""
+    from app.core.pipeline import PipelineLifecycleState, SortResult
+
+    raw_summary = {"moved": 1, "audit_report": {"records": [{"status": "MOVED"}]}}
+
+    outcome, reason = ContinuousWatchdogDaemon._format_sort_activity(
+        "Fast-path",
+        SortResult(moved=["invoice.pdf"], summary=raw_summary),
+    )
+    assert outcome == "triaged"
+    assert reason == "Fast-path: 1 moved."
+    assert "{" not in reason and "}" not in reason
+
+    outcome, reason = ContinuousWatchdogDaemon._format_sort_activity(
+        "Slow-path",
+        SortResult(
+            failed=[("locked_report.pdf", "PermissionError: file locked")],
+            summary={"error": "failed"},
+        ),
+    )
+    assert outcome == "failed"
+    assert reason == "Slow-path: 0 moved, 1 failed (PermissionError: file locked)."
+    assert "{" not in reason and "}" not in reason
+
+    outcome, reason = ContinuousWatchdogDaemon._format_sort_activity(
+        "Fast-path",
+        SortResult(
+            state=PipelineLifecycleState.FAILED,
+            summary={"error": "unexpected"},
+        ),
+    )
+    assert outcome == "failed"
+    assert reason == "Fast-path: 0 moved."
+    assert "{" not in reason and "}" not in reason
+
+    outcome, reason = ContinuousWatchdogDaemon._format_sort_activity(
+        "Slow-path",
+        SortResult(cancelled=True, summary=raw_summary),
+    )
+    assert outcome == "cancelled"
+    assert reason == "Slow-path: Cancelled: 0 moved."
+
+    outcome, reason = ContinuousWatchdogDaemon._format_sort_activity(
+        "Fast-path",
+        SortResult(quarantined=["suspect.docm"], summary=raw_summary),
+    )
+    assert outcome == "quarantined"
+    assert reason == "Fast-path: 0 moved, 1 quarantined."
+
+    outcome, reason = ContinuousWatchdogDaemon._format_sort_activity(
+        "Jev fast-path",
+        SortResult(skipped=["dup.pdf"], summary=raw_summary),
+    )
+    assert outcome == "skipped"
+    assert reason == "Jev fast-path: 0 moved, 1 skipped."
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("branch", "expected_prefix"),
+    [
+        ("fast_path", "Fast-path: "),
+        ("jev_fast_path", "Jev fast-path: "),
+        ("slow_path", "Slow-path: "),
+    ],
+)
+async def test_triage_file_path_records_formatted_sort_result_for_all_branches(
+    tmp_path, monkeypatch, branch: str, expected_prefix: str
+):
+    """All three _triage_file_path branches record SortResult.describe() summaries and accurate outcomes."""
+    from types import SimpleNamespace
+
+    from app.config import AppSettings
+    from app.core.db_conn import clear_connection_cache
+    from app.core.pipeline import SortResult
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    target_file = src_dir / "report.pdf"
+    target_file.write_text("Quarterly financials", encoding="utf-8")
+
+    settings = AppSettings()
+    settings.AUTO_QUARANTINE_RATINGS = []
+    settings.POLICIES = []
+    daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
+    daemon._is_running = True
+
+    try:
+        for is_failure in (False, True):
+            daemon._activity_log.clear()
+            sort_result = (
+                SortResult(
+                    failed=[("report.pdf", "PermissionError: file locked")],
+                    summary={"moved": 0, "failed": 1},
+                )
+                if is_failure
+                else SortResult(
+                    moved=["report.pdf"],
+                    summary={"moved": 1, "audit_report": {"records": []}},
+                )
+            )
+
+            def _fake_run_triage_phase(
+                _session,
+                _items,
+                *,
+                _res=sort_result,
+                **kwargs,
+            ):
+                fast_only = bool(kwargs.get("fast_path_only"))
+                has_jev = kwargs.get("jev_results") is not None
+                if branch == "fast_path" and fast_only and not has_jev:
+                    return None, _res
+                if branch == "jev_fast_path" and fast_only and has_jev:
+                    return None, _res
+                if branch == "slow_path" and not fast_only:
+                    return None, _res
+                return None, None
+
+            class _FakeJev:
+                def classify(self, _path: str):
+                    if branch == "jev_fast_path":
+                        return SimpleNamespace(is_classified=True, confidence=0.95)
+                    return SimpleNamespace(is_classified=False, confidence=0.0)
+
+            monkeypatch.setattr(daemon, "_run_triage_phase", _fake_run_triage_phase)
+            monkeypatch.setattr(daemon, "_load_jev_classifier", lambda: _FakeJev())
+
+            await daemon._triage_file_path(str(target_file))
+
+            events = daemon.get_recent_events()["events"]
+            assert len(events) == 1
+            entry = events[0]
+            assert entry["file_path"] == str(target_file)
+            assert entry["reason"].startswith(expected_prefix)
+            assert "{" not in entry["reason"] and "}" not in entry["reason"]
+            if is_failure:
+                assert entry["outcome"] == "failed"
+                assert "0 moved, 1 failed" in entry["reason"]
+                assert "PermissionError: file locked" in entry["reason"]
+            else:
+                assert entry["outcome"] == "triaged"
+                assert entry["reason"] == f"{expected_prefix}1 moved."
+    finally:
+        daemon.stop()
+        clear_connection_cache(only_current_and_inactive=False)

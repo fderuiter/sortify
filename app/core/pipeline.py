@@ -1659,6 +1659,7 @@ class DropBatchResult:
     staged_count: int = 0
     trashed_count: int = 0
     failed_count: int = 0
+    failed: list[dict[str, str]] = field(default_factory=list)
     skipped_count: int = 0
     cancelled: bool = False
     dry_run: bool = False
@@ -2548,9 +2549,46 @@ class DropBatchCoordinator:
                     shared_session_id = history_manager.start_session(batch_base_dir)
 
                 audit_records: list[dict[str, Any]] = []
+                failed_entries: list[dict[str, str]] = []
                 failed_count = 0
                 cancelled = False
                 group_summaries: dict[str, dict[str, Any]] = {}
+
+                def _collect_audit_failures(
+                    report_dict: dict[str, Any],
+                ) -> tuple[int, list[dict[str, str]]]:
+                    raw_failed = list(report_dict.get("failed_items") or [])
+                    if not raw_failed:
+                        raw_failed = [
+                            rec
+                            for rec in (report_dict.get("records") or [])
+                            if isinstance(rec, dict)
+                            and rec.get("status") in ("MISMATCH_FAIL", "MOVE_FAIL")
+                        ]
+                    entries: list[dict[str, str]] = []
+                    for item in raw_failed:
+                        if not isinstance(item, dict):
+                            continue
+                        src = (
+                            item.get("source_path")
+                            or item.get("relative_source")
+                            or item.get("source")
+                            or item.get("filename")
+                            or ""
+                        )
+                        reason = (
+                            item.get("error")
+                            or item.get("error_description")
+                            or item.get("error_message")
+                            or item.get("reason")
+                            or item.get("status")
+                            or "Move failed"
+                        )
+                        entries.append({"source": str(src), "reason": str(reason)})
+                    mismatch_fail_count = int(
+                        report_dict.get("mismatch_fail_count", 0) or 0
+                    )
+                    return max(mismatch_fail_count, len(entries)), entries
 
                 try:
                     if batch_plan.resolved_dest and batch_plan.unified_plan is not None:
@@ -2571,8 +2609,9 @@ class DropBatchCoordinator:
                         cancelled = bool(summary.get("cancelled"))
                         report = summary.get("audit_report") or {}
                         audit_records.extend(report.get("records") or [])
-                        failed_count += int(report.get("mismatch_fail_count", 0) or 0)
-                        failed_count += len(report.get("failed_items") or [])
+                        rep_fail_count, rep_failed = _collect_audit_failures(report)
+                        failed_count += rep_fail_count
+                        failed_entries.extend(rep_failed)
                         for grp in batch_plan.groups:
                             group_summaries[grp.source_root] = dict(summary)
                     else:
@@ -2614,10 +2653,9 @@ class DropBatchCoordinator:
                                 break
                             report = summary.get("audit_report") or {}
                             audit_records.extend(report.get("records") or [])
-                            failed_count += int(
-                                report.get("mismatch_fail_count", 0) or 0
-                            )
-                            failed_count += len(report.get("failed_items") or [])
+                            rep_fail_count, rep_failed = _collect_audit_failures(report)
+                            failed_count += rep_fail_count
+                            failed_entries.extend(rep_failed)
                 except Exception:
                     if (
                         shared_session_id
@@ -2744,12 +2782,14 @@ class DropBatchCoordinator:
                     staged_count=staged_count,
                     trashed_count=trashed_count,
                     failed_count=failed_count,
+                    failed=failed_entries,
                     skipped_count=skipped_count,
                     cancelled=cancelled,
                     dry_run=False,
                     target_results=target_results,
                     audit_records=audit_records,
                     trash_handoff=trash_report,
+                    plan_lines=list(batch_plan.plan_lines),
                 )
         finally:
             if close_sessions:

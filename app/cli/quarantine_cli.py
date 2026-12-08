@@ -8,6 +8,7 @@ import logging
 import sys
 from typing import TYPE_CHECKING, Any
 
+from app.cli.batch_outcome import resolve_batch_outcome
 from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
@@ -451,12 +452,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                     for r in results
                     if (r.get("status") or "").upper() not in ("FAILED", "ERROR")
                 )
+                batch_outcome = resolve_batch_outcome(
+                    succeeded_count=success_count,
+                    failed_count=max(0, len(job_ids) - success_count),
+                )
                 res = {
-                    "status": (
-                        "success"
-                        if success_count == len(job_ids)
-                        else ("partial_success" if success_count > 0 else "failed")
-                    ),
+                    "status": batch_outcome.status,
                     "count": len(results),
                     "results": results,
                 }
@@ -485,7 +486,7 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                         else:
                             print(f"  [{st}] {jid}", file=sys.stderr)
 
-                sys.exit(0 if success_count > 0 else 1)
+                sys.exit(batch_outcome.exit_code)
             except Exception as e:
                 logger.debug("Quarantine batch process failed", exc_info=True)
                 emit_cli_error(
@@ -515,12 +516,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                     allow_external=allow_external,
                 )
                 success_count = sum(1 for r in results if r.get("status") == "RELEASED")
+                batch_outcome = resolve_batch_outcome(
+                    succeeded_count=success_count,
+                    failed_count=max(0, len(job_ids) - success_count),
+                )
                 res = {
-                    "status": (
-                        "success"
-                        if success_count == len(job_ids)
-                        else ("partial_success" if success_count > 0 else "failed")
-                    ),
+                    "status": batch_outcome.status,
                     "count": len(results),
                     "results": results,
                 }
@@ -553,7 +554,7 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                                 file=sys.stderr,
                             )
 
-                sys.exit(0 if success_count > 0 else 1)
+                sys.exit(batch_outcome.exit_code)
             except Exception as e:
                 logger.debug("Quarantine batch release failed", exc_info=True)
                 emit_cli_error(
@@ -680,12 +681,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                 success_count = sum(
                     1 for r in results if r.get("status") == "DISMISSED"
                 )
+                batch_outcome = resolve_batch_outcome(
+                    succeeded_count=success_count,
+                    failed_count=max(0, len(job_ids) - success_count),
+                )
                 res = {
-                    "status": (
-                        "success"
-                        if success_count == len(job_ids)
-                        else ("partial_success" if success_count > 0 else "failed")
-                    ),
+                    "status": batch_outcome.status,
                     "count": len(results),
                     "disposition": disposition,
                     "results": results,
@@ -730,7 +731,7 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                                 file=sys.stderr,
                             )
 
-                sys.exit(0 if success_count > 0 else 1)
+                sys.exit(batch_outcome.exit_code)
             except Exception as e:
                 logger.debug("Quarantine batch dismiss failed", exc_info=True)
                 emit_cli_error(

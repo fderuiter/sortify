@@ -5,6 +5,15 @@ from __future__ import annotations
 import argparse
 from typing import TYPE_CHECKING, Any
 
+from app.cli.batch_outcome import (
+    EXIT_FAILURE,
+    EXIT_PARTIAL_SUCCESS,
+    EXIT_SUCCESS,
+    EXIT_USAGE_ERROR,
+    BatchOutcome,
+    build_ledger_retry_hint,
+    resolve_batch_outcome,
+)
 from app.cli.error_emitter import emit_cli_error
 
 if TYPE_CHECKING:
@@ -69,4 +78,11 @@ __all__ = [
     "handle_cli_command",
     "json_default",
     "emit_cli_error",
+    "EXIT_SUCCESS",
+    "EXIT_FAILURE",
+    "EXIT_USAGE_ERROR",
+    "EXIT_PARTIAL_SUCCESS",
+    "BatchOutcome",
+    "resolve_batch_outcome",
+    "build_ledger_retry_hint",
 ]
