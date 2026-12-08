@@ -2982,22 +2982,27 @@ class Database:
         if not base_dir:
             return []
 
-        join_clause = "LEFT JOIN" if include_unvectorized else "INNER JOIN"
+        vector_presence_filter = (
+            ""
+            if include_unvectorized
+            else "\n                    AND COALESCE(v1.filepath, v2.filepath) IS NOT NULL"
+        )
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
                 f"""
-                SELECT d.filepath, d.user_verified_target_path, v.vector
+                SELECT d.filepath, d.user_verified_target_path, COALESCE(v1.vector, v2.vector)
                 FROM documents d
-                {join_clause} document_vectors v
-                    ON d.base_dir = v.base_dir
-                    AND (
-                        d.filepath = v.filepath
-                        OR REPLACE(d.filepath, '\\', '/') = REPLACE(v.filepath, '\\', '/')
-                    )
+                LEFT JOIN document_vectors v1
+                    ON d.base_dir = v1.base_dir
+                    AND v1.filepath = REPLACE(d.filepath, '\\', '/')
+                LEFT JOIN document_vectors v2
+                    ON v1.filepath IS NULL
+                    AND d.base_dir = v2.base_dir
+                    AND v2.filepath = REPLACE(d.filepath, '/', '\\')
                 WHERE d.base_dir = ?
                     AND d.user_verified_target_path IS NOT NULL
-                    AND d.user_verified_target_path != ''
+                    AND d.user_verified_target_path != ''{vector_presence_filter}
                 """,
                 (base_dir,),
             )
