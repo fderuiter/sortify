@@ -29,7 +29,7 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `p` | Toggle Daemon |
 | `Ctrl+S` | Scan |
 | `Ctrl+Y` | History View |
-| `Ctrl+U` | Quarantine Vault |
+| `Ctrl+U` | Vault |
 | `Ctrl+E` | Execute Plan |
 | `Ctrl+Z` | Undo Sort |
 | `Ctrl+A` | Audit Report |
@@ -62,6 +62,7 @@ Press `?` or `F1` in the app to see these shortcuts.
 
 | Keys | Action |
 |---|---|
+| `Ctrl+U` | Quarantine Vault |
 | `Ctrl+R` | Retry Selected Failed Item |
 | `Ctrl+T` | Retry All Failed Items |
 | `Ctrl+J` | Export JSON Report |

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "1e7d8e92b17219319a90a04c3bc608d51e9d8ff024c9f6582d1ee421a13c4e71"
+    "checksum": "f6e2ce8f1189d4d16933de128895b8245c84c9a64828ab0c012ae329066cfcd8"
   },
   "classes": [],
   "cli": [
@@ -33,7 +33,7 @@
       "caller": "p_list",
       "keywords": {
         "default": null,
-        "help": "Filter items by quarantine status (e.g. STAGED, QUARANTINED, IN_INSPECTION, RELEASED, DEAD_LETTER_QUEUE)",
+        "help": "Filter items by quarantine status (ACTIVE, ALL, STAGED, QUARANTINED, MANUAL_REVIEW_REQUIRED, IN_INSPECTION, REDACTED, ARCHIVED, UNARCHIVED, RELEASED, DISMISSED)",
         "type": "str"
       },
       "method": "add_argument"

@@ -265,11 +265,7 @@ def find_abandoned_sessions(store=None) -> list:
         can_resume = not is_incomplete_undo
 
         cand_session_dir = session_base / str(sid)
-        session_dir_str = (
-            str(cand_session_dir)
-            if cand_session_dir.is_dir()
-            else str(cand_session_dir)
-        )
+        session_dir_str = str(cand_session_dir)
         cand_plan = cand_session_dir / "plan.json"
         plan_path_str = str(cand_plan) if cand_plan.is_file() else None
 

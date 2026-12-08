@@ -333,16 +333,6 @@ def _persist_manual_folders_to_cache(host: Any) -> None:
         return
 
 
-def _derive_learned_pattern(raw_name: str) -> str | None:
-    """Derive a generalized lowercase keyword pattern from a reassigned filename."""
-    if not raw_name:
-        return None
-    from app.core.metadata import derive_learned_pattern_for_files
-
-    pattern, _stopwords, _is_generic = derive_learned_pattern_for_files([raw_name])
-    return pattern if pattern else None
-
-
 def _remap_learned_rules_for_folder_rename(
     settings_obj: Any,
     old_folder_path: str,
