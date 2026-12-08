@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -188,6 +188,39 @@ def _match_undo_file_arg(
     return exact_matches if exact_matches else rel_or_name_matches
 
 
+def _resolve_cli_session(
+    session_id_arg: str,
+    sessions: Sequence[dict[str, Any]],
+    *,
+    json_output: bool,
+) -> dict[str, Any]:
+    """Resolve a CLI ``--session-id`` argument or emit a structured CLI error."""
+    from app.core.session_catalog import resolve_session_id
+
+    resolution = resolve_session_id(session_id_arg, sessions)
+    if resolution.status in ("exact", "prefix") and resolution.session is not None:
+        return resolution.session
+    if resolution.status == "ambiguous":
+        candidate_ids = [
+            str(m.get("session_id") or "")
+            for m in resolution.matches
+            if m.get("session_id")
+        ]
+        candidates_str = ", ".join(candidate_ids)
+        emit_cli_error(
+            f"Error: Session prefix '{session_id_arg}' is ambiguous; matching sessions: {candidates_str}.",
+            json_mode=json_output,
+            exit_code=1,
+            extra={"session_id": session_id_arg, "candidates": candidate_ids},
+        )
+    emit_cli_error(
+        f"Error: Session '{session_id_arg}' was not found.",
+        json_mode=json_output,
+        exit_code=1,
+        extra={"session_id": session_id_arg},
+    )
+
+
 def execute_undo_command(
     args: argparse.Namespace,
     settings: AppSettings,
@@ -242,8 +275,14 @@ def execute_undo_command(
         )
         try:
             history_mgr = lease.history
-            target_export_sid: str | None = session_id_arg
-            if target_export_sid is None and latest_flag:
+            target_export_sid: str | None = None
+            if session_id_arg:
+                export_sessions = history_mgr.get_sessions()
+                resolved_export = _resolve_cli_session(
+                    session_id_arg, export_sessions, json_output=json_output
+                )
+                target_export_sid = str(resolved_export["session_id"])
+            elif latest_flag:
                 export_sessions = history_mgr.get_sessions()
                 if not export_sessions:
                     emit_cli_error(
@@ -311,46 +350,29 @@ def execute_undo_command(
 
     target_session: dict[str, Any] | None = None
     if session_id_arg:
-        for s in all_sessions:
-            if s["session_id"] == session_id_arg:
-                target_session = s
-                break
-        if not target_session:
-            if not list_moves_flag and not dry_run_flag:
-                emit_cli_error(
-                    f"Error: Session '{session_id_arg}' was not found or cannot be undone.",
-                    json_mode=json_output,
-                    exit_code=1,
-                    extra={"session_id": session_id_arg},
-                )
-            target_session = {
-                "session_id": session_id_arg,
-                "history_db_path": None,
-                "base_dir": None,
-            }
-        elif (
+        target_session = _resolve_cli_session(
+            session_id_arg, all_sessions, json_output=json_output
+        )
+        resolved_sid = str(target_session["session_id"])
+        if (
             not list_moves_flag
             and not dry_run_flag
-            and not raw_step_ids
-            and not raw_files
             and not can_undo_session(target_session)
         ):
             sess_status = str(target_session.get("status") or "").strip().lower()
             if sess_status == "rolled_back":
-                reason_msg = (
-                    f"Error: Session '{session_id_arg}' has already been undone."
-                )
+                reason_msg = f"Error: Session '{resolved_sid}' has already been undone."
             elif sess_status == "abandoned":
-                reason_msg = f"Error: Session '{session_id_arg}' was abandoned and cannot be undone."
+                reason_msg = f"Error: Session '{resolved_sid}' was abandoned and cannot be undone."
             elif sess_status == "undo_snapshot":
-                reason_msg = f"Error: Session '{session_id_arg}' cannot be undone."
+                reason_msg = f"Error: Session '{resolved_sid}' cannot be undone."
             else:
-                reason_msg = f"Error: Session '{session_id_arg}' has no reversible file moves to undo."
+                reason_msg = f"Error: Session '{resolved_sid}' has no reversible file moves to undo."
             emit_cli_error(
                 reason_msg,
                 json_mode=json_output,
                 exit_code=1,
-                extra={"session_id": session_id_arg},
+                extra={"session_id": resolved_sid},
             )
     elif latest_flag:
         # Include completed/partially_rolled_back sessions with remaining moves as well as trash-only completed sessions.

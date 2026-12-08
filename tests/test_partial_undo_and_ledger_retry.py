@@ -330,6 +330,15 @@ def test_cli_undo_list_moves_dry_run_step_id_and_file_text_and_json(
     sess_mid = next(s for s in list_sessions() if s["session_id"] == session_id)
     assert sess_mid["status"] == "partially_rolled_back"
 
+    # Unknown --file on an undoable session reports missing matching file
+    miss_code, miss_out, _ = _invoke(
+        ["undo", "--session-id", session_id, "--file", "nonexistent.pdf", "--json"]
+    )
+    assert miss_code == 1
+    miss_payload = json.loads(miss_out)
+    assert miss_payload["status"] == "error"
+    assert "nonexistent.pdf" in miss_payload["message"]
+
     # 4. Revert remaining move using --step-id in text mode (defaults to --latest partially_rolled_back session)
     code, _, err_txt = _invoke(["undo", "--step-id", str(step_map["notes_b.txt"])])
     assert code == 0
@@ -340,14 +349,186 @@ def test_cli_undo_list_moves_dry_run_step_id_and_file_text_and_json(
     sess_done = next(s for s in list_sessions() if s["session_id"] == session_id)
     assert sess_done["status"] == "rolled_back"
 
-    # 5. Unknown --file or --step-id on explicit --session-id returns structured JSON error
-    err_code, err_out, _ = _invoke(
-        ["undo", "--session-id", session_id, "--file", "nonexistent.pdf", "--json"]
+    # 5. Selective --file or --step-id on a rolled_back session reports status before step/file matching
+    for extra_args in (["--file", "nonexistent.pdf"], ["--step-id", "1"]):
+        err_code, err_out, _ = _invoke(
+            ["undo", "--session-id", session_id, *extra_args, "--json"]
+        )
+        assert err_code == 1
+        err_payload = json.loads(err_out)
+        assert err_payload["status"] == "error"
+        assert err_payload["session_id"] == session_id
+        assert "already been undone" in err_payload["message"]
+
+
+def test_resolve_session_id_exact_prefix_ambiguous_and_not_found():
+    """Shared session resolver returns distinct outcomes for exact, prefix, ambiguous, and not_found queries."""
+    from app.core.session_catalog import resolve_session_id
+
+    sessions = [
+        {"session_id": "a1b2c3d4-1111-4000-8000-000000000001", "status": "completed"},
+        {"session_id": "a1b2c3d4-2222-4000-8000-000000000002", "status": "completed"},
+        {"session_id": "deadbeef-3333-4000-8000-000000000003", "status": "completed"},
+    ]
+
+    exact = resolve_session_id("deadbeef-3333-4000-8000-000000000003", sessions)
+    assert exact.status == "exact"
+    assert exact.session is sessions[2]
+
+    ci_exact = resolve_session_id("DEADBEEF-3333-4000-8000-000000000003", sessions)
+    assert ci_exact.status == "exact"
+    assert ci_exact.session is sessions[2]
+
+    prefix = resolve_session_id("DEADBEEF", sessions)
+    assert prefix.status == "prefix"
+    assert prefix.session is sessions[2]
+
+    too_short = resolve_session_id("deadb", sessions)
+    assert too_short.status == "not_found"
+    assert too_short.session is None
+    assert too_short.matches == ()
+
+    ambiguous = resolve_session_id("a1b2c3d4", sessions)
+    assert ambiguous.status == "ambiguous"
+    assert ambiguous.session is None
+    assert [m["session_id"] for m in ambiguous.matches] == [
+        "a1b2c3d4-1111-4000-8000-000000000001",
+        "a1b2c3d4-2222-4000-8000-000000000002",
+    ]
+
+    missing = resolve_session_id("ffffffff", sessions)
+    assert missing.status == "not_found"
+    assert missing.session is None
+
+    empty = resolve_session_id("   ", sessions)
+    assert empty.status == "not_found"
+
+
+def test_cli_undo_session_resolver_unknown_prefix_ambiguous_export_and_abandoned(
+    isolated_app_store: Path, capsys: pytest.CaptureFixture[str]
+):
+    """CLI undo rejects unknown/ambiguous IDs across --list-moves/--dry-run/--export, resolves unique 8-char prefixes, and checks abandoned status before selective matching."""
+    from app.core.db_conn import get_db_connection
+    from app.core.session_catalog import mark_session_abandoned
+    from app.core.store import open_store
+
+    workspace = isolated_app_store / "resolver_ws"
+    workspace.mkdir()
+    file_a, file_b, plan = _make_two_file_plan(workspace)
+
+    settings = AppSettings()
+    session = AppSession(settings, str(workspace))
+    try:
+        pipeline = SortPipeline(session)
+        pipeline.transition_to(PipelineLifecycleState.PLANNED)
+        res = pipeline.execute(plan)
+        session_id = res.session_id
+        assert session_id
+    finally:
+        session.close()
+
+    parser = build_parser()
+
+    def _invoke(cli_args: list[str]) -> tuple[int, str, str]:
+        parsed = parser.parse_args(cli_args)
+        with pytest.raises(SystemExit) as exc_info:
+            handle_undo_command(parsed, AppSettings())
+        captured = capsys.readouterr()
+        code = int(exc_info.value.code or 0)
+        return code, captured.out, captured.err
+
+    # 1. Unknown --session-id fails with exit 1 under --list-moves, --dry-run, and --export (text + JSON)
+    export_out = isolated_app_store / "exports" / "audit.json"
+    for mode_args in (
+        ["--list-moves"],
+        ["--dry-run"],
+        ["--export", str(export_out)],
+    ):
+        code_txt, _out_txt, err_txt = _invoke(
+            ["undo", "--session-id", "unknown-id", *mode_args]
+        )
+        assert code_txt == 1
+        assert "not found" in err_txt.lower()
+
+        code_js, out_js, _err_js = _invoke(
+            ["undo", "--session-id", "unknown-id", *mode_args, "--json"]
+        )
+        assert code_js == 1
+        payload = json.loads(out_js)
+        assert payload["status"] == "error"
+        assert payload["session_id"] == "unknown-id"
+        assert "not found" in payload["message"].lower()
+
+    # 2. Unique 8-character prefix (case-insensitive) resolves cleanly across --list-moves, --dry-run, --export, and undo
+    prefix_8 = session_id[:8].upper()
+    code_lm, out_lm, _ = _invoke(
+        ["undo", "--session-id", prefix_8, "--list-moves", "--json"]
     )
-    assert err_code == 1
-    err_payload = json.loads(err_out)
-    assert err_payload["status"] == "error"
-    assert "nonexistent.pdf" in err_payload["message"]
+    assert code_lm == 0
+    assert json.loads(out_lm)["session_id"] == session_id
+
+    code_dr, out_dr, _ = _invoke(
+        ["undo", "--session-id", prefix_8, "--dry-run", "--json"]
+    )
+    assert code_dr == 0
+    assert json.loads(out_dr)["session_id"] == session_id
+
+    code_ex, out_ex, _ = _invoke(
+        ["undo", "--session-id", prefix_8, "--export", str(export_out), "--json"]
+    )
+    assert code_ex == 0
+    assert export_out.is_file()
+    assert json.loads(out_ex)["session_id"] == session_id
+
+    code_undo, out_undo, _ = _invoke(["undo", "--session-id", prefix_8, "--json"])
+    assert code_undo == 0
+    assert json.loads(out_undo)["session_id"] == session_id
+    assert file_a.exists() and file_b.exists()
+
+    # 3. Ambiguous 8-character prefix exits 1 and lists candidate session IDs
+    amb_1 = "cafebabe-1111-4000-8000-000000000001"
+    amb_2 = "cafebabe-2222-4000-8000-000000000002"
+    abandoned_sid = "feedface-3333-4000-8000-000000000003"
+    store = open_store()
+    conn = get_db_connection(str(store.path))
+    with conn:
+        for sid, status in (
+            (amb_1, "completed"),
+            (amb_2, "completed"),
+            (abandoned_sid, "active"),
+        ):
+            conn.execute(
+                "INSERT INTO sessions (session_id, timestamp, base_dir, status) VALUES (?, ?, ?, ?)",
+                (sid, 1999999900.0, str(workspace), status),
+            )
+    mark_session_abandoned(abandoned_sid, store=store)
+
+    code_amb_txt, _, err_amb_txt = _invoke(
+        ["undo", "--session-id", "cafebabe", "--list-moves"]
+    )
+    assert code_amb_txt == 1
+    assert amb_1 in err_amb_txt and amb_2 in err_amb_txt
+
+    code_amb_js, out_amb_js, _ = _invoke(
+        ["undo", "--session-id", "cafebabe", "--dry-run", "--json"]
+    )
+    assert code_amb_js == 1
+    amb_payload = json.loads(out_amb_js)
+    assert amb_payload["status"] == "error"
+    assert amb_payload["session_id"] == "cafebabe"
+    assert amb_1 in amb_payload["message"] and amb_2 in amb_payload["message"]
+    assert set(amb_payload["candidates"]) == {amb_1, amb_2}
+
+    # 4. Selective undo on an abandoned session reports abandoned status before checking --file or --step-id
+    for extra_args in (["--file", "foo.txt"], ["--step-id", "1"]):
+        code_ab, out_ab, _ = _invoke(
+            ["undo", "--session-id", abandoned_sid[:8], *extra_args, "--json"]
+        )
+        assert code_ab == 1
+        ab_payload = json.loads(out_ab)
+        assert ab_payload["status"] == "error"
+        assert ab_payload["session_id"] == abandoned_sid
+        assert "abandoned" in ab_payload["message"].lower()
 
 
 def test_single_file_partial_commit_failure_transitions_failed_to_completed_on_retry(

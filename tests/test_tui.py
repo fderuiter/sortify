@@ -3222,13 +3222,14 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
             await pilot.pause(0.05)
             assert app.screen is err_modal
 
-            # 2. Export Diagnostics writes 0o600 scrubbed report in workspace
+            # 2. Export Diagnostics writes 0o600 scrubbed report into <app_dir>/exports, never workspace
             exported_path = err_modal.action_export_diagnostics()
             await pilot.pause(0.05)
             assert exported_path is not None
             exported = Path(exported_path)
             assert exported.exists()
-            assert exported.parent == Path(temp_workspace)
+            assert exported.parent == Path(session_mod.get_app_dir()) / "exports"
+            assert not list(Path(temp_workspace).glob("sortify-diagnostics-*.log"))
             if os.name != "nt":
                 assert stat.S_IMODE(exported.stat().st_mode) == 0o600
 
@@ -3238,7 +3239,7 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
             assert "enc:" not in body
             assert "Rollback step 4 failed: PermissionError" in body
 
-            # 3. Fallback when LOG_FILE is missing and base_dir is unavailable
+            # 3. Missing LOG_FILE still exports into <app_dir>/exports even when base_dir is unavailable
             fallback_app_dir = tmp_path / "fallback_app_dir"
             monkeypatch.setattr(session_mod, "get_app_dir", lambda: fallback_app_dir)
             settings._settings_model.LOG_FILE = str(tmp_path / "nonexistent.log")
@@ -3248,13 +3249,27 @@ def test_tui_rollback_error_modal_help_and_scrubbed_diagnostics_export(
             assert fallback_export is not None
             fb_file = Path(fallback_export)
             assert fb_file.exists()
-            assert fb_file.parent == fallback_app_dir
+            assert fb_file.parent == fallback_app_dir / "exports"
             if os.name != "nt":
                 assert stat.S_IMODE(fb_file.stat().st_mode) == 0o600
             assert (
                 "Application log file unavailable or absent on disk."
                 in fb_file.read_text(encoding="utf-8")
             )
+
+            # 4. Falls back to <app_dir> when <app_dir>/exports cannot be created
+            blocked_app_dir = tmp_path / "blocked_exports_app_dir"
+            blocked_app_dir.mkdir(parents=True, exist_ok=True)
+            (blocked_app_dir / "exports").write_text("not a dir", encoding="utf-8")
+            monkeypatch.setattr(session_mod, "get_app_dir", lambda: blocked_app_dir)
+
+            blocked_export = err_modal.action_export_diagnostics()
+            assert blocked_export is not None
+            blocked_file = Path(blocked_export)
+            assert blocked_file.exists()
+            assert blocked_file.parent == blocked_app_dir
+            if os.name != "nt":
+                assert stat.S_IMODE(blocked_file.stat().st_mode) == 0o600
 
     asyncio.run(_test())
 
