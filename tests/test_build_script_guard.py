@@ -590,6 +590,10 @@ def test_build_script_target_verification_success(tmp_path):
                 patch("importlib.util.find_spec") as mock_find_spec,
                 patch("sys.exit", side_effect=SystemExit) as mock_exit,
                 patch("builtins.print") as mock_print,
+                patch(
+                    "scripts.verify_pe_dependencies.verify_pe_dependencies",
+                    return_value=(True, []),
+                ) as mock_verify_pe,
             ):
                 mock_spec = MagicMock()
                 mock_spec.submodule_search_locations = ["/some/path"]
@@ -598,6 +602,8 @@ def test_build_script_target_verification_success(tmp_path):
                 main()
 
                 mock_exit.assert_not_called()
+                if sys.platform == "win32":
+                    mock_verify_pe.assert_called_once()
                 printed_messages = "".join(
                     [call.args[0] for call in mock_print.call_args_list if call.args]
                 )

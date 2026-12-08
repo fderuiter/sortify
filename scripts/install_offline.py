@@ -138,10 +138,9 @@ def _hydrate_offline_model_bundle(
     except ImportError as exc:
         if venv_python is not None:
             venv_python_obj = Path(venv_python)
-            if (
-                venv_python_obj.is_file()
-                and venv_python_obj.resolve() != Path(sys.executable).resolve()
-            ):
+            if venv_python_obj.is_file() and os.path.abspath(
+                venv_python_obj
+            ) != os.path.abspath(sys.executable):
                 helper_code = (
                     "import importlib.util, sys; "
                     "spec = importlib.util.spec_from_file_location("
