@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from scripts.snapshot_merge_driver import (
+    run_git_setup,
     run_json_merge_driver,
     run_svg_merge_driver,
 )
@@ -325,6 +326,47 @@ def test_svg_3way_merge_and_conflict_fallback(tmp_path):
     assert "<<<<<<< OURS" in content
     assert "=======" in content
     assert ">>>>>>> THEIRS" in content
+
+
+def test_run_git_setup_returns_int_and_uses_uv_run_python(tmp_path):
+    """Verify run_git_setup accepts repo_root, returns int exit codes, and configures uv run python drivers."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    subprocess.run(
+        ["git", "init", "--quiet", "-b", "main"],
+        cwd=repo_dir,
+        check=True,
+    )
+
+    assert run_git_setup(repo_root=repo_dir) == 0
+
+    json_driver = subprocess.run(
+        ["git", "config", "--local", "--get", "merge.snapshot-json.driver"],
+        capture_output=True,
+        text=True,
+        cwd=repo_dir,
+        check=True,
+    ).stdout.strip()
+    svg_driver = subprocess.run(
+        ["git", "config", "--local", "--get", "merge.snapshot-svg.driver"],
+        capture_output=True,
+        text=True,
+        cwd=repo_dir,
+        check=True,
+    ).stdout.strip()
+
+    assert (
+        json_driver
+        == "uv run python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P"
+    )
+    assert (
+        svg_driver
+        == "uv run python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P"
+    )
+
+    non_git_dir = tmp_path / "not_a_git_repo"
+    non_git_dir.mkdir()
+    assert run_git_setup(repo_root=non_git_dir) == 1
 
 
 def test_cli_setup_command(base_dir):

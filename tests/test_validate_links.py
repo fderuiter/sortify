@@ -23,6 +23,55 @@ def test_get_all_target_files():
     assert not any("tests/" in f or f.startswith("tests" + os.sep) for f in files)
 
 
+def test_get_all_target_files_includes_dot_directories_in_git_repo():
+    """Verify git-tracked .py and .md files under .agents/ and .github/ are included."""
+    files = [
+        f.replace("\\", "/") for f in get_all_target_files(extensions=(".py", ".md"))
+    ]
+    assert any(f.startswith(".agents/") for f in files), (
+        "Expected tracked files under .agents/ to be scanned"
+    )
+    assert any(f.startswith(".github/") for f in files), (
+        "Expected tracked files under .github/ to be scanned"
+    )
+    assert not any(f.startswith("tests/") for f in files)
+
+
+def test_get_all_target_files_non_git_fallback(tmp_path, monkeypatch):
+    """Verify non-git fallback scans .agents/ and .github/ while excluding .git, .venv, .pytest_cache, and tests."""
+    (tmp_path / ".agents" / "skills").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "guide.md").write_text("hi\n", encoding="utf-8")
+    (tmp_path / ".github").mkdir(parents=True)
+    (tmp_path / ".github" / "pull_request_template.md").write_text(
+        "pr\n", encoding="utf-8"
+    )
+    (tmp_path / "app").mkdir(parents=True)
+    (tmp_path / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+
+    # Excluded directories must not be walked in fallback mode
+    for excluded_rel in (
+        ".git/hooks.py",
+        ".venv/lib.py",
+        ".pytest_cache/README.md",
+        "tests/test_sample.py",
+    ):
+        excluded_path = tmp_path / excluded_rel
+        excluded_path.parent.mkdir(parents=True, exist_ok=True)
+        excluded_path.write_text("ignored\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    files = sorted(
+        os.path.normpath(f).replace("\\", "/")
+        for f in get_all_target_files(extensions=(".py", ".md"))
+    )
+    assert ".agents/skills/guide.md" in files
+    assert ".github/pull_request_template.md" in files
+    assert "app/main.py" in files
+    assert not any(
+        f.startswith((".git/", ".venv/", ".pytest_cache/", "tests/")) for f in files
+    )
+
+
 def test_get_all_python_files():
     py_files = get_all_python_files()
     assert len(py_files) > 0
