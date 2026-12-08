@@ -1660,7 +1660,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
             if dup_groups:
 
-                def _on_dup_review(selections: dict[str, str] | None) -> None:
+                def _on_dup_review(selections: dict[str, Any] | None) -> None:
                     if selections is None:
                         self._drop_duplicates_reviewed = False
                         self._pending_drop_flush_trash = False
@@ -1670,9 +1670,12 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         )
                         return
 
+                    action_map, primary_overrides = (
+                        VerificationEngine.extract_selection_payload(selections)
+                    )
                     self._drop_duplicates_reviewed = True
                     self._pending_drop_flush_trash = any(
-                        val == "trash" for val in selections.values()
+                        val == "trash" for val in action_map.values()
                     )
                     for p_base, p_dict in plan_targets:
                         local_groups = VerificationEngine.get_duplicate_groups(
@@ -1684,9 +1687,10 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             VerificationEngine.apply_deduplication_selections(
                                 p_base,
                                 p_dict,
-                                selections,
+                                action_map,
                                 groups=local_groups,
                                 detect_original_by=detect_original_by,
+                                primary_overrides=primary_overrides or None,
                             )
                     if batch_plan is not None and batch_plan.unified_plan is not None:
                         for grp in batch_plan.groups:
@@ -1699,9 +1703,10 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                                 VerificationEngine.apply_deduplication_selections(
                                     batch_plan.resolved_dest or grp.source_root,
                                     grp.plan,
-                                    selections,
+                                    action_map,
                                     groups=grp_groups,
                                     detect_original_by=detect_original_by,
+                                    primary_overrides=primary_overrides or None,
                                 )
                     if batch_plan is not None and coordinator is not None:
                         coordinator.refresh_verification(batch_plan)

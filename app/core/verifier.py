@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel
@@ -17,6 +18,17 @@ except ImportError:
     pylnk3 = None
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_file_stat(path: str) -> tuple[int | None, float | None]:
+    """Safely read file byte size and modification timestamp without raising on I/O errors."""
+    if not path:
+        return None, None
+    try:
+        st = os.stat(path)
+        return int(st.st_size), float(st.st_mtime)
+    except OSError:
+        return None, None
 
 
 def is_ml_available() -> bool:
@@ -711,6 +723,7 @@ class VerificationEngine:
                     if base_dir_abs and p.startswith(base_dir_abs)
                     else p
                 )
+                _, item_mtime = _safe_file_stat(p)
                 items.append(
                     {
                         "node_key": entry["node_key"],
@@ -720,8 +733,14 @@ class VerificationEngine:
                         "target_path": entry["planned_dest_path"],
                         "is_primary": (not existing_on_disk and idx == 0),
                         "byte_size": cluster["byte_size"],
+                        "mtime": item_mtime,
                     }
                 )
+
+            existing_file_size: int | None = None
+            existing_file_mtime: float | None = None
+            if existing_on_disk and primary_src:
+                existing_file_size, existing_file_mtime = _safe_file_stat(primary_src)
 
             gid = f"dup_{group_counter}"
             group_counter += 1
@@ -733,6 +752,8 @@ class VerificationEngine:
                     "target_filename": os.path.basename(primary_target),
                     "target_dir": os.path.dirname(primary_target),
                     "existing_file_on_disk": existing_on_disk,
+                    "existing_file_size": existing_file_size,
+                    "existing_file_mtime": existing_file_mtime,
                     "primary_source_path": primary_src,
                     "byte_size": cluster["byte_size"],
                     "sha256": cluster["sha256"],
@@ -855,6 +876,7 @@ class VerificationEngine:
                     if base_dir_abs and src_p.startswith(base_dir_abs)
                     else src_p
                 )
+                item_size, item_mtime = _safe_file_stat(src_p)
                 items.append(
                     {
                         "node_key": entry["node_key"],
@@ -862,8 +884,15 @@ class VerificationEngine:
                         "relative_source": rel_src,
                         "target_filename": os.path.basename(dst_path),
                         "target_path": dst_path,
+                        "byte_size": item_size,
+                        "mtime": item_mtime,
                     }
                 )
+
+            existing_file_size: int | None = None
+            existing_file_mtime: float | None = None
+            if is_existing_collision:
+                existing_file_size, existing_file_mtime = _safe_file_stat(dst_path)
 
             group_id = f"group_{group_counter}"
             group_counter += 1
@@ -875,6 +904,8 @@ class VerificationEngine:
                     "target_filename": os.path.basename(dst_path),
                     "target_dir": os.path.dirname(dst_path),
                     "existing_file_on_disk": is_existing_collision,
+                    "existing_file_size": existing_file_size,
+                    "existing_file_mtime": existing_file_mtime,
                     "items": items,
                     "default_action": "rename",
                 }
@@ -902,15 +933,60 @@ class VerificationEngine:
         )
 
     @staticmethod
+    def extract_selection_payload(
+        selections: Mapping[str, Any] | None,
+        primary_overrides: Mapping[str, str] | None = None,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """Normalize plain or structured review modal selections into ``(actions, primary_overrides)``."""
+        actions: dict[str, str] = {}
+        overrides: dict[str, str] = {}
+
+        if isinstance(selections, Mapping):
+            raw_actions = selections.get("actions")
+            raw_overrides = selections.get("primary_overrides")
+            if isinstance(raw_actions, Mapping) and (
+                raw_overrides is None or isinstance(raw_overrides, Mapping)
+            ):
+                for k, v in raw_actions.items():
+                    if v is not None:
+                        actions[str(k)] = str(v)
+                if isinstance(raw_overrides, Mapping):
+                    for k, v in raw_overrides.items():
+                        if v is not None and str(v).strip():
+                            overrides[str(k)] = str(v)
+            else:
+                for k, v in selections.items():
+                    if isinstance(v, Mapping):
+                        act = v.get("action")
+                        if act is not None:
+                            actions[str(k)] = str(act)
+                        prim = v.get("primary_source_path") or v.get("primary")
+                        if prim is not None and str(prim).strip():
+                            overrides[str(k)] = str(prim)
+                    elif v is not None:
+                        actions[str(k)] = str(v)
+
+        if isinstance(primary_overrides, Mapping):
+            for k, v in primary_overrides.items():
+                if v is not None and str(v).strip():
+                    overrides[str(k)] = str(v)
+
+        return actions, overrides
+
+    @staticmethod
     def apply_deduplication_selections(
         base_dir: str,
         plan: Any,
-        selections: dict[str, str],
+        selections: dict[str, Any],
         groups: list[dict] | None = None,
         detect_original_by: str = "first_seen",
+        primary_overrides: dict[str, str] | None = None,
     ) -> Any:
         """Apply duplicate or collision resolution selections to move plan items."""
-        if not selections:
+        action_map, override_map = VerificationEngine.extract_selection_payload(
+            selections, primary_overrides=primary_overrides
+        )
+        if not action_map and not override_map:
             return plan
 
         if groups is None:
@@ -934,6 +1010,17 @@ class VerificationEngine:
         entry_by_src = {entry["source_path"]: entry for entry in entries}
         entry_by_key = {entry["node_key"]: entry for entry in entries}
 
+        def _norm_candidate(path_val: str | None) -> str | None:
+            if not path_val:
+                return None
+            return os.path.normpath(
+                os.path.abspath(
+                    path_val
+                    if os.path.isabs(str(path_val))
+                    else os.path.join(base_dir, str(path_val))
+                )
+            )
+
         for group in groups:
             gid = group["group_id"]
             t_path = group.get("target_path", "")
@@ -941,8 +1028,8 @@ class VerificationEngine:
                 "duplicate" if str(gid).startswith("dup_") else "collision"
             )
             action = (
-                selections.get(gid)
-                or (selections.get(t_path) if t_path else None)
+                action_map.get(gid)
+                or (action_map.get(t_path) if t_path else None)
                 or group.get(
                     "default_action",
                     "stage" if group_kind == "duplicate" else "rename",
@@ -954,18 +1041,35 @@ class VerificationEngine:
                 items[0].get("source_path") if items else None
             )
 
+            override_target = (
+                override_map.get(gid) or (override_map.get(t_path) if t_path else None)
+                if (group_kind == "duplicate" and not existing_on_disk)
+                else None
+            )
+            override_primary_idx: int | None = None
+            if override_target:
+                norm_override = _norm_candidate(override_target)
+                for cand_idx, cand_item in enumerate(items):
+                    cand_src = cand_item.get("source_path") or cand_item.get("filepath")
+                    cand_norm = _norm_candidate(cand_src) if cand_src else None
+                    cand_key = cand_item.get("node_key")
+                    cand_rel = cand_item.get("relative_source")
+                    if (
+                        (cand_src and str(cand_src) == override_target)
+                        or (cand_norm and norm_override and cand_norm == norm_override)
+                        or (cand_key and str(cand_key) == override_target)
+                        or (cand_rel and str(cand_rel) == override_target)
+                    ):
+                        override_primary_idx = cand_idx
+                        if cand_src:
+                            primary_src = str(cand_src)
+                        break
+
+            rename_counter = 0
             for idx, item_obj in enumerate(items):
                 src_p = item_obj.get("source_path") or item_obj.get("filepath")
                 n_key = item_obj.get("node_key")
-                resolved_src_key = None
-                if src_p:
-                    resolved_src_key = os.path.normpath(
-                        os.path.abspath(
-                            src_p
-                            if os.path.isabs(str(src_p))
-                            else os.path.join(base_dir, str(src_p))
-                        )
-                    )
+                resolved_src_key = _norm_candidate(src_p) if src_p else None
                 entry = (
                     entry_by_src.get(resolved_src_key) if resolved_src_key else None
                 ) or (entry_by_key.get(n_key) if n_key else None)
@@ -992,22 +1096,30 @@ class VerificationEngine:
                 )
                 filename = re.split(r"[/\\]+", str(clean_raw_tf))[-1]
                 item_action = (
-                    (selections.get(src_p) if src_p else None)
-                    or (selections.get(n_key) if n_key else None)
-                    or selections.get(f"{gid}_{idx}")
+                    (action_map.get(src_p) if src_p else None)
+                    or (action_map.get(n_key) if n_key else None)
+                    or action_map.get(f"{gid}_{idx}")
                     or action
                 )
-                is_primary_item = (
-                    group_kind == "duplicate"
-                    and not existing_on_disk
-                    and (bool(item_obj.get("is_primary")) or idx == 0)
-                )
+                if override_primary_idx is not None:
+                    is_primary_item = (
+                        group_kind == "duplicate"
+                        and not existing_on_disk
+                        and idx == override_primary_idx
+                    )
+                else:
+                    is_primary_item = (
+                        group_kind == "duplicate"
+                        and not existing_on_disk
+                        and (bool(item_obj.get("is_primary")) or idx == 0)
+                    )
 
                 if group_kind == "duplicate" and item_action in ("stage", "trash"):
                     _set_val(content, "duplicate_resolved", True)
                     if is_primary_item:
                         _set_val(content, "is_duplicate", False)
                         _set_val(content, "is_duplicate_primary", True)
+                        _set_val(content, "duplicate_of", None)
                         _set_val(content, "duplicate_action", None)
                         _set_val(content, "confirmed", True)
                         _set_val(content, "is_confirmed", True)
@@ -1064,10 +1176,16 @@ class VerificationEngine:
                     if group_kind == "duplicate":
                         _set_val(content, "duplicate_resolved", True)
                         _set_val(content, "duplicate_action", None)
-                    if idx > 0 or existing_on_disk:
+                        _set_val(content, "is_duplicate_primary", is_primary_item)
+                    should_suffix = (
+                        (not is_primary_item)
+                        if (group_kind == "duplicate" and not existing_on_disk)
+                        else (idx > 0 or existing_on_disk)
+                    )
+                    if should_suffix:
+                        rename_counter += 1
                         stem, ext = os.path.splitext(filename)
-                        counter = idx if idx > 0 else 1
-                        new_name = f"{stem}_{counter}{ext}"
+                        new_name = f"{stem}_{rename_counter}{ext}"
                         _set_val(content, "target_filename", new_name)
                     _set_val(content, "confirmed", True)
                     _set_val(content, "is_confirmed", True)
@@ -1076,12 +1194,27 @@ class VerificationEngine:
                 elif item_action == "keep":
                     if group_kind == "duplicate":
                         _set_val(content, "duplicate_resolved", True)
-                    if idx == 0 and not existing_on_disk:
+                    keep_as_primary = (
+                        is_primary_item
+                        if group_kind == "duplicate"
+                        else (idx == 0 and not existing_on_disk)
+                    )
+                    if keep_as_primary:
+                        if group_kind == "duplicate":
+                            _set_val(content, "is_duplicate", False)
+                            _set_val(content, "is_duplicate_primary", True)
+                            _set_val(content, "duplicate_of", None)
                         _set_val(content, "duplicate_action", None)
                         _set_val(content, "confirmed", True)
                         _set_val(content, "is_confirmed", True)
+                        _set_val(content, "is_excluded", False)
                         _set_val(content, "status", "Confirmed")
                     else:
+                        if group_kind == "duplicate":
+                            _set_val(content, "is_duplicate", True)
+                            _set_val(content, "is_duplicate_primary", False)
+                            if primary_src:
+                                _set_val(content, "duplicate_of", primary_src)
                         _set_val(content, "duplicate_action", "skip")
                         _set_val(content, "is_excluded", True)
                         _set_val(content, "is_checked", False)
