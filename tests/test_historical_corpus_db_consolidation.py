@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -295,3 +296,121 @@ def test_consolidated_callers_avoid_get_db_connection_and_guard_stubs() -> None:
                 )
 
         mock_get_conn.assert_not_called()
+
+
+def test_get_verified_historical_vectors_legacy_slash_variants_and_deduplication(
+    isolated_db: tuple[str, Database],
+) -> None:
+    """Verify canonical/backslash matching across tables and canonical preference without duplicates."""
+    base_dir, db = isolated_db
+    conn = get_db_connection(db.db_path)
+
+    def _enc_vec(values: list[float]) -> str:
+        return db.crypto.encrypt_vector(json.dumps(values)).decode("utf-8")
+
+    # Insert raw rows directly to simulate legacy pre-normalization backslash entries
+    # in either or both tables without triggering upsert path normalization.
+    with conn:
+        raw_docs = [
+            # 1. Canonical forward-slash in both tables
+            (base_dir, "canonical/a.txt", "h_a", "txt", "Canon"),
+            # 2. Legacy backslash in documents, canonical forward-slash in document_vectors
+            (base_dir, r"legacy_doc\b.txt", "h_b", "txt", "LegacyDoc"),
+            # 3. Canonical forward-slash in documents, legacy backslash in document_vectors
+            (base_dir, "legacy_vec/c.txt", "h_c", "txt", "LegacyVec"),
+            # 4. Legacy backslash in both tables
+            (base_dir, r"both_bs\d.txt", "h_d", "txt", "BothBackslash"),
+            # 5. Canonical document with BOTH slash variants in document_vectors (must prefer v1, no duplicate)
+            (base_dir, "dup/e.txt", "h_e", "txt", "DupCanon"),
+            # 6. Backslash document with BOTH slash variants in document_vectors (must prefer v1, no duplicate)
+            (base_dir, r"dup_bs\f.txt", "h_f", "txt", "DupBackslash"),
+            # 7. Unvectorized legacy backslash document
+            (base_dir, r"unvec\g.txt", "h_g", "txt", "UnvecFolder"),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO documents (base_dir, filepath, file_hash, extracted_text, user_verified_target_path)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            raw_docs,
+        )
+
+        raw_vectors = [
+            (base_dir, "canonical/a.txt", _enc_vec([1.0, 0.0, 0.0, 0.0]), "sig"),
+            (base_dir, "legacy_doc/b.txt", _enc_vec([0.0, 1.0, 0.0, 0.0]), "sig"),
+            (base_dir, r"legacy_vec\c.txt", _enc_vec([0.0, 0.0, 1.0, 0.0]), "sig"),
+            (base_dir, r"both_bs\d.txt", _enc_vec([0.0, 0.0, 0.0, 1.0]), "sig"),
+            (base_dir, "dup/e.txt", _enc_vec([0.9, 0.1, 0.0, 0.0]), "sig"),
+            (base_dir, r"dup\e.txt", _enc_vec([0.1, 0.9, 0.0, 0.0]), "sig"),
+            (base_dir, "dup_bs/f.txt", _enc_vec([0.8, 0.2, 0.0, 0.0]), "sig"),
+            (base_dir, r"dup_bs\f.txt", _enc_vec([0.2, 0.8, 0.0, 0.0]), "sig"),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO document_vectors (base_dir, filepath, vector, model_signature)
+            VALUES (?, ?, ?, ?)
+            """,
+            raw_vectors,
+        )
+
+    expected_vectorized = {
+        "canonical/a.txt": ("Canon", [1.0, 0.0, 0.0, 0.0]),
+        r"legacy_doc\b.txt": ("LegacyDoc", [0.0, 1.0, 0.0, 0.0]),
+        "legacy_vec/c.txt": ("LegacyVec", [0.0, 0.0, 1.0, 0.0]),
+        r"both_bs\d.txt": ("BothBackslash", [0.0, 0.0, 0.0, 1.0]),
+        "dup/e.txt": ("DupCanon", [0.9, 0.1, 0.0, 0.0]),
+        r"dup_bs\f.txt": ("DupBackslash", [0.8, 0.2, 0.0, 0.0]),
+    }
+
+    inner_rows = db.get_verified_historical_vectors(
+        base_dir, include_unvectorized=False
+    )
+    assert len(inner_rows) == len(expected_vectorized)
+    assert {fp: (folder, vec) for fp, folder, vec in inner_rows} == expected_vectorized
+
+    left_rows = db.get_verified_historical_vectors(base_dir, include_unvectorized=True)
+    expected_all = {
+        **expected_vectorized,
+        r"unvec\g.txt": ("UnvecFolder", None),
+    }
+    assert len(left_rows) == len(expected_all)
+    assert {fp: (folder, vec) for fp, folder, vec in left_rows} == expected_all
+    assert db.get_corrupted_vectors_by_base_dir(base_dir) == []
+
+
+@pytest.mark.parametrize("include_unvectorized", [False, True])
+def test_get_verified_historical_vectors_uses_composite_primary_key_index(
+    isolated_db: tuple[str, Database],
+    include_unvectorized: bool,
+) -> None:
+    """Verify EXPLAIN QUERY PLAN seeks document_vectors via (base_dir, filepath) in both modes."""
+    base_dir, db = isolated_db
+    conn = get_db_connection(db.db_path)
+
+    captured_sql: list[str] = []
+    conn.set_trace_callback(captured_sql.append)
+    try:
+        db.get_verified_historical_vectors(
+            base_dir, include_unvectorized=include_unvectorized
+        )
+    finally:
+        conn.set_trace_callback(None)
+
+    select_queries = [sql for sql in captured_sql if "FROM documents d" in sql]
+    assert len(select_queries) == 1
+
+    plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {select_queries[0]}").fetchall()
+    plan_details = [str(row[3]) for row in plan_rows]
+
+    assert not any(
+        "SCAN" in detail
+        and ("document_vectors" in detail or " v1" in detail or " v2" in detail)
+        for detail in plan_details
+    ), f"Unexpected table scan on document_vectors: {plan_details}"
+
+    for alias in ("v1", "v2"):
+        assert any(
+            f"SEARCH {alias} USING INDEX sqlite_autoindex_document_vectors_1 (base_dir=? AND filepath=?)"
+            in detail
+            for detail in plan_details
+        ), f"Expected composite-key index seek for {alias}, got: {plan_details}"
