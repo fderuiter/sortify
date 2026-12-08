@@ -827,6 +827,55 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     slider_density.tooltip = "Adjust PDF text density threshold slider"
                     yield slider_density
 
+                with TabPane(
+                    "Watchers",
+                    id="tab-daemon",
+                    classes="modal-body",
+                ):
+                    yield Label(
+                        "Watched Directories (comma-separated):",
+                        classes="field-label",
+                    )
+                    watch_dirs = getattr(self.settings, "WATCH_DIRECTORIES", [])
+                    watch_dirs_str = (
+                        ", ".join(watch_dirs)
+                        if isinstance(watch_dirs, (list, tuple, set))
+                        else str(watch_dirs or "")
+                    )
+                    inp_watch_dirs = Input(
+                        value=watch_dirs_str,
+                        placeholder="/path/to/Downloads, /path/to/Inbox",
+                        id="input-watch-directories",
+                    )
+                    inp_watch_dirs.tooltip = "Comma-separated absolute directories monitored by background watchdog daemons"
+                    yield inp_watch_dirs
+
+                    yield Label(
+                        "Daemon Debounce Delay (seconds):",
+                        classes="field-label",
+                    )
+                    debounce_val = getattr(self.settings, "DEBOUNCE_DELAY", 0.6)
+                    inp_debounce = Input(
+                        value=str(debounce_val),
+                        placeholder="0.6",
+                        id="input-debounce-delay",
+                    )
+                    inp_debounce.tooltip = "Initial wait time in seconds (> 0 and <= Max Debounce) before processing file events"
+                    yield inp_debounce
+
+                    yield Label(
+                        "Daemon Max Debounce Delay (seconds):",
+                        classes="field-label",
+                    )
+                    max_debounce_val = getattr(self.settings, "MAX_DEBOUNCE_DELAY", 5.0)
+                    inp_max_debounce = Input(
+                        value=str(max_debounce_val),
+                        placeholder="5.0",
+                        id="input-max-debounce-delay",
+                    )
+                    inp_max_debounce.tooltip = "Maximum ceiling in seconds (>= Debounce Delay) during continuous bursts"
+                    yield inp_max_debounce
+
             yield Static(
                 "",
                 id="lbl-settings-error",
@@ -1551,9 +1600,62 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         ai_assisted_naming = bool(ai_consent and sw_ai_assisted_val)
 
+        try:
+            watch_raw = self.query_one("#input-watch-directories", Input).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            existing_watch = getattr(self.settings, "WATCH_DIRECTORIES", []) or []
+            watch_raw = ", ".join(existing_watch)
+        watch_list: list[str] = []
+        if watch_raw:
+            seen_watch: set[str] = set()
+            for item in watch_raw.split(","):
+                cleaned = item.strip()
+                if not cleaned:
+                    continue
+                if any(ch in cleaned for ch in ("*", "?", "[", "]")):
+                    self._report_settings_error(
+                        f"Wildcard characters are not allowed in watched directory: '{cleaned}'"
+                    )
+                    return
+                expanded = os.path.expanduser(cleaned)
+                if not os.path.isabs(expanded):
+                    self._report_settings_error(
+                        f"Watched directory must be an absolute path: '{cleaned}'"
+                    )
+                    return
+                norm_w = os.path.abspath(expanded)
+                w_key = os.path.normcase(norm_w)
+                if w_key not in seen_watch:
+                    seen_watch.add(w_key)
+                    watch_list.append(norm_w)
+
+        try:
+            debounce_str = self.query_one("#input-debounce-delay", Input).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            debounce_str = str(getattr(self.settings, "DEBOUNCE_DELAY", 0.6))
+        try:
+            max_debounce_str = self.query_one(
+                "#input-max-debounce-delay", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            max_debounce_str = str(getattr(self.settings, "MAX_DEBOUNCE_DELAY", 5.0))
+        try:
+            debounce_delay = float(debounce_str)
+            max_debounce_delay = float(max_debounce_str)
+            if debounce_delay <= 0.0 or max_debounce_delay <= 0.0:
+                raise ValueError("Debounce delays must be greater than 0.")
+            if debounce_delay > max_debounce_delay:
+                raise ValueError("Debounce delay cannot exceed Max Debounce delay.")
+        except ValueError as err:
+            self._report_settings_error(f"Invalid daemon debounce timing: {err}")
+            return
+
         res = {
             "PROTECTED_PATHS": p_list,
             "IGNORED_EXTENSIONS": i_list,
+            "WATCH_DIRECTORIES": watch_list,
+            "DEBOUNCE_DELAY": debounce_delay,
+            "MAX_DEBOUNCE_DELAY": max_debounce_delay,
             "MAX_WORKERS": conc,
             "MAX_FOLDERS": max_f,
             "PDF_TEXT_DENSITY_THRESHOLD": pdf_density,

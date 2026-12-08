@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,194 @@ logger = logging.getLogger("app.ipc")
 
 PID_FILE_NAME = ".autosorter.pid"
 SOCKET_FILE_NAME = ".autosorter.sock"
+DAEMONS_DIR_NAME = "daemons"
+REGISTRY_FILE_NAME = "registry.json"
+
+
+def normalize_watch_path(base_dir: str) -> str:
+    """Return an expanded absolute path for a watched directory without stat calls."""
+    return os.path.abspath(os.path.expanduser(base_dir))
+
+
+def get_daemons_dir(*, create: bool = False) -> str:
+    """Return the centralized daemon state directory (~/.autosorter/daemons).
+
+    When ``create=False``, performs pure path arithmetic with zero stat/lstat calls
+    so background TUI idle polling avoids filesystem metadata overhead.
+    """
+    override = os.environ.get("AUTOSORTER_APP_DIR")
+    if override:
+        app_dir = os.path.abspath(os.path.expanduser(override))
+    else:
+        app_dir = os.path.abspath(os.path.join(os.path.expanduser("~"), ".autosorter"))
+    daemons_dir = os.path.join(app_dir, DAEMONS_DIR_NAME)
+    if create:
+        os.makedirs(daemons_dir, mode=0o700, exist_ok=True)
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                os.chmod(daemons_dir, 0o700)
+    return daemons_dir
+
+
+def get_daemon_key(base_dir: str) -> str:
+    """Return a deterministic short hash key for a watched directory path."""
+    norm = os.path.normcase(normalize_watch_path(base_dir))
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+def get_pid_file_path(base_dir: str, *, create_dir: bool = False) -> str:
+    """Return the centralized PID lockfile path for base_dir."""
+    key = get_daemon_key(base_dir)
+    return os.path.join(get_daemons_dir(create=create_dir), f"{key}.pid")
+
+
+def get_socket_file_path(base_dir: str, *, create_dir: bool = False) -> str:
+    """Return the centralized Unix socket path for base_dir (falling back to tempdir above 85 chars)."""
+    key = get_daemon_key(base_dir)
+    default_sock = os.path.join(get_daemons_dir(create=create_dir), f"{key}.sock")
+    if len(default_sock) > 85:
+        return os.path.join(tempfile.gettempdir(), f"autosorter_{key}.sock")
+    return default_sock
+
+
+def get_registry_file_path(*, create_dir: bool = False) -> str:
+    """Return the path to the centralized daemon registry JSON file."""
+    return os.path.join(get_daemons_dir(create=create_dir), REGISTRY_FILE_NAME)
+
+
+def read_daemon_registry() -> dict[str, dict[str, Any]]:
+    """Read the centralized daemon registry mapping keys to daemon metadata."""
+    reg_path = get_registry_file_path(create_dir=False)
+    try:
+        with open(reg_path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {
+                str(k): v for k, v in data.items() if isinstance(v, dict) and "pid" in v
+            }
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except (OSError, ValueError) as e:
+        logger.warning(f"Failed to read daemon registry at {reg_path}: {e}")
+    return {}
+
+
+def _write_daemon_registry(entries: dict[str, dict[str, Any]]) -> None:
+    """Atomically write the daemon registry file with 0o600 permissions."""
+    reg_path = get_registry_file_path(create_dir=True)
+    tmp_path = f"{reg_path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(entries, f, indent=2)
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, reg_path)
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                os.chmod(reg_path, 0o600)
+    except OSError as e:
+        logger.warning(f"Failed to write daemon registry at {reg_path}: {e}")
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+
+
+def register_daemon_entry(pid_info: dict[str, Any]) -> None:
+    """Record an active daemon entry in the centralized registry."""
+    base_dir = pid_info.get("base_dir")
+    if not isinstance(base_dir, str) or not base_dir:
+        return
+    key = get_daemon_key(base_dir)
+    entries = read_daemon_registry()
+    entries[key] = {
+        "pid": pid_info.get("pid"),
+        "base_dir": normalize_watch_path(base_dir),
+        "socket_path": pid_info.get("socket_path"),
+        "pid_path": get_pid_file_path(base_dir, create_dir=False),
+        "start_time": pid_info.get("start_time"),
+    }
+    _write_daemon_registry(entries)
+
+
+def unregister_daemon_entry(base_dir: str) -> None:
+    """Remove a daemon entry from the centralized registry."""
+    key = get_daemon_key(base_dir)
+    entries = read_daemon_registry()
+    if key in entries:
+        entries.pop(key, None)
+        _write_daemon_registry(entries)
+
+
+def list_active_daemons(*, prune_stale: bool = False) -> list[dict[str, Any]]:
+    """Return active daemon metadata records from the centralized daemons directory."""
+    daemons_dir = get_daemons_dir(create=False)
+    candidates: dict[str, dict[str, Any]] = {}
+
+    for key, entry in read_daemon_registry().items():
+        candidates[key] = dict(entry)
+
+    try:
+        dir_entries = os.listdir(daemons_dir)
+    except (FileNotFoundError, NotADirectoryError, OSError):
+        dir_entries = []
+
+    for fname in dir_entries:
+        if not fname.endswith(".pid"):
+            continue
+        key = fname[:-4]
+        pid_path = os.path.join(daemons_dir, fname)
+        try:
+            with open(pid_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and "pid" in data:
+                merged = dict(data)
+                merged["pid_path"] = pid_path
+                candidates[key] = merged
+        except (OSError, ValueError):
+            if prune_stale:
+                with contextlib.suppress(OSError):
+                    os.unlink(pid_path)
+
+    active: list[dict[str, Any]] = []
+    surviving_registry: dict[str, dict[str, Any]] = {}
+    registry_dirty = False
+
+    for key, info in candidates.items():
+        pid = info.get("pid")
+        base_dir = info.get("base_dir")
+        if isinstance(pid, int) and is_process_alive(pid) and isinstance(base_dir, str):
+            norm_base = normalize_watch_path(base_dir)
+            record = dict(info)
+            record["base_dir"] = norm_base
+            record["pid_path"] = info.get("pid_path") or get_pid_file_path(
+                norm_base, create_dir=False
+            )
+            active.append(record)
+            surviving_registry[key] = {
+                "pid": pid,
+                "base_dir": norm_base,
+                "socket_path": info.get("socket_path"),
+                "pid_path": record["pid_path"],
+                "start_time": info.get("start_time"),
+            }
+        elif prune_stale:
+            registry_dirty = True
+            stale_pid_path = info.get("pid_path") or os.path.join(
+                daemons_dir, f"{key}.pid"
+            )
+            if isinstance(stale_pid_path, str):
+                with contextlib.suppress(OSError):
+                    os.unlink(stale_pid_path)
+            stale_sock = info.get("socket_path")
+            if isinstance(stale_sock, str) and not stale_sock.startswith("tcp://"):
+                with contextlib.suppress(OSError):
+                    os.unlink(stale_sock)
+
+    if prune_stale and registry_dirty:
+        _write_daemon_registry(surviving_registry)
+
+    active.sort(key=lambda item: str(item.get("base_dir", "")))
+    return active
 
 
 def is_process_alive(pid: int) -> bool:
@@ -53,8 +242,8 @@ def is_process_alive(pid: int) -> bool:
 
 
 def read_pid_file(base_dir: str) -> dict[str, Any] | None:
-    """Read and parse the daemon PID file from base_dir without a pre-open stat check."""
-    pid_path = os.path.join(base_dir, PID_FILE_NAME)
+    """Read and parse the centralized daemon PID file for base_dir without a pre-open stat check."""
+    pid_path = get_pid_file_path(base_dir, create_dir=False)
     try:
         with open(pid_path, encoding="utf-8") as f:
             data = json.load(f)
@@ -72,16 +261,17 @@ class DaemonIPCServer:
 
     def __init__(self, daemon):
         self.daemon = daemon
-        self.base_dir = daemon.base_dir
+        self.base_dir = normalize_watch_path(daemon.base_dir)
         self.server: asyncio.Server | None = None
         self.socket_path: str | None = None
-        self.pid_path = os.path.join(self.base_dir, PID_FILE_NAME)
+        self.pid_path = get_pid_file_path(self.base_dir, create_dir=False)
         self.auth_token: str | None = None
         self.is_running = False
 
     async def start(self):
-        """Start the IPC server and write the .autosorter.pid lockfile."""
+        """Start the IPC server and write the centralized PID lockfile and registry entry."""
         # Step 1: Check for existing lockfile / process
+        self.pid_path = get_pid_file_path(self.base_dir, create_dir=True)
         existing_info = read_pid_file(self.base_dir)
         if existing_info:
             existing_pid = existing_info.get("pid")
@@ -107,11 +297,12 @@ class DaemonIPCServer:
                     logger.warning(
                         f"Failed to remove stale pid file {self.pid_path}: {e}"
                     )
+            unregister_daemon_entry(self.base_dir)
 
         # Generate 256-bit secret token for server authentication
         self.auth_token = secrets.token_hex(32)
 
-        # Step 2: Determine socket path
+        # Step 2: Determine socket path inside centralized daemons dir (or tempdir if >85 chars)
         if sys.platform == "win32":
             # On Windows, use a local TCP server on loopback interface
             self.server = await asyncio.start_server(
@@ -124,17 +315,7 @@ class DaemonIPCServer:
             else:
                 raise RuntimeError("Failed to bind local loopback port on Windows")
         else:
-            default_sock = os.path.join(self.base_dir, SOCKET_FILE_NAME)
-            # Ensure socket path length is within OS limits (~100 chars on Linux/macOS)
-            if len(default_sock) > 85:
-                import hashlib
-
-                h = hashlib.md5(self.base_dir.encode("utf-8")).hexdigest()[:8]
-                self.socket_path = os.path.join(
-                    tempfile.gettempdir(), f"autosorter_{h}.sock"
-                )
-            else:
-                self.socket_path = default_sock
+            self.socket_path = get_socket_file_path(self.base_dir, create_dir=True)
 
             if os.path.exists(self.socket_path):
                 with contextlib.suppress(OSError):
@@ -156,7 +337,7 @@ class DaemonIPCServer:
 
         self.is_running = True
 
-        # Step 3: Write PID lockfile
+        # Step 3: Write PID lockfile and update centralized registry
         pid_info = {
             "pid": os.getpid(),
             "socket_path": self.socket_path,
@@ -169,6 +350,7 @@ class DaemonIPCServer:
                 json.dump(pid_info, f, indent=2)
             with contextlib.suppress(OSError):
                 os.chmod(self.pid_path, 0o600)
+            register_daemon_entry(pid_info)
         except Exception as e:
             logger.error(
                 f"Failed to write PID lockfile at {self.pid_path}: {e}", exc_info=True
@@ -398,6 +580,7 @@ class DaemonIPCServer:
             except OSError as e:
                 logger.warning(f"Failed to remove PID lockfile {self.pid_path}: {e}")
 
+        unregister_daemon_entry(self.base_dir)
         logger.info("IPC server stopped and lockfiles cleaned.")
 
 
@@ -405,7 +588,7 @@ class DaemonIPCClient:
     """Client for connecting to local daemon IPC server over sockets."""
 
     def __init__(self, base_dir: str):
-        self.base_dir = os.path.abspath(base_dir)
+        self.base_dir = normalize_watch_path(base_dir)
 
     async def send_command(
         self, method: str, params: dict | None = None, timeout: float = 15.0

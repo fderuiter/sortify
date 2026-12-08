@@ -332,6 +332,12 @@ Whether clinical multi-study ingestion skips copying byte-verified duplicate art
 
 Minimum semantic similarity coherence score (float from 0.0 to 1.0) required to group documents into a topic cluster before falling back to Miscellaneous.
 
+### `WATCH_DIRECTORIES`
+- **Type**: `list[str]`
+- **Default**: `[]`
+
+List of absolute literal directory paths configured for background watchdog daemon monitoring. Relative paths and wildcard or glob characters ('*', '?', '[', ']') are rejected.
+
 ### `DEBOUNCE_DELAY`
 - **Type**: `float`
 - **Default**: `0.6`
@@ -865,12 +871,13 @@ usage: smart-autosorter daemon [-h]
                                [--contextual-renaming]
                                [--no-contextual-renaming]
                                [--export-report EXPORT_REPORT]
-                               [--report-format {html,json}] [--watch]
+                               [--report-format {html,json}] [--target TARGET]
+                               [--foreground] [--watch]
                                [action] [directory]
 
 positional arguments:
-  action                Action (start, status, health, metrics, pause, resume,
-                        stop) or directory to watch
+  action                Action (start, stop, status, pause, resume, health,
+                        metrics, list)
   directory             Directory to watch or control
 
 options:
@@ -927,6 +934,9 @@ options:
                         Export dry-run simulation report to output file path
   --report-format {html,json}
                         Format for exported simulation report (html or json)
+  --target TARGET       Target directory to watch or control
+  --foreground          Run daemon in the foreground instead of detaching into
+                        the background
   --watch               Continuously monitor status telemetry in real time
 ```
 

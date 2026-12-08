@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "8e6b2b736a181631ac932b54d2448a2207a16a8d4b8bf0933775deab56d1132d"
+    "checksum": "6281fa1d2af22107bbb67039c18a93f70c50d883d9dabdcc10a2d8ae4a9dfbd4"
   },
   "classes": [
     {
@@ -110,6 +110,81 @@
     {
       "async": false,
       "decorators": [],
+      "name": "get_daemon_key",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_daemons_dir",
+      "parameters": [
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "create"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_pid_file_path",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "create_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_registry_file_path",
+      "parameters": [
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "create_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_socket_file_path",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "create_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "is_process_alive",
       "parameters": [
         {
@@ -123,6 +198,39 @@
     {
       "async": false,
       "decorators": [],
+      "name": "list_active_daemons",
+      "parameters": [
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "prune_stale"
+        }
+      ],
+      "returns": "list[dict[str, Any]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "normalize_watch_path",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "read_daemon_registry",
+      "parameters": [],
+      "returns": "dict[str, dict[str, Any]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "read_pid_file",
       "parameters": [
         {
@@ -132,6 +240,32 @@
         }
       ],
       "returns": "dict[str, Any] | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "register_daemon_entry",
+      "parameters": [
+        {
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "name": "pid_info"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "unregister_daemon_entry",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "base_dir"
+        }
+      ],
+      "returns": "None"
     }
   ]
 }

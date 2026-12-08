@@ -11,6 +11,8 @@ from app.core.daemon import ContinuousWatchdogDaemon
 from app.core.ipc import (
     DaemonIPCClient,
     DaemonIPCServer,
+    get_daemons_dir,
+    get_pid_file_path,
     is_process_alive,
     read_pid_file,
 )
@@ -51,8 +53,11 @@ async def test_ipc_server_lifecycle_and_lockfile(tmp_path):
 
     try:
         assert server.is_running is True
-        pid_file = tmp_path / ".autosorter.pid"
-        assert pid_file.exists()
+        pid_file = get_pid_file_path(str(tmp_path), create_dir=False)
+        assert os.path.exists(pid_file)
+        # Watched folder must contain zero lockfiles or sockets
+        assert not (tmp_path / ".autosorter.pid").exists()
+        assert not (tmp_path / ".autosorter.sock").exists()
 
         pid_info = read_pid_file(str(tmp_path))
         assert pid_info is not None
@@ -61,6 +66,8 @@ async def test_ipc_server_lifecycle_and_lockfile(tmp_path):
         assert "socket_path" in pid_info
 
         if sys.platform != "win32":
+            daemons_mode = os.stat(get_daemons_dir(create=False)).st_mode & 0o777
+            assert daemons_mode == 0o700
             mode = os.stat(server.socket_path).st_mode & 0o777
             assert mode == 0o700
             pid_mode = os.stat(pid_file).st_mode & 0o777
@@ -79,26 +86,30 @@ async def test_ipc_server_lifecycle_and_lockfile(tmp_path):
 
     finally:
         server.stop()
+        assert not os.path.exists(get_pid_file_path(str(tmp_path), create_dir=False))
         assert not (tmp_path / ".autosorter.pid").exists()
+        assert not (tmp_path / ".autosorter.sock").exists()
 
 
 @pytest.mark.anyio
 async def test_ipc_stale_lockfile_cleanup(tmp_path):
-    # Write a fake stale lockfile with non-existent PID
+    # Write a fake stale lockfile with non-existent PID in centralized daemons dir
     stale_pid = 999999
-    fake_sock = tmp_path / ".autosorter.sock"
-    fake_sock.write_text("")
-    pid_file = tmp_path / ".autosorter.pid"
-    pid_file.write_text(
-        json.dumps(
+    daemons_dir = get_daemons_dir(create=True)
+    fake_sock = os.path.join(daemons_dir, "stale_test.sock")
+    with open(fake_sock, "w", encoding="utf-8") as f:
+        f.write("")
+    pid_file = get_pid_file_path(str(tmp_path), create_dir=True)
+    with open(pid_file, "w", encoding="utf-8") as f:
+        json.dump(
             {
                 "pid": stale_pid,
-                "socket_path": str(fake_sock),
+                "socket_path": fake_sock,
                 "base_dir": str(tmp_path),
                 "start_time": time.time() - 100,
-            }
+            },
+            f,
         )
-    )
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
