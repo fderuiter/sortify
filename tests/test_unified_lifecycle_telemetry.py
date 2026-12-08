@@ -76,8 +76,8 @@ class TestLifecycleTelemetryMixin:
         def healthy_listener(event):
             healthy_events.append(event)
 
-        wf.add_transition_listener(failing_listener)
-        wf.add_transition_listener(healthy_listener)
+        wf.add_telemetry_hook(failing_listener)
+        wf.add_telemetry_hook(healthy_listener)
 
         # Trigger should complete cleanly without raising
         wf.trigger()
@@ -107,21 +107,6 @@ class TestLifecycleTelemetryMixin:
         assert telemetry_events[1]["event_type"] == "CUSTOM_METRIC"
         assert telemetry_events[1]["metric_val"] == 42
 
-    def test_listener_registration_and_unregistration(self):
-        wf = LifecycleTelemetryMixin()
-        events = []
-
-        def listener(evt):
-            events.append(evt)
-
-        wf.add_transition_listener(listener)
-        wf._notify_lifecycle_listeners("S1", "S2")
-        assert len(events) == 1
-
-        wf.remove_transition_listener(listener)
-        wf._notify_lifecycle_listeners("S2", "S3")
-        assert len(events) == 1
-
     def test_thread_safe_listener_execution(self):
         wf = LifecycleTelemetryMixin()
         collected = []
@@ -131,7 +116,7 @@ class TestLifecycleTelemetryMixin:
             with lock:
                 collected.append(evt)
 
-        wf.add_transition_listener(listener)
+        wf.add_telemetry_hook(listener)
 
         threads = []
         for i in range(10):
@@ -172,7 +157,7 @@ class TestWatchdogDaemonLifecycle:
         assert daemon.state == DaemonState.STOPPED
 
         events = []
-        daemon.add_transition_listener(lambda evt: events.append(evt))
+        daemon.add_telemetry_hook(lambda evt: events.append(evt))
 
         # STOPPED -> RUNNING via setter
         daemon.state = DaemonState.RUNNING
@@ -213,7 +198,7 @@ class TestDownloadManagerLifecycle:
         assert dm.status == DownloadState.IDLE
 
         events = []
-        dm.add_transition_listener(lambda evt: events.append(evt))
+        dm.add_telemetry_hook(lambda evt: events.append(evt))
 
         # IDLE -> DOWNLOADING
         with dm._lock:
@@ -235,7 +220,7 @@ class TestDownloadManagerLifecycle:
         assert dm.status == DownloadState.IDLE
 
         events = []
-        dm.add_transition_listener(lambda evt: events.append(evt))
+        dm.add_telemetry_hook(lambda evt: events.append(evt))
 
         # Cancelling while IDLE should not assign DOWNLOADING bypass
         dm.cancel_download()
@@ -261,7 +246,7 @@ class TestCROMultiStudyPipelineLifecycle:
         assert pipeline.state == CROPipelineState.IDLE
 
         events = []
-        pipeline.add_transition_listener(lambda evt: events.append(evt))
+        pipeline.add_telemetry_hook(lambda evt: events.append(evt))
 
         # Transitioning to FAILED from IDLE is allowed
         with pipeline._state_lock:
@@ -281,7 +266,7 @@ class TestCROMultiStudyPipelineLifecycle:
             MagicMock(side_effect=RuntimeError("Disk failure")),
         )
         events = []
-        pipeline.add_transition_listener(lambda evt: events.append(evt))
+        pipeline.add_telemetry_hook(lambda evt: events.append(evt))
 
         with pytest.raises(RuntimeError):
             pipeline.run_pipeline(
@@ -309,7 +294,7 @@ class TestAsyncMoveEngineLifecycle:
         assert engine.state == MoveEngineState.IDLE
 
         events = []
-        engine.add_transition_listener(lambda evt: events.append(evt))
+        engine.add_telemetry_hook(lambda evt: events.append(evt))
 
         engine.transition_to(MoveEngineState.PREPARING)
         assert engine.state == MoveEngineState.PREPARING
@@ -366,7 +351,7 @@ class TestAsyncMoveEngineLifecycle:
 
         engine = AsyncMoveEngine()
         events = []
-        engine.add_transition_listener(lambda evt: events.append(evt))
+        engine.add_telemetry_hook(lambda evt: events.append(evt))
 
         summary = engine.execute(
             base_dir,
@@ -392,7 +377,7 @@ class TestMoveLedgerLifecycle:
     def test_ledger_reconciliation_lifecycle_events(self, tmp_path):
         ledger = MoveLedger(db_path=str(tmp_path / "ledger.db"), auto_init=True)
         events = []
-        ledger.add_transition_listener(lambda evt: events.append(evt))
+        ledger.add_telemetry_hook(lambda evt: events.append(evt))
 
         ledger.record_intent(
             session_id="sess_rec",

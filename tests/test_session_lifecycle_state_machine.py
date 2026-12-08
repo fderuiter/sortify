@@ -1,5 +1,7 @@
 """Unit tests for session lifecycle state machine, transactional rollback error handling, and recovery catalog detection."""
 
+import json
+import logging
 import os
 import shutil
 import time
@@ -361,38 +363,71 @@ def test_mark_session_abandoned_transitions_status(lifecycle_env):
     assert not any(s["session_id"] == sid for s in abandoned)
 
 
-def test_audit_logs_and_telemetry_events(lifecycle_env):
+def test_audit_logs_and_telemetry_events(lifecycle_env, caplog):
     """Verify audit logs and structured telemetry events are emitted on every status transition (Requirement 4)."""
     history = lifecycle_env["history"]
     base_dir = lifecycle_env["base_dir"]
+    db_path = lifecycle_env["db_path"]
 
     sid = history.start_session(base_dir)
 
-    events_received = []
+    with caplog.at_level(logging.DEBUG):
+        # Active -> Completed
+        history._transition_session_status(
+            sid, "completed", metadata={"user": "test_user"}
+        )
 
-    def on_telemetry(evt):
-        events_received.append(evt)
+        # Completed -> Partially Rolled Back
+        history._transition_session_status(
+            sid, "partially_rolled_back", metadata={"step": 1}
+        )
 
-    history.state_machine.add_transition_listener(on_telemetry)
+    # Verify durable session_lifecycle_audit rows
+    conn = get_db_connection(db_path)
+    with conn:
+        audit_rows = conn.execute(
+            """
+            SELECT previous_status, new_status, metadata
+            FROM session_lifecycle_audit
+            WHERE session_id = ?
+            ORDER BY id ASC
+            """,
+            (sid,),
+        ).fetchall()
 
-    # Active -> Completed
-    history._transition_session_status(sid, "completed", metadata={"user": "test_user"})
+    assert len(audit_rows) == 2
+    assert audit_rows[0][0] == "active"
+    assert audit_rows[0][1] == "completed"
+    assert json.loads(audit_rows[0][2]) == {"user": "test_user"}
 
-    # Completed -> Partially Rolled Back
-    history._transition_session_status(
-        sid, "partially_rolled_back", metadata={"step": 1}
-    )
+    assert audit_rows[1][0] == "completed"
+    assert audit_rows[1][1] == "partially_rolled_back"
+    assert json.loads(audit_rows[1][2]) == {"step": 1}
 
-    # Verify telemetry events received
-    assert len(events_received) == 2
-    assert events_received[0]["event_type"] == "SESSION_STATUS_CHANGED"
-    assert events_received[0]["session_id"] == sid
-    assert events_received[0]["previous_status"] == "active"
-    assert events_received[0]["new_status"] == "completed"
-    assert events_received[0]["metadata"] == {"user": "test_user"}
+    # Verify AUDIT: and TELEMETRY: log entries
+    audit_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("AUDIT:") and sid in record.getMessage()
+    ]
+    assert len(audit_logs) == 2
+    assert "from 'active' to 'completed'" in audit_logs[0]
+    assert "from 'completed' to 'partially_rolled_back'" in audit_logs[1]
 
-    assert events_received[1]["previous_status"] == "completed"
-    assert events_received[1]["new_status"] == "partially_rolled_back"
+    telemetry_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("TELEMETRY:") and sid in record.getMessage()
+    ]
+    assert len(telemetry_logs) == 2
+    assert "'event_type': 'SESSION_STATUS_CHANGED'" in telemetry_logs[0]
+    assert "'previous_status': 'active'" in telemetry_logs[0]
+    assert "'new_status': 'completed'" in telemetry_logs[0]
+    assert "'metadata': {'user': 'test_user'}" in telemetry_logs[0]
+
+    assert "'previous_status': 'completed'" in telemetry_logs[1]
+    assert "'new_status': 'partially_rolled_back'" in telemetry_logs[1]
+    assert "'metadata': {'step': 1}" in telemetry_logs[1]
 
 
 def test_blocking_parent_failure_transitions_to_failed_in_db(lifecycle_env):

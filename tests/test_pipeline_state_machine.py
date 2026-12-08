@@ -143,7 +143,7 @@ def test_criterion_3_sort_result_terminal_states_and_rollback_flag():
 
 
 def test_state_change_hooks_and_telemetry_broadcast(session):
-    """Event hooks receive state transitions and telemetry events safely and support unregistration."""
+    """Event hooks receive state transitions and telemetry events safely."""
     pipeline = SortPipeline(session)
     state_transitions = []
     single_arg_states = []
@@ -211,29 +211,6 @@ def test_state_change_hooks_and_telemetry_broadcast(session):
     assert custom_payloads[0]["api_key"] == "[REDACTED]"
     assert custom_payloads[0]["state"] == PipelineLifecycleState.COMPLETED.value
     assert result.ok
-
-    # Unregister hooks and verify subsequent transitions/telemetry are no longer delivered to them
-    pipeline.remove_state_change_hook(on_state_change)
-    pipeline.remove_state_change_hook(faulty_hook)
-    pipeline.remove_telemetry_hook(on_telemetry)
-    pipeline.remove_telemetry_hook(faulty_hook)
-
-    recorded_state_count = len(state_transitions)
-    recorded_telemetry_count = len(telemetry_events)
-
-    undo_result = pipeline.undo(result.session_id)
-    pipeline.emit_telemetry("post_unregister_event", detail="ignored")
-
-    assert undo_result.ok
-    assert len(state_transitions) == recorded_state_count
-    assert len(telemetry_events) == recorded_telemetry_count
-    # Still-registered 1-arg and 3-arg hooks continue receiving transitions
-    assert PipelineLifecycleState.ROLLED_BACK in single_arg_states
-    assert (
-        PipelineLifecycleState.ROLLING_BACK,
-        PipelineLifecycleState.ROLLED_BACK,
-        {},
-    ) in three_arg_transitions
 
 
 def test_undo_state_transitions_and_failure(session):

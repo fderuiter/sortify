@@ -48,16 +48,6 @@ FAILED_STATUS = "failed"
 ABANDONED = "abandoned"
 UNCOMMITTED = "uncommitted"
 
-ALL_SESSION_STATUSES: set[str] = {
-    ACTIVE,
-    COMPLETED,
-    ROLLED_BACK,
-    PARTIALLY_ROLLED_BACK,
-    FAILED_STATUS,
-    ABANDONED,
-    UNCOMMITTED,
-}
-
 # Explicit transition matrix: current_status -> set of allowed target statuses
 TRANSITION_MATRIX: dict[str, set[str]] = {
     ACTIVE: {
@@ -133,20 +123,6 @@ class SessionStateMachine(LifecycleTelemetryMixin):
 
     def __init__(self, db_path: str | None = None):
         self.db_path = db_path
-        self._listeners: list[Callable[[dict[str, Any]], None]] = []
-
-    def add_transition_listener(
-        self, callback: Callable[[dict[str, Any]], None]
-    ) -> None:
-        """Register a callback to receive structured telemetry events on status change."""
-        self._listeners.append(callback)
-
-    def remove_transition_listener(
-        self, callback: Callable[[dict[str, Any]], None]
-    ) -> None:
-        """Unregister a telemetry event callback."""
-        if callback in self._listeners:
-            self._listeners.remove(callback)
 
     @staticmethod
     def validate_transition(current_status: str | None, new_status: str) -> None:
@@ -276,14 +252,6 @@ class SessionStateMachine(LifecycleTelemetryMixin):
             "metadata": metadata or {},
         }
         logging.debug("TELEMETRY: %s", telemetry_event)
-
-        for listener in list(self._listeners):
-            try:
-                listener(telemetry_event)
-            except Exception as listener_exc:
-                logging.warning(
-                    "Error executing session telemetry listener: %s", listener_exc
-                )
 
         return previous_status, new_status
 
