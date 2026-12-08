@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "979dc65f2c5c245f4ce2c0734e1415294cc2d4bd3b0bef2686f81ef6f3fb5b58"
+    "checksum": "277a4625ee9ca3a4ab7aa750b00a8796322b3adb1af87e45c5f8657c792ce4c6"
   },
   "classes": [
     {
@@ -226,7 +226,7 @@
           "name": "payload"
         }
       ],
-      "returns": "JevClassificationResult"
+      "returns": "'JevClassificationResult'"
     },
     {
       "async": false,

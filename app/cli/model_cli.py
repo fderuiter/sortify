@@ -1,27 +1,64 @@
 """CLI subcommand handler for local AI model status, download, verification, and removal."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import logging
 import sys
+from typing import TYPE_CHECKING, Any
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
-from app.config import AppSettings
-from app.core.downloader import (
-    DEFAULT_MODEL_URL,
-    get_ai_runtime_state,
-    inspect_local_model_bundle,
-    provision_model_cli,
-    remove_local_model_bundle,
-)
-from app.core.exceptions import DownloaderError
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
 
 logger = logging.getLogger(__name__)
+
+# Resolved lazily from app.core.downloader.DEFAULT_MODEL_URL during `model download`
+# so parser construction does not import downloader or duplicate outbound URLs.
+DEFAULT_MODEL_URL: str | None = None
 
 _DAEMON_IPC_CONTROL_ACTIONS: frozenset[str] = frozenset(
     {"status", "stop", "pause", "resume", "health", "metrics"}
 )
+
+_LAZY_DOWNLOADER_EXPORTS: frozenset[str] = frozenset(
+    {
+        "get_ai_runtime_state",
+        "inspect_local_model_bundle",
+        "provision_model_cli",
+        "remove_local_model_bundle",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily expose downloader and config attributes for backward-compatible patching."""
+    if name in _LAZY_DOWNLOADER_EXPORTS:
+        from app.core import downloader
+
+        return getattr(downloader, name)
+    if name == "DownloaderError":
+        from app.core.exceptions import DownloaderError
+
+        return DownloaderError
+    if name == "AppSettings":
+        from app.config import AppSettings
+
+        return AppSettings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _resolve_downloader_attr(name: str) -> Any:
+    """Resolve a downloader callable, honoring module-level test monkeypatches."""
+    override = globals().get(name)
+    if override is not None:
+        return override
+    from app.core import downloader
+
+    return getattr(downloader, name)
 
 
 def _flag_enabled(args: argparse.Namespace, attr_name: str) -> bool:
@@ -67,7 +104,8 @@ def maybe_provision_model_for_cli_consent(
         return
     object.__setattr__(args, "_cli_consent_model_checked", True)
 
-    from app.core.downloader import provision_model_cli as run_provision_model_cli
+    run_provision_model_cli = _resolve_downloader_attr("provision_model_cli")
+    from app.core.exceptions import DownloaderError
 
     quiet = bool(getattr(args, "quiet", False))
     proxy = str(getattr(settings, "PROXY", "") or "").strip()
@@ -192,6 +230,7 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
             inspect_whisper_runtime_state,
         )
 
+        get_ai_runtime_state = _resolve_downloader_attr("get_ai_runtime_state")
         runtime = get_ai_runtime_state(settings=settings, model_dir=model_dir)
         gen_runtime = inspect_generative_runtime_state()
         ocr_runtime = inspect_easyocr_runtime_state(settings=settings)
@@ -313,11 +352,21 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
             if explicit_proxy is not None
             else str(getattr(settings, "PROXY", "") or "").strip()
         )
-        url = str(getattr(args, "url", None) or DEFAULT_MODEL_URL)
+        raw_url = getattr(args, "url", None) or DEFAULT_MODEL_URL
+        if not raw_url:
+            from app.core.downloader import (
+                DEFAULT_MODEL_URL as _downloader_default_model_url,
+            )
+
+            raw_url = _downloader_default_model_url
+        url = str(raw_url)
         force = bool(getattr(args, "force", False))
 
+        from app.core.exceptions import DownloaderError
+
+        run_provision_model_cli = _resolve_downloader_attr("provision_model_cli")
         try:
-            result = provision_model_cli(
+            result = run_provision_model_cli(
                 model_dir=model_dir,
                 url=url,
                 proxy=effective_proxy,
@@ -344,6 +393,9 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
         sys.exit(0)
 
     if action == "verify":
+        inspect_local_model_bundle = _resolve_downloader_attr(
+            "inspect_local_model_bundle"
+        )
         bundle = inspect_local_model_bundle(model_dir=model_dir)
         if not bundle["verified"]:
             emit_cli_error(
@@ -368,6 +420,11 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
         sys.exit(0)
 
     if action in ("remove", "delete"):
+        from app.core.exceptions import DownloaderError
+
+        remove_local_model_bundle = _resolve_downloader_attr(
+            "remove_local_model_bundle"
+        )
         try:
             removed = remove_local_model_bundle(model_dir=model_dir)
         except (DownloaderError, PermissionError) as exc:

@@ -1,11 +1,13 @@
 """CLI subcommand handler for headless rule management, import, and export workflows."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.rules_crud import (
@@ -13,29 +15,57 @@ from app.cli.rules_crud import (
     register_crud_subparsers,
 )
 from app.cli.settings_args import build_global_subparser_parent
-from app.config import (
-    AppSettings,
-    normalize_folder_scope_key,
-    resolve_cli_settings_filepath,
-)
-from app.core.rule_importers import (
-    ImportResult,
-    RuleConflict,
-    RuleConflictAnalyzer,
-    get_rule_importer,
-)
-from app.core.rule_templates import (
-    build_starter_template_import_result,
-    build_starter_template_preview_rows,
-    export_active_rules,
-    get_starter_template_by_id,
-    get_starter_template_status,
-    get_starter_templates,
-    plan_rule_export,
-)
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
+    from app.core.rule_importers import ImportResult, RuleConflict
 
 _VALID_CONFLICT_STRATEGIES = ("keep_existing", "overwrite", "skip_conflicting")
 _RULES_SETTINGS_HELP = "Optional path to a specific Sortify settings.json file"
+
+_LAZY_CONFIG_EXPORTS: frozenset[str] = frozenset(
+    {
+        "AppSettings",
+        "normalize_folder_scope_key",
+        "resolve_cli_settings_filepath",
+    }
+)
+_LAZY_IMPORTER_EXPORTS: frozenset[str] = frozenset(
+    {
+        "ImportResult",
+        "RuleConflict",
+        "RuleConflictAnalyzer",
+        "get_rule_importer",
+    }
+)
+_LAZY_TEMPLATE_EXPORTS: frozenset[str] = frozenset(
+    {
+        "build_starter_template_import_result",
+        "build_starter_template_preview_rows",
+        "export_active_rules",
+        "get_starter_template_by_id",
+        "get_starter_template_status",
+        "get_starter_templates",
+        "plan_rule_export",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily expose config, rule importer, and rule template attributes."""
+    if name in _LAZY_CONFIG_EXPORTS:
+        from app import config
+
+        return getattr(config, name)
+    if name in _LAZY_IMPORTER_EXPORTS:
+        from app.core import rule_importers
+
+        return getattr(rule_importers, name)
+    if name in _LAZY_TEMPLATE_EXPORTS:
+        from app.core import rule_templates
+
+        return getattr(rule_templates, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _add_staging_args(
@@ -398,6 +428,9 @@ def _stage_import_result(
         import_disabled = True
         force_enable = False
 
+    from app.core.rule_importers import RuleConflictAnalyzer
+    from app.core.rule_templates import build_starter_template_preview_rows
+
     preview_rows = (
         build_starter_template_preview_rows(
             selected_packs,
@@ -554,6 +587,12 @@ def _resolve_rules_target_settings(
     json_mode: bool,
 ) -> tuple[AppSettings, Any, str | None]:
     """Resolve root ``AppSettings``, optional ``ScopedSettingsView``, and canonical folder key."""
+    from app.config import (
+        AppSettings,
+        normalize_folder_scope_key,
+        resolve_cli_settings_filepath,
+    )
+
     raw_sf = getattr(args, "settings_file", None)
     raw_prof = getattr(args, "profile", None)
     root_settings = default_settings
@@ -635,6 +674,12 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
         )
 
         if tpl_cmd == "list":
+            from app.core.rule_templates import (
+                build_starter_template_preview_rows,
+                get_starter_template_status,
+                get_starter_templates,
+            )
+
             packs = get_starter_templates()
             pack_rows: list[dict[str, Any]] = []
             for pack in packs:
@@ -696,6 +741,12 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                     exit_code=2,
                 )
 
+            from app.core.rule_templates import (
+                build_starter_template_import_result,
+                get_starter_template_by_id,
+                get_starter_templates,
+            )
+
             all_packs = get_starter_templates()
             if len(requested_ids) == 1 and requested_ids[0].lower() == "all":
                 selected_ids = [p.id for p in all_packs]
@@ -746,6 +797,8 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 json_mode=is_json,
                 exit_code=1,
             )
+
+        from app.core.rule_importers import get_rule_importer
 
         try:
             importer = get_rule_importer(rule_path)
@@ -812,6 +865,8 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
             out_str, getattr(args, "export_format", None)
         )
         dry_run = bool(getattr(args, "dry_run", False))
+
+        from app.core.rule_templates import export_active_rules, plan_rule_export
 
         try:
             export_plan = plan_rule_export(
