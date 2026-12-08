@@ -1048,31 +1048,31 @@ def group_byte_identical_files(
         )
 
     size_buckets: dict[int, list[str]] = {}
-    seen_real_files: list[str] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    seen_fallback_paths: set[str] = set()
 
     for raw_path in file_paths:
         if not raw_path:
             continue
         path = os.path.abspath(os.fspath(raw_path))
-        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        # Skip duplicate references to the exact same inode / path in input list
-        already_seen = False
-        for existing in seen_real_files:
-            try:
-                if os.path.samefile(existing, path):
-                    already_seen = True
-                    break
-            except OSError:
-                continue
-        if already_seen:
-            continue
         try:
-            file_size = os.path.getsize(path)
+            st = os.lstat(path)
         except OSError:
             continue
-        seen_real_files.append(path)
-        size_buckets.setdefault(file_size, []).append(path)
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        # Skip duplicate references to the exact same inode / path in input list
+        if st.st_ino != 0:
+            inode_key = (st.st_dev, st.st_ino)
+            if inode_key in seen_inodes:
+                continue
+            seen_inodes.add(inode_key)
+        else:
+            norm_path = os.path.normcase(path)
+            if norm_path in seen_fallback_paths:
+                continue
+            seen_fallback_paths.add(norm_path)
+        size_buckets.setdefault(st.st_size, []).append(path)
 
     clusters: list[dict[str, Any]] = []
     for byte_size, same_size_paths in size_buckets.items():
