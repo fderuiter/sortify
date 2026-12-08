@@ -276,13 +276,21 @@ async def test_command_palette_catalog_contains_rule_and_daemon_entries():
     daemon_cmd = cmd_ids["toggle_daemon"]
     assert daemon_cmd.category in ("System", "Workspace")
     assert "daemon" in daemon_cmd.title.lower()
-    assert "Ctrl+T" in daemon_cmd.shortcut and "p" in daemon_cmd.shortcut
+    assert daemon_cmd.shortcut == "p"
+    assert "Ctrl+T" not in daemon_cmd.shortcut
     assert daemon_cmd.action_name == "action_toggle_daemon"
+
+    assert "open_daemon_manager" in cmd_ids
+    manager_cmd = cmd_ids["open_daemon_manager"]
+    assert manager_cmd.category == "System"
+    assert manager_cmd.title == "Open Daemon Manager"
+    assert manager_cmd.shortcut == "Ctrl+T"
+    assert manager_cmd.action_name == "action_open_daemon_manager"
 
 
 @pytest.mark.anyio
 async def test_command_palette_option_list_shows_daemon_shortcuts(tmp_path):
-    """Verify daemon command renders shortcut keys next to title in OptionList."""
+    """Verify daemon manager (Ctrl+T) and toggle daemon (p) render accurate shortcuts in OptionList."""
     modal = CommandPaletteModal()
     app = AutoSorterTUI(settings=AppSettings(), base_dir=str(tmp_path))
 
@@ -292,16 +300,17 @@ async def test_command_palette_option_list_shows_daemon_shortcuts(tmp_path):
         await pilot.pause()
 
         lst = modal.query_one("#palette-list", OptionList)
-        found_daemon_opt = False
-        for i in range(lst.option_count):
-            opt = lst.get_option_at_index(i)
-            if opt.id == "toggle_daemon":
-                found_daemon_opt = True
-                prompt_str = str(opt.prompt)
-                assert "Ctrl+T" in prompt_str
-                assert "p" in prompt_str
-                break
-        assert found_daemon_opt
+        prompts_by_id = {
+            lst.get_option_at_index(i).id: str(lst.get_option_at_index(i).prompt)
+            for i in range(lst.option_count)
+        }
+        assert "toggle_daemon" in prompts_by_id
+        assert "(p)" in prompts_by_id["toggle_daemon"]
+        assert "Ctrl+T" not in prompts_by_id["toggle_daemon"]
+
+        assert "open_daemon_manager" in prompts_by_id
+        assert "Ctrl+T" in prompts_by_id["open_daemon_manager"]
+        assert "Open Daemon Manager" in prompts_by_id["open_daemon_manager"]
 
 
 @pytest.mark.anyio
@@ -525,15 +534,18 @@ async def test_model_manager_ctrl_g_binding_and_catalog_entry(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_command_palette_renders_literal_category_prefixes_for_all_23_entries(
+async def test_command_palette_renders_literal_category_prefixes_for_all_entries(
     tmp_path,
 ):
-    """Verify all 29 entries in #palette-list preserve literal [Category] prefixes and filter across all fields."""
+    """Verify all registry entries in #palette-list preserve literal [Category] prefixes and filter across all fields."""
     import re
 
     from textual.content import Content
 
-    assert len(DEFAULT_COMMAND_CATALOG) == 29
+    from app.ui.command_registry import COMMAND_REGISTRY
+
+    expected_palette_count = sum(1 for spec in COMMAND_REGISTRY if spec.show_in_palette)
+    assert len(DEFAULT_COMMAND_CATALOG) == expected_palette_count
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -551,7 +563,7 @@ async def test_command_palette_renders_literal_category_prefixes_for_all_23_entr
         modal = app.screen
         inp = modal.query_one("#palette-input", Input)
         lst = modal.query_one("#palette-list", OptionList)
-        assert lst.option_count == 29
+        assert lst.option_count == len(DEFAULT_COMMAND_CATALOG)
 
         for idx, cmd in enumerate(DEFAULT_COMMAND_CATALOG):
             opt = lst.get_option_at_index(idx)
@@ -585,3 +597,224 @@ async def test_command_palette_renders_literal_category_prefixes_for_all_23_entr
             assert first_opt.prompt.plain.startswith(expected_prefix)
             rendered_svg = _svg_text().replace("&amp;", "&")
             assert expected_prefix in rendered_svg
+
+
+@pytest.mark.anyio
+async def test_registry_zero_drift_between_bindings_palette_and_cheat_sheet(tmp_path):
+    """Verify every AutoSorterTUI.BINDINGS action has parity across palette and cheat sheet."""
+    from textual.binding import Binding
+
+    from app.ui.command_registry import (
+        action_base_name,
+        build_cheat_sheet_sections,
+        build_default_palette_catalog,
+    )
+
+    binding_objs = [b for b in AutoSorterTUI.BINDINGS if isinstance(b, Binding)]
+    live_actions = {action_base_name(b.action) for b in binding_objs}
+    assert len(live_actions) == 36
+
+    palette_catalog = build_default_palette_catalog()
+    palette_actions = {
+        cmd.action_name.removeprefix("action_") for cmd in palette_catalog
+    }
+    expected_palette_bound_actions = live_actions - {"open_command_palette"}
+    missing_from_palette = expected_palette_bound_actions - palette_actions
+    assert not missing_from_palette, f"Missing from palette: {missing_from_palette}"
+
+    # Verify Ctrl+T -> open_daemon_manager and p -> toggle_daemon across all three surfaces
+    ctrl_t = next(b for b in binding_objs if b.key == "ctrl+t")
+    p_bind = next(b for b in binding_objs if b.key == "p")
+    assert ctrl_t.action == "open_daemon_manager"
+    assert action_base_name(p_bind.action) == "toggle_daemon"
+
+    palette_by_id = {cmd.id: cmd for cmd in palette_catalog}
+    assert palette_by_id["open_daemon_manager"].shortcut == "Ctrl+T"
+    assert palette_by_id["toggle_daemon"].shortcut == "p"
+
+    # Every bound command's shortcut appears in the cheat sheet
+    sections = build_cheat_sheet_sections()
+    all_sheet_shortcuts = {
+        entry.shortcut for _, entries in sections for entry in entries
+    }
+    for cmd in palette_catalog:
+        if cmd.shortcut:
+            assert cmd.shortcut in all_sheet_shortcuts, (
+                f"Shortcut {cmd.shortcut!r} for {cmd.id!r} missing from cheat sheet"
+            )
+    assert "Ctrl+K" in all_sheet_shortcuts
+
+    # Verify modal shortcuts / under Quarantine Vault and Ctrl+U under Audit Report
+    sections_by_title = dict(sections)
+    quarantine_shortcuts = {e.shortcut for e in sections_by_title["Quarantine Vault"]}
+    audit_shortcuts = {e.shortcut for e in sections_by_title["Audit Report"]}
+    assert "/" in quarantine_shortcuts
+    assert "Ctrl+U" in audit_shortcuts
+
+
+@pytest.mark.anyio
+async def test_command_palette_sample_dataset_opens_playground_without_disk_mutation(
+    tmp_path,
+):
+    """Selecting Generate Sample Dataset in CommandPaletteModal opens SamplePlaygroundModal without writing files."""
+    from app.ui.modals.sample_playground import SamplePlaygroundModal
+
+    workspace = tmp_path / "clean_workspace"
+    workspace.mkdir()
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(workspace), skip_wizard=True)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_command_palette()
+        await pilot.pause()
+        assert isinstance(app.screen, CommandPaletteModal)
+
+        inp = app.screen.query_one("#palette-input", Input)
+        inp.value = "Generate Sample Dataset"
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert isinstance(app.screen, SamplePlaygroundModal)
+        assert app.base_dir == str(workspace)
+        assert list(workspace.iterdir()) == []
+
+
+@pytest.mark.anyio
+async def test_command_palette_hides_cro_forensic_when_clinical_plugin_disabled(
+    tmp_path,
+):
+    """open_cro_forensic is hidden from CommandPaletteModal when clinical plugin is disabled."""
+    from app.core.plugin_registry import PluginRegistry
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+    reg = PluginRegistry.get_instance()
+    with patch.object(reg, "get_tui_view", return_value=None):
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.action_open_command_palette()
+            await pilot.pause()
+
+            assert isinstance(app.screen, CommandPaletteModal)
+            lst = app.screen.query_one("#palette-list", OptionList)
+            option_ids = [
+                lst.get_option_at_index(i).id for i in range(lst.option_count)
+            ]
+            assert "open_cro_forensic" not in option_ids
+
+
+@pytest.mark.anyio
+async def test_command_palette_inline_preview_footer_updates_with_highlight(tmp_path):
+    """Inline description preview footer shows highlighted command description and shortcut hint."""
+    from textual.widgets import Label
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.action_open_command_palette()
+        await pilot.pause()
+        assert isinstance(app.screen, CommandPaletteModal)
+
+        modal = app.screen
+        preview = modal.query_one("#palette-preview", Label)
+        first_cmd = modal._filtered_commands[0]
+        assert first_cmd.description in str(preview.render())
+        if first_cmd.shortcut:
+            assert first_cmd.shortcut in str(preview.render())
+
+        await pilot.press("down")
+        await pilot.pause()
+        second_cmd = modal._filtered_commands[1]
+        assert second_cmd.description in str(preview.render())
+        if second_cmd.shortcut:
+            assert second_cmd.shortcut in str(preview.render())
+
+        # Filter to Daemon Manager and confirm preview updates
+        inp = modal.query_one("#palette-input", Input)
+        inp.value = "Open Daemon Manager"
+        await pilot.pause()
+        assert "Daemon Watch Manager" in str(preview.render())
+        assert "Ctrl+T" in str(preview.render())
+
+
+@pytest.mark.anyio
+async def test_shortcut_cheat_sheet_live_filter_and_modal_shortcuts(tmp_path):
+    """ShortcutCheatSheetModal displays / under Quarantine Vault, Ctrl+U under Audit Report, and filters live."""
+    from app.ui.heading import Heading
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+    async with app.run_test(size=(120, 45)) as pilot:
+        await pilot.pause()
+        app.action_open_cheat_sheet(False)
+        await pilot.pause()
+        assert isinstance(app.screen, ShortcutCheatSheetModal)
+        sheet = app.screen
+
+        filter_inp = sheet.query_one("#cheat-sheet-filter", Input)
+        all_rows = list(sheet.query(".shortcut-row"))
+        assert len(all_rows) > 0
+        assert all(not r.has_class("hidden") for r in all_rows)
+
+        # Verify Daemon Manager Ctrl+T and Toggle Daemon p are documented accurately
+        all_text = "\n".join(str(r.render()) for r in all_rows)
+        assert "Ctrl+T" in all_text
+        assert "Daemon Watch Manager" in all_text
+        assert "Ctrl+T / p" not in all_text
+        assert "Search vault" in all_text
+        assert "Quarantine Vault" in all_text
+
+        # Filter live to Quarantine Vault
+        filter_inp.value = "Quarantine Vault"
+        await pilot.pause()
+        visible_rows = [str(r.render()) for r in all_rows if not r.has_class("hidden")]
+        assert len(visible_rows) < len(all_rows)
+        assert any("/" in row and "Search vault" in row for row in visible_rows)
+        visible_h2 = [
+            str(h.render())
+            for h in sheet.query(Heading)
+            if getattr(h, "level", None) == 2 and not h.has_class("hidden")
+        ]
+        assert "Quarantine Vault:" in visible_h2
+        assert "Rename:" not in visible_h2
+
+        # Filter live to Audit Report
+        filter_inp.value = "Audit Report"
+        await pilot.pause()
+        visible_rows = [str(r.render()) for r in all_rows if not r.has_class("hidden")]
+        assert any(
+            "Ctrl+U" in row and "Quarantine Vault" in row for row in visible_rows
+        )
+
+        # Unmatched query shows empty state
+        filter_inp.value = "zzz_no_such_shortcut_zzz"
+        await pilot.pause()
+        assert all(r.has_class("hidden") for r in all_rows)
+        assert not sheet.query_one("#cheat-sheet-empty").has_class("hidden")
+
+
+@pytest.mark.anyio
+async def test_daemon_toggle_warning_guides_to_ctrl_t_daemon_manager(tmp_path):
+    """Warning when no daemon is running instructs user to press Ctrl+T to open Daemon Manager."""
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("p")
+        await pilot.pause()
+        assert any(
+            "Ctrl+T" in a["message"] and "Daemon Manager" in a["message"]
+            for a in app.announcements
+        )

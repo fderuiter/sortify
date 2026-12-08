@@ -24,6 +24,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.ui.catalog
 
+## `app.ui.command_registry`
+
+::: app.ui.command_registry
+
 ## `app.ui.heading`
 
 ::: app.ui.heading

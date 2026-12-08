@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events, on, work
 from textual.app import App, ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.dom import NoScreen
 from textual.screen import ModalScreen, Screen
@@ -32,6 +31,7 @@ from textual.widgets.tree import TreeNode
 from app.ui.a11y import A11yMixin
 from app.ui.a11y import A11yViolation as A11yViolation
 from app.ui.a11y import inspect_tui_component as inspect_tui_component
+from app.ui.command_registry import build_palette_commands, build_tui_bindings
 from app.ui.heading import Heading
 from app.ui.layout import ResponsiveLayoutMixin
 from app.ui.mixins.pipeline import EXECUTE_NEEDS_SCAN_TOOLTIP, SortPipelineMixin
@@ -287,69 +287,7 @@ class AutoSorterTUI(
         }
     )
 
-    BINDINGS = [
-        Binding("space", "toggle_selection", "Toggle Selection", show=True),
-        Binding("x", "exclude_selected", "Exclude", show=False),
-        Binding("i", "include_selected", "Include", show=False),
-        Binding("r", "reassign_selected", "Reassign", show=False),
-        Binding("v", "visual_range_select", "Range Select", show=False),
-        Binding("a", "toggle_select_all", "Select/Deselect All", show=False),
-        Binding("ctrl+l", "toggle_lock", "Lock/Unlock", show=False),
-        Binding("ctrl+r", "open_active_rules", "Rule Manager", show=False),
-        Binding("f2", "rename_node", "Rename Node", show=False),
-        Binding("ctrl+n", "new_folder", "New Folder", show=False),
-        Binding("plus", "rate_positive", "Rating (+)", show=False),
-        Binding("minus", "rate_negative", "Rating (-)", show=False),
-        Binding("ctrl+o", "open_settings", "Settings", show=False),
-        Binding("ctrl+alt+p", "switch_profile", "Switch Profile", show=False),
-        Binding("ctrl+g", "open_model_manager", "Model Manager", show=False),
-        Binding(
-            "ctrl+k",
-            "open_command_palette",
-            "Command Palette",
-            show=True,
-            priority=True,
-        ),
-        Binding("ctrl+w", "open_wizard", "Wizard", show=False),
-        Binding("ctrl+d", "open_dropzone", "DropZone", show=False),
-        Binding("ctrl+t", "open_daemon_manager", "Daemon Manager", show=False),
-        Binding("p", "toggle_daemon(True)", "Toggle Daemon", show=False),
-        Binding("ctrl+s", "scan_directory", "Scan", show=True),
-        Binding("ctrl+y", "open_history", "History View", show=False),
-        Binding("ctrl+u", "open_quarantine_vault", "Vault", show=True),
-        Binding("ctrl+e", "execute_sort", "Execute Plan", show=True),
-        Binding("ctrl+z", "undo_last_sort", "Undo Sort", show=True),
-        Binding("ctrl+a", "open_audit_report", "Audit Report", show=False),
-        Binding("ctrl+x", "open_extraction_preview", "Extraction Preview", show=False),
-        Binding("o", "open_selected_file(True)", "Open File", show=False),
-        Binding(
-            "O", "reveal_selected_file(True)", "Reveal in File Manager", show=False
-        ),
-        Binding(
-            "shift+o",
-            "reveal_selected_file(True)",
-            "Reveal in File Manager",
-            show=False,
-        ),
-        Binding("ctrl+b", "select_dir", "Browse Dir", show=True),
-        Binding("ctrl+f", "focus_search", "Search Tree", show=True),
-        Binding("g", "generate_sample_corpus(True)", "Sample Dataset", show=False),
-        Binding("G", "generate_sample_corpus(True)", "Sample Dataset", show=False),
-        Binding(
-            "shift+g", "generate_sample_corpus(True)", "Sample Dataset", show=False
-        ),
-        Binding("d", "scan_subfolders(True)", "Scan Subfolders", show=False),
-        Binding("D", "scan_subfolders(True)", "Scan Subfolders", show=False),
-        Binding("question_mark", "open_cheat_sheet(True)", "Help", show=True),
-        Binding("f1", "open_cheat_sheet(False)", "Help (F1)", show=False),
-        Binding(
-            "ctrl+alt+k",
-            "toggle_character_shortcuts",
-            "Toggle Shortcuts",
-            show=False,
-        ),
-        Binding("ctrl+q", "quit", "Quit", show=True),
-    ]
+    BINDINGS = build_tui_bindings()
 
     CSS = """
     Screen {
@@ -1888,7 +1826,10 @@ class AutoSorterTUI(
         if not pid_info or not is_process_alive(pid_info.get("pid", 0)):
             self._daemon_state = "idle"
             self.update_status()
-            msg = "No background watchdog daemon is running for this workspace."
+            msg = (
+                "No background watchdog daemon is running for this workspace. "
+                "Press Ctrl+T to open the Daemon Manager."
+            )
             self.announce(msg, priority="assertive")
             if hasattr(self, "notify"):
                 self.notify(msg, severity="warning")
@@ -2422,10 +2363,12 @@ class AutoSorterTUI(
                 return
             handler = getattr(self, cmd.action_name, None)
             if callable(handler):
+                args = cmd.action_args
+                kwargs = cmd.action_kwargs
                 if inspect.iscoroutinefunction(handler):
-                    self.run_worker(handler())
+                    self.run_worker(handler(*args, **kwargs))
                 else:
-                    res = handler()
+                    res = handler(*args, **kwargs)
                     if inspect.iscoroutine(res):
                         self.run_worker(res)
             else:
@@ -2434,7 +2377,10 @@ class AutoSorterTUI(
                     priority="assertive",
                 )
 
-        self.push_screen(CommandPaletteModal(), on_command_selected)
+        self.push_screen(
+            CommandPaletteModal(catalog=build_palette_commands(app=self)),
+            on_command_selected,
+        )
 
     def action_open_active_rules(self) -> None:
         """Open active rule manager modal screen [Ctrl+R]."""
