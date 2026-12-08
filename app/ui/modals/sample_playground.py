@@ -21,7 +21,7 @@ from app.core.sample_corpus import (
     simulate_corpus_classification,
 )
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 
 logger = logging.getLogger(__name__)
 
@@ -276,23 +276,21 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         )
                         yield matrix
 
-            with Horizontal(classes="button-row"):
-                btn_commit = Button(
-                    "Commit Sandbox to Workspace",
-                    id="btn-commit-playground",
-                    variant="primary",
-                )
-                btn_commit.tooltip = "Save selected starter packs and write sample documents into the target workspace"
-                yield btn_commit
-                btn_close = Button(
-                    "Close Playground",
-                    id="btn-close-playground",
-                    variant="default",
-                )
-                btn_close.tooltip = (
-                    "Close sample playground without writing sample files to disk"
-                )
-                yield btn_close
+            btn_close = Button(
+                "Close Playground",
+                id="btn-close-playground",
+                variant="default",
+            )
+            btn_close.tooltip = (
+                "Close sample playground without writing sample files to disk"
+            )
+            btn_commit = Button(
+                "Commit Sandbox to Workspace",
+                id="btn-commit-playground",
+                variant="primary",
+            )
+            btn_commit.tooltip = "Save selected starter packs and write sample documents into the target workspace"
+            yield ModalActionBar(left=[btn_close], right=[btn_commit])
 
     def on_mount(self) -> None:
         """Set up prediction matrix columns, focus doc list, and evaluate predictions."""

@@ -464,7 +464,7 @@ async def test_startup_recovery_distinguishes_interrupted_sort_resume_from_incom
         btn_resume = rec_modal.query_one("#btn-resume", Button)
         assert btn_resume.disabled is True
         assert btn_resume.display is False
-        assert rec_modal.focused is rec_modal.query_one("#btn-rollback", Button)
+        assert rec_modal.focused is rec_modal.query_one("#btn-cancel", Button)
         announcements = " ".join(a["message"] for a in rec_modal.announcements)
         assert "incomplete undo" in announcements.lower()
         assert "hash mismatch" in announcements.lower()

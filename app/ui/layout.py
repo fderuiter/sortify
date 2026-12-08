@@ -1,15 +1,17 @@
 """Responsive layout behaviour and shared modal base screen for TUI dialogs."""
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, ClassVar
 
 from textual import events
+from textual.app import AppError, ComposeResult, ScreenError
 from textual.binding import Binding, BindingType
-from textual.containers import Vertical
-from textual.css.query import NoMatches
+from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches, QueryError
 from textual.screen import ModalScreen, ScreenResultType
 from textual.widget import Widget
+from textual.widgets import DataTable, Static
 
 from app.ui.a11y import A11yMixin
 
@@ -37,6 +39,37 @@ ResponsiveModalScreen {
         height: 1;
         min-height: 1;
         border: none;
+    }
+    &.compact .modal-action-bar {
+        margin-top: 0;
+        min-height: 1;
+    }
+    &.compact .modal-action-bar Button {
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+    }
+    &.narrow .modal-action-bar.modal-action-flex {
+        layout: vertical;
+        height: auto;
+        min-height: 0;
+        align: left top;
+    }
+    &.narrow .modal-action-bar.modal-action-flex .modal-action-spacer {
+        display: none;
+    }
+    &.narrow .modal-action-bar.modal-action-flex .modal-action-slot {
+        width: 100%;
+        height: auto;
+        align: left middle;
+    }
+    &.narrow .modal-action-bar.modal-action-flex .modal-action-right {
+        align: right middle;
+    }
+    &.narrow .modal-action-bar.modal-action-flex Button {
+        min-width: 0;
+        padding: 0 1;
     }
 }
 .modal-box {
@@ -76,10 +109,142 @@ ResponsiveModalScreen {
 .modal-footer .button-row {
     dock: none;
 }
+.modal-action-bar {
+    dock: bottom;
+    width: 100%;
+    margin-top: 1;
+    height: auto;
+}
+.modal-footer .modal-action-bar {
+    dock: none;
+}
+.modal-action-bar.modal-action-flex {
+    layout: horizontal;
+    align: left middle;
+}
+.modal-action-slot {
+    width: auto;
+    height: auto;
+    align: left middle;
+}
+.modal-action-left {
+    width: auto;
+    align: left middle;
+}
+.modal-action-center {
+    width: 1fr;
+    align: center middle;
+}
+.modal-action-right {
+    width: auto;
+    align: right middle;
+}
+.modal-action-spacer {
+    width: 1fr;
+    height: 1;
+}
+.modal-action-left Button {
+    min-width: 0;
+    margin-right: 1;
+}
+.modal-action-center Button {
+    min-width: 0;
+    margin: 0 1;
+}
+.modal-action-right Button {
+    min-width: 0;
+    margin-left: 1;
+}
 Button.hidden {
     display: none;
 }
 """
+
+
+class ModalActionBar(Horizontal):
+    """Structured modal footer action bar with left, center, and right slots.
+
+    Parameters
+    ----------
+    left : Sequence[Widget], optional
+        Dismiss and help actions aligned to the left (e.g., Cancel, Close, Help).
+    center : Sequence[Widget], optional
+        Secondary or utility actions positioned in the center.
+    right : Sequence[Widget], optional
+        Primary and destructive actions aligned to the right.
+    grid : bool, optional
+        When True, yield ``(*left, *center, *right)`` as direct children so
+        existing CSS grid rules on ``.button-row`` / custom footer classes
+        reflow buttons across columns without clipping. When False (default),
+        compose a two-zone or three-zone horizontal flex layout with a flexible
+        spacer between left and right zones.
+    name : str | None, optional
+        Optional widget name.
+    id : str | None, optional
+        Optional widget ID.
+    classes : str | None, optional
+        Optional extra CSS classes appended to ``button-row modal-action-bar``.
+    disabled : bool, optional
+        Whether the container starts disabled.
+    """
+
+    def __init__(
+        self,
+        *,
+        left: Sequence[Widget] = (),
+        center: Sequence[Widget] = (),
+        right: Sequence[Widget] = (),
+        grid: bool = False,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+    ) -> None:
+        base_classes = [
+            "button-row",
+            "modal-action-bar",
+            "modal-action-grid" if grid else "modal-action-flex",
+        ]
+        if classes:
+            for token in classes.split():
+                if token not in base_classes:
+                    base_classes.append(token)
+        super().__init__(
+            name=name,
+            id=id,
+            classes=" ".join(base_classes),
+            disabled=disabled,
+        )
+        self._left_widgets: tuple[Widget, ...] = tuple(left)
+        self._center_widgets: tuple[Widget, ...] = tuple(center)
+        self._right_widgets: tuple[Widget, ...] = tuple(right)
+        self._grid_mode: bool = grid
+
+    def compose(self) -> ComposeResult:
+        """Yield structured left, center, and right action slots."""
+        if self._grid_mode:
+            yield from self._left_widgets
+            yield from self._center_widgets
+            yield from self._right_widgets
+            return
+
+        if self._left_widgets:
+            yield Horizontal(
+                *self._left_widgets,
+                classes="modal-action-slot modal-action-left",
+            )
+        if self._center_widgets:
+            yield Horizontal(
+                *self._center_widgets,
+                classes="modal-action-slot modal-action-center",
+            )
+        elif self._left_widgets and self._right_widgets:
+            yield Static("", classes="modal-action-spacer")
+        if self._right_widgets:
+            yield Horizontal(
+                *self._right_widgets,
+                classes="modal-action-slot modal-action-right",
+            )
 
 
 class ModalBox(Vertical):
@@ -308,6 +473,7 @@ class ResponsiveModalScreen(
 
     CSS: ClassVar[str] = BASE_MODAL_CSS
     MODAL_CSS: ClassVar[str] = ""
+    SAFE_INITIAL_FOCUS: ClassVar[str | tuple[str, ...] | None] = None
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "dismiss", "Close dialog", show=True),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
@@ -359,9 +525,45 @@ class ResponsiveModalScreen(
 
         super().__init_subclass__(**kwargs)
 
+    def _resolve_initial_focus_target(self) -> Widget | None:
+        """Return the first mounted, visible, focusable widget in ``SAFE_INITIAL_FOCUS``.
+
+        When a selector matches an empty ``DataTable`` and additional fallback
+        selectors are configured, falls through to the next selector so empty
+        review tables safely focus Cancel instead.
+        """
+        raw = self.SAFE_INITIAL_FOCUS
+        if not raw:
+            return None
+        selectors = (raw,) if isinstance(raw, str) else tuple(raw)
+        for idx, selector in enumerate(selectors):
+            has_fallback = idx < len(selectors) - 1
+            try:
+                widget = self.query_one(selector, Widget)
+            except (NoMatches, QueryError, AppError, ScreenError):
+                continue
+            if not widget.display or widget.disabled or not widget.can_focus:
+                continue
+            if has_fallback and isinstance(widget, DataTable) and widget.row_count == 0:
+                continue
+            return widget
+        return None
+
+    def _apply_safe_initial_focus(self) -> Widget | None:
+        """Focus the declared safe initial focus target when available."""
+        target = self._resolve_initial_focus_target()
+        if target is None:
+            return None
+        try:
+            target.focus()
+        except (AppError, ScreenError):
+            return None
+        return target
+
     def on_mount(self) -> None:
-        """Apply responsive layout breakpoint classes when the modal mounts."""
+        """Apply responsive layout breakpoint classes and safe initial focus on mount."""
         self._update_layout(self.size.width, self.size.height)
+        self._apply_safe_initial_focus()
 
     def _watch_toggle_control(
         self,

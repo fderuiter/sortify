@@ -29,7 +29,7 @@ from app.core.domain_contracts import (
     UI_VISIBLE_QUARANTINE_STATES,
 )
 from app.ui.heading import Heading
-from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import format_policy_action_label
 from app.ui.modals.edit import DirectorySelectModal
 
@@ -523,40 +523,41 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 summary_banner.tooltip = "Summary of the most recent quarantine batch action, including destinations and errors"
                 yield summary_banner
 
-            with Horizontal(classes="quarantine-button-row"):
-                lbl_cnt = Label("Selected: 0/0", id="lbl-selection-count")
-                lbl_cnt.tooltip = "Count of currently selected quarantine records"
-                yield lbl_cnt
+            btn_close = Button("Close (Esc)", id="btn-quarantine-close")
+            btn_close.tooltip = "Close quarantine vault dialog"
 
-                btn_rel = Button(
-                    "Release (r)", id="btn-quarantine-release", variant="success"
-                )
-                btn_rel.tooltip = (
-                    "Release selected quarantined item(s) to destination directory"
-                )
-                yield btn_rel
+            lbl_cnt = Label("Selected: 0/0", id="lbl-selection-count")
+            lbl_cnt.tooltip = "Count of currently selected quarantine records"
 
-                btn_dis = Button(
-                    "Dismiss (d)", id="btn-quarantine-dismiss", variant="warning"
-                )
-                btn_dis.tooltip = (
-                    "Confirm dismissal and restore or trash staged quarantine item(s)"
-                )
-                yield btn_dis
+            btn_ref = Button("Refresh", id="btn-quarantine-refresh")
+            btn_ref.tooltip = "Refresh quarantine vault records from database"
 
-                btn_insp = Button(
-                    "Re-inspect (i)", id="btn-quarantine-reinspect", variant="primary"
-                )
-                btn_insp.tooltip = "Trigger background forensic scan and policy evaluation for selected item(s)"
-                yield btn_insp
+            btn_dis = Button(
+                "Dismiss (d)", id="btn-quarantine-dismiss", variant="warning"
+            )
+            btn_dis.tooltip = (
+                "Confirm dismissal and restore or trash staged quarantine item(s)"
+            )
 
-                btn_ref = Button("Refresh", id="btn-quarantine-refresh")
-                btn_ref.tooltip = "Refresh quarantine vault records from database"
-                yield btn_ref
+            btn_insp = Button(
+                "Re-inspect (i)", id="btn-quarantine-reinspect", variant="primary"
+            )
+            btn_insp.tooltip = "Trigger background forensic scan and policy evaluation for selected item(s)"
 
-                btn_close = Button("Close (Esc)", id="btn-quarantine-close")
-                btn_close.tooltip = "Close quarantine vault dialog"
-                yield btn_close
+            btn_rel = Button(
+                "Release (r)", id="btn-quarantine-release", variant="success"
+            )
+            btn_rel.tooltip = (
+                "Release selected quarantined item(s) to destination directory"
+            )
+
+            yield ModalActionBar(
+                left=[btn_close],
+                center=[lbl_cnt, btn_ref],
+                right=[btn_dis, btn_insp, btn_rel],
+                grid=True,
+                classes="quarantine-button-row",
+            )
 
     def on_mount(self) -> None:
         """Initialize data table columns and trigger initial record fetch on mount."""
