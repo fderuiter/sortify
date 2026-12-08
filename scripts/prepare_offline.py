@@ -622,6 +622,62 @@ def _normalize_archive_timestamps(
                     os.unlink(tmp_zip)
 
 
+def stage_verified_onnx_model(
+    bundle_dir: Path,
+    *,
+    model_source_dir: Path | None = None,
+    model_url: str | None = None,
+) -> Path:
+    """Stage and cryptographically verify the 7-file ONNX bundle into ``bundle_dir / 'model'``."""
+    from app.core.downloader import (
+        _REQUIRED_BUNDLE_FILES,
+        DEFAULT_MODEL_URL,
+        provision_model_cli,
+        resolve_default_model_dir,
+        verify_downloaded_model,
+    )
+    from app.core.shared_registry import SharedModelRegistry
+
+    model_dest = bundle_dir / "model"
+    expected_hashes = SharedModelRegistry.get_instance().get_expected_hashes(
+        "model_download"
+    )
+    tracked_names = sorted(set(_REQUIRED_BUNDLE_FILES) | set(expected_hashes.keys()))
+
+    candidate_sources: list[Path] = []
+    if model_source_dir is not None:
+        candidate_sources.append(Path(model_source_dir))
+    candidate_sources.append(model_dest)
+    with contextlib.suppress(OSError, ValueError, RuntimeError):
+        candidate_sources.append(Path(resolve_default_model_dir()))
+
+    for src_dir in candidate_sources:
+        if src_dir.is_dir() and verify_downloaded_model(str(src_dir)):
+            if src_dir.resolve() != model_dest.resolve():
+                if model_dest.exists():
+                    shutil.rmtree(model_dest)
+                model_dest.mkdir(parents=True, exist_ok=True)
+                for fname in tracked_names:
+                    src_file = src_dir / fname
+                    if src_file.is_file():
+                        shutil.copy2(src_file, model_dest / fname)
+            if verify_downloaded_model(str(model_dest)):
+                print(f"Verified ONNX model bundle staged at {model_dest}.")
+                return model_dest
+
+    print(f"Provisioning verified ONNX model weights into {model_dest}...")
+    provision_model_cli(
+        model_dir=str(model_dest),
+        url=model_url or DEFAULT_MODEL_URL,
+        force=False,
+    )
+    if not verify_downloaded_model(str(model_dest)):
+        raise RuntimeError(
+            f"Staged ONNX model bundle at {model_dest} failed SHA-256 verification."
+        )
+    return model_dest
+
+
 def main():
     """Prepare an offline bundle by downloading dependencies and model weights."""
     parser = argparse.ArgumentParser(
@@ -641,6 +697,18 @@ def main():
         "--verify-lockfile",
         action="store_true",
         help="Export requirements from uv.lock into a temporary directory, validate, and exit without downloading wheels.",
+    )
+    parser.add_argument(
+        "--model-dir",
+        type=str,
+        default=None,
+        help="Optional local directory containing pre-verified ONNX model weights to bundle.",
+    )
+    parser.add_argument(
+        "--model-url",
+        type=str,
+        default=None,
+        help="Optional HTTPS allowlisted mirror URL for ONNX model weights.",
     )
     args = parser.parse_args()
     is_cpu = args.cpu
@@ -770,8 +838,17 @@ def main():
     # 4. Build and hash-pin the smart-autosorter wheel
     build_and_pin_app_wheel(wheels_dir, app_wheel_manifest, run_cmd=subprocess.run)
 
-    # 5. Normalize archive timestamps and package bundle
+    # 5. Stage and cryptographically verify ONNX model weights in offline_bundle/model
+    model_dir_arg = Path(args.model_dir) if args.model_dir else None
+    staged_model_dir = stage_verified_onnx_model(
+        bundle_dir,
+        model_source_dir=model_dir_arg,
+        model_url=args.model_url,
+    )
+
+    # 6. Normalize archive timestamps and package bundle
     _normalize_archive_timestamps(wheels_dir)
+    _normalize_archive_timestamps(staged_model_dir)
     print("Zipping bundle...")
     shutil.make_archive("offline_bundle", "zip", "offline_bundle")
     _normalize_archive_timestamps(wheels_dir, zip_output)

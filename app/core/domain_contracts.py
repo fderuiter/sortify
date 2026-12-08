@@ -78,6 +78,7 @@ QUARANTINE_TRANSITION_MATRIX: dict[str | None, frozenset[str]] = {
     "ARCHIVED": frozenset(
         {
             "ARCHIVED",
+            "IN_INSPECTION",
             "RELEASED",
             "DISMISSED",
             "MANUAL_REVIEW_REQUIRED",
@@ -87,6 +88,7 @@ QUARANTINE_TRANSITION_MATRIX: dict[str | None, frozenset[str]] = {
     "UNARCHIVED": frozenset(
         {
             "UNARCHIVED",
+            "IN_INSPECTION",
             "RELEASED",
             "DISMISSED",
             "MANUAL_REVIEW_REQUIRED",

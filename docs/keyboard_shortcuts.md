@@ -25,7 +25,8 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `Ctrl+K` | Command Palette |
 | `Ctrl+W` | Wizard |
 | `Ctrl+D` | DropZone |
-| `Ctrl+T` / `p` | Toggle Daemon |
+| `Ctrl+T` | Daemon Manager |
+| `p` | Toggle Daemon |
 | `Ctrl+S` | Scan |
 | `Ctrl+Y` | History View |
 | `Ctrl+U` | Quarantine Vault |
@@ -76,6 +77,7 @@ Press `?` or `F1` in the app to see these shortcuts.
 
 | Keys | Action |
 |---|---|
+| `Slash` | Search vault |
 | `r` | Release file |
 | `d` | Dismiss item |
 | `i` | Re-inspect item |

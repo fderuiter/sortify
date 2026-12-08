@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "c81751f39000e9c13a04890122b46835cb10e3d962f608c58d8b52d0e644f5ab"
+    "checksum": "a67b9934e35fcfc259ebe9327adb4d2b8d997dd9327cd3264c43f526c3b78b54"
   },
   "cli": [
     {
@@ -376,7 +376,7 @@
       "caller": "parser_daemon",
       "keywords": {
         "default": null,
-        "help": "Action (start, status, health, metrics, pause, resume, stop) or directory to watch",
+        "help": "Action (start, stop, status, pause, resume, health, metrics, list)",
         "nargs": "?"
       },
       "method": "add_argument"
@@ -390,6 +390,29 @@
         "default": null,
         "help": "Directory to watch or control",
         "nargs": "?"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--target"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "default": null,
+        "help": "Target directory to watch or control",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--foreground"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "action": "store_true",
+        "help": "Run daemon in the foreground instead of detaching into the background"
       },
       "method": "add_argument"
     },

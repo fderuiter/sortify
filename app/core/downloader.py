@@ -18,6 +18,7 @@ from app.core.lifecycle import LifecycleTelemetryMixin
 from app.core.network_guard import (
     _DEFAULT_TRUSTED_HOSTS,
     _build_proxy_opener,
+    _is_allowed_outbound_host,
     _resolve_trusted_hosts,
     _validate_outbound_https_url,
 )
@@ -307,7 +308,9 @@ class DownloadManager(LifecycleTelemetryMixin):
         """Return normalized trusted model download hostnames including configured mirrors."""
         return _resolve_trusted_hosts(self._settings, default_hosts=ALLOWED_MODEL_HOSTS)
 
-    def start_download(self, url: str, model_dir: str, proxy: str = ""):
+    def start_download(
+        self, url: str, model_dir: str, proxy: str = "", settings: Any = None
+    ):
         """Initiate model download thread-safely if not already downloading."""
         with self._manager_lock:
             if (
@@ -315,6 +318,9 @@ class DownloadManager(LifecycleTelemetryMixin):
                 or self.state["is_downloading"]
             ):
                 raise DownloadError("An installation is already underway.")
+
+            if settings is not None:
+                self._settings = settings
 
             _validate_url(url, trusted_hosts=self._get_trusted_hosts())
 
@@ -399,6 +405,7 @@ class DownloadManager(LifecycleTelemetryMixin):
                 on_failure=on_failure_wrapper,
                 cancel_event=self.cancel_event,
                 download_manager=self,
+                settings=self._settings,
             )
             return self.current_thread
 
@@ -418,13 +425,19 @@ class DownloadManager(LifecycleTelemetryMixin):
                 self.current_thread = None
 
     def delete_model_async(self, model_dir: str, on_done=None):
-        """Asynchronously delete model files securely in a separate thread."""
+        """Asynchronously delete tracked model files securely in a separate thread."""
 
         def delete_target():
             from app.core.network_guard import unblock_external_network
 
             with unblock_external_network(reason="model deletion execution"):
                 try:
+                    resolved_dir = os.path.abspath(model_dir)
+                    if is_readonly_bundle_dir(resolved_dir):
+                        raise PermissionError(
+                            f"Refusing to delete read-only bundled model directory: {resolved_dir}"
+                        )
+
                     self.cancel_download()
 
                     try:
@@ -437,10 +450,10 @@ class DownloadManager(LifecycleTelemetryMixin):
                             exc_info=True,
                         )
 
-                    from app.core.resilient_file_ops import resilient_rmtree
+                    _delete_tracked_model_files(resolved_dir)
 
-                    if os.path.exists(model_dir):
-                        resilient_rmtree(model_dir, ignore_errors=True)
+                    with _VERIFICATION_CACHE_LOCK:
+                        _VERIFICATION_CACHE.pop(resolved_dir, None)
 
                     with self._manager_lock:
                         self.cancel_event.clear()
@@ -699,6 +712,7 @@ def run_background_download(
     initial_delay: float = 1.0,
     backoff_factor: float = 2.0,
     max_retries: int = 3,
+    settings: Any = None,
 ):
     """Run model bundle download in a dedicated background thread that bypasses sandboxing."""
     if cancel_event is None:
@@ -706,11 +720,19 @@ def run_background_download(
 
     def thread_target():
         dm = download_manager
-        if dm is not None and hasattr(dm, "_get_trusted_hosts"):
+        effective_settings = (
+            settings if settings is not None else getattr(dm, "_settings", None)
+        )
+        if settings is not None:
+            trusted_hosts = _resolve_trusted_hosts(
+                effective_settings,
+                default_hosts=ALLOWED_MODEL_HOSTS,
+            )
+        elif dm is not None and hasattr(dm, "_get_trusted_hosts"):
             trusted_hosts = dm._get_trusted_hosts()
         else:
             trusted_hosts = _resolve_trusted_hosts(
-                getattr(dm, "_settings", None),
+                effective_settings,
                 default_hosts=ALLOWED_MODEL_HOSTS,
             )
 
@@ -735,12 +757,62 @@ def run_background_download(
                 on_failure(err)
             return
 
-        # Pre-download security advisory check before un-sandboxing or allocating disk space
+        # Pre-download security advisory check before un-sandboxing or allocating disk space.
+        # Skip default Hugging Face advisory queries for allowlisted custom mirrors unless
+        # SECURITY_ADVISORY_ENDPOINT overrides the default Hugging Face host.
         try:
-            from app.core.security_advisory import SecurityAdvisoryClient
+            from app.core.security_advisory import (
+                DEFAULT_ADVISORY_ENDPOINT,
+                SecurityAdvisoryClient,
+            )
 
             advisory_client = SecurityAdvisoryClient.get_instance()
-            advisory_client.check_advisory(repo_id=url)
+            url_host = (
+                (urllib.parse.urlsplit(url.strip()).hostname or "")
+                .strip()
+                .lower()
+                .rstrip(".")
+            )
+            is_default_hf_url = _is_allowed_outbound_host(
+                url_host, default_hosts=ALLOWED_MODEL_HOSTS
+            )
+
+            if effective_settings is not None and hasattr(
+                effective_settings, "SECURITY_ADVISORY_ENDPOINT"
+            ):
+                effective_adv_endpoint = (
+                    str(
+                        getattr(
+                            effective_settings,
+                            "SECURITY_ADVISORY_ENDPOINT",
+                            DEFAULT_ADVISORY_ENDPOINT,
+                        )
+                        or DEFAULT_ADVISORY_ENDPOINT
+                    ).strip()
+                    or DEFAULT_ADVISORY_ENDPOINT
+                )
+            else:
+                effective_adv_endpoint = advisory_client.endpoint
+
+            adv_host = (
+                (urllib.parse.urlsplit(effective_adv_endpoint).hostname or "")
+                .strip()
+                .lower()
+                .rstrip(".")
+            )
+            is_default_hf_advisory = _is_allowed_outbound_host(
+                adv_host, default_hosts=ALLOWED_MODEL_HOSTS
+            )
+
+            if not is_default_hf_url and is_default_hf_advisory:
+                logger.info(
+                    "Skipping default Hugging Face security advisory query for allowlisted mirror host '%s'.",
+                    url_host,
+                )
+            elif effective_settings is not None:
+                advisory_client.check_advisory(repo_id=url, settings=effective_settings)
+            else:
+                advisory_client.check_advisory(repo_id=url)
         except Exception as adv_err:
             logger.warning(
                 "Pre-download security advisory check failed: %s",
@@ -1114,36 +1186,190 @@ def is_onnxruntime_available() -> bool:
     return available
 
 
+def get_user_model_dir() -> str:
+    """Return the canonical writable user model directory (`get_app_dir() / "model"`)."""
+    try:
+        from app.config import get_app_dir
+
+        return str(get_app_dir() / "model")
+    except (OSError, ValueError, RuntimeError):
+        return os.path.expanduser("~/.autosorter/model")
+
+
+def _get_tracked_onnx_filenames() -> set[str]:
+    """Return the set of tracked ONNX bundle filenames eligible for deletion."""
+    from app.core.shared_registry import SharedModelRegistry
+
+    expected_hashes = SharedModelRegistry.get_instance().get_expected_hashes(
+        "model_download"
+    )
+    return set(_REQUIRED_BUNDLE_FILES) | set(expected_hashes.keys())
+
+
+def _get_readonly_bundle_candidates() -> list[str]:
+    """Return ordered read-only packaged/install offline bundle model directories."""
+    from app.core.path_utils import get_base_path, get_meipass_dir
+
+    candidates: list[str] = []
+    mei_dir = get_meipass_dir()
+    if mei_dir:
+        candidates.append(os.path.join(mei_dir, "offline_bundle", "model"))
+        candidates.append(os.path.join(mei_dir, "model"))
+
+    with contextlib.suppress(OSError):
+        base_path = get_base_path(__file__)
+        candidates.append(os.path.join(base_path, "offline_bundle", "model"))
+
+    return [os.path.abspath(p) for p in candidates]
+
+
+def is_readonly_bundle_dir(model_dir: str) -> bool:
+    """Return True when ``model_dir`` points to a read-only packaged or offline bundle directory."""
+    if not model_dir:
+        return False
+    norm_target = os.path.normcase(os.path.abspath(model_dir))
+    norm_user = os.path.normcase(os.path.abspath(get_user_model_dir()))
+    if norm_target == norm_user:
+        return False
+
+    from app.core.path_utils import get_meipass_dir
+
+    mei_dir = get_meipass_dir()
+    if mei_dir:
+        norm_mei = os.path.normcase(os.path.abspath(mei_dir))
+        if norm_target == norm_mei or norm_target.startswith(norm_mei + os.sep):
+            return True
+
+    for cand in _get_readonly_bundle_candidates():
+        if norm_target == os.path.normcase(cand):
+            return True
+    return False
+
+
+def _migrate_legacy_offline_model_dir(target_dir: str | None = None) -> bool:
+    """Migrate verified ONNX weights from legacy ``~/.smart-autosorter/offline_bundle/model`` to canonical storage."""
+    legacy_dir = os.path.abspath(
+        os.path.expanduser("~/.smart-autosorter/offline_bundle/model")
+    )
+    dest_dir = os.path.abspath(target_dir or get_user_model_dir())
+    if os.path.normcase(legacy_dir) == os.path.normcase(dest_dir):
+        return False
+    if not os.path.isdir(legacy_dir):
+        return False
+    if verify_downloaded_model(dest_dir):
+        return False
+    if not verify_downloaded_model(legacy_dir):
+        return False
+
+    tracked_names = _get_tracked_onnx_filenames()
+    parent_dir = os.path.dirname(dest_dir) or "."
+    staging_dir: str | None = None
+    try:
+        os.makedirs(parent_dir, exist_ok=True)
+        staging_dir = tempfile.mkdtemp(prefix=".model_migrate_", dir=parent_dir)
+        copied_any = False
+        for fname in tracked_names:
+            src_path = os.path.join(legacy_dir, fname)
+            if os.path.isfile(src_path):
+                shutil.copy2(src_path, os.path.join(staging_dir, fname))
+                copied_any = True
+        if not copied_any or not verify_downloaded_model(staging_dir):
+            return False
+
+        os.makedirs(dest_dir, exist_ok=True)
+        for fname in os.listdir(staging_dir):
+            os.replace(os.path.join(staging_dir, fname), os.path.join(dest_dir, fname))
+
+        with _VERIFICATION_CACHE_LOCK:
+            _VERIFICATION_CACHE.pop(dest_dir, None)
+        logger.info(
+            "Migrated verified ONNX model bundle from legacy '%s' to '%s'.",
+            legacy_dir,
+            dest_dir,
+        )
+        return True
+    except OSError as exc:
+        logger.warning(
+            "Failed to migrate legacy offline model bundle from '%s' to '%s': %s",
+            legacy_dir,
+            dest_dir,
+            exc,
+        )
+        return False
+    finally:
+        if staging_dir and os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def _delete_tracked_model_files(resolved_dir: str) -> tuple[list[str], int]:
+    """Delete only tracked ONNX bundle files and ``.tmp`` files from ``resolved_dir``."""
+    removed_files: list[str] = []
+    freed_bytes = 0
+    if not os.path.isdir(resolved_dir):
+        return removed_files, freed_bytes
+
+    tracked_names = _get_tracked_onnx_filenames()
+    for entry in os.listdir(resolved_dir):
+        fpath = os.path.join(resolved_dir, entry)
+        if not (os.path.isfile(fpath) or os.path.islink(fpath)):
+            continue
+        if entry in tracked_names or entry.endswith(".tmp"):
+            with contextlib.suppress(OSError):
+                if not os.path.islink(fpath):
+                    freed_bytes += os.path.getsize(fpath)
+            try:
+                os.remove(fpath)
+                removed_files.append(entry)
+            except OSError as exc:
+                logger.warning(
+                    "Failed to remove tracked model file '%s': %s", fpath, exc
+                )
+
+    # Remove directory only if completely empty (untracked files remain preserved)
+    with contextlib.suppress(OSError):
+        if os.path.isdir(resolved_dir) and not os.listdir(resolved_dir):
+            os.rmdir(resolved_dir)
+
+    return removed_files, freed_bytes
+
+
+def resolve_active_model_dir() -> str | None:
+    """Resolve the first existing ONNX model directory across packaged, offline, and user paths.
+
+    Checks ``_MEIPASS``, ``<base_path>/offline_bundle/model``, and ``get_app_dir() / "model"``
+    (migrating verified legacy ``~/.smart-autosorter/offline_bundle/model`` weights if needed).
+    Never inspects the current working directory.
+    """
+    for cand in _get_readonly_bundle_candidates():
+        if os.path.isfile(os.path.join(cand, "model.onnx")):
+            return cand
+
+    user_model_dir = get_user_model_dir()
+    _migrate_legacy_offline_model_dir(user_model_dir)
+    if os.path.exists(user_model_dir):
+        return user_model_dir
+    return None
+
+
 def resolve_default_model_dir() -> str:
     """Resolve the active local model directory path across packaged and user installs.
 
-    Checks embedded PyInstaller bundle paths and local workspace ``model/`` directories
-    when verified weights are present, otherwise defaults to ``get_app_dir() / "model"``.
+    Checks embedded PyInstaller bundle paths and ``<base_path>/offline_bundle/model``
+    when weights are present, otherwise migrates any verified legacy sidecar weights and
+    defaults to ``get_app_dir() / "model"``. Never inspects the working directory ``./model``.
 
     Returns
     -------
     str
         Resolved filesystem path to the model directory.
     """
-    from app.core.path_utils import get_meipass_dir, is_packaged
+    for cand in _get_readonly_bundle_candidates():
+        if os.path.isfile(os.path.join(cand, "model.onnx")):
+            return cand
 
-    if is_packaged():
-        meipass = get_meipass_dir()
-        if meipass:
-            mei_dir = os.path.join(meipass, "model")
-            if os.path.isfile(os.path.join(mei_dir, "model.onnx")):
-                return mei_dir
-
-    local_dir = os.path.abspath("model")
-    if os.path.isfile(os.path.join(local_dir, "model.onnx")):
-        return local_dir
-
-    try:
-        from app.config import get_app_dir
-
-        return str(get_app_dir() / "model")
-    except (OSError, ValueError, RuntimeError):
-        return os.path.expanduser("~/.smart-autosorter/model")
+    user_model_dir = get_user_model_dir()
+    _migrate_legacy_offline_model_dir(user_model_dir)
+    return user_model_dir
 
 
 def inspect_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
@@ -1307,6 +1533,7 @@ def provision_model_cli(
     force: bool = False,
     quiet: bool = False,
     stream: Any = None,
+    settings: Any = None,
 ) -> dict[str, Any]:
     """Verify or download model weights synchronously with terminal progress output.
 
@@ -1324,6 +1551,8 @@ def provision_model_cli(
         Suppress terminal progress messages when True.
     stream : Any, optional
         Output stream for progress updates (defaults to ``sys.stderr``).
+    settings : Any, optional
+        Optional active ``AppSettings`` instance providing mirror and advisory policy settings.
 
     Returns
     -------
@@ -1387,6 +1616,8 @@ def provision_model_cli(
         )
 
     dm = DownloadManager.get_instance()
+    if settings is not None:
+        dm._settings = settings
     if proxy and proxy.strip():
         dm.update_proxy(proxy.strip())
 
@@ -1398,6 +1629,7 @@ def provision_model_cli(
         on_failure=_on_failure,
         proxy=proxy.strip() if proxy else "",
         download_manager=dm,
+        settings=settings,
     )
     worker.join()
     done_event.wait(timeout=1.0)
@@ -1437,12 +1669,15 @@ def provision_model_cli(
 
 
 def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
-    """Unload in-memory AI models and remove local model directory files safely.
+    """Unload in-memory AI models and remove tracked local model files safely.
+
+    Only tracked ONNX bundle filenames and ``.tmp`` files are removed; untracked files
+    are preserved. Refuses deletion of read-only packaged or offline bundle directories.
 
     Parameters
     ----------
     model_dir : str | None, optional
-        Target model directory to remove. Defaults to ``resolve_default_model_dir()``.
+        Target model directory to remove tracked files from. Defaults to ``resolve_default_model_dir()``.
 
     Returns
     -------
@@ -1450,6 +1685,11 @@ def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
         Dictionary containing ``model_dir``, ``removed``, ``removed_files``, and ``freed_bytes``.
     """
     resolved_dir = os.path.abspath(model_dir or resolve_default_model_dir())
+    if is_readonly_bundle_dir(resolved_dir):
+        raise DownloadError(
+            f"Refusing to delete read-only bundled model directory: {resolved_dir}"
+        )
+
     dm = DownloadManager.get_instance()
     dm.cancel_download()
 
@@ -1458,18 +1698,8 @@ def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
 
         SharedModelRegistry.get_instance().unload_all_models()
 
-    removed_files: list[str] = []
-    freed_bytes = 0
-    if os.path.isdir(resolved_dir):
-        for root, _dirs, files in os.walk(resolved_dir):
-            for fname in files:
-                fpath = os.path.join(root, fname)
-                with contextlib.suppress(OSError):
-                    freed_bytes += os.path.getsize(fpath)
-                removed_files.append(os.path.relpath(fpath, resolved_dir))
-        from app.core.resilient_file_ops import resilient_rmtree
-
-        resilient_rmtree(resolved_dir, ignore_errors=True)
+    dir_existed = os.path.exists(resolved_dir)
+    removed_files, freed_bytes = _delete_tracked_model_files(resolved_dir)
 
     with dm._manager_lock:
         dm.cancel_event.clear()
@@ -1485,7 +1715,7 @@ def remove_local_model_bundle(model_dir: str | None = None) -> dict[str, Any]:
 
     return {
         "model_dir": resolved_dir,
-        "removed": bool(removed_files) or not os.path.exists(resolved_dir),
+        "removed": bool(removed_files) or not dir_existed,
         "removed_files": sorted(removed_files),
         "freed_bytes": freed_bytes,
     }

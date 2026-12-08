@@ -5,9 +5,12 @@ import logging
 import os
 import re
 import shutil
+import stat
+import sys
 import time
 import unicodedata
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from app.core.analyzer_strategies import redact_sensitive_text
@@ -26,6 +29,7 @@ from app.core.resilient_file_ops import (
     resilient_file_hash,
     resilient_move,
     resilient_remove,
+    send_to_os_trash,
 )
 from app.core.text_utils import sanitize_secret_patterns
 
@@ -88,6 +92,40 @@ def _is_content_approved_for_release(
                     return True
 
     return False
+
+
+def _extract_original_mode(record: dict[str, Any] | None) -> int | None:
+    """Return the pre-staging POSIX mode captured in a quarantine record's audit log, if any."""
+    if not isinstance(record, dict):
+        return None
+    audit_log = record.get("audit_log")
+    if not isinstance(audit_log, list):
+        return None
+    for entry in audit_log:
+        if isinstance(entry, dict) and entry.get("original_mode") is not None:
+            try:
+                return int(entry["original_mode"]) & 0o7777
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _restore_released_posix_mode(
+    path: str | None, record: dict[str, Any] | None = None
+) -> None:
+    """Restore pre-staging POSIX permissions (or default 0o644) when releasing/restoring a file."""
+    if sys.platform == "win32" or not path or not os.path.isfile(path):
+        return
+    orig_mode = _extract_original_mode(record)
+    if orig_mode is not None:
+        _set_posix_mode(path, orig_mode)
+        return
+    try:
+        current_mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return
+    if current_mode == 0o600:
+        _set_posix_mode(path, 0o644)
 
 
 SSN_PATTERN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
@@ -331,6 +369,7 @@ class QuarantineInterceptorService:
         runtime_settings: Any | None = None,
     ):
         self.db = db
+        self._policies_explicit = policies is not None
         self.policies = PolicyEngine.sort_policies(policies)
         self.worker_timeout = worker_timeout
         self._runtime_settings = runtime_settings
@@ -421,6 +460,172 @@ class QuarantineInterceptorService:
 
         return candidate_dir
 
+    def _resolve_runtime_settings_for_base_dir(self, base_dir: str) -> Any:
+        """Resolve folder-scoped runtime settings for ``base_dir`` when available."""
+        if self._runtime_settings is None or not base_dir:
+            return self._runtime_settings
+        try:
+            from app.config import resolve_scoped_settings
+
+            return resolve_scoped_settings(self._runtime_settings, base_dir)
+        except (AttributeError, TypeError, ValueError, OSError):
+            return self._runtime_settings
+
+    def _resolve_policies_for_base_dir(self, base_dir: str) -> list[dict[str, Any]]:
+        """Resolve active policies for ``base_dir``, honoring folder-scoped rules."""
+        if self._policies_explicit:
+            return self.policies
+        scoped = self._resolve_runtime_settings_for_base_dir(base_dir)
+        if scoped is not None:
+            scoped_policies = getattr(scoped, "POLICIES", None)
+            if scoped_policies is not None:
+                return PolicyEngine.sort_policies(scoped_policies)
+        return self.policies
+
+    def _resolve_conflict_policy(
+        self, conflict_policy: str | None, base_dir: str
+    ) -> str:
+        """Resolve effective conflict policy from explicit argument or scoped runtime settings."""
+        raw = conflict_policy
+        if not raw:
+            scoped = self._resolve_runtime_settings_for_base_dir(base_dir)
+            raw = (
+                getattr(scoped, "CONFLICT_POLICY", None) if scoped is not None else None
+            )
+        normalized = str(raw or "rename").strip().lower()
+        if normalized not in ("rename", "skip", "overwrite"):
+            raise ValueError(
+                f"Invalid conflict policy: '{conflict_policy}'. Expected 'rename', 'skip', or 'overwrite'."
+            )
+        return normalized
+
+    @staticmethod
+    def _resolve_release_candidate_path(
+        effective_base: str, orig_rel: str, dest_dir: str | None
+    ) -> tuple[str, str]:
+        """Compute ``(target_parent, candidate_dest)``, preserving relative subfolders on default release."""
+        preserve_subpath = (not dest_dir) or (
+            os.path.normcase(os.path.abspath(dest_dir))
+            == os.path.normcase(effective_base)
+        )
+        if preserve_subpath:
+            if os.path.isabs(orig_rel):
+                if is_subpath_or_equal(orig_rel, effective_base):
+                    rel_candidate = safe_relpath(orig_rel, effective_base)
+                else:
+                    rel_candidate = os.path.basename(orig_rel)
+            else:
+                rel_candidate = orig_rel
+            norm_rel = str(rel_candidate).replace("\\", "/").lstrip("/")
+            if norm_rel and norm_rel != ".":
+                cand = os.path.normpath(os.path.join(effective_base, norm_rel))
+                if is_subpath_or_equal(cand, effective_base) and os.path.normcase(
+                    cand
+                ) != os.path.normcase(effective_base):
+                    return os.path.dirname(cand), cand
+            return effective_base, os.path.join(
+                effective_base, os.path.basename(orig_rel)
+            )
+
+        target_parent = os.path.abspath(dest_dir)
+        return target_parent, os.path.join(target_parent, os.path.basename(orig_rel))
+
+    def _is_protected_destination(self, dest_path: str, effective_base: str) -> bool:
+        """Check whether ``dest_path`` falls within any configured ``PROTECTED_PATHS``."""
+        try:
+            from app.core.scanner import ScanFilter
+
+            scoped = self._resolve_runtime_settings_for_base_dir(effective_base)
+            scan_filter = ScanFilter.from_settings(scoped, base_dir=effective_base)
+            return bool(scan_filter.is_protected(dest_path, base_dir=effective_base))
+        except Exception:
+            logger.debug(
+                "Could not evaluate PROTECTED_PATHS for '%s'", dest_path, exc_info=True
+            )
+            return False
+
+    def _sync_move_ledger_for_quarantine_action(
+        self,
+        staged_path: str | None,
+        *,
+        mode: str,
+        dest_file_path: str | None = None,
+    ) -> None:
+        """Synchronize ``moves`` ledger rows when a quarantined file is released, restored, or trashed."""
+        if not staged_path:
+            return
+        db_path = getattr(self.db, "db_path", None)
+        worker = getattr(self.db, "worker", None)
+        if not db_path or not isinstance(db_path, (str, os.PathLike)):
+            return
+
+        norm_staged = os.path.normcase(os.path.abspath(staged_path))
+        norm_dest = (
+            os.path.normcase(os.path.abspath(dest_file_path))
+            if dest_file_path
+            else None
+        )
+
+        def _write() -> int:
+            from app.core.db_conn import DB_ERRORS, get_db_connection
+
+            conn = get_db_connection(str(db_path))
+            updated = 0
+            now = time.time()
+            try:
+                with conn:
+                    rows = conn.execute(
+                        "SELECT session_id, seq, src, dst, state FROM moves WHERE state IN ('done', 'verified')"
+                    ).fetchall()
+                    for session_id, seq, src, dst, _state in rows:
+                        if not dst:
+                            continue
+                        if os.path.normcase(os.path.abspath(str(dst))) != norm_staged:
+                            continue
+                        if mode == "trash":
+                            conn.execute(
+                                "UPDATE moves SET state = 'exported_to_trash', updated_at = ? WHERE session_id = ? AND seq = ?",
+                                (now, session_id, seq),
+                            )
+                            updated += 1
+                        elif mode == "relocated" and dest_file_path:
+                            norm_src = (
+                                os.path.normcase(os.path.abspath(str(src)))
+                                if src
+                                else None
+                            )
+                            if norm_src and norm_dest == norm_src:
+                                conn.execute(
+                                    "DELETE FROM moves WHERE session_id = ? AND seq = ?",
+                                    (session_id, seq),
+                                )
+                            else:
+                                conn.execute(
+                                    "UPDATE moves SET dst = ?, updated_at = ? WHERE session_id = ? AND seq = ?",
+                                    (dest_file_path, now, session_id, seq),
+                                )
+                            updated += 1
+            except DB_ERRORS:
+                return 0
+            return updated
+
+        try:
+            changed = worker.execute_write(_write) if worker is not None else _write()
+            if changed:
+                with contextlib.suppress(Exception):
+                    from app.core.moves import _session_summary_cache
+
+                    _session_summary_cache.clear()
+                if hasattr(self.db, "invalidate_cache"):
+                    with contextlib.suppress(Exception):
+                        self.db.invalidate_cache()
+        except Exception:
+            logger.debug(
+                "Could not synchronize MoveLedger for quarantine action on '%s'",
+                staged_path,
+                exc_info=True,
+            )
+
     @staticmethod
     def _is_same_content(staged_path: str, dest_path: str) -> bool:
         """Whether `dest_path` already holds exactly the bytes staged at `staged_path`."""
@@ -463,6 +668,11 @@ class QuarantineInterceptorService:
         staged_file_name = f"{job_id}_{file_name}"
         staged_path = os.path.abspath(os.path.join(quarantine_dir, staged_file_name))
 
+        original_mode: int | None = None
+        if sys.platform != "win32":
+            with contextlib.suppress(OSError):
+                original_mode = stat.S_IMODE(os.stat(abs_source).st_mode)
+
         # Copy file to quarantine staging area
         shutil.copy2(abs_source, staged_path)
         _set_posix_mode(staged_path, 0o600)
@@ -482,6 +692,7 @@ class QuarantineInterceptorService:
             "staged_filepath": staged_path,
             "file_hash": file_hash,
             "policy_action": policy_action,
+            "original_mode": original_mode,
             "status": "STAGED",
         }
 
@@ -501,14 +712,17 @@ class QuarantineInterceptorService:
         )
 
         # Record atomic STAGED state transition in database
-        self.db.stage_quarantine_record(
-            job_id=staged["job_id"],
-            base_dir=staged["base_dir"],
-            original_filepath=staged["original_filepath"],
-            staged_filepath=staged["staged_filepath"],
-            file_hash=staged["file_hash"],
-            policy_action=policy_action,
-        )
+        stage_kwargs: dict[str, Any] = {
+            "job_id": staged["job_id"],
+            "base_dir": staged["base_dir"],
+            "original_filepath": staged["original_filepath"],
+            "staged_filepath": staged["staged_filepath"],
+            "file_hash": staged["file_hash"],
+            "policy_action": policy_action,
+        }
+        if staged.get("original_mode") is not None:
+            stage_kwargs["original_mode"] = staged["original_mode"]
+        self.db.stage_quarantine_record(**stage_kwargs)
 
         return {
             "job_id": staged["job_id"],
@@ -804,11 +1018,12 @@ class QuarantineInterceptorService:
                 if (orig_full_for_eval and os.path.isfile(orig_full_for_eval))
                 else staged_path
             )
+            active_policies = self._resolve_policies_for_base_dir(base_dir)
             matched_rule = PolicyEngine.evaluate_policies(
                 file_path=orig_rel_path,
                 doc_text=extracted_text,
                 status_match="",
-                policies=self.policies,
+                policies=active_policies,
                 is_sorted=True,
                 abs_file_path=eval_abs_path,
             )
@@ -823,7 +1038,7 @@ class QuarantineInterceptorService:
                     )
                 ).lower()
                 if matched_rule
-                else (record.get("policy_action") or "").lower()
+                else ""
             )
 
             raw_target_subfolder = (
@@ -1416,6 +1631,7 @@ class QuarantineInterceptorService:
                 if self._is_same_content(staged_path, dest_file_path):
                     release_source = None
 
+                os.makedirs(os.path.dirname(dest_file_path) or dest_dir, exist_ok=True)
                 with atomic_quarantine_relocation(
                     release_source, dest_file_path
                 ) as actual_dest:
@@ -1440,6 +1656,12 @@ class QuarantineInterceptorService:
                         final_hash,
                         str(extracted_text),
                     )
+                _restore_released_posix_mode(actual_dest, record)
+                self._sync_move_ledger_for_quarantine_action(
+                    staged_path,
+                    mode="relocated",
+                    dest_file_path=actual_dest,
+                )
                 if release_source is None and os.path.exists(staged_path):
                     resilient_remove(staged_path)
 
@@ -1544,7 +1766,7 @@ class QuarantineInterceptorService:
         self,
         job_ids: list[str],
         dest_dir: str | None = None,
-        conflict_policy: str = "rename",
+        conflict_policy: str | None = None,
         allow_external: bool = False,
         **kwargs: Any,
     ) -> list[dict[str, Any]]:
@@ -1554,14 +1776,15 @@ class QuarantineInterceptorService:
         """
         if isinstance(conflict_policy, bool):
             allow_external = conflict_policy
-            conflict_policy = "rename"
+            conflict_policy = None
         allow_external = allow_external or kwargs.get("allow_external_dest", False)
 
-        normalized_conflict_policy = (conflict_policy or "rename").lower()
-        if normalized_conflict_policy not in ("rename", "skip", "overwrite"):
-            raise ValueError(
-                f"Invalid conflict policy: '{conflict_policy}'. Expected 'rename', 'skip', or 'overwrite'."
-            )
+        if conflict_policy is not None:
+            normalized_explicit = str(conflict_policy).strip().lower()
+            if normalized_explicit not in ("rename", "skip", "overwrite"):
+                raise ValueError(
+                    f"Invalid conflict policy: '{conflict_policy}'. Expected 'rename', 'skip', or 'overwrite'."
+                )
 
         results = []
         unique_ids = list(dict.fromkeys(job_ids))
@@ -1603,6 +1826,9 @@ class QuarantineInterceptorService:
                 base_dir = record.get("base_dir") or ""
                 orig_rel = record.get("original_filepath") or "released_file"
                 effective_base = os.path.abspath(base_dir) if base_dir else os.getcwd()
+                normalized_conflict_policy = self._resolve_conflict_policy(
+                    conflict_policy, effective_base
+                )
 
                 raw_staged_path = record.get("staged_filepath")
                 staged_path = raw_staged_path
@@ -1639,10 +1865,9 @@ class QuarantineInterceptorService:
                     )
                     continue
 
-                if dest_dir:
-                    target_parent = os.path.abspath(dest_dir)
-                else:
-                    target_parent = effective_base
+                target_parent, candidate_dest = self._resolve_release_candidate_path(
+                    effective_base, orig_rel, dest_dir
+                )
 
                 if not allow_external and not is_subpath_or_equal(
                     target_parent, effective_base
@@ -1670,8 +1895,19 @@ class QuarantineInterceptorService:
                     )
                     continue
 
+                if self._is_protected_destination(candidate_dest, effective_base):
+                    err_msg = f"Release destination '{candidate_dest}' is inside a protected path (PROTECTED_PATHS)"
+                    results.append(
+                        {
+                            "job_id": job_id,
+                            "status": "FAILED",
+                            "error": err_msg,
+                        }
+                    )
+                    continue
+
                 os.makedirs(target_parent, exist_ok=True)
-                candidate_dest = os.path.join(target_parent, os.path.basename(orig_rel))
+                dest_file_path = candidate_dest
 
                 if os.path.lexists(candidate_dest):
                     if normalized_conflict_policy == "skip":
@@ -1714,11 +1950,13 @@ class QuarantineInterceptorService:
                     approved_hash = record.get("file_hash")
 
                 try:
-                    with atomic_quarantine_relocation(staged_path, dest_file_path):
+                    with atomic_quarantine_relocation(
+                        staged_path, dest_file_path
+                    ) as actual_dest:
                         audit_entry: dict[str, Any] = {
                             "timestamp": time.time(),
                             "status": "RELEASED",
-                            "details": f"Released from quarantine modal review to {dest_file_path}",
+                            "details": f"Released from quarantine modal review to {actual_dest}",
                             "user_approved_release": True,
                         }
                         if approved_hash:
@@ -1733,17 +1971,25 @@ class QuarantineInterceptorService:
                     if (
                         displaced_backup
                         and os.path.lexists(displaced_backup)
+                        and dest_file_path
                         and not os.path.lexists(dest_file_path)
                     ):
                         with contextlib.suppress(Exception):
                             resilient_move(displaced_backup, dest_file_path)
                     raise
 
+                _restore_released_posix_mode(actual_dest, record)
+                self._sync_move_ledger_for_quarantine_action(
+                    staged_path,
+                    mode="relocated",
+                    dest_file_path=actual_dest,
+                )
+
                 results.append(
                     {
                         "job_id": job_id,
                         "status": "RELEASED",
-                        "destination": dest_file_path,
+                        "destination": actual_dest,
                     }
                 )
             except Exception as e:
@@ -1770,11 +2016,26 @@ class QuarantineInterceptorService:
                 )
         return results
 
-    def dismiss_quarantine_batch(self, job_ids: list[str]) -> list[dict[str, Any]]:
-        """Mark a batch of quarantine records as DISMISSED in database with audit logs."""
+    def dismiss_quarantine_batch(
+        self,
+        job_ids: list[str],
+        *,
+        disposition: str = "restore",
+        conflict_policy: str | None = None,
+        trash_fn: Callable[[str], Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Dismiss a batch of quarantine records with explicit file disposition (restore or OS Trash)."""
+        normalized_disposition = str(disposition or "restore").strip().lower()
+        if normalized_disposition not in ("restore", "trash"):
+            raise ValueError(
+                f"Invalid dismiss disposition: '{disposition}'. Expected 'restore' or 'trash'."
+            )
+
         results = []
         unique_ids = list(dict.fromkeys(job_ids))
         for job_id in unique_ids:
+            displaced_backup = None
+            dest_file_path = None
             try:
                 record = self.db.get_quarantine_record(job_id)
                 if not record:
@@ -1807,21 +2068,196 @@ class QuarantineInterceptorService:
                     )
                     continue
 
-                self.db.update_quarantine_status(
-                    job_id=job_id,
-                    status="DISMISSED",
-                    audit_entry={
-                        "timestamp": time.time(),
-                        "status": "DISMISSED",
-                        "details": "Dismissed manually via quarantine vault modal review",
-                    },
-                )
-                results.append(
-                    {
+                base_dir = record.get("base_dir") or ""
+                orig_rel = record.get("original_filepath") or "restored_file"
+                effective_base = os.path.abspath(base_dir) if base_dir else os.getcwd()
+
+                raw_staged_path = record.get("staged_filepath")
+                staged_path = raw_staged_path
+                if staged_path:
+                    if not os.path.isabs(staged_path):
+                        candidate_staged = os.path.normpath(
+                            os.path.join(effective_base, staged_path)
+                        )
+                        if os.path.exists(candidate_staged) or not os.path.exists(
+                            staged_path
+                        ):
+                            staged_path = candidate_staged
+                    else:
+                        staged_path = os.path.abspath(staged_path)
+
+                has_staged_file = bool(staged_path and os.path.exists(staged_path))
+
+                if normalized_disposition == "trash":
+                    if has_staged_file and staged_path:
+                        ok, trash_err = send_to_os_trash(staged_path, trash_fn=trash_fn)
+                        if not ok:
+                            err_msg = f"Could not move staged copy to OS Trash: {trash_err or 'unknown error'}"
+                            results.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "FAILED",
+                                    "error": err_msg,
+                                }
+                            )
+                            continue
+
+                    self.db.update_quarantine_status(
+                        job_id=job_id,
+                        status="DISMISSED",
+                        audit_entry={
+                            "timestamp": time.time(),
+                            "status": "DISMISSED",
+                            "disposition": "trash",
+                            "details": (
+                                f"Dismissed manually via quarantine vault modal review; moved staged copy to OS Trash ({staged_path})"
+                                if has_staged_file
+                                else "Dismissed manually via quarantine vault modal review (staged copy already absent)"
+                            ),
+                        },
+                    )
+                    self._sync_move_ledger_for_quarantine_action(
+                        staged_path, mode="trash"
+                    )
+                    item_res: dict[str, Any] = {
                         "job_id": job_id,
                         "status": "DISMISSED",
+                        "disposition": "trash",
                     }
+                    if has_staged_file and staged_path:
+                        item_res["trashed_path"] = staged_path
+                    results.append(item_res)
+                    continue
+
+                # disposition == "restore"
+                target_parent, candidate_dest = self._resolve_release_candidate_path(
+                    effective_base, orig_rel, None
                 )
+                if self._is_protected_destination(candidate_dest, effective_base):
+                    err_msg = f"Restore destination '{candidate_dest}' is inside a protected path (PROTECTED_PATHS)"
+                    results.append(
+                        {
+                            "job_id": job_id,
+                            "status": "FAILED",
+                            "error": err_msg,
+                        }
+                    )
+                    continue
+
+                actual_dest: str | None = None
+                if has_staged_file and staged_path:
+                    normalized_conflict_policy = self._resolve_conflict_policy(
+                        conflict_policy, effective_base
+                    )
+                    os.makedirs(target_parent, exist_ok=True)
+                    if self._is_same_content(staged_path, candidate_dest):
+                        # Original file already exists identically in place; remove staged duplicate.
+                        self.db.update_quarantine_status(
+                            job_id=job_id,
+                            status="DISMISSED",
+                            audit_entry={
+                                "timestamp": time.time(),
+                                "status": "DISMISSED",
+                                "disposition": "restore",
+                                "destination": candidate_dest,
+                                "details": f"Dismissed manually via quarantine vault modal review; original already at {candidate_dest}, removed staged copy",
+                            },
+                        )
+                        resilient_remove(staged_path)
+                        actual_dest = candidate_dest
+                    else:
+                        dest_file_path = candidate_dest
+                        if os.path.lexists(candidate_dest):
+                            if normalized_conflict_policy == "skip":
+                                raise FileExistsError(
+                                    f"Destination file already exists: '{candidate_dest}' (conflict policy: 'skip')"
+                                )
+                            elif normalized_conflict_policy == "rename":
+                                safe_dest = get_safe_path(
+                                    target_parent,
+                                    os.path.basename(candidate_dest),
+                                    staged_path,
+                                )
+                                dest_file_path = unicodedata.normalize("NFC", safe_dest)
+                            elif normalized_conflict_policy == "overwrite":
+                                backup_dir = overwrite_backup_dir(
+                                    effective_base, job_id
+                                )
+                                try:
+                                    rel_p = safe_relpath(candidate_dest, effective_base)
+                                    if rel_p.startswith("..") or os.path.isabs(rel_p):
+                                        rel_p = os.path.basename(candidate_dest)
+                                except (ValueError, OSError):
+                                    rel_p = os.path.basename(candidate_dest)
+                                backup_file_path = os.path.join(backup_dir, rel_p)
+                                os.makedirs(
+                                    os.path.dirname(backup_file_path), exist_ok=True
+                                )
+                                if os.path.lexists(backup_file_path):
+                                    backup_file_path = get_safe_path(
+                                        os.path.dirname(backup_file_path),
+                                        os.path.basename(backup_file_path),
+                                    )
+                                displaced_backup = resilient_move(
+                                    candidate_dest, backup_file_path
+                                )
+                                dest_file_path = candidate_dest
+                        else:
+                            dest_file_path = candidate_dest
+
+                        try:
+                            with atomic_quarantine_relocation(
+                                staged_path, dest_file_path
+                            ) as relocated_dest:
+                                self.db.update_quarantine_status(
+                                    job_id=job_id,
+                                    status="DISMISSED",
+                                    audit_entry={
+                                        "timestamp": time.time(),
+                                        "status": "DISMISSED",
+                                        "disposition": "restore",
+                                        "destination": relocated_dest,
+                                        "details": f"Dismissed manually via quarantine vault modal review; restored file to {relocated_dest}",
+                                    },
+                                )
+                                actual_dest = relocated_dest
+                        except Exception:
+                            if (
+                                displaced_backup
+                                and os.path.lexists(displaced_backup)
+                                and dest_file_path
+                                and not os.path.lexists(dest_file_path)
+                            ):
+                                with contextlib.suppress(Exception):
+                                    resilient_move(displaced_backup, dest_file_path)
+                            raise
+                        _restore_released_posix_mode(actual_dest, record)
+                else:
+                    self.db.update_quarantine_status(
+                        job_id=job_id,
+                        status="DISMISSED",
+                        audit_entry={
+                            "timestamp": time.time(),
+                            "status": "DISMISSED",
+                            "disposition": "restore",
+                            "details": "Dismissed manually via quarantine vault modal review (staged copy already absent)",
+                        },
+                    )
+                    actual_dest = candidate_dest
+
+                self._sync_move_ledger_for_quarantine_action(
+                    staged_path,
+                    mode="relocated",
+                    dest_file_path=actual_dest,
+                )
+                restore_res: dict[str, Any] = {
+                    "job_id": job_id,
+                    "status": "DISMISSED",
+                    "disposition": "restore",
+                }
+                if actual_dest:
+                    restore_res["destination"] = actual_dest
+                results.append(restore_res)
             except Exception as e:
                 logger.error(
                     f"Batch dismiss failure for job ID '{job_id}': {e}", exc_info=True

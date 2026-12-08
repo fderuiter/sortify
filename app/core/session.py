@@ -90,23 +90,11 @@ class AppSession:
 
             base_path = get_base_path(__file__)
 
-            local_model_path = os.path.join(base_path, "offline_bundle", "model")
-            user_model_path = str(get_app_dir() / "model")
-
-            active_model_path = None
+            from app.core.downloader import resolve_active_model_dir
             from app.core.path_utils import get_meipass_dir
 
             mei_dir = get_meipass_dir()
-            if mei_dir:
-                mei_bundle_path = os.path.join(mei_dir, "offline_bundle", "model")
-                if os.path.exists(mei_bundle_path):
-                    active_model_path = mei_bundle_path
-
-            if not active_model_path:
-                if os.path.exists(local_model_path):
-                    active_model_path = local_model_path
-                elif os.path.exists(user_model_path):
-                    active_model_path = user_model_path
+            active_model_path = resolve_active_model_dir()
 
             model_path = active_model_path if self.settings.AI_CONSENT_GRANTED else None
             configured_strat = getattr(self.settings, "SORTING_STRATEGY", "default")

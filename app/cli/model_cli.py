@@ -72,7 +72,9 @@ def maybe_provision_model_for_cli_consent(
     quiet = bool(getattr(args, "quiet", False))
     proxy = str(getattr(settings, "PROXY", "") or "").strip()
     try:
-        run_provision_model_cli(proxy=proxy, quiet=quiet, stream=sys.stderr)
+        run_provision_model_cli(
+            proxy=proxy, quiet=quiet, stream=sys.stderr, settings=settings
+        )
     except DownloaderError as exc:
         logger.warning(
             "Could not download AI model weights (%s); proceeding with local keyword/TF-IDF fallback.",
@@ -322,6 +324,7 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 force=force,
                 quiet=quiet,
                 stream=sys.stderr,
+                settings=settings,
             )
         except DownloaderError as exc:
             emit_cli_error(
@@ -365,7 +368,14 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
         sys.exit(0)
 
     if action in ("remove", "delete"):
-        removed = remove_local_model_bundle(model_dir=model_dir)
+        try:
+            removed = remove_local_model_bundle(model_dir=model_dir)
+        except (DownloaderError, PermissionError) as exc:
+            emit_cli_error(
+                f"Error: Cannot remove model bundle: {exc}",
+                json_mode=is_json,
+                exit_code=1,
+            )
         payload = {
             "status": "removed",
             **removed,

@@ -13,7 +13,10 @@ from typing import Any
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 from app.config import AppSettings
-from app.core.policy_engine import compute_active_rule_masking
+from app.core.policy_engine import (
+    compute_active_rule_masking,
+    is_pre_learned_policy,
+)
 
 _NORM_LEARNED_KEY_RE = re.compile(r"[_\-\s.]+")
 
@@ -268,44 +271,62 @@ def _collect_rule_rows(
     kind_filter: str = "all",
     status_filter: str = "all",
 ) -> list[dict[str, Any]]:
-    """Collect normalized rule rows across keyword, learned, extension, and policy tables."""
-    rows: list[dict[str, Any]] = []
+    """Collect normalized rule rows in runtime evaluation order with disabled rows last."""
+    active_pre_policies: list[tuple[int, int, dict[str, Any]]] = []
+    active_learned: list[dict[str, Any]] = []
+    active_post_policies: list[tuple[int, int, dict[str, Any]]] = []
+    active_keyword: list[dict[str, Any]] = []
+    active_extension: list[dict[str, Any]] = []
+    disabled_rows: list[dict[str, Any]] = []
     masked_map = compute_active_rule_masking(view)
 
-    if kind_filter in ("all", "keyword"):
-        if status_filter in ("all", "active"):
-            for k, v in (getattr(view, "KEYWORD_RULES", {}) or {}).items():
-                rows.append(
-                    {
-                        "kind": "keyword",
-                        "pattern": str(k),
-                        "target": str(v),
-                        "enabled": True,
-                        "status": "active",
-                        "priority": 80,
-                        "masked_by": masked_map.get(("keyword", k)),
-                        "scope": scope_label,
-                    }
-                )
-        if status_filter in ("all", "disabled"):
-            for k, v in (getattr(view, "DISABLED_KEYWORD_RULES", {}) or {}).items():
-                rows.append(
-                    {
-                        "kind": "keyword",
-                        "pattern": str(k),
-                        "target": str(v),
-                        "enabled": False,
-                        "status": "disabled",
-                        "priority": 80,
-                        "masked_by": None,
-                        "scope": scope_label,
-                    }
-                )
+    if kind_filter in ("all", "policy"):
+        for idx, pol in enumerate(getattr(view, "POLICIES", []) or []):
+            if not isinstance(pol, dict):
+                continue
+            enabled = pol.get("enabled") is not False
+            status_str = "active" if enabled else "disabled"
+            if status_filter not in ("all", status_str):
+                continue
+            prio = int(pol.get("priority", 75))
+            pre_learned = is_pre_learned_policy(pol)
+            masker = masked_map.get(("policy", idx)) if enabled else None
+            row: dict[str, Any] = {
+                "kind": "policy",
+                "policy_type": str(pol.get("type", "keyword")),
+                "pattern": str(pol.get("expression", "")),
+                "target": str(pol.get("target_path", "")),
+                "action": str(pol.get("action") or "move"),
+                "priority": prio,
+                "precedence": (
+                    ("Pre-Policy" if pre_learned else "Policy")
+                    if enabled
+                    else "Disabled"
+                ),
+                "halting": bool(pol.get("halting", False)),
+                "enabled": enabled,
+                "status": status_str,
+                "masked_by": masker,
+                "scope": scope_label,
+            }
+            rename_pat = str(pol.get("rename_pattern") or "").strip()
+            if rename_pat:
+                row["rename_pattern"] = rename_pat
+            if "match_mode" in pol:
+                row["match_mode"] = str(pol.get("match_mode", "all"))
+            if isinstance(pol.get("conditions"), list) and pol.get("conditions"):
+                row["conditions"] = list(pol["conditions"])
+            if not enabled:
+                disabled_rows.append(row)
+            elif pre_learned:
+                active_pre_policies.append((-prio, idx, row))
+            else:
+                active_post_policies.append((-prio, idx, row))
 
     if kind_filter in ("all", "learned"):
         if status_filter in ("all", "active"):
             for k, v in (getattr(view, "LEARNED_RULES", {}) or {}).items():
-                rows.append(
+                active_learned.append(
                     {
                         "kind": "learned",
                         "pattern": str(k),
@@ -313,13 +334,14 @@ def _collect_rule_rows(
                         "enabled": True,
                         "status": "active",
                         "priority": 90,
+                        "precedence": "Learned",
                         "masked_by": masked_map.get(("learned", k)),
                         "scope": scope_label,
                     }
                 )
         if status_filter in ("all", "disabled"):
             for k, v in (getattr(view, "DISABLED_LEARNED_RULES", {}) or {}).items():
-                rows.append(
+                disabled_rows.append(
                     {
                         "kind": "learned",
                         "pattern": str(k),
@@ -327,6 +349,39 @@ def _collect_rule_rows(
                         "enabled": False,
                         "status": "disabled",
                         "priority": 90,
+                        "precedence": "Disabled",
+                        "masked_by": None,
+                        "scope": scope_label,
+                    }
+                )
+
+    if kind_filter in ("all", "keyword"):
+        if status_filter in ("all", "active"):
+            for k, v in (getattr(view, "KEYWORD_RULES", {}) or {}).items():
+                active_keyword.append(
+                    {
+                        "kind": "keyword",
+                        "pattern": str(k),
+                        "target": str(v),
+                        "enabled": True,
+                        "status": "active",
+                        "priority": 80,
+                        "precedence": "Keyword",
+                        "masked_by": masked_map.get(("keyword", k)),
+                        "scope": scope_label,
+                    }
+                )
+        if status_filter in ("all", "disabled"):
+            for k, v in (getattr(view, "DISABLED_KEYWORD_RULES", {}) or {}).items():
+                disabled_rows.append(
+                    {
+                        "kind": "keyword",
+                        "pattern": str(k),
+                        "target": str(v),
+                        "enabled": False,
+                        "status": "disabled",
+                        "priority": 80,
+                        "precedence": "Disabled",
                         "masked_by": None,
                         "scope": scope_label,
                     }
@@ -339,7 +394,7 @@ def _collect_rule_rows(
                 if isinstance(raw_exts, dict):
                     for subcat, sub_exts in raw_exts.items():
                         ext_list = [str(e) for e in (sub_exts or [])]
-                        rows.append(
+                        active_extension.append(
                             {
                                 "kind": "extension",
                                 "pattern": ", ".join(ext_list),
@@ -348,13 +403,14 @@ def _collect_rule_rows(
                                 "enabled": True,
                                 "status": "active",
                                 "priority": 50,
+                                "precedence": "Extension",
                                 "masked_by": None,
                                 "scope": scope_label,
                             }
                         )
                 elif isinstance(raw_exts, list):
                     ext_list = [str(e) for e in raw_exts]
-                    rows.append(
+                    active_extension.append(
                         {
                             "kind": "extension",
                             "pattern": ", ".join(ext_list),
@@ -363,40 +419,28 @@ def _collect_rule_rows(
                             "enabled": True,
                             "status": "active",
                             "priority": 50,
+                            "precedence": "Extension",
                             "masked_by": None,
                             "scope": scope_label,
                         }
                     )
 
-    if kind_filter in ("all", "policy"):
-        for idx, pol in enumerate(getattr(view, "POLICIES", []) or []):
-            if not isinstance(pol, dict):
-                continue
-            enabled = pol.get("enabled") is not False
-            status_str = "active" if enabled else "disabled"
-            if status_filter not in ("all", status_str):
-                continue
-            masker = masked_map.get(("policy", idx)) if enabled else None
-            row: dict[str, Any] = {
-                "kind": "policy",
-                "policy_type": str(pol.get("type", "keyword")),
-                "pattern": str(pol.get("expression", "")),
-                "target": str(pol.get("target_path", "")),
-                "action": str(pol.get("action") or "move"),
-                "priority": int(pol.get("priority", 75)),
-                "halting": bool(pol.get("halting", False)),
-                "enabled": enabled,
-                "status": status_str,
-                "masked_by": masker,
-                "scope": scope_label,
-            }
-            if "match_mode" in pol:
-                row["match_mode"] = str(pol.get("match_mode", "all"))
-            if isinstance(pol.get("conditions"), list) and pol.get("conditions"):
-                row["conditions"] = list(pol["conditions"])
-            rows.append(row)
+    active_pre_policies.sort(key=lambda item: (item[0], item[1]))
+    active_post_policies.sort(key=lambda item: (item[0], item[1]))
 
-    return rows
+    ordered_active: list[dict[str, Any]] = [
+        *(row for _, _, row in active_pre_policies),
+        *active_learned,
+        *(row for _, _, row in active_post_policies),
+        *active_keyword,
+        *active_extension,
+    ]
+    for order_idx, row in enumerate(ordered_active, start=1):
+        row["execution_order"] = order_idx
+    for row in disabled_rows:
+        row["execution_order"] = None
+
+    return [*ordered_active, *disabled_rows]
 
 
 def _extract_pattern_arg(
@@ -493,14 +537,26 @@ def handle_rules_crud_subcommand(
                             )
                         else:
                             extra = f" [{row['policy_type']}:{row['action']}]"
+                    order_prefix = (
+                        f"#{row['execution_order']}"
+                        if row.get("execution_order") is not None
+                        else "-"
+                    )
+                    prec_stage = row.get("precedence") or row["status"]
+                    rename_suffix = (
+                        f" [rename={row['rename_pattern']}]"
+                        if row.get("rename_pattern")
+                        else ""
+                    )
                     mask_suffix = (
                         f" [masked by '{row['masked_by']}']"
                         if row.get("masked_by")
                         else ""
                     )
                     print(
-                        f"  [{row['status']}] [{row['kind']}{extra}] "
-                        f"{row['pattern']} -> {target_disp} (priority={row['priority']}){mask_suffix}"
+                        f"  {order_prefix} [{row['status']}] [{prec_stage}] [{row['kind']}{extra}] "
+                        f"{row['pattern']} -> {target_disp}{rename_suffix} "
+                        f"(priority={row['priority']}){mask_suffix}"
                     )
         sys.exit(0)
 
