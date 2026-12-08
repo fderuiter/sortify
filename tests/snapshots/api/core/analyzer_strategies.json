@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "321e47dc3491ea0eba9eba07e22b0b865284f48d8374be266fcd960ed80873e4"
+    "checksum": "e6a5a879da71a1fd4c9a5252c74614fc860fd1a3b55597f3112137f154ba979d"
   },
   "classes": [
     {
@@ -476,6 +476,19 @@
             }
           ],
           "returns": "tuple[dict, float]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "unload",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
         }
       ]
     }

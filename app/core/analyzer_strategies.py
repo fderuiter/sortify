@@ -1,5 +1,6 @@
 """Defines clustering strategies for grouping documents."""
 
+import atexit
 import contextvars
 import functools
 import logging
@@ -8,8 +9,9 @@ import os
 import re
 import sys
 import threading
+import weakref
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -501,6 +503,493 @@ def _send_worker_ipc_response(
         out_q.put(data)
 
 
+_DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT = 60.0
+_DEFAULT_CLUSTERING_WORKER_MAX_REQUESTS = 100
+_WORKER_GRACEFUL_SHUTDOWN_TIMEOUT = 2.0
+_WORKER_CANCEL_JOIN_TIMEOUT = 2.0
+_ACTIVE_CONTROLLERS_LOCK = threading.Lock()
+_ACTIVE_WORKER_CONTROLLERS: weakref.WeakSet["_PersistentClusteringWorkerController"] = (
+    weakref.WeakSet()
+)
+
+
+def _configure_worker_runtime(thread_limit: int | None) -> int:
+    """Configure thread limits and low OS priority for a clustering worker process."""
+    if thread_limit is None:
+        try:
+            from app.core.shared_registry import SharedModelRegistry
+
+            thread_limit = SharedModelRegistry.get_instance().get_thread_limit()
+        except (ImportError, RuntimeError, AttributeError, ValueError):
+            thread_limit = 2
+
+    limit_str = str(thread_limit)
+    os.environ["OMP_NUM_THREADS"] = limit_str
+    os.environ["MKL_NUM_THREADS"] = limit_str
+    os.environ["OPENBLAS_NUM_THREADS"] = limit_str
+    os.environ["VECLIB_MAXIMUM_THREADS"] = limit_str
+    os.environ["NUMEXPR_NUM_THREADS"] = limit_str
+
+    if "torch" in sys.modules:
+        with suppress(RuntimeError, AttributeError, ValueError, TypeError):
+            sys.modules["torch"].set_num_threads(thread_limit)
+
+    with suppress(ImportError, OSError, RuntimeError, AttributeError):
+        from app.core.semantic_embeddings import set_low_priority
+
+        set_low_priority()
+
+    return thread_limit
+
+
+def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any]:
+    """Execute one decrypted clustering request and zero all temporary vector buffers."""
+    strategy = None
+    vector_buffers: list[VectorBuffer | None] = []
+    pre_fetched_corpus = None
+    strategy_class_name = "RecursiveKMeansStrategy"
+    try:
+        unpacked = _unpack_worker_ipc_payload(payload)
+        filenames = unpacked["filenames"]
+        documents = unpacked["documents"]
+        max_folders = unpacked["max_folders"]
+        stop_words = unpacked["stop_words"]
+        max_depth = unpacked["max_depth"]
+        max_features = unpacked["max_features"]
+        pre_fetched_vectors = unpacked["pre_fetched_vectors"]
+        strategy_class_name = unpacked["strategy_class_name"]
+        has_model_path = unpacked["has_model_path"]
+        worker_model_path = unpacked["worker_model_path"]
+        pre_fetched_corpus = unpacked["pre_fetched_corpus"]
+
+        strategy_cls = globals().get(strategy_class_name)
+        if strategy_cls is not None:
+            strategy = strategy_cls()
+        else:
+            strategy = RecursiveKMeansStrategy()
+
+        # Prevent DB access in child process
+        strategy.db = None
+        strategy.base_dir = None
+        strategy.pre_fetched_corpus = pre_fetched_corpus
+        if has_model_path:
+            strategy.model_path = worker_model_path
+
+        strategy.stop_words = cast(set, stop_words)
+        strategy.max_folders = cast(int, max_folders)
+        strategy.max_depth = max_depth
+        strategy.max_features = max_features
+        strategy._error = 0.0
+
+        if pre_fetched_vectors is not None:
+            vector_buffers = [
+                VectorBuffer(v) if v is not None else None for v in pre_fetched_vectors
+            ]
+            strategy._vector_map = dict(zip(filenames, vector_buffers))
+        else:
+            strategy._vector_map = {}
+
+        plan = strategy._cluster_recursive(filenames, cast(list, documents), depth=1)
+
+        return {
+            "status": "success",
+            "plan": plan,
+            "error": strategy._error,
+            "is_degraded": getattr(strategy, "is_degraded", False),
+            "degradation_state": getattr(strategy, "degradation_state", "HEALTHY"),
+            "degradation_reason": getattr(strategy, "degradation_reason", None),
+            "suggested_recovery_action": getattr(
+                strategy, "suggested_recovery_action", None
+            ),
+        }
+    finally:
+        with suppress(OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            zero_vector_buffer(vector_buffers)
+        vector_buffers = []
+        if strategy is not None:
+            with suppress(OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                strategy.pre_fetched_corpus = None
+                if hasattr(strategy, "_vector_map") and strategy._vector_map:
+                    zero_vector_buffer(strategy._vector_map)
+                    strategy._vector_map.clear()
+            if strategy_class_name != "RecursiveKMeansStrategy" and hasattr(
+                strategy, "unload"
+            ):
+                with suppress(OSError, RuntimeError, ValueError, AttributeError):
+                    cast(Any, strategy).unload()
+        pre_fetched_corpus = None
+
+
+def _run_persistent_worker_loop(
+    conn: Any,
+    transport_key: bytes | str,
+    *,
+    thread_limit: int | None = None,
+    idle_timeout: float = _DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT,
+) -> None:
+    """Run a persistent clustering worker loop processing sequential encrypted requests."""
+    import traceback
+
+    worker_poll_timeout = (
+        max(float(idle_timeout) + 5.0, 1.0) if idle_timeout > 0 else None
+    )
+    try:
+        _configure_worker_runtime(thread_limit)
+
+        # Pre-import heavy math/ML modules once at worker startup so warm requests
+        # skip repeated Python startup and import overhead.
+        with suppress(ImportError):
+            import numpy as _np  # noqa: F401
+            from sklearn.cluster import MiniBatchKMeans as _MBK  # noqa: F401
+            from sklearn.feature_extraction.text import TfidfVectorizer as _TFV  # noqa: F401
+
+        while True:
+            if worker_poll_timeout is not None and not conn.poll(worker_poll_timeout):
+                break
+            try:
+                raw_envelope = conn.recv_bytes()
+            except (EOFError, OSError):
+                break
+
+            request_key: bytes | str | None = None
+            payload: dict[str, Any] | None = None
+            try:
+                envelope = decrypt_ipc_payload(raw_envelope, transport_key)
+                if not isinstance(envelope, dict):
+                    break
+                op = envelope.get("op")
+                if op == "shutdown":
+                    break
+                if op != "cluster":
+                    continue
+
+                request_key = envelope.get("request_key")
+                if not request_key:
+                    break
+
+                raw_payload = conn.recv_bytes()
+                payload = decrypt_ipc_payload(raw_payload, request_key)
+                res_data = _execute_worker_clustering_request(payload)
+                conn.send_bytes(encrypt_ipc_payload(res_data, request_key))
+            except (EOFError, OSError):
+                break
+            except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+                logging.error(
+                    f"Error inside persistent clustering worker: {exc}\n"
+                    f"{traceback.format_exc()}"
+                )
+                if request_key is not None:
+                    with suppress(OSError, ValueError, RuntimeError):
+                        conn.send_bytes(
+                            encrypt_ipc_payload(
+                                {"status": "error", "message": str(exc)},
+                                request_key,
+                            )
+                        )
+            finally:
+                payload = None
+                request_key = None
+    finally:
+        transport_key = b""
+        with suppress(OSError, ValueError):
+            conn.close()
+        os._exit(0)
+
+
+class _PersistentClusteringWorkerController:
+    """Thread-safe lifecycle controller for a lazily spawned, idle-evicted clustering worker."""
+
+    def __init__(
+        self,
+        *,
+        idle_timeout: float = _DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT,
+        max_requests: int = _DEFAULT_CLUSTERING_WORKER_MAX_REQUESTS,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._idle_timeout = float(idle_timeout)
+        self._max_requests = int(max_requests)
+        self._process: Any = None
+        self._parent_conn: Any = None
+        self._transport_crypto: EphemeralSessionCrypto | None = None
+        self._thread_limit: int | None = None
+        self._request_count: int = 0
+        self._request_seq: int = 0
+        self._idle_timer: threading.Timer | None = None
+        with _ACTIVE_CONTROLLERS_LOCK:
+            _ACTIVE_WORKER_CONTROLLERS.add(self)
+
+    @property
+    def worker_pid(self) -> int | None:
+        """Return the active child worker PID if alive, otherwise None."""
+        with self._lock:
+            if self._process is not None and self._process.is_alive():
+                return self._process.pid
+            return None
+
+    def _cancel_idle_timer_locked(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _schedule_idle_eviction_locked(self) -> None:
+        self._cancel_idle_timer_locked()
+        if self._idle_timeout <= 0 or self._process is None:
+            return
+        expected_seq = self._request_seq
+        weak_self = weakref.ref(self)
+
+        def _evict_callback() -> None:
+            ctrl = weak_self()
+            if ctrl is not None:
+                ctrl._evict_if_idle(expected_seq)
+
+        timer = threading.Timer(self._idle_timeout, _evict_callback)
+        timer.daemon = True
+        timer.start()
+        self._idle_timer = timer
+
+    def _evict_if_idle(self, expected_seq: int) -> None:
+        with self._lock:
+            if self._request_seq != expected_seq:
+                return
+            self._idle_timer = None
+            self._stop_locked(graceful=True)
+
+    def _spawn_locked(self, thread_limit: int | None) -> None:
+        ctx = multiprocessing.get_context("spawn")
+        parent_conn, child_conn = ctx.Pipe(duplex=True)
+        transport_crypto = EphemeralSessionCrypto()
+        worker_config = {
+            "persistent": True,
+            "thread_limit": thread_limit,
+            "idle_timeout": self._idle_timeout,
+        }
+        process = ctx.Process(
+            target=recursive_kmeans_worker_main,
+            args=(child_conn, transport_crypto.session_key, worker_config),
+        )
+        try:
+            process.start()
+        except BaseException:
+            transport_crypto.purge()
+            with suppress(OSError, ValueError):
+                parent_conn.close()
+            with suppress(OSError, ValueError):
+                child_conn.close()
+            raise
+        with suppress(OSError, ValueError):
+            child_conn.close()
+
+        self._process = process
+        self._parent_conn = parent_conn
+        self._transport_crypto = transport_crypto
+        self._thread_limit = thread_limit
+        self._request_count = 0
+
+    def _stop_locked(self, *, graceful: bool) -> None:
+        self._cancel_idle_timer_locked()
+        process = self._process
+        parent_conn = self._parent_conn
+        transport_crypto = self._transport_crypto
+
+        self._process = None
+        self._parent_conn = None
+        self._transport_crypto = None
+        self._thread_limit = None
+        self._request_count = 0
+
+        if (
+            graceful
+            and process is not None
+            and process.is_alive()
+            and parent_conn is not None
+            and transport_crypto is not None
+            and transport_crypto.session_key is not None
+        ):
+            with suppress(OSError, ValueError, RuntimeError):
+                parent_conn.send_bytes(
+                    transport_crypto.encrypt_payload({"op": "shutdown"})
+                )
+
+        if transport_crypto is not None:
+            with suppress(AttributeError, ValueError):
+                transport_crypto.purge()
+
+        if parent_conn is not None:
+            with suppress(OSError, ValueError):
+                parent_conn.close()
+
+        if process is not None:
+            if process.is_alive():
+                if graceful:
+                    cooperative_join(process, timeout=_WORKER_GRACEFUL_SHUTDOWN_TIMEOUT)
+                if process.is_alive():
+                    with suppress(OSError, ValueError):
+                        process.terminate()
+                    cooperative_join(process, timeout=_WORKER_CANCEL_JOIN_TIMEOUT)
+                if process.is_alive():
+                    with suppress(OSError, ValueError):
+                        process.kill()
+                    cooperative_join(process, timeout=0.2)
+            else:
+                with suppress(OSError, ValueError):
+                    process.join(timeout=1.0)
+            with suppress(OSError, ValueError):
+                process.close()
+
+    def stop(self) -> None:
+        """Gracefully shut down the persistent worker if running."""
+        with self._lock:
+            self._request_seq += 1
+            self._stop_locked(graceful=True)
+
+    def execute(
+        self,
+        payload: dict[str, Any],
+        *,
+        thread_limit: int | None,
+        cancel_check: Any = None,
+        idle_timeout: float | None = None,
+        max_requests: int | None = None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Run one encrypted clustering request on the persistent worker.
+
+        Returns ``(cancelled, result_dict_or_none)``.
+        """
+        with self._lock:
+            self._cancel_idle_timer_locked()
+            self._request_seq += 1
+            if idle_timeout is not None:
+                self._idle_timeout = float(idle_timeout)
+            if max_requests is not None:
+                self._max_requests = int(max_requests)
+
+            if cancel_check is not None and cancel_check():
+                if self._process is not None and self._process.is_alive():
+                    logging.info(
+                        "Clustering cancellation requested. Terminating isolated child process..."
+                    )
+                    self._stop_locked(graceful=False)
+                return True, None
+
+            needs_restart = (
+                self._process is None
+                or not self._process.is_alive()
+                or self._parent_conn is None
+                or self._transport_crypto is None
+                or self._thread_limit != thread_limit
+            )
+            reused_existing = not needs_restart
+            if needs_restart:
+                was_alive = self._process is not None and self._process.is_alive()
+                self._stop_locked(graceful=was_alive)
+                self._spawn_locked(thread_limit)
+
+            for attempt in range(2):
+                request_crypto = EphemeralSessionCrypto()
+                raw_result: bytes | None = None
+                try:
+                    assert self._transport_crypto is not None
+                    assert self._parent_conn is not None
+                    assert self._process is not None
+                    request_key = request_crypto.session_key
+                    assert request_key is not None
+                    control_frame = self._transport_crypto.encrypt_payload(
+                        {
+                            "op": "cluster",
+                            "request_key": request_key.decode("ascii"),
+                        }
+                    )
+                    encrypted_payload = request_crypto.encrypt_payload(payload)
+                    self._parent_conn.send_bytes(control_frame)
+                    self._parent_conn.send_bytes(encrypted_payload)
+
+                    while True:
+                        if cancel_check is not None and cancel_check():
+                            logging.info(
+                                "Clustering cancellation requested. Terminating isolated child process..."
+                            )
+                            self._stop_locked(graceful=False)
+                            return True, None
+
+                        if self._parent_conn.poll(0.01):
+                            raw_result = self._parent_conn.recv_bytes()
+                            break
+
+                        if not self._process.is_alive():
+                            if self._parent_conn.poll(0.05):
+                                raw_result = self._parent_conn.recv_bytes()
+                            break
+
+                    if isinstance(raw_result, bytes):
+                        try:
+                            result = request_crypto.decrypt_payload(raw_result)
+                        except (ValueError, RuntimeError) as exc:
+                            logging.error(f"Failed to decrypt worker response: {exc}")
+                            self._stop_locked(graceful=False)
+                            return False, None
+                    else:
+                        self._stop_locked(graceful=False)
+                        if reused_existing and attempt == 0:
+                            reused_existing = False
+                            self._spawn_locked(thread_limit)
+                            continue
+                        return False, None
+
+                    if self._process is None or not self._process.is_alive():
+                        self._stop_locked(graceful=False)
+                    else:
+                        self._request_count += 1
+                        if (
+                            self._max_requests > 0
+                            and self._request_count >= self._max_requests
+                        ):
+                            self._stop_locked(graceful=True)
+                        else:
+                            self._schedule_idle_eviction_locked()
+
+                    return False, result
+                except (EOFError, OSError) as exc:
+                    self._stop_locked(graceful=False)
+                    if reused_existing and attempt == 0:
+                        logging.warning(
+                            f"Warm clustering worker disconnected ({exc}); respawning fresh worker."
+                        )
+                        reused_existing = False
+                        self._spawn_locked(thread_limit)
+                        continue
+                    logging.error(
+                        f"Error communicating with clustering child process: {exc}"
+                    )
+                    return False, None
+                except (ValueError, RuntimeError) as exc:
+                    logging.error(
+                        f"Error communicating with clustering child process: {exc}"
+                    )
+                    self._stop_locked(graceful=False)
+                    return False, None
+                finally:
+                    request_crypto.purge()
+
+            return False, None
+
+    def __del__(self) -> None:
+        with suppress(OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            self.stop()
+
+
+def _shutdown_all_clustering_workers() -> None:
+    """Shut down all active persistent clustering workers at interpreter exit."""
+    with _ACTIVE_CONTROLLERS_LOCK:
+        controllers = list(_ACTIVE_WORKER_CONTROLLERS)
+    for controller in controllers:
+        with suppress(OSError, RuntimeError, ValueError, AttributeError):
+            controller.stop()
+
+
+atexit.register(_shutdown_all_clustering_workers)
+
+
 def recursive_kmeans_worker_main(
     filenames_or_input_queue,
     documents_or_output_queue=None,
@@ -521,6 +1010,26 @@ def recursive_kmeans_worker_main(
     import sys
 
     is_pipe = hasattr(filenames_or_input_queue, "recv_bytes")
+    if (
+        is_pipe
+        and isinstance(max_folders_or_key, dict)
+        and max_folders_or_key.get("persistent")
+    ):
+        transport_key = (
+            documents_or_output_queue if session_key is None else session_key
+        )
+        _run_persistent_worker_loop(
+            filenames_or_input_queue,
+            cast("bytes | str", transport_key),
+            thread_limit=max_folders_or_key.get("thread_limit", thread_limit),
+            idle_timeout=float(
+                max_folders_or_key.get(
+                    "idle_timeout", _DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT
+                )
+            ),
+        )
+        return
+
     is_ipc = is_pipe or hasattr(filenames_or_input_queue, "get")
 
     out_q = None
@@ -740,6 +1249,32 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
     # Clustering runs in a spawned child process so a cancel can kill it and
     # its memory is reclaimed. Set False to cluster in this process instead.
     run_in_subprocess: bool = True
+    worker_idle_timeout: float = _DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT
+    worker_max_requests: int = _DEFAULT_CLUSTERING_WORKER_MAX_REQUESTS
+
+    def _get_worker_controller(self) -> _PersistentClusteringWorkerController:
+        """Lazily initialize and return the persistent clustering worker controller."""
+        controller = getattr(self, "_worker_controller", None)
+        if controller is None:
+            init_lock = getattr(self, "_worker_controller_init_lock", None)
+            if init_lock is None:
+                init_lock = threading.Lock()
+                object.__setattr__(self, "_worker_controller_init_lock", init_lock)
+            with init_lock:
+                controller = getattr(self, "_worker_controller", None)
+                if controller is None:
+                    controller = _PersistentClusteringWorkerController(
+                        idle_timeout=self.worker_idle_timeout,
+                        max_requests=self.worker_max_requests,
+                    )
+                    object.__setattr__(self, "_worker_controller", controller)
+        return controller
+
+    def unload(self) -> None:
+        """Shut down the persistent clustering worker process if active."""
+        controller = getattr(self, "_worker_controller", None)
+        if controller is not None:
+            controller.stop()
 
     def _generate_plan_inline(
         self,
@@ -800,9 +1335,6 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         self._error = 0.0
         self.pre_fetched_corpus = pre_fetched_corpus
 
-        session_crypto = EphemeralSessionCrypto()
-        session_key = session_crypto.session_key
-
         vector_buffers = []
         if pre_fetched_vectors is not None:
             vector_buffers = [
@@ -812,190 +1344,132 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         else:
             self._vector_map = {}
 
-        if not self.run_in_subprocess:
-            return self._generate_plan_inline(
-                filenames,
-                documents,
-                max_folders,
-                stop_words,
-                max_depth,
-                max_features,
-                pre_fetched_vectors,
-            )
-
-        import logging
-        import multiprocessing
-
-        # Retrieve the thread limit from the parent process global registry
         try:
-            from app.core.shared_registry import SharedModelRegistry
+            if not self.run_in_subprocess:
+                return self._generate_plan_inline(
+                    filenames,
+                    documents,
+                    max_folders,
+                    stop_words,
+                    max_depth,
+                    max_features,
+                    pre_fetched_vectors,
+                )
 
-            parent_thread_limit = SharedModelRegistry.get_instance().get_thread_limit()
-        except Exception:
-            parent_thread_limit = None
+            # Retrieve the thread limit from the parent process global registry
+            try:
+                from app.core.shared_registry import SharedModelRegistry
 
-        ctx = multiprocessing.get_context("spawn")
-        parent_conn, child_conn = ctx.Pipe(duplex=True)
+                parent_thread_limit = (
+                    SharedModelRegistry.get_instance().get_thread_limit()
+                )
+            except (ImportError, RuntimeError, AttributeError, ValueError):
+                parent_thread_limit = None
 
-        strategy_class_name = self.__class__.__name__
+            strategy_class_name = self.__class__.__name__
 
-        payload = {
-            "filenames": filenames,
-            "documents": documents,
-            "max_folders": max_folders,
-            "stop_words": list(stop_words)
-            if isinstance(stop_words, set)
-            else stop_words,
-            "max_depth": max_depth,
-            "max_features": max_features,
-            "pre_fetched_vectors": [
-                vb.to_list() if vb else None for vb in vector_buffers
-            ]
-            if vector_buffers
-            else None,
-            "strategy_class_name": strategy_class_name,
-            "thread_limit": parent_thread_limit,
-            "pre_fetched_corpus": pre_fetched_corpus,
-            "has_model_path": hasattr(self, "model_path"),
-            "model_path": getattr(self, "model_path", None),
-        }
+            payload = {
+                "filenames": filenames,
+                "documents": documents,
+                "max_folders": max_folders,
+                "stop_words": list(stop_words)
+                if isinstance(stop_words, set)
+                else stop_words,
+                "max_depth": max_depth,
+                "max_features": max_features,
+                "pre_fetched_vectors": [
+                    vb.to_list() if vb else None for vb in vector_buffers
+                ]
+                if vector_buffers
+                else None,
+                "strategy_class_name": strategy_class_name,
+                "thread_limit": parent_thread_limit,
+                "pre_fetched_corpus": pre_fetched_corpus,
+                "has_model_path": hasattr(self, "model_path"),
+                "model_path": getattr(self, "model_path", None),
+            }
 
-        encrypted_input = session_crypto.encrypt_payload(payload)
+            controller = self._get_worker_controller()
+            try:
+                cancelled, result = controller.execute(
+                    payload,
+                    thread_limit=parent_thread_limit,
+                    cancel_check=cancel_check,
+                    idle_timeout=self.worker_idle_timeout,
+                    max_requests=self.worker_max_requests,
+                )
+            finally:
+                zero_vector_buffer(vector_buffers)
+                if getattr(self, "_vector_map", None):
+                    zero_vector_buffer(self._vector_map)
+                    self._vector_map.clear()
 
-        process = ctx.Process(
-            target=recursive_kmeans_worker_main,
-            args=(child_conn, session_key),
-        )
-        process.start()
+            if cancelled:
+                return {}, 0.0
 
-        # Send payload through parent_conn
-        parent_conn.send_bytes(encrypted_input)
+            if result is None:
+                logging.warning(
+                    "Clustering child process did not return any result. Falling back to inline execution."
+                )
+                return self._generate_plan_inline(
+                    filenames,
+                    documents,
+                    max_folders,
+                    stop_words,
+                    max_depth,
+                    max_features,
+                    pre_fetched_vectors,
+                )
 
-        raw_result = None
-
-        try:
-            while True:
-                if cancel_check is not None and cancel_check():
-                    logging.info(
-                        "Clustering cancellation requested. Terminating isolated child process..."
+            if result and result.get("status") == "success":
+                if result.get("is_degraded") or result.get("degradation_state") in (
+                    "DEGRADED_FALLBACK",
+                    "FAILED",
+                ):
+                    reason = (
+                        result.get("degradation_reason")
+                        or "Generative naming model degraded to rule-based fallback"
                     )
-                    if process.is_alive():
-                        process.terminate()
-                        process.join(timeout=2.0)
-                        if process.is_alive():
-                            process.kill()
-                            process.join(timeout=0.1)
-                    return {}, 0.0
+                    recovery = result.get("suggested_recovery_action") or (
+                        "CONFIGURE_GENERATIVE_MODEL"
+                        if isinstance(self, GenerativeNamingStrategy)
+                        else "RE_DOWNLOAD_MODEL"
+                    )
+                    if hasattr(self, "_record_degraded_fallback"):
+                        cast(Any, self)._record_degraded_fallback(reason, recovery)
+                    else:
+                        self.is_degraded = True
+                        self.degradation_state = "DEGRADED_FALLBACK"
+                        self.degradation_reason = reason
+                        self.suggested_recovery_action = recovery
+                from app.core.analyzer import SortingPlan, _validate_sorting_plan_nodes
 
-                if parent_conn.poll(0.01):
-                    raw_result = parent_conn.recv_bytes()
-                    break
-
-                if not process.is_alive():
-                    if parent_conn.poll(0.05):
-                        raw_result = parent_conn.recv_bytes()
-                    break
-
-            if isinstance(raw_result, bytes):
-                try:
-                    result = session_crypto.decrypt_payload(raw_result)
-                except Exception as e:
-                    logging.error(f"Failed to decrypt worker response: {e}")
-                    result = None
+                validated_p = _validate_sorting_plan_nodes(result["plan"])
+                return SortingPlan(plan=validated_p), result["error"]
             else:
-                result = raw_result
-        except Exception as e:
-            logging.error(f"Error while waiting for clustering child process: {e}")
-            raise e
+                err_msg = (
+                    result.get("message")
+                    if isinstance(result, dict)
+                    else "Unknown error"
+                )
+                logging.error(
+                    f"Clustering child process failed: {err_msg}. Falling back to inline execution."
+                )
+                return self._generate_plan_inline(
+                    filenames,
+                    documents,
+                    max_folders,
+                    stop_words,
+                    max_depth,
+                    max_features,
+                    pre_fetched_vectors,
+                )
         finally:
             zero_vector_buffer(vector_buffers)
             if getattr(self, "_vector_map", None):
                 zero_vector_buffer(self._vector_map)
                 self._vector_map.clear()
-            session_crypto.purge()
-
-            try:
-                parent_conn.close()
-            except Exception:
-                pass
-
-            try:
-                child_conn.close()
-            except Exception:
-                pass
-
-            if process.is_alive():
-                join_timeout = 5.0 if raw_result is not None else 1.0
-                cooperative_join(process, timeout=join_timeout)
-                if process.is_alive():
-                    process.terminate()
-                    cooperative_join(process, timeout=0.5)
-                    if process.is_alive():
-                        process.kill()
-                        cooperative_join(process, timeout=0.2)
-            else:
-                process.join(timeout=1.0)
-
-            try:
-                process.close()
-            except Exception:
-                pass
-
-        if result is None and raw_result is None:
-            logging.warning(
-                "Clustering child process did not return any result. Falling back to inline execution."
-            )
-            return self._generate_plan_inline(
-                filenames,
-                documents,
-                max_folders,
-                stop_words,
-                max_depth,
-                max_features,
-                pre_fetched_vectors,
-            )
-
-        if result and result.get("status") == "success":
-            if result.get("is_degraded") or result.get("degradation_state") in (
-                "DEGRADED_FALLBACK",
-                "FAILED",
-            ):
-                reason = (
-                    result.get("degradation_reason")
-                    or "Generative naming model degraded to rule-based fallback"
-                )
-                recovery = result.get("suggested_recovery_action") or (
-                    "CONFIGURE_GENERATIVE_MODEL"
-                    if isinstance(self, GenerativeNamingStrategy)
-                    else "RE_DOWNLOAD_MODEL"
-                )
-                if hasattr(self, "_record_degraded_fallback"):
-                    cast(Any, self)._record_degraded_fallback(reason, recovery)
-                else:
-                    self.is_degraded = True
-                    self.degradation_state = "DEGRADED_FALLBACK"
-                    self.degradation_reason = reason
-                    self.suggested_recovery_action = recovery
-            from app.core.analyzer import SortingPlan, _validate_sorting_plan_nodes
-
-            validated_p = _validate_sorting_plan_nodes(result["plan"])
-            return SortingPlan(plan=validated_p), result["error"]
-        else:
-            err_msg = (
-                result.get("message") if isinstance(result, dict) else "Unknown error"
-            )
-            logging.error(
-                f"Clustering child process failed: {err_msg}. Falling back to inline execution."
-            )
-            return self._generate_plan_inline(
-                filenames,
-                documents,
-                max_folders,
-                stop_words,
-                max_depth,
-                max_features,
-                pre_fetched_vectors,
-            )
+            self.pre_fetched_corpus = None
 
     def _score_cluster_tfidf_terms(
         self,
@@ -2077,6 +2551,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
     def unload(self):
         """Unload generative naming strategy model references and worker processes."""
+        super().unload()
         self._gguf_failed = False
         self._teardown_gguf_worker(
             clear_session_keys=True,
