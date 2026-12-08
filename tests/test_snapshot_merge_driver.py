@@ -31,6 +31,17 @@ def test_gitattributes_registration(base_dir):
     assert "tests/snapshots/api_snapshot.json merge=snapshot-json" in content
     assert "merge=snapshot-json" in content
     assert "tests/snapshots/tui_svg/*.svg merge=snapshot-svg" in content
+    for generated_path in (
+        "tests/snapshots/api/**/*.json merge=snapshot-json linguist-generated=true",
+        "tests/snapshots/tui_svg/*.svg merge=snapshot-svg linguist-generated=true",
+        "docs/admin_guide.md linguist-generated=true",
+        "docs/api_reference.md linguist-generated=true",
+        "docs/keyboard_shortcuts.md linguist-generated=true",
+        "docs/ui.md linguist-generated=true",
+        "app/config_schema.json linguist-generated=true",
+        "uv.lock linguist-generated=true",
+    ):
+        assert generated_path in content
 
 
 def test_checksum_computation():
