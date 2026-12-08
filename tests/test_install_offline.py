@@ -366,3 +366,68 @@ def test_end_to_end_bundle_zip_installs_with_require_hashes(
         check=True,
     )
     assert res.stdout.strip() == "1.2.3 0.1.0"
+
+
+def test_hydrate_offline_model_bundle_delegates_to_venv_python_on_import_error(
+    tmp_path: Path,
+):
+    """Verify hydration delegates to venv_python when host interpreter lacks project deps (e.g. uv run --no-project)."""
+    from scripts.install_offline import _hydrate_offline_model_bundle
+
+    bundle_dir = tmp_path / "offline_bundle"
+    model_dir = bundle_dir / "model"
+    model_dir.mkdir(parents=True)
+    (model_dir / "model.onnx").write_bytes(b"fake-onnx")
+    fake_venv_python = tmp_path / "venv_python"
+    fake_venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    with (
+        patch(
+            "app.core.downloader.get_user_model_dir",
+            side_effect=ModuleNotFoundError("No module named 'pydantic'"),
+        ),
+        patch("scripts.install_offline.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = MagicMock(returncode=0)
+        assert (
+            _hydrate_offline_model_bundle(
+                bundle_dir=bundle_dir,
+                zip_path=tmp_path / "missing.zip",
+                venv_python=fake_venv_python,
+            )
+            is True
+        )
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args.args[0]
+        assert cmd[0] == str(fake_venv_python)
+        assert cmd[1] == "-c"
+        assert str(bundle_dir) in cmd
+
+        mock_run.reset_mock()
+        mock_run.return_value = MagicMock(returncode=2)
+        assert (
+            _hydrate_offline_model_bundle(
+                bundle_dir=bundle_dir,
+                zip_path=tmp_path / "missing.zip",
+                venv_python=fake_venv_python,
+            )
+            is False
+        )
+
+        mock_run.reset_mock()
+        mock_run.return_value = MagicMock(returncode=1)
+        with pytest.raises(RuntimeError, match="exit code 1"):
+            _hydrate_offline_model_bundle(
+                bundle_dir=bundle_dir,
+                zip_path=tmp_path / "missing.zip",
+                venv_python=fake_venv_python,
+            )
+
+        # Without venv_python, falls back gracefully instead of crashing with ModuleNotFoundError
+        assert (
+            _hydrate_offline_model_bundle(
+                bundle_dir=bundle_dir,
+                zip_path=tmp_path / "missing.zip",
+            )
+            is False
+        )

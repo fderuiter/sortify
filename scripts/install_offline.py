@@ -107,6 +107,7 @@ def _hydrate_offline_model_bundle(
     bundle_dir: Path | str = "offline_bundle",
     zip_path: Path | str = "offline_bundle.zip",
     target_model_dir: Path | str | None = None,
+    venv_python: Path | str | None = None,
 ) -> bool:
     """Verify and hydrate bundled ONNX model weights into ``get_app_dir() / 'model'``."""
     bundle_path = Path(bundle_dir)
@@ -130,13 +131,49 @@ def _hydrate_offline_model_bundle(
         )
         from app.core.offline_loader import OfflineModelLoader
         from app.core.shared_registry import SharedModelRegistry
+
+        dest_dir = (
+            Path(target_model_dir) if target_model_dir else Path(get_user_model_dir())
+        )
     except ImportError as exc:
+        if venv_python is not None:
+            venv_python_obj = Path(venv_python)
+            if (
+                venv_python_obj.is_file()
+                and venv_python_obj.resolve() != Path(sys.executable).resolve()
+            ):
+                helper_code = (
+                    "import importlib.util, sys; "
+                    "spec = importlib.util.spec_from_file_location("
+                    "'_sortify_install_offline', sys.argv[1]); "
+                    "assert spec is not None and spec.loader is not None; "
+                    "mod = importlib.util.module_from_spec(spec); "
+                    "spec.loader.exec_module(mod); "
+                    "hydrated = mod._hydrate_offline_model_bundle("
+                    "sys.argv[2], sys.argv[3], sys.argv[4] or None); "
+                    "sys.exit(0 if hydrated else 2)"
+                )
+                result = subprocess.run(
+                    [
+                        str(venv_python_obj),
+                        "-c",
+                        helper_code,
+                        str(Path(__file__).resolve()),
+                        str(bundle_dir),
+                        str(zip_path),
+                        str(target_model_dir) if target_model_dir is not None else "",
+                    ],
+                    check=False,
+                )
+                if result.returncode == 0:
+                    return True
+                if result.returncode == 2:
+                    return False
+                raise RuntimeError(
+                    f"Offline model hydration subprocess failed with exit code {result.returncode}."
+                )
         print(f"Warning: Could not import app modules for model hydration: {exc}")
         return False
-
-    dest_dir = (
-        Path(target_model_dir) if target_model_dir else Path(get_user_model_dir())
-    )
 
     if has_extracted_model:
         if not verify_downloaded_model(str(bundle_model_dir)):
@@ -237,7 +274,11 @@ def _extract_and_install_offline(
         sys.exit(1)
 
     try:
-        _hydrate_offline_model_bundle("offline_bundle", "offline_bundle.zip")
+        _hydrate_offline_model_bundle(
+            "offline_bundle",
+            "offline_bundle.zip",
+            venv_python=venv_python,
+        )
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as e:
         print(f"Error hydrating offline ONNX model bundle: {e}")
         sys.exit(1)
