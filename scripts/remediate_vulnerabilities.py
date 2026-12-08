@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 MANIFEST_FILENAME = "remediation_manifest.json"
 ALLOWED_STAGED_REPO_PATHS = frozenset({"uv.lock", "pyproject.toml"})
+ALLOWED_BASE_BRANCHES = frozenset({"main"})
 SAFE_BRANCH_RE = re.compile(r"^security/patch-[a-z0-9._-]+$")
 _STRIPPED_ENV_EXACT = frozenset({"GITHUB_TOKEN", "GH_TOKEN"})
 _STRIPPED_ENV_PREFIXES = ("GIT_CONFIG_",)
@@ -2598,6 +2599,11 @@ class GitHubRemediationClient:
         if not SAFE_BRANCH_RE.fullmatch(branch_name):
             logger.error(f"Refusing to create invalid branch name: {branch_name!r}")
             return None
+        if not isinstance(base_branch, str) or base_branch not in ALLOWED_BASE_BRANCHES:
+            logger.error(
+                f"Refusing to branch from disallowed base_branch: {base_branch!r}"
+            )
+            return None
         if not files or not set(files).issubset(ALLOWED_STAGED_REPO_PATHS):
             logger.error(
                 f"Refusing to commit disallowed file paths: {sorted(files.keys())}"
@@ -2958,7 +2964,7 @@ def _publish_single_package(
     severity = normalize_severity(pkg_entry.get("severity"))
     cvss_score = pkg_entry.get("cvss_score")
     vulnerabilities = pkg_entry.get("vulnerabilities") or []
-    pr_labels = pkg_entry.get("pr_labels") or build_pr_labels_for_severity(severity)
+    pr_labels = build_pr_labels_for_severity(severity)
 
     if gh_client.has_open_pr_for_package(package_name):
         logger.info(
@@ -3427,12 +3433,36 @@ def publish_staged_remediations(
         list(manifest.get("packages", [])) if manifest is not None else []
     )
     audit_output = str(manifest.get("audit_output", "")) if manifest is not None else ""
-    base_branch = (
-        str(manifest.get("base_branch", "main")) if manifest is not None else "main"
+    raw_base_branch = (
+        manifest.get("base_branch", "main") if manifest is not None else "main"
     )
 
     staged_entries = [p for p in packages if p.get("status") == "staged"]
     failed_entries = [p for p in packages if p.get("status") == "failed"]
+
+    if (
+        not isinstance(raw_base_branch, str)
+        or raw_base_branch not in ALLOWED_BASE_BRANCHES
+    ):
+        reason = (
+            f"Disallowed `base_branch` {raw_base_branch!r} in `{MANIFEST_FILENAME}`; "
+            f"allowed values: {sorted(ALLOWED_BASE_BRANCHES)}."
+        )
+        logger.error(reason)
+        base_branch = "main"
+        staged_entries = []
+        failed_entries.append(
+            {
+                "package_name": "publish-remediation",
+                "severity": "HIGH",
+                "status": "failed",
+                "failure_stage": "manifest_validation",
+                "failure_reason": reason,
+                "report_markdown": f"- **publish-remediation** [Severity: HIGH]: {reason}",
+            }
+        )
+    else:
+        base_branch = raw_base_branch
 
     if manifest is None:
         reason = (

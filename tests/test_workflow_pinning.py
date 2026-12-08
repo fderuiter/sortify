@@ -87,6 +87,10 @@ def test_scheduled_audit_splits_readonly_staging_from_app_publish():
     workflow = yaml.safe_load(raw_text)
 
     assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("concurrency") == {
+        "group": "scheduled-audit",
+        "cancel-in-progress": False,
+    }
     assert "@fderuiter/security-team" not in raw_text
     assert "@fderuiter/maintainers" not in raw_text
     assert "reportLower.includes" not in raw_text
@@ -110,8 +114,7 @@ def test_scheduled_audit_splits_readonly_staging_from_app_publish():
     assert publish_job.get("if") == "always()"
     assert publish_job.get("timeout-minutes") == 15
     assert publish_job.get("permissions") == {
-        "contents": "write",
-        "pull-requests": "write",
+        "contents": "read",
         "issues": "write",
     }
     publish_job_dump = yaml.safe_dump(publish_job)
