@@ -1538,18 +1538,15 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
 
     def _write_secure_diagnostic_file(self, payload: str, app_obj: Any) -> str:
         """Write diagnostic payload with ``0o600`` permissions across fallback directories."""
+        _ = app_obj
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         filename = f"sortify-diagnostics-{stamp}.log"
         candidate_dirs: list[tuple[Path, bool]] = []
 
-        base_dir = getattr(app_obj, "base_dir", None) if app_obj is not None else None
-        if base_dir:
-            base_path = Path(str(base_dir))
-            if base_path.is_dir():
-                candidate_dirs.append((base_path, False))
-
         try:
-            candidate_dirs.append((Path(get_app_dir()), True))
+            app_dir = Path(get_app_dir())
+            candidate_dirs.append((app_dir / "exports", True))
+            candidate_dirs.append((app_dir, True))
         except Exception:
             pass
 
