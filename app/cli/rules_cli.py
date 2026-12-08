@@ -31,6 +31,7 @@ from app.core.rule_templates import (
     get_starter_template_by_id,
     get_starter_template_status,
     get_starter_templates,
+    plan_rule_export,
 )
 
 _VALID_CONFLICT_STRATEGIES = ("keep_existing", "overwrite", "skip_conflicting")
@@ -812,8 +813,40 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
         )
         dry_run = bool(getattr(args, "dry_run", False))
 
-        kw_count = len(getattr(target_view, "KEYWORD_RULES", {}) or {})
-        pol_count = len(getattr(target_view, "POLICIES", []) or [])
+        try:
+            export_plan = plan_rule_export(
+                root_settings, resolved_fmt, folder=scope_key
+            )
+        except ValueError as exc:
+            emit_cli_error(
+                f"Error planning rule export: {exc}",
+                json_mode=is_json,
+                exit_code=1,
+            )
+
+        skipped_payload = [s.to_dict() for s in export_plan.skipped_rules]
+
+        def _print_export_summary(*, is_dry: bool, target_label: str) -> None:
+            verb = "[DRY-RUN] Would export" if is_dry else "Exported"
+            parts: list[str] = [
+                f"{export_plan.keyword_count} keyword rule(s)",
+                f"{export_plan.policy_count} policy rule(s)",
+            ]
+            if export_plan.learned_count:
+                parts.append(f"{export_plan.learned_count} learned rule(s)")
+            if export_plan.extension_count:
+                parts.append(f"{export_plan.extension_count} extension group(s)")
+            summary_line = (
+                f"{verb} {export_plan.written_count} rule(s) "
+                f"({', '.join(parts)}) as '{resolved_fmt}' to '{target_label}'."
+            )
+            if export_plan.skipped_count > 0:
+                summary_line += (
+                    f" Skipped {export_plan.skipped_count} incompatible rule(s)."
+                )
+            print(summary_line)
+            for item in export_plan.skipped_rules:
+                print(f"  - Skipped: {item.label} ({item.reason})")
 
         if dry_run:
             dest_preview = str(Path(out_str).expanduser())
@@ -823,17 +856,19 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 "scope": scope_label,
                 "format": resolved_fmt,
                 "output_path": dest_preview,
-                "keyword_count": kw_count,
-                "policy_count": pol_count,
+                "keyword_count": export_plan.keyword_count,
+                "learned_count": export_plan.learned_count,
+                "extension_count": export_plan.extension_count,
+                "policy_count": export_plan.policy_count,
+                "written_count": export_plan.written_count,
+                "skipped_count": export_plan.skipped_count,
+                "skipped_rules": skipped_payload,
             }
             if is_json:
                 sys.stdout.write(json.dumps(payload, indent=2) + "\n")
                 sys.stdout.flush()
             elif not quiet:
-                print(
-                    f"[DRY-RUN] Would export {kw_count} keyword rule(s) and "
-                    f"{pol_count} policy rule(s) as '{resolved_fmt}' to '{dest_preview}'."
-                )
+                _print_export_summary(is_dry=True, target_label=dest_preview)
             sys.exit(0)
 
         try:
@@ -856,17 +891,19 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
             "scope": scope_label,
             "format": resolved_fmt,
             "output_path": str(written_path),
-            "keyword_count": kw_count,
-            "policy_count": pol_count,
+            "keyword_count": export_plan.keyword_count,
+            "learned_count": export_plan.learned_count,
+            "extension_count": export_plan.extension_count,
+            "policy_count": export_plan.policy_count,
+            "written_count": export_plan.written_count,
+            "skipped_count": export_plan.skipped_count,
+            "skipped_rules": skipped_payload,
         }
         if is_json:
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
             sys.stdout.flush()
         elif not quiet:
-            print(
-                f"Exported {kw_count} keyword rule(s) and {pol_count} policy rule(s) "
-                f"({resolved_fmt}) to '{written_path}'."
-            )
+            _print_export_summary(is_dry=False, target_label=str(written_path))
         sys.exit(0)
 
     return handle_rules_crud_subcommand(

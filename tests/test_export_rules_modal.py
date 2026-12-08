@@ -213,3 +213,106 @@ def test_template_gallery_launches_export_rules_modal(tmp_path):
             assert isinstance(app.screen, ExportRulesModal)
 
     asyncio.run(_test())
+
+
+def test_export_rules_modal_preflight_summary_and_skipped_callout(tmp_path):
+    """Verify ExportRulesModal refreshes preflight summary and renders skipped-rules callout on format change."""
+    from textual.containers import VerticalScroll
+    from textual.widgets import Static
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "preflight_modal.json"))
+        settings.AI_CONSENT_GRANTED = True
+        settings.KEYWORD_RULES = {
+            "invoice": "Finance/Invoices",
+            "receipt": "Finance/Receipts",
+        }
+        settings.LEARNED_RULES = {"agreement_v2": "Docs/Contracts"}
+        settings.EXTENSION_CATEGORIES = {"Docs/Design": [".psd", ".ai"]}
+        settings.POLICIES = [
+            {
+                "type": "pattern",
+                "expression": "*.pdf",
+                "target_path": "Docs/PDFs",
+                "priority": 75,
+            },
+            {
+                "type": "duplicate",
+                "action": "trash",
+                "expression": "*",
+                "target_path": "",
+                "priority": 80,
+            },
+            {
+                "type": "size",
+                "expression": "> 10MB",
+                "target_path": "LargeFiles",
+                "priority": 75,
+            },
+            {
+                "type": "age",
+                "expression": "older than 30d",
+                "target_path": "Archive/Old",
+                "priority": 75,
+            },
+            {
+                "type": "pattern",
+                "expression": "*.tmp",
+                "target_path": "Temp",
+                "enabled": False,
+                "priority": 75,
+            },
+        ]
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+        async with app.run_test() as pilot:
+            await pilot.pause(0.1)
+            modal = ExportRulesModal(settings)
+            app.push_screen(modal)
+            await pilot.pause(0.1)
+
+            sel = modal.query_one("#select-export-format", Select)
+            summary = modal.query_one("#lbl-export-summary", Label)
+            skipped_box = modal.query_one("#export-skipped-box", VerticalScroll)
+            skipped_list = modal.query_one("#lbl-export-skipped-list", Static)
+            btn_export = modal.query_one("#btn-do-export", Button)
+
+            # Default Sortify JSON: all 9 rules written, skipped callout hidden
+            assert "Will write 9 rules" in str(summary.render())
+            assert skipped_box.display is False
+            assert "Export 9 Rules" in str(btn_export.label)
+
+            # Switch to DropIt INI: 5 active written, 4 skipped fail-closed
+            sel.value = "dropit_ini"
+            await pilot.pause(0.1)
+
+            summary_text = str(summary.render())
+            assert "Will write 5 active rules" in summary_text
+            assert "and skip 4 rules" in summary_text
+            assert skipped_box.display is True
+            skipped_text = str(skipped_list.render())
+            assert "DropIt INI has no byte-duplicate check" in skipped_text
+            assert "DropIt INI masks only match filenames" in skipped_text
+            assert "Disabled rule omitted in DropIt INI" in skipped_text
+            assert "Export 5 Rules" in str(btn_export.label)
+
+            # Switch to Hazel: all 9 active rules written, skipped callout hidden
+            sel.value = "hazel"
+            await pilot.pause(0.1)
+            assert "Will write 9 active rules" in str(summary.render())
+            assert skipped_box.display is False
+
+            # Export as DropIt INI and verify exact written/skipped notification
+            sel.value = "dropit_ini"
+            await pilot.pause(0.1)
+            out_ini = tmp_path / "modal_dropit.ini"
+            modal.query_one("#input-export-path", Input).value = str(out_ini)
+            with patch.object(app, "notify") as mock_notify:
+                modal.action_export()
+                await pilot.pause(0.1)
+                assert out_ini.exists()
+                mock_notify.assert_called_once()
+                msg = mock_notify.call_args[0][0]
+                assert "5 written, 4 skipped" in msg
+
+    asyncio.run(_test())
