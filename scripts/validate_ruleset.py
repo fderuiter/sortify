@@ -1,6 +1,6 @@
-"""Audit main branch ruleset enforcement and pull-request branch freshness.
+"""Audit and reconcile main branch ruleset enforcement and pull-request branch freshness.
 
-Supports three complementary checks:
+Supports four complementary modes:
 1. Offline canonical schema check (`--check`, default): verifies `.github/rulesets/main.json`
    enforces active main-branch protection with zero bypass actors, code-owner review,
    stale-review dismissal, linear history, strict Required CI checks, and
@@ -8,21 +8,30 @@ Supports three complementary checks:
 2. Live GitHub API enforcement check (`--live`): queries the GitHub Repository Rulesets API
    to confirm an active branch ruleset on `refs/heads/main` enforces every required rule
    with zero `bypass_actors`.
-3. Branch freshness check (`--check-freshness`): verifies that non-`main` branches and
+3. Idempotent ruleset reconciliation (`--apply`, with optional `--dry-run`): validates
+   `.github/rulesets/main.json` with `validate_ruleset_payload`, creates or updates the
+   `Protect Main Branch` ruleset via the GitHub Repository Rulesets REST API (using a
+   short-lived GitHub App token scoped to `administration: write` or an explicit token),
+   and re-verifies live enforcement with `audit_live_rulesets`.
+4. Branch freshness check (`--check-freshness`): verifies that non-`main` branches and
    pull-request head commits contain current `origin/main` as an ancestor.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import requests
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "main.json"
@@ -31,6 +40,9 @@ MAIN_REF = "refs/heads/main"
 ORIGIN_MAIN_REF = "refs/remotes/origin/main"
 REQUIRED_CI_CONTEXT = "Required CI"
 GITHUB_ACTIONS_INTEGRATION_ID = 15368
+GITHUB_API_VERSION = "2022-11-28"
+RULESET_SYNC_APP_ID_ENV = "RULESET_SYNC_APP_ID"
+RULESET_SYNC_APP_PRIVATE_KEY_ENV = "RULESET_SYNC_APP_PRIVATE_KEY"
 REQUIRED_SIMPLE_RULE_TYPES = ("deletion", "non_fast_forward", "linear_history")
 
 
@@ -161,19 +173,183 @@ def validate_ruleset_payload(
     return errors
 
 
-def check_ruleset_file(ruleset_path: Path = DEFAULT_RULESET_PATH) -> list[str]:
+def load_ruleset_file(
+    ruleset_path: Path = DEFAULT_RULESET_PATH,
+) -> tuple[dict[str, Any] | None, list[str]]:
     """Load and validate a tracked ruleset JSON file on disk."""
     try:
         raw_text = ruleset_path.read_text(encoding="utf-8")
     except OSError as exc:
-        return [f"{ruleset_path}: failed to read ruleset file ({exc})"]
+        return None, [f"{ruleset_path}: failed to read ruleset file ({exc})"]
 
     try:
         payload = json.loads(raw_text)
     except json.JSONDecodeError as exc:
-        return [f"{ruleset_path}: invalid JSON ({exc})"]
+        return None, [f"{ruleset_path}: invalid JSON ({exc})"]
 
-    return validate_ruleset_payload(payload, source_label=str(ruleset_path))
+    errors = validate_ruleset_payload(payload, source_label=str(ruleset_path))
+    if errors or not isinstance(payload, dict):
+        return None, errors
+    return payload, []
+
+
+def check_ruleset_file(ruleset_path: Path = DEFAULT_RULESET_PATH) -> list[str]:
+    """Load and validate a tracked ruleset JSON file on disk."""
+    _, errors = load_ruleset_file(ruleset_path)
+    return errors
+
+
+def _parse_repo(repo: str) -> tuple[str, str]:
+    parts = [part.strip() for part in repo.split("/") if part.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"Invalid repository format {repo!r}; expected 'owner/repo'.")
+    return parts[0], parts[1]
+
+
+def _github_headers(token: str | None) -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def create_github_app_jwt(
+    app_id: str,
+    private_key_pem: str,
+    *,
+    now: int | None = None,
+) -> str:
+    """Create a short-lived RS256 JWT for authenticating as a GitHub App."""
+    app_id_clean = app_id.strip()
+    if not app_id_clean:
+        raise ValueError("GitHub App ID must not be empty.")
+
+    pem_clean = private_key_pem.strip()
+    if "\\n" in pem_clean and "\n" not in pem_clean:
+        pem_clean = pem_clean.replace("\\n", "\n")
+    if not pem_clean:
+        raise ValueError("GitHub App private key must not be empty.")
+
+    private_key = serialization.load_pem_private_key(
+        pem_clean.encode("utf-8"), password=None
+    )
+    if not isinstance(private_key, rsa.RSAPrivateKey):
+        raise ValueError("GitHub App private key must be an RSA private key.")
+
+    ts = int(time.time()) if now is None else int(now)
+    header = {"alg": "RS256", "typ": "JWT"}
+    payload = {
+        "iat": ts - 60,
+        "exp": ts + 540,
+        "iss": app_id_clean,
+    }
+    header_b64 = _b64url_encode(
+        json.dumps(header, separators=(",", ":")).encode("utf-8")
+    )
+    payload_b64 = _b64url_encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    )
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    signature = private_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    return f"{header_b64}.{payload_b64}.{_b64url_encode(signature)}"
+
+
+def mint_github_app_installation_token(
+    app_id: str,
+    private_key_pem: str,
+    repo: str,
+    *,
+    session: Any | None = None,
+) -> str:
+    """Mint a short-lived GitHub App token scoped to administration:write for repo."""
+    owner, repo_name = _parse_repo(repo)
+    jwt_token = create_github_app_jwt(app_id, private_key_pem)
+    jwt_headers = _github_headers(jwt_token)
+    http = session if session is not None else requests
+
+    install_url = f"https://api.github.com/repos/{owner}/{repo_name}/installation"
+    install_resp = http.get(install_url, headers=jwt_headers, timeout=30)
+    if install_resp.status_code != 200:
+        raise RuntimeError(
+            f"Failed to look up GitHub App installation for {owner}/{repo_name}: "
+            f"HTTP {install_resp.status_code}"
+        )
+    install_data = install_resp.json()
+    installation_id = install_data.get("id") if isinstance(install_data, dict) else None
+    if not installation_id:
+        raise RuntimeError(
+            f"GitHub App installation response missing 'id' for {owner}/{repo_name}."
+        )
+
+    token_url = (
+        f"https://api.github.com/app/installations/{installation_id}/access_tokens"
+    )
+    token_resp = http.post(
+        token_url,
+        headers=jwt_headers,
+        json={
+            "repositories": [repo_name],
+            "permissions": {"administration": "write"},
+        },
+        timeout=30,
+    )
+    if token_resp.status_code not in (200, 201):
+        raise RuntimeError(
+            f"Failed to mint GitHub App installation token for {owner}/{repo_name}: "
+            f"HTTP {token_resp.status_code}"
+        )
+    token_data = token_resp.json()
+    minted_token = token_data.get("token") if isinstance(token_data, dict) else None
+    if not minted_token or not isinstance(minted_token, str):
+        raise RuntimeError("GitHub App access_tokens response did not include a token.")
+
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::add-mask::{minted_token}", flush=True)
+
+    return minted_token
+
+
+def resolve_apply_token(
+    repo: str,
+    *,
+    token: str | None = None,
+    app_id: str | None = None,
+    app_private_key: str | None = None,
+    require_app_token: bool = False,
+    session: Any | None = None,
+) -> str:
+    """Resolve an authentication token for --apply, preferring a scoped GitHub App token."""
+    app_id_clean = (app_id or "").strip()
+    app_key_clean = (app_private_key or "").strip()
+
+    if bool(app_id_clean) != bool(app_key_clean):
+        raise ValueError(
+            f"Both {RULESET_SYNC_APP_ID_ENV} and {RULESET_SYNC_APP_PRIVATE_KEY_ENV} must be provided together."
+        )
+
+    if app_id_clean and app_key_clean:
+        return mint_github_app_installation_token(
+            app_id_clean, app_key_clean, repo, session=session
+        )
+
+    if require_app_token:
+        raise ValueError(
+            f"{RULESET_SYNC_APP_ID_ENV} and {RULESET_SYNC_APP_PRIVATE_KEY_ENV} are required when --require-app-token is set."
+        )
+
+    if token and token.strip():
+        return token.strip()
+
+    raise ValueError(
+        "No GitHub App credentials or GITHUB_TOKEN/GH_TOKEN available for --apply."
+    )
 
 
 def fetch_github_rulesets(
@@ -183,18 +359,9 @@ def fetch_github_rulesets(
     session: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch full ruleset definitions for a GitHub repository via the REST API."""
-    parts = [part.strip() for part in repo.split("/") if part.strip()]
-    if len(parts) != 2:
-        raise ValueError(f"Invalid repository format {repo!r}; expected 'owner/repo'.")
-
-    owner, repo_name = parts[0], parts[1]
+    owner, repo_name = _parse_repo(repo)
     base_url = f"https://api.github.com/repos/{owner}/{repo_name}/rulesets"
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = _github_headers(token)
 
     http = session if session is not None else requests
     resp = http.get(
@@ -258,6 +425,140 @@ def audit_live_rulesets(
         candidate_errors.extend(errs)
 
     return candidate_errors
+
+
+def _find_matching_branch_ruleset_id(
+    base_url: str,
+    headers: dict[str, str],
+    target_name: str,
+    *,
+    http: Any,
+) -> int | None:
+    resp = http.get(
+        base_url,
+        headers=headers,
+        params={"includes_parents": "false", "per_page": 100},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    summaries = resp.json()
+    if not isinstance(summaries, list):
+        raise ValueError("Unexpected response from GitHub rulesets list endpoint.")
+
+    for summary in summaries:
+        if not isinstance(summary, dict):
+            continue
+        if summary.get("target") not in (None, "branch"):
+            continue
+        if summary.get("name") == target_name and isinstance(summary.get("id"), int):
+            return summary["id"]
+    return None
+
+
+def apply_ruleset(
+    repo: str,
+    token: str | None = None,
+    *,
+    ruleset_path: Path = DEFAULT_RULESET_PATH,
+    dry_run: bool = False,
+    app_id: str | None = None,
+    app_private_key: str | None = None,
+    require_app_token: bool = False,
+    session: Any | None = None,
+) -> tuple[str, dict[str, Any] | None, list[str]]:
+    """Validate and idempotently apply a branch ruleset via the GitHub REST API.
+
+    Returns ``(action, payload, errors)`` where ``action`` describes the planned or
+    completed operation (e.g. ``'created'``, ``'updated'``, ``'dry-run:create'``,
+    ``'dry-run:update'``, ``'dry-run:plan'``, or ``'error'``).
+    """
+    payload, validation_errors = load_ruleset_file(ruleset_path)
+    if validation_errors or payload is None:
+        return "error", None, validation_errors
+
+    target_name = payload.get("name")
+    if not isinstance(target_name, str) or not target_name.strip():
+        return (
+            "error",
+            None,
+            [f"{ruleset_path}: ruleset payload must include a non-empty 'name'"],
+        )
+
+    try:
+        owner, repo_name = _parse_repo(repo)
+    except ValueError as exc:
+        return "error", None, [f"apply ruleset ({repo}): {exc}"]
+
+    base_url = f"https://api.github.com/repos/{owner}/{repo_name}/rulesets"
+    http = session if session is not None else requests
+
+    if dry_run:
+        has_token = bool(token and token.strip())
+        if not has_token and session is None:
+            return "dry-run:plan", payload, []
+
+        headers = _github_headers(token.strip() if has_token and token else None)
+        try:
+            existing_id = _find_matching_branch_ruleset_id(
+                base_url, headers, target_name, http=http
+            )
+        except (OSError, ValueError, requests.RequestException) as exc:
+            return (
+                "error",
+                payload,
+                [
+                    f"apply ruleset dry-run ({repo}): failed to inspect existing rulesets ({exc})"
+                ],
+            )
+        if existing_id is not None:
+            return f"dry-run:update:{existing_id}", payload, []
+        return "dry-run:create", payload, []
+
+    try:
+        effective_token = resolve_apply_token(
+            repo,
+            token=token,
+            app_id=app_id,
+            app_private_key=app_private_key,
+            require_app_token=require_app_token,
+            session=session,
+        )
+    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+        return "error", None, [f"apply ruleset ({repo}): {exc}"]
+
+    headers = _github_headers(effective_token)
+    try:
+        existing_id = _find_matching_branch_ruleset_id(
+            base_url, headers, target_name, http=http
+        )
+        if existing_id is not None:
+            write_resp = http.put(
+                f"{base_url}/{existing_id}",
+                headers=headers,
+                json=payload,
+                timeout=30,
+            )
+            action = f"updated:{existing_id}"
+        else:
+            write_resp = http.post(
+                base_url,
+                headers=headers,
+                json=payload,
+                timeout=30,
+            )
+            action = "created"
+        write_resp.raise_for_status()
+    except (OSError, ValueError, requests.RequestException) as exc:
+        return (
+            "error",
+            None,
+            [f"apply ruleset ({repo}): GitHub Rulesets API write failed ({exc})"],
+        )
+
+    audit_errors = audit_live_rulesets(repo, effective_token, session=session)
+    if audit_errors:
+        return "error", payload, audit_errors
+    return action, payload, []
 
 
 def _git_output(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -381,14 +682,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Audit live GitHub repository ruleset enforcement via REST API.",
     )
     parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Validate and idempotently create or update the main branch ruleset via GitHub REST API, then verify with --live.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview the validated ruleset payload and planned API operation for --apply without mutating GitHub.",
+    )
+    parser.add_argument(
+        "--require-app-token",
+        action="store_true",
+        help="Require RULESET_SYNC_APP_ID and RULESET_SYNC_APP_PRIVATE_KEY when running --apply.",
+    )
+    parser.add_argument(
         "--repo",
         default=os.environ.get("GITHUB_REPOSITORY", DEFAULT_REPOSITORY),
-        help="GitHub repository in 'owner/repo' format for --live (default: $GITHUB_REPOSITORY or 'fderuiter/sortify').",
+        help="GitHub repository in 'owner/repo' format for --live/--apply (default: $GITHUB_REPOSITORY or 'fderuiter/sortify').",
     )
     parser.add_argument(
         "--token",
         default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
-        help="GitHub API token for --live (default: $GITHUB_TOKEN or $GH_TOKEN).",
+        help="GitHub API token for --live/--apply (default: $GITHUB_TOKEN or $GH_TOKEN).",
     )
     parser.add_argument(
         "--check-freshness",
@@ -411,11 +727,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    run_file_check = args.check or (not args.live and not args.check_freshness)
+    if args.dry_run and not args.apply:
+        print("ERROR: --dry-run requires --apply.", file=sys.stderr)
+        return 1
+
+    run_file_check = args.check or (
+        not args.live and not args.check_freshness and not args.apply
+    )
 
     errors: list[str] = []
+    apply_action: str | None = None
+    apply_payload: dict[str, Any] | None = None
+
     if run_file_check:
         errors.extend(check_ruleset_file(args.ruleset_file))
+    if args.apply:
+        apply_action, apply_payload, apply_errors = apply_ruleset(
+            args.repo,
+            args.token,
+            ruleset_path=args.ruleset_file,
+            dry_run=args.dry_run,
+            app_id=os.environ.get(RULESET_SYNC_APP_ID_ENV),
+            app_private_key=os.environ.get(RULESET_SYNC_APP_PRIVATE_KEY_ENV),
+            require_app_token=args.require_app_token,
+        )
+        errors.extend(apply_errors)
     if args.live:
         errors.extend(audit_live_rulesets(args.repo, args.token))
     if args.check_freshness:
@@ -439,9 +775,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
 
+    if args.apply and args.dry_run and apply_payload is not None:
+        print(f"DRY-RUN ({apply_action}): validated ruleset payload for {args.repo}:")
+        print(json.dumps(apply_payload, indent=2))
+
     modes: list[str] = []
     if run_file_check:
         modes.append("ruleset schema")
+    if args.apply:
+        if args.dry_run:
+            modes.append(f"ruleset apply dry-run ({args.repo}, {apply_action})")
+        else:
+            modes.append(f"ruleset apply ({args.repo}, {apply_action}) and live audit")
     if args.live:
         modes.append(f"live rulesets ({args.repo})")
     if args.check_freshness:
