@@ -237,3 +237,154 @@ class TestCliJsonErrors:
         assert payload["message"] == "Custom operational failure"
         assert payload["retryable"] is False
         assert payload["code"] == "ERR_CUSTOM"
+
+    def test_emit_cli_error_with_error_code_and_hint_json(self):
+        """Verify emit_cli_error emits error_code and hint fields in JSON mode."""
+        stream = io.StringIO()
+        with pytest.raises(SystemExit) as exc_info:
+            emit_cli_error(
+                "Permission denied",
+                error_code="PERMISSION_DENIED",
+                hint="Close any process holding the file and retry.",
+                json_mode=True,
+                exit_code=1,
+                stream=stream,
+            )
+        assert exc_info.value.code == 1
+        payload = json.loads(stream.getvalue())
+        assert payload["status"] == "error"
+        assert payload["message"] == "Permission denied"
+        assert payload["error_code"] == "PERMISSION_DENIED"
+        assert payload["hint"] == "Close any process holding the file and retry."
+
+    def test_emit_cli_error_with_error_code_and_hint_text(self):
+        """Verify emit_cli_error prints error code and Hint: line to stderr in text mode."""
+        stream = io.StringIO()
+        with pytest.raises(SystemExit) as exc_info:
+            emit_cli_error(
+                "Permission denied",
+                error_code="PERMISSION_DENIED",
+                hint="Run 'smart-autosorter ledger retry --latest'.",
+                json_mode=False,
+                exit_code=1,
+                stream=stream,
+            )
+        assert exc_info.value.code == 1
+        output = stream.getvalue()
+        assert "Error [PERMISSION_DENIED]: Permission denied" in output
+        assert "Hint: Run 'smart-autosorter ledger retry --latest'." in output
+
+    def test_exception_boundary_non_json_formats_error_and_hint_without_traceback(
+        self, caplog
+    ):
+        """Verify unhandled non-JSON exceptions log traceback and emit error code + Hint without raw traceback."""
+        with (
+            caplog.at_level("ERROR"),
+            patch(
+                "app.main.handle_sort_command",
+                side_effect=RuntimeError("Simulated unexpected crash"),
+            ),
+        ):
+            code, stdout, stderr = run_cli(["sort", "/dummy/path"])
+            assert code == 1
+            assert stdout.strip() == ""
+            assert "Error [UNEXPECTED_ERROR]: Simulated unexpected crash" in stderr
+            assert "Hint:" in stderr
+            assert "ledger status --failed" in stderr
+            assert "Traceback (most recent call last):" not in stderr
+            assert any(
+                "Simulated unexpected crash" in rec.getMessage()
+                and rec.exc_info is not None
+                for rec in caplog.records
+            )
+
+    def test_exception_boundary_non_json_reraises_when_sortify_debug_enabled(
+        self, monkeypatch
+    ):
+        """Verify SORTIFY_DEBUG=1 causes main() to re-raise raw exceptions in non-JSON mode."""
+        monkeypatch.setenv("SORTIFY_DEBUG", "1")
+        with (
+            patch("sys.argv", ["main.py", "sort", "/dummy/path"]),
+            patch(
+                "app.main.handle_sort_command",
+                side_effect=RuntimeError("Debuggable crash"),
+            ),
+            pytest.raises(RuntimeError, match="Debuggable crash"),
+        ):
+            from app.main import main
+
+            main()
+
+    def test_sort_partial_failure_exit_code_3_json_and_text(self, tmp_path):
+        """Verify sort exits with code 3, status partial_success, failure payload, and retry hint on partial failure."""
+        from app.core.pipeline import SortResult
+
+        target = tmp_path / "inbox"
+        target.mkdir()
+        (target / "ok.txt").write_text("ok", encoding="utf-8")
+        (target / "locked.txt").write_text("locked", encoding="utf-8")
+
+        fake_outcome = SortResult(
+            moved=["ok.txt"],
+            failed=[(str(target / "locked.txt"), "PermissionError: file locked")],
+            session_id="sess_partial_123",
+            summary={"session_id": "sess_partial_123"},
+        )
+
+        with (
+            patch("app.core.pipeline.SortPipeline.plan", return_value={}),
+            patch("app.core.pipeline.SortPipeline.execute", return_value=fake_outcome),
+        ):
+            code, stdout, stderr = run_cli(["sort", str(target), "--json"])
+            assert code == 3
+            payload = json.loads(stdout)
+            assert payload["status"] == "partial_success"
+            assert payload["failed_count"] == 1
+            assert payload["failed"] == [
+                {
+                    "source": str(target / "locked.txt"),
+                    "reason": "PermissionError: file locked",
+                }
+            ]
+            assert payload["session_id"] == "sess_partial_123"
+            assert (
+                "smart-autosorter ledger retry --session-id sess_partial_123"
+                in payload["recovery_hint"]
+            )
+
+            code_txt, _stdout_txt, stderr_txt = run_cli(["sort", str(target)])
+            assert code_txt == 3
+            assert (
+                "Hint: Run 'smart-autosorter ledger retry --session-id sess_partial_123'"
+                in stderr_txt
+            )
+
+    def test_sort_total_failure_exit_code_1_json_and_text(self, tmp_path):
+        """Verify sort exits with code 1 and status failed when all planned moves fail."""
+        from app.core.pipeline import SortResult
+
+        target = tmp_path / "inbox_fail"
+        target.mkdir()
+        (target / "locked.txt").write_text("locked", encoding="utf-8")
+
+        fake_outcome = SortResult(
+            moved=[],
+            failed=[(str(target / "locked.txt"), "PermissionError: file locked")],
+            session_id=None,
+            summary={},
+        )
+
+        with (
+            patch("app.core.pipeline.SortPipeline.plan", return_value={}),
+            patch("app.core.pipeline.SortPipeline.execute", return_value=fake_outcome),
+        ):
+            code, stdout, _stderr = run_cli(["sort", str(target), "--json"])
+            assert code == 1
+            payload = json.loads(stdout)
+            assert payload["status"] == "failed"
+            assert payload["failed_count"] == 1
+            assert "smart-autosorter ledger retry --latest" in payload["recovery_hint"]
+
+            code_txt, _stdout_txt, stderr_txt = run_cli(["sort", str(target)])
+            assert code_txt == 1
+            assert "Hint: Run 'smart-autosorter ledger retry --latest'" in stderr_txt

@@ -1,10 +1,11 @@
-"""CLI subcommand handler for transaction ledger status, reconciliation, and purging."""
+"""CLI subcommand handler for transaction ledger status, reconciliation, retry, and purging."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,95 @@ def __getattr__(name: str) -> Any:
 
         return AppSettings
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _norm_path(path: str) -> str:
+    """Normalize a filesystem path for cross-entry ledger matching."""
+    return os.path.normcase(os.path.abspath(path)) if path else ""
+
+
+def _resolve_entry_base_dir(entry: dict[str, Any]) -> str:
+    """Resolve an effective base directory for a ledger entry."""
+    base_dir = str(entry.get("base_dir") or "").strip()
+    if base_dir:
+        return base_dir
+    src = str(entry.get("source_path") or "").strip()
+    dst = str(entry.get("dest_path") or "").strip()
+    if src and dst and os.path.isabs(src) and os.path.isabs(dst):
+        try:
+            common = os.path.commonpath([src, dst])
+            if common:
+                return common
+        except ValueError:
+            pass
+    if src:
+        return os.path.dirname(os.path.abspath(src))
+    if dst:
+        return os.path.dirname(os.path.abspath(dst))
+    return ""
+
+
+def _filter_unresolved_failed_entries(
+    ledger: MoveLedger,
+    pending_failed: list[dict[str, Any]],
+    *,
+    entry_ids: list[str] | None = None,
+    latest: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter failed ledger entries to unresolved items that lack a newer verified move."""
+    if not pending_failed:
+        return []
+
+    from app.core.moves import EXPORTED_TO_TRASH, VERIFIED
+
+    max_verified_seq: dict[tuple[str, str], int] = {}
+    seen_sessions: set[str] = set()
+    for entry in pending_failed:
+        sid = str(entry.get("session_id") or "")
+        if not sid or sid in seen_sessions:
+            continue
+        seen_sessions.add(sid)
+        for move in ledger.list_moves(sid):
+            if move.state in (VERIFIED, EXPORTED_TO_TRASH):
+                key = (sid, _norm_path(move.src))
+                prev = max_verified_seq.get(key, -1)
+                if move.seq > prev:
+                    max_verified_seq[key] = move.seq
+
+    unresolved: list[dict[str, Any]] = []
+    for entry in pending_failed:
+        sid = str(entry.get("session_id") or "")
+        src = str(entry.get("source_path") or "")
+        seq = int(entry.get("seq", -1))
+        if max_verified_seq.get((sid, _norm_path(src)), -1) > seq:
+            continue
+        unresolved.append(entry)
+
+    if entry_ids:
+        wanted = {str(eid).strip() for eid in entry_ids if str(eid).strip()}
+        unresolved = [e for e in unresolved if str(e.get("entry_id") or "") in wanted]
+    else:
+        # Keep only the latest failed row per (session_id, source_path) so repeated
+        # prior failures for the same file are retried once per invocation.
+        latest_by_src: dict[tuple[str, str], dict[str, Any]] = {}
+        order: list[tuple[str, str]] = []
+        for entry in unresolved:
+            key = (
+                str(entry.get("session_id") or ""),
+                _norm_path(str(entry.get("source_path") or "")),
+            )
+            if key not in latest_by_src:
+                order.append(key)
+            latest_by_src[key] = entry
+        unresolved = [latest_by_src[k] for k in order]
+
+    if latest and unresolved:
+        latest_sid = str(unresolved[-1].get("session_id") or "")
+        unresolved = [
+            e for e in unresolved if str(e.get("session_id") or "") == latest_sid
+        ]
+
+    return unresolved
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -83,6 +173,35 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Execute automated headless reconciliation for interrupted file moves",
     )
     add_ledger_common(p_reconcile)
+
+    p_retry = ledger_subparsers.add_parser(
+        "retry",
+        parents=[build_global_subparser_parent()],
+        help="Retry unresolved failed file moves with MoveLedger journaling and SHA-256 verification",
+    )
+    add_ledger_common(p_retry)
+    p_retry.add_argument(
+        "--session-id",
+        type=str,
+        default=None,
+        help="Retry failed entries for a specific session ID",
+    )
+    p_retry.add_argument(
+        "--latest",
+        action="store_true",
+        help="Retry failed entries from the most recent session with unresolved failures",
+    )
+    p_retry.add_argument(
+        "--entry-id",
+        action="append",
+        default=None,
+        help="Retry a specific failed ledger entry ID (repeatable, e.g. <session_id>:<seq>)",
+    )
+    p_retry.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview eligible failed entries without moving files or writing to the ledger",
+    )
 
     p_purge = ledger_subparsers.add_parser(
         "purge",
@@ -160,7 +279,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
     ledger_cmd = getattr(args, "ledger_command", None)
     if not ledger_cmd:
         emit_cli_error(
-            "Error: Missing ledger subcommand. Use 'status', 'reconcile', 'purge', or 'export'.",
+            "Error: Missing ledger subcommand. Use 'status', 'reconcile', 'retry', 'purge', or 'export'.",
             json_mode=is_json,
             exit_code=2,
         )
@@ -172,7 +291,7 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
     db = None
     lease = None
     ledger: MoveLedger | None = None
-    if ledger_cmd != "export":
+    if ledger_cmd not in ("export", "retry"):
         ledger_db_path = getattr(args, "ledger_db", None)
         if ledger_db_path is None:
             from app.core.services import acquire_services
@@ -277,6 +396,218 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     )
 
             sys.exit(0)
+
+        elif ledger_cmd == "retry":
+            session_id = getattr(args, "session_id", None)
+            latest = bool(getattr(args, "latest", False))
+            entry_ids = getattr(args, "entry_id", None)
+            dry_run = bool(getattr(args, "dry_run", False))
+            ledger_db_path = getattr(args, "ledger_db", None)
+
+            if latest and session_id:
+                emit_cli_error(
+                    "Error: Cannot combine --latest and --session-id.",
+                    error_code="INVALID_ARGUMENT",
+                    hint="Specify either --session-id <id> or --latest, not both.",
+                    json_mode=is_json,
+                    exit_code=2,
+                )
+
+            if dry_run:
+                if ledger_db_path is None:
+                    from app.config import get_app_dir
+                    from app.core.store import STORE_FILENAME
+
+                    ro_db_path = str(get_app_dir() / STORE_FILENAME)
+                else:
+                    ro_db_path = ledger_db_path
+
+                if os.path.exists(ro_db_path):
+                    move_ledger_cls = globals().get("MoveLedger")
+                    if move_ledger_cls is None:
+                        from app.core.moves import MoveLedger as move_ledger_cls
+
+                    ro_ledger = move_ledger_cls(db_path=ro_db_path, auto_init=False)
+                    raw_failed = ro_ledger.get_pending_entries(
+                        session_id=session_id,
+                        failed_only=True,
+                    )
+                    eligible = _filter_unresolved_failed_entries(
+                        ro_ledger,
+                        raw_failed,
+                        entry_ids=entry_ids,
+                        latest=latest,
+                    )
+                else:
+                    eligible = []
+
+                res = {
+                    "status": "success",
+                    "dry_run": True,
+                    "eligible_count": len(eligible),
+                    "entries": eligible,
+                }
+                if is_json:
+                    sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                    sys.stdout.flush()
+                else:
+                    if not quiet:
+                        print(
+                            f"Dry run: {len(eligible)} failed ledger entry(ies) eligible for retry.",
+                            file=sys.stderr,
+                        )
+                    for entry in eligible:
+                        reason = entry.get("failure_reason")
+                        reason_str = f" | Reason: {reason}" if reason else ""
+                        print(
+                            f"  [{entry.get('status')}] {entry.get('entry_id')} | "
+                            f"Source: {entry.get('source_path')} -> Dest: {entry.get('dest_path')}"
+                            f"{reason_str}"
+                        )
+                sys.exit(0)
+
+            from app.core.folder_lock import FolderBusyError
+            from app.core.services import acquire_services
+            from app.core.session import AppSession
+
+            lease = (
+                acquire_services(db_path=ledger_db_path)
+                if ledger_db_path is not None
+                else acquire_services()
+            )
+            ledger = lease.history.moves
+            raw_failed = ledger.get_pending_entries(
+                session_id=session_id,
+                failed_only=True,
+            )
+            eligible = _filter_unresolved_failed_entries(
+                ledger,
+                raw_failed,
+                entry_ids=entry_ids,
+                latest=latest,
+            )
+
+            if not eligible:
+                res = {
+                    "status": "success",
+                    "dry_run": False,
+                    "retried_count": 0,
+                    "verified_count": 0,
+                    "failed_count": 0,
+                    "failed": [],
+                    "sessions": [],
+                }
+                if is_json:
+                    sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                    sys.stdout.flush()
+                elif not quiet:
+                    print(
+                        "No pending failed ledger entries to retry.",
+                        file=sys.stderr,
+                    )
+                sys.exit(0)
+
+            grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for entry in eligible:
+                group_sid = str(entry.get("session_id") or "")
+                group_base = _resolve_entry_base_dir(entry)
+                grouped.setdefault((group_sid, group_base), []).append(entry)
+
+            total_retried = 0
+            total_verified = 0
+            failed_results: list[dict[str, Any]] = []
+            retried_sessions: list[str] = []
+
+            for (group_sid, group_base), group_entries in grouped.items():
+                retry_items = [
+                    {
+                        "entry_id": entry.get("entry_id"),
+                        "session_id": group_sid or None,
+                        "source_path": entry.get("source_path") or "",
+                        "destination_path": entry.get("dest_path") or "",
+                        "pre_hash": entry.get("file_hash") or "",
+                    }
+                    for entry in group_entries
+                ]
+                retry_session = AppSession(
+                    settings,
+                    base_dir=group_base or None,
+                    store=lease.store,
+                )
+                try:
+                    retry_res = retry_session.retry_failed_moves(
+                        retry_items,
+                        session_id=group_sid or None,
+                    )
+                except FolderBusyError as busy_err:
+                    emit_cli_error(
+                        str(busy_err),
+                        error_code="FOLDER_BUSY",
+                        hint="Wait for the active sort or daemon run to finish, then re-run 'smart-autosorter ledger retry'.",
+                        json_mode=is_json,
+                        exit_code=1,
+                    )
+                finally:
+                    retry_session.close()
+
+                if group_sid and group_sid not in retried_sessions:
+                    retried_sessions.append(group_sid)
+
+                audit_report = (retry_res or {}).get("audit_report") or {}
+                total_retried += len(retry_items)
+                total_verified += int(audit_report.get("verified_pass_count", 0))
+                for item in audit_report.get("failed_items") or []:
+                    failed_results.append(
+                        {
+                            "session_id": group_sid or audit_report.get("session_id"),
+                            "source": item.get("source_path") or "",
+                            "destination": item.get("destination_path") or "",
+                            "reason": (
+                                item.get("error")
+                                or item.get("error_description")
+                                or "Retry failed"
+                            ),
+                        }
+                    )
+
+            failed_count = len(failed_results)
+            if failed_count == 0:
+                retry_status = "success"
+                exit_code = 0
+            elif total_verified > 0:
+                retry_status = "partial_success"
+                exit_code = 3
+            else:
+                retry_status = "failed"
+                exit_code = 1
+
+            res = {
+                "status": retry_status,
+                "dry_run": False,
+                "retried_count": total_retried,
+                "verified_count": total_verified,
+                "failed_count": failed_count,
+                "failed": failed_results,
+                "sessions": retried_sessions,
+            }
+
+            if is_json:
+                sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                sys.stdout.flush()
+            else:
+                if not quiet:
+                    print(
+                        f"Ledger retry finished ({retry_status}): "
+                        f"{total_verified}/{total_retried} verified, {failed_count} failed.",
+                        file=sys.stderr,
+                    )
+                for item in failed_results:
+                    print(
+                        f"  Failed: {item['source']}: {item['reason']}",
+                        file=sys.stderr,
+                    )
+
+            sys.exit(exit_code)
 
         elif ledger_cmd == "purge":
             assert ledger is not None
