@@ -25,6 +25,12 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.path_utils import (
+    _resolve_app_dir as _resolve_app_dir,
+)
+from app.core.path_utils import (
+    get_app_dir as get_app_dir,
+)
 from app.core.policy_engine import (
     VALID_MATCH_MODES,
     is_masked_by,
@@ -99,23 +105,6 @@ def _collect_schema_errors(
         logging.warning("JSON schema validation raised", exc_info=True)
         collected.append({"field": "schema", "message": str(e)})
     return collected
-
-
-def _resolve_app_dir() -> Path:
-    """Resolve the app configuration directory path without creating it."""
-    override = os.environ.get("AUTOSORTER_APP_DIR")
-    if override:
-        app_dir = Path(override)
-    else:
-        app_dir = Path.home() / ".autosorter"
-    return app_dir.resolve()
-
-
-def get_app_dir() -> Path:
-    """Get the app configuration directory path."""
-    app_dir = _resolve_app_dir()
-    app_dir.mkdir(parents=True, exist_ok=True)
-    return app_dir.resolve()
 
 
 def get_debug_log_dir() -> Path:

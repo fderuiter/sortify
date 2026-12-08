@@ -6,11 +6,11 @@ import json
 import logging
 import os
 import struct
+import sys
 import threading
 from pathlib import Path
 from typing import Any
 
-import keyring
 from cryptography.fernet import Fernet
 
 from app.core.exceptions import CryptoError
@@ -30,10 +30,52 @@ _session_crypto_cache_lock = threading.RLock()
 _session_crypto_cache: dict[tuple[str, str], "SessionCrypto"] = {}
 _session_crypto_cache_token: tuple[int, int, int, int, str] | None = None
 
-try:
-    import numpy as np
-except ImportError:
-    np = None  # type: ignore[assignment]
+_DISABLED_KEYRING_BACKENDS = frozenset(
+    {
+        "keyring.backends.fail.Keyring",
+        "keyring.backends.null.Keyring",
+    }
+)
+
+
+def _get_loaded_numpy() -> Any:
+    """Return the loaded numpy module from sys.modules without importing it."""
+    np_mod = sys.modules.get("numpy")
+    if np_mod is None or getattr(np_mod, "ndarray", None) is None:
+        return None
+    return np_mod
+
+
+def _get_keyring() -> Any:
+    """Lazily load keyring, short-circuiting fail/null backends when not already loaded."""
+    if "keyring" in globals():
+        return globals()["keyring"]
+    loaded = sys.modules.get("keyring")
+    if loaded is not None:
+        return loaded
+    backend = os.environ.get("PYTHON_KEYRING_BACKEND", "").strip()
+    if backend in _DISABLED_KEYRING_BACKENDS:
+        return None
+    import keyring as _keyring
+
+    return _keyring
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve deferred module attributes (np, keyring) via PEP 562."""
+    if name == "np":
+        try:
+            import numpy as _np
+
+            return _np
+        except ImportError:
+            return None
+    if name == "keyring":
+        import keyring as _keyring
+
+        return _keyring
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 try:
     import sqlite3 as _stdlib_sqlite3
@@ -121,14 +163,18 @@ def _norm_cache_path(path: Path | str) -> str:
 
 def _current_keyring_token() -> tuple[int, int, int, int, str]:
     """Build a token identifying the active keyring callables and backend env."""
-    core_mod = getattr(keyring, "core", None)
+    backend_env = os.environ.get("PYTHON_KEYRING_BACKEND", "")
+    kr = _get_keyring()
+    if kr is None:
+        return (0, 0, 0, 0, backend_env)
+    core_mod = getattr(kr, "core", None)
     backend_obj = getattr(core_mod, "_keyring_backend", None)
     return (
         id(backend_obj),
-        id(keyring.get_password),
-        id(keyring.set_password),
-        id(keyring.delete_password),
-        os.environ.get("PYTHON_KEYRING_BACKEND", ""),
+        id(getattr(kr, "get_password", None)),
+        id(getattr(kr, "set_password", None)),
+        id(getattr(kr, "delete_password", None)),
+        backend_env,
     )
 
 
@@ -208,8 +254,14 @@ def _keyring_get_password(
         _sync_keyring_probe_state()
         if _keyring_read_available is False:
             return None
+        kr = _get_keyring()
+        if kr is None:
+            _keyring_read_available = False
+            _keyring_write_available = False
+            _keyring_probe_token = _current_keyring_token()
+            return None
         try:
-            value = _call_keyring_bounded(keyring.get_password, service, account)
+            value = _call_keyring_bounded(kr.get_password, service, account)
             _keyring_read_available = True
             _keyring_probe_token = _current_keyring_token()
             return value
@@ -234,8 +286,13 @@ def _keyring_set_password(
         _sync_keyring_probe_state()
         if _keyring_write_available is False:
             return False
+        kr = _get_keyring()
+        if kr is None:
+            _keyring_write_available = False
+            _keyring_probe_token = _current_keyring_token()
+            return False
         try:
-            _call_keyring_bounded(keyring.set_password, service, account, secret)
+            _call_keyring_bounded(kr.set_password, service, account, secret)
             _keyring_write_available = True
             _keyring_probe_token = _current_keyring_token()
             return True
@@ -254,8 +311,12 @@ def _keyring_delete_password(service: str, account: str) -> bool:
         _sync_keyring_probe_state()
         if _keyring_read_available is False:
             return False
+        kr = _get_keyring()
+        if kr is None:
+            _keyring_probe_token = _current_keyring_token()
+            return False
         try:
-            _call_keyring_bounded(keyring.delete_password, service, account)
+            _call_keyring_bounded(kr.delete_password, service, account)
             _keyring_probe_token = _current_keyring_token()
             return True
         except Exception as del_err:  # noqa: BLE001 - keyring backends raise arbitrary errors
@@ -1164,8 +1225,10 @@ class VectorBuffer:
                 if vector._buffer is not None:
                     self._buffer = bytearray(vector._buffer)
                     self._dim = vector._dim
-            elif np is not None and isinstance(vector, np.ndarray):
-                arr = vector.astype(np.float32)
+            elif (np_mod := _get_loaded_numpy()) is not None and isinstance(
+                vector, np_mod.ndarray
+            ):
+                arr = vector.astype(np_mod.float32)
                 self._dim = len(arr)
                 self._buffer = bytearray(arr.tobytes())
             elif isinstance(vector, (list, tuple)):
@@ -1223,7 +1286,9 @@ def zero_vector_buffer(target: Any) -> None:
     elif isinstance(target, bytearray):
         for i in range(len(target)):
             target[i] = 0
-    elif np is not None and isinstance(target, np.ndarray):
+    elif (np_mod := _get_loaded_numpy()) is not None and isinstance(
+        target, np_mod.ndarray
+    ):
         target.fill(0)
     elif isinstance(target, (list, tuple, set)):
         for item in target:
