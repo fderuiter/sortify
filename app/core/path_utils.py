@@ -338,6 +338,23 @@ def get_sanitized_username() -> str:
     return sanitized
 
 
+def _resolve_app_dir() -> Path:
+    """Resolve the app configuration directory path without creating it."""
+    override = os.environ.get("AUTOSORTER_APP_DIR")
+    if override:
+        app_dir = Path(override)
+    else:
+        app_dir = Path.home() / ".autosorter"
+    return app_dir.resolve()
+
+
+def get_app_dir() -> Path:
+    """Get the app configuration directory path."""
+    app_dir = _resolve_app_dir()
+    app_dir.mkdir(parents=True, exist_ok=True)
+    return app_dir.resolve()
+
+
 def get_session_base_dir() -> Path:
     """Get the standard base directory for sessions isolated by operating system user."""
     user_str = get_sanitized_username()

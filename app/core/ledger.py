@@ -9,10 +9,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app.config import get_app_dir
 from app.core import db_conn
 from app.core.db_conn import DB_ERRORS, get_db_connection
 from app.core.migrations import Migration, migrate, schema_version, table_columns
+from app.core.path_utils import get_app_dir
 from app.core.text_utils import sanitize_secret_patterns
 
 logger = logging.getLogger(__name__)
