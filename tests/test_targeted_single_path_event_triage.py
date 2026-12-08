@@ -11,6 +11,7 @@ from app.core.analyzer import IncrementalAnalyzer
 from app.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
+    DaemonState,
     FileChangeEvent,
 )
 from app.core.db import Database
@@ -44,7 +45,7 @@ def test_daemon_handler_enqueues_event_without_recalculation(tmp_path):
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue()
 
     try:
@@ -384,7 +385,7 @@ async def test_triage_file_path_passes_target_paths_and_no_get_files_recursively
     settings = DummySettings()
     settings.AUTO_QUARANTINE_RATINGS = []
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     test_file = tmp_path / "single_drop_invoice.pdf"
     test_file.write_text("invoice text")
@@ -425,7 +426,7 @@ async def test_triage_file_path_missing_file_handled_gracefully(tmp_path, caplog
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     missing_path = str(tmp_path / "non_existent_file.pdf")
 
@@ -446,7 +447,7 @@ async def test_reconciliation_audit_enqueues_untracked_files(tmp_path):
 
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_loop = None
     daemon._event_queue = asyncio.PriorityQueue()
 
@@ -479,7 +480,7 @@ async def test_triage_moves_files_off_the_event_loop(tmp_path, session_db):
     settings = DummySettings()
     settings.AUTO_QUARANTINE_RATINGS = []
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     test_file = tmp_path / "slow_invoice.pdf"
     test_file.write_text("invoice text")

@@ -20,7 +20,7 @@ from textual import events
 from textual.widgets import Button, DataTable, Input, Label, Select, Tree
 
 from app.config import AppSettings, Settings
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.domain_contracts import SortingPlanNodeModel
 from app.core.extractor_strategies import extract_embedded_date
 from app.core.file_renamer import ContextExtractor, FileRenamerEngine
@@ -553,7 +553,7 @@ def test_end_to_end_cli_pipeline_and_daemon_execute_metadata_policies(
     daemon_settings.flush()
 
     daemon = ContinuousWatchdogDaemon(daemon_settings, str(daemon_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._run_sorting_sync(threading.Event())
 
     expected_daemon_dest = (

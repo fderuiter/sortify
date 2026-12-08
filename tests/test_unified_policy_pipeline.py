@@ -17,7 +17,7 @@ import pytest
 from openpyxl.comments import Comment
 
 from app.config import AppSettings
-from app.core.daemon import ContinuousWatchdogDaemon, FileChangeEvent
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState, FileChangeEvent
 from app.core.db_conn import clear_connection_cache
 from app.core.metadata import MetadataPass
 from app.core.moves import VERIFIED
@@ -498,7 +498,7 @@ async def test_daemon_phase0_starter_packs_route_three_files_with_zero_duplicate
 
     try:
         daemon = ContinuousWatchdogDaemon(settings, str(ws))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
         try:
             for fp in (f1, f2, f3):
                 await daemon._triage_file_path(str(fp))
@@ -635,7 +635,7 @@ async def test_daemon_started_outside_base_dir_reconciles_all_preexisting_files(
 
     try:
         daemon = ContinuousWatchdogDaemon(settings, str(watched_dir))
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
         daemon._event_queue = asyncio.PriorityQueue()
         try:
             await daemon._run_reconciliation_audit()
