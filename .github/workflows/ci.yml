@@ -263,6 +263,21 @@ jobs:
       run: |
         uv run ruff format --check .
 
+    - name: Run Pre-Commit Hygiene Hooks
+      run: |
+        set -euo pipefail
+        for hook in \
+          check-added-large-files \
+          check-case-conflict \
+          check-json \
+          check-toml \
+          check-yaml \
+          check-merge-conflict \
+          debug-statements \
+          forbid-cache-files; do
+          uv run pre-commit run "$hook" --all-files
+        done
+
     - name: Validate External Links
       run: |
         uv run python scripts/validate_links.py --local-only

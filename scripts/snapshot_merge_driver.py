@@ -509,8 +509,9 @@ def run_svg_merge_driver(
     return 1
 
 
-def run_git_setup():
+def run_git_setup(repo_root: str | os.PathLike[str] | None = None) -> int:
     """Configure local Git repository with custom merge drivers."""
+    cwd = os.fspath(repo_root) if repo_root is not None else None
     cmds = [
         [
             "git",
@@ -522,28 +523,28 @@ def run_git_setup():
             "git",
             "config",
             "merge.snapshot-json.driver",
-            "python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P",
+            "uv run python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P",
         ],
         ["git", "config", "merge.snapshot-svg.name", "Snapshot SVG 3-way merge driver"],
         [
             "git",
             "config",
             "merge.snapshot-svg.driver",
-            "python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P",
+            "uv run python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P",
         ],
     ]
     for cmd in cmds:
         try:
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, cwd=cwd, check=True)
         except Exception as e:
             print(
                 f"Error executing git config command {' '.join(cmd)}: {e}",
                 file=sys.stderr,
             )
-            sys.exit(1)
+            return 1
 
     print("Successfully configured snapshot merge drivers in git config.")
-    sys.exit(0)
+    return 0
 
 
 def run_cli_resolver(file_path: str | None = None):
@@ -711,7 +712,7 @@ def main():
     parsed, unknown = parser.parse_known_args()
 
     if parsed.setup:
-        run_git_setup()
+        sys.exit(run_git_setup())
 
     if parsed.cli:
         target_file = parsed.args[0] if parsed.args else None
