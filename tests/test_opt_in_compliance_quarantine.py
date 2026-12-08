@@ -10,7 +10,7 @@ from textual.widgets import Input, Switch
 
 from app.cli.quarantine_cli import handle_quarantine_command
 from app.config import AppSettings, Settings
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.db import Database
 from app.core.db_conn import clear_connection_cache
 from app.core.db_worker import DBWorker
@@ -481,7 +481,7 @@ async def test_daemon_skips_unchanged_released_file_and_reholds_when_modified(
     settings = Settings()
     settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL", "HIGH"]
     daemon = ContinuousWatchdogDaemon(settings, str(ws))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     try:
         # 1. Initial arrival holds the file in quarantine
