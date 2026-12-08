@@ -139,7 +139,7 @@ Clustering groups documents with similar wording and names each folder after its
 
 ## Supported File Formats
 
-Text is extracted from `.txt`, `.docx`, `.csv`, `.xlsx`, `.xls` and `.pdf`. With the optional `ml` extra installed, images (`.png`, `.jpg`, `.jpeg`) are read with OCR and audio (`.mp3`, `.wav`, `.m4a`) is transcribed with Whisper (which needs `ffmpeg` and `whisper` on your `PATH`). Every other file type is still sorted, into an extension category folder.
+Text is extracted from `.txt`, `.docx`, `.pptx`, `.odt`, `.rtf`, `.eml`, `.csv`, `.tsv`, `.xlsx`, `.xls`, `.pdf`, and structured text formats (`.md`, `.rst`, `.log`, `.json`, `.yaml`, `.yml`, `.html`, `.xml`). With the optional `ml` extra installed (`uv sync --extra ml`), images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp`) are read with EasyOCR in strictly offline mode (`download_enabled=False`, requiring pre-provisioned `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_PATH`) and audio (`.mp3`, `.wav`, `.m4a`) is transcribed with `openai-whisper` (which requires `ffmpeg` and `whisper` on your `PATH`). Inspect local engine readiness anytime with `smart-autosorter model status` or `[Ctrl+G]` in the TUI. Every other file type is still sorted into an extension category folder.
 
 ## Undoing a Run
 

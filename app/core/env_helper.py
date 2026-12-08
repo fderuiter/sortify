@@ -6,10 +6,13 @@ can resolve decoupled modules from the local cache, and do not pop up terminal w
 """
 
 import contextlib
+import errno
 import logging
 import os
+import shutil
 import subprocess
 import sys
+from typing import Any
 
 from app.config import get_app_dir
 
@@ -577,6 +580,26 @@ def get_subprocess_startupinfo():
     return None
 
 
+def _ensure_sandbox_executable(cmd: Any, env: dict[str, str] | None = None) -> None:
+    """Verify the target command exists before wrapping in Linux ``unshare`` + ``sh``.
+
+    Raises ``FileNotFoundError`` matching un-sandboxed ``subprocess.Popen``
+    semantics so missing binaries do not silently exit with shell code 127.
+    """
+    if not cmd:
+        return
+    executable = str(cmd[0])
+    if not executable:
+        return
+    if os.path.sep in executable or (os.path.altsep and os.path.altsep in executable):
+        if os.path.isfile(executable) and os.access(executable, os.X_OK):
+            return
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), executable)
+    search_path = (env or os.environ).get("PATH")
+    if shutil.which(executable, path=search_path) is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), executable)
+
+
 def spawn_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
     """Spawn a background process asynchronously with platform-specific sandboxing if sandbox=True.
 
@@ -606,6 +629,8 @@ def spawn_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
             )
 
         if sys.platform == "linux":
+            effective_env = get_cleaned_env(kwargs.get("env"))
+            _ensure_sandbox_executable(cmd, effective_env)
             cmd = [
                 "unshare",
                 "-n",
@@ -669,6 +694,8 @@ def run_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
             )
 
         if sys.platform == "linux":
+            effective_env = get_cleaned_env(kwargs.get("env"))
+            _ensure_sandbox_executable(cmd, effective_env)
             cmd = [
                 "unshare",
                 "-n",
