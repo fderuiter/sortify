@@ -24,6 +24,7 @@ on:
       - 'scripts/build.py'
       - 'scripts/check_release_changes.py'
       - 'scripts/offline_bundle_utils.py'
+      - 'scripts/verify_compiled_executable.py'
       - 'scripts/verify_pe_dependencies.py'
       - 'smart-autosorter.spec'
       - 'uv.lock'
@@ -133,41 +134,11 @@ jobs:
           uv run python scripts/verify_pe_dependencies.py
 
       - name: Verify compiled executable (Smoke Test)
-        shell: python
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
           CPU_BUILD: "1"
         run: |
-          import subprocess, sys, os
-          exe_ext = ".exe" if sys.platform == "win32" else ""
-          cli_exe = os.path.join("dist", "smart-autosorter", f"smart-autosorter{exe_ext}")
-          if not os.path.exists(cli_exe):
-              print(f"Missing CLI executable target: {cli_exe}")
-              sys.exit(1)
-          res = subprocess.run([cli_exe, "--smoke-test"])
-          if res.returncode != 0:
-              print(f"Smoke test failed with exit code {res.returncode}")
-              found_log = False
-              for path in [
-                  "smoke_test_error.txt",
-                  os.path.join("dist", "smart-autosorter", "smoke_test_error.txt"),
-                  os.path.expanduser(os.path.join("~", ".autosorter", "smoke_test_error.txt")),
-              ]:
-                  if os.path.exists(path):
-                      with open(path, "r", encoding="utf-8", errors="replace") as f:
-                          print("=== smoke_test_error.txt ===")
-                          print(f.read())
-                      found_log = True
-                      break
-              if not found_log:
-                  print("No smoke_test_error.txt found.")
-              sys.exit(res.returncode)
-          help_res = subprocess.run([cli_exe, "--help"], capture_output=True, text=True)
-          if help_res.returncode != 0 or not help_res.stdout.strip():
-              print(f"CLI --help check failed with exit code {help_res.returncode}")
-              if help_res.stderr:
-                  print(help_res.stderr)
-              sys.exit(help_res.returncode or 1)
+          python scripts/verify_compiled_executable.py
 
       - name: Package as Archive (Windows)
         if: runner.os == 'Windows'

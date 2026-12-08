@@ -40,7 +40,10 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
     )
     assert fast_step is not None
     assert "if" not in fast_step
-    assert 'pytest -m "not slow"' in fast_step.get("run", "")
+    assert (
+        'python scripts/run_pytest_with_failure_dump.py -m "not slow"'
+        in fast_step.get("run", "")
+    )
     assert "--cov=app" in fast_step.get("run", "")
     assert "--cov-branch" in fast_step.get("run", "")
 
@@ -105,6 +108,10 @@ def test_static_checks_doc_build_gating_includes_mkdocs_site_validator(
     _run_git(repo_dir, "config", "user.name", "Test User")
     _run_git(repo_dir, "config", "user.email", "test@example.com")
     (repo_dir / "scripts").mkdir()
+    (repo_dir / "scripts" / "detect_docs_build_flag.py").write_text(
+        Path("scripts/detect_docs_build_flag.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     (repo_dir / "scripts" / "mkdocs_site_validator.py").write_text(
         "x = 1\n", encoding="utf-8"
     )
