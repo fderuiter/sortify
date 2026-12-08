@@ -1684,7 +1684,7 @@ def test_tui_dropzone_modal_help_button_and_error(temp_workspace):
             await pilot.pause(0.05)
 
             btn_help = modal.query_one("#btn-help", Button)
-            assert btn_help.has_class("hidden")
+            assert not btn_help.has_class("hidden")
 
             # Submit invalid path
             modal.query_one(
@@ -1744,7 +1744,7 @@ def test_tui_settings_modal_help_button_on_validation_error(temp_workspace):
             await pilot.pause(0.05)
 
             btn_help = modal.query_one("#btn-help", Button)
-            assert btn_help.has_class("hidden")
+            assert not btn_help.has_class("hidden")
 
             # Set invalid concurrency
             modal.query_one("#input-concurrency", Input).value = "invalid_int"
@@ -1783,7 +1783,7 @@ def test_tui_settings_modal_protected_paths_tilde_expansion_and_validation(
             modal = app.screen
             assert isinstance(modal, SettingsModal)
             btn_help = modal.query_one("#btn-help", Button)
-            assert btn_help.has_class("hidden")
+            assert not btn_help.has_class("hidden")
 
             for bad_path in (
                 "relative/protected",
@@ -3124,6 +3124,7 @@ def test_tui_shortcut_cheat_sheet_includes_all_dialog_sections(temp_workspace):
                 "Audit Report:",
                 "Command Palette:",
                 "Quarantine Vault:",
+                "Rename:",
                 "Rollback Confirm:",
             ):
                 assert expected_heading in h2_titles
@@ -3132,6 +3133,11 @@ def test_tui_shortcut_cheat_sheet_includes_all_dialog_sections(temp_workspace):
                 str(lbl.render()) for lbl in modal.query(".shortcut-row")
             )
             for expected_entry in (
+                "d / Shift+D",
+                "g / Shift+G",
+                "Extraction Preview",
+                "Alt+R",
+                "Reset to Original",
                 "Toggle Rule",
                 "Edit Rule",
                 "Delete Rule",
@@ -3150,6 +3156,7 @@ def test_tui_shortcut_cheat_sheet_includes_all_dialog_sections(temp_workspace):
                 "Toggle selection",
             ):
                 assert expected_entry in rows_text
+            assert "Launch PDF extraction strategy preview" not in rows_text
 
     asyncio.run(_test())
 
@@ -3388,6 +3395,217 @@ def test_tui_auto_rescans_unedited_mock_plan_when_ai_becomes_active_and_respects
             app.app_session.analyzer.embedding_manager.is_mock = False
             assert app._should_auto_rescan_mock_session() is False
 
+        DownloadManager.reset_instance()
+
+    asyncio.run(_test())
+
+
+def test_tui_contextual_help_key_routing_and_visible_help_buttons(temp_workspace):
+    """Verify ? and F1 route topic modals to TroubleshootingHelpModal while preserving non-topic cheat sheet behavior."""
+    from textual.widgets import Button, Input
+
+    from app.ui.modals.command_palette import CommandPaletteModal
+    from app.ui.modals.help import TroubleshootingHelpModal
+    from app.ui.modals.models import ModelManagerModal
+    from app.ui.modals.wizard import WizardModal
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings.ENABLE_CHARACTER_KEY_SHORTCUTS = True
+
+    async def _test():
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+        async with app.run_test(size=(120, 45)) as pilot:
+            await pilot.pause(0.05)
+
+            topic_cases = [
+                (ModelManagerModal(settings), "Model download failures"),
+                (
+                    WizardModal(settings, current_dir=temp_workspace),
+                    "Granting consent and retrying the download",
+                ),
+                (SettingsModal(settings), "Settings configuration"),
+                (DropZoneModal(settings, temp_workspace), "DropZone errors"),
+            ]
+
+            for modal, expected_title in topic_cases:
+                app.push_screen(modal)
+                await pilot.pause(0.05)
+
+                btn_help = modal.query_one("#btn-help", Button)
+                assert not btn_help.has_class("hidden")
+
+                # Focusing an Input blocks '?' while F1 opens the contextual offline guide
+                inputs = list(modal.query(Input))
+                if inputs:
+                    inputs[0].focus()
+                    await pilot.pause(0.05)
+                    await pilot.press("question_mark")
+                    await pilot.pause(0.05)
+                    assert app.screen is modal
+
+                # F1 opens contextual TroubleshootingHelpModal
+                await pilot.press("f1")
+                await pilot.pause(0.05)
+                assert isinstance(app.screen, TroubleshootingHelpModal)
+                assert app.screen.section_title == expected_title
+
+                # Pressing F1 again closes TroubleshootingHelpModal
+                await pilot.press("f1")
+                await pilot.pause(0.05)
+                assert app.screen is modal
+
+                # Focusing a Button lets '?' open the contextual guide
+                btn_help.focus()
+                await pilot.pause(0.05)
+                await pilot.press("question_mark")
+                await pilot.pause(0.05)
+                assert isinstance(app.screen, TroubleshootingHelpModal)
+                assert app.screen.section_title == expected_title
+
+                # Keyboard Shortcuts button opens ShortcutCheatSheetModal from help viewer
+                app.screen.action_open_shortcuts()
+                await pilot.pause(0.05)
+                assert isinstance(app.screen, ShortcutCheatSheetModal)
+                await pilot.press("escape")
+                await pilot.pause(0.05)
+                assert isinstance(app.screen, TroubleshootingHelpModal)
+
+                # Pressing '?' closes TroubleshootingHelpModal
+                await pilot.press("question_mark")
+                await pilot.pause(0.05)
+                assert app.screen is modal
+
+                app.pop_screen()
+                await pilot.pause(0.05)
+
+            # Non-topic modal still opens ShortcutCheatSheetModal on F1
+            palette = CommandPaletteModal()
+            app.push_screen(palette)
+            await pilot.pause(0.05)
+            await pilot.press("f1")
+            await pilot.pause(0.05)
+            assert isinstance(app.screen, ShortcutCheatSheetModal)
+            await pilot.press("escape")
+            await pilot.pause(0.05)
+            assert app.screen is palette
+
+    asyncio.run(_test())
+
+
+def test_tui_troubleshooting_modal_offline_relative_link_navigation_and_guards(
+    temp_workspace,
+):
+    """Verify relative docs/ links render in place with #btn-back, outside paths are blocked, and https links open browser."""
+    from textual.widgets import Button, Markdown
+
+    from app.ui.modals.help import TroubleshootingHelpModal
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _test():
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+        async with app.run_test(size=(110, 45)) as pilot:
+            await pilot.pause(0.05)
+            opened_urls: list[str] = []
+            app.open_url = lambda url, **kwargs: opened_urls.append(url)
+
+            help_modal = TroubleshootingHelpModal(
+                help_url=f"{TROUBLESHOOTING_URL}#granting-consent-and-retrying-the-download"
+            )
+            app.push_screen(help_modal)
+            await pilot.pause(0.05)
+
+            btn_back = help_modal.query_one("#btn-back", Button)
+            md = help_modal.query_one("#help-markdown", Markdown)
+            assert btn_back.has_class("hidden")
+            assert (
+                help_modal.section_title == "Granting consent and retrying the download"
+            )
+
+            # 1. Follow relative link to user_guide.md#offline-mode in place
+            md.post_message(Markdown.LinkClicked(md, "user_guide.md#offline-mode"))
+            await pilot.pause(0.05)
+            assert opened_urls == []
+            assert not btn_back.has_class("hidden")
+            assert help_modal.section_found is True
+            assert "offline" in help_modal.section_title.lower()
+
+            # 2. Click Back to return to original troubleshooting section
+            help_modal.action_back()
+            await pilot.pause(0.05)
+            assert btn_back.has_class("hidden")
+            assert (
+                help_modal.section_title == "Granting consent and retrying the download"
+            )
+
+            # 3. Reject relative traversal outside bundled docs/ and file: URIs
+            md.post_message(Markdown.LinkClicked(md, "../README.md"))
+            await pilot.pause(0.05)
+            assert opened_urls == []
+            assert (
+                help_modal.section_title == "Granting consent and retrying the download"
+            )
+            assert btn_back.has_class("hidden")
+
+            md.post_message(Markdown.LinkClicked(md, "file:///etc/passwd"))
+            await pilot.pause(0.05)
+            assert opened_urls == []
+            assert btn_back.has_class("hidden")
+
+            # 4. Forward https:// links explicitly to app.open_url
+            ext_url = "https://github.com/fderuiter/sortify"
+            md.post_message(Markdown.LinkClicked(md, ext_url))
+            await pilot.pause(0.05)
+            assert opened_urls == [ext_url]
+
+    asyncio.run(_test())
+
+
+def test_tui_model_manager_download_error_includes_help_url(temp_workspace):
+    """Verify ModelManagerModal passes #model-download-failures help_url on download errors."""
+    from app.core.downloader import DownloadManager
+    from app.ui.modals.models import ModelManagerModal
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _test():
+        DownloadManager.reset_instance()
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+        async with app.run_test(size=(120, 45)) as pilot:
+            modal = ModelManagerModal(settings)
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            with (
+                patch.object(
+                    DownloadManager,
+                    "start_download",
+                    side_effect=RuntimeError("network unreachable"),
+                ),
+                patch("app.ui.notifications.notify") as mock_notify,
+            ):
+                modal.action_start_download()
+                await pilot.pause(0.05)
+
+            mock_notify.assert_called_once()
+            assert (
+                mock_notify.call_args.kwargs.get("help_url")
+                == f"{TROUBLESHOOTING_URL}#model-download-failures"
+            )
+            assert modal.announcements
+            assert (
+                modal.announcements[-1].get("help_url")
+                == f"{TROUBLESHOOTING_URL}#model-download-failures"
+            )
         DownloadManager.reset_instance()
 
     asyncio.run(_test())

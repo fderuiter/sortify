@@ -226,7 +226,7 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  D           - Scan nested subfolders (Max Scan Depth 5)",
+                    "  d / Shift+D - Scan nested subfolders (Max Scan Depth 5)",
                     classes="shortcut-row",
                 )
                 yield Label(
@@ -259,7 +259,7 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  Ctrl+X      - Launch PDF extraction strategy preview",
+                    "  Ctrl+X      - Extraction Preview (documents, spreadsheets, images, audio)",
                     classes="shortcut-row",
                 )
                 yield Label(
@@ -279,13 +279,14 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     classes="shortcut-row",
                 )
                 yield Label(
-                    "  G           - Create a sample dataset to try sorting on",
+                    "  g / Shift+G - Create a sample dataset to try sorting on",
                     classes="shortcut-row",
                 )
 
                 yield Heading("Help & System:", level=2, classes="section-title")
                 yield Label(
-                    "  ? / F1      - Open shortcut cheat sheet", classes="shortcut-row"
+                    "  ? / F1      - Open contextual help or shortcut cheat sheet",
+                    classes="shortcut-row",
                 )
                 yield Label(
                     "  Ctrl+Alt+K  - Toggle single-character keyboard shortcuts",
@@ -329,6 +330,9 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                 yield Label("  i           - Re-inspect item", classes="shortcut-row")
                 yield Label("  Ctrl+R      - Refresh vault", classes="shortcut-row")
 
+                yield Heading("Rename:", level=2, classes="section-title")
+                yield Label("  Alt+R       - Reset to Original", classes="shortcut-row")
+
                 yield Heading("Rollback Confirm:", level=2, classes="section-title")
                 yield Label("  Space       - Toggle selection", classes="shortcut-row")
 
@@ -351,12 +355,12 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
 
 
 class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
-    """Offline contextual troubleshooting viewer backed by bundled ``docs/troubleshooting.md``."""
+    """Offline contextual troubleshooting viewer backed by bundled ``docs/`` guides."""
 
     BINDINGS = [
         Binding("escape", "close", "Close dialog", show=True),
-        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
-        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+        Binding("question_mark", "close", "Close dialog", show=False),
+        Binding("f1", "close", "Close dialog", show=False),
     ]
 
     MODAL_CSS = """
@@ -369,6 +373,9 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     .button-row Button {
         margin-left: 1;
     }
+    #btn-back.hidden {
+        display: none;
+    }
     Button:focus {
         border: heavy $accent;
         text-style: bold;
@@ -378,8 +385,17 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         &.compact .modal-box, &.narrow .modal-box {
             max-height: 96%;
         }
+        &.narrow .button-row {
+            layout: grid;
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+            grid-gutter: 0 1;
+            height: auto;
+        }
         &.narrow .button-row Button {
+            width: 100%;
             min-width: 0;
+            margin-left: 0;
             padding: 0 1;
         }
     }
@@ -402,6 +418,17 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
 
         self.help_url: str = resolved_url
         self.docs_path: Path | str | None = docs_path
+        self._current_doc_path: Path = (
+            Path(docs_path).resolve()
+            if docs_path is not None
+            else (Path(get_base_path()) / "docs" / "troubleshooting.md").resolve()
+        )
+        self._docs_root: Path = (
+            self._current_doc_path.parent.resolve()
+            if docs_path is not None
+            else (Path(get_base_path()) / "docs").resolve()
+        )
+        self._history: list[tuple[Path, str, str, str, str, bool]] = []
         _, _, raw_anchor = self.help_url.partition("#")
         self.section_anchor: str = raw_anchor.strip().lower()
         (
@@ -411,7 +438,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         ) = extract_troubleshooting_section(self.help_url, docs_path=docs_path)
 
     def compose(self) -> ComposeResult:
-        """Compose local troubleshooting section viewer and optional browser button."""
+        """Compose local troubleshooting section viewer and navigation controls."""
         with ModalBox(classes="modal-box"):
             yield Heading(
                 f"Troubleshooting: {self.section_title}",
@@ -420,8 +447,27 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 id="modal-title",
             )
             with Vertical(classes="modal-body"):
-                yield Markdown(self.section_markdown, id="help-markdown")
+                yield Markdown(
+                    self.section_markdown,
+                    id="help-markdown",
+                    open_links=False,
+                )
             with Horizontal(classes="button-row"):
+                btn_back = Button(
+                    "Back",
+                    id="btn-back",
+                    variant="default",
+                    classes="hidden",
+                )
+                btn_back.tooltip = "Return to the previous help guide section"
+                yield btn_back
+                btn_shortcuts = Button(
+                    "Keyboard Shortcuts",
+                    id="btn-shortcuts",
+                    variant="default",
+                )
+                btn_shortcuts.tooltip = "Open the keyboard shortcuts cheat sheet"
+                yield btn_shortcuts
                 if self.help_url and self.help_url.startswith(("http:", "https:")):
                     btn_browser = Button(
                         "Open in Browser",
@@ -441,6 +487,113 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         super().on_mount()
         self.query_one("#btn-close", Button).focus()
         self.announce(f"Opened troubleshooting help: {self.section_title}.")
+
+    def _build_online_doc_url(self, target_path: Path, anchor: str) -> str:
+        """Build a GitHub docs URL for a bundled Markdown file when available."""
+        from app.ui.notifications import TROUBLESHOOTING_URL
+
+        try:
+            rel_posix = target_path.relative_to(self._docs_root).as_posix()
+        except ValueError:
+            return self.help_url
+        base_docs_url = TROUBLESHOOTING_URL.rsplit("/", 1)[0]
+        url = f"{base_docs_url}/{rel_posix}"
+        return f"{url}#{anchor}" if anchor else url
+
+    def _render_current_section(self) -> None:
+        """Refresh heading, Markdown viewer, and Back button visibility."""
+        self.query_one("#modal-title", Heading).update(
+            f"Troubleshooting: {self.section_title}"
+        )
+        self.query_one("#help-markdown", Markdown).update(self.section_markdown)
+        btn_back = self.query_one("#btn-back", Button)
+        if self._history:
+            btn_back.remove_class("hidden")
+        else:
+            btn_back.add_class("hidden")
+
+    @on(Markdown.LinkClicked, "#help-markdown")
+    def on_help_markdown_link_clicked(self, event: Markdown.LinkClicked) -> None:
+        """Render bundled docs/ links in place and forward http/https links to app.open_url."""
+        event.stop()
+        event.prevent_default()
+        href = (event.href or "").strip()
+        if not href:
+            return
+
+        lower_href = href.lower()
+        if lower_href.startswith(("http:", "https:")):
+            open_url_fn = getattr(self.app, "open_url", None)
+            if callable(open_url_fn):
+                open_url_fn(href)
+            self.announce(f"Opened external documentation link: {href}")
+            return
+
+        path_part, _, raw_anchor = href.partition("#")
+        anchor = raw_anchor.strip().lower()
+
+        # Reject non-HTTP URI schemes (e.g. file:, mailto:, javascript:)
+        if ":" in path_part.split("/", 1)[0]:
+            self.announce(f"Blocked unsupported documentation link: {href}")
+            return
+
+        if not path_part:
+            target_path = self._current_doc_path.resolve()
+        else:
+            target_path = (self._current_doc_path.parent / path_part).resolve()
+
+        if (
+            not target_path.is_relative_to(self._docs_root)
+            or not target_path.is_file()
+            or target_path.suffix.lower() != ".md"
+        ):
+            self.announce(f"Blocked documentation link outside bundled guides: {href}")
+            return
+
+        next_title, next_md, next_found = extract_troubleshooting_section(
+            f"#{anchor}" if anchor else None,
+            docs_path=target_path,
+        )
+        self._history.append(
+            (
+                self._current_doc_path,
+                self.section_title,
+                self.section_markdown,
+                self.help_url,
+                self.section_anchor,
+                self.section_found,
+            )
+        )
+        self._current_doc_path = target_path
+        self.section_title = next_title
+        self.section_markdown = next_md
+        self.section_found = next_found
+        self.section_anchor = anchor
+        self.help_url = self._build_online_doc_url(target_path, anchor)
+        self._render_current_section()
+        self.announce(f"Opened offline guide: {self.section_title}.")
+
+    @on(Button.Pressed, "#btn-back")
+    def action_back(self) -> None:
+        """Return to the previously viewed help section."""
+        if not self._history:
+            return
+        (
+            self._current_doc_path,
+            self.section_title,
+            self.section_markdown,
+            self.help_url,
+            self.section_anchor,
+            self.section_found,
+        ) = self._history.pop()
+        self._render_current_section()
+        self.announce(f"Returned to troubleshooting help: {self.section_title}.")
+
+    @on(Button.Pressed, "#btn-shortcuts")
+    def action_open_shortcuts(self) -> None:
+        """Open keyboard shortcut cheat sheet modal from troubleshooting help."""
+        self.announce("Opening keyboard shortcut cheat sheet.")
+        self.app.push_screen(ShortcutCheatSheetModal())
 
     @on(Button.Pressed, "#btn-open-browser")
     def action_open_browser(self) -> None:
