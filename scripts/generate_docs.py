@@ -557,12 +557,13 @@ def _generate_admin_guide_impl():
             "- **Stream Routing (`stdout` vs `stderr`)**: When `--json` is passed, **both** structured command results and structured error payloads (`emit_cli_error(..., json_mode=True)` and `SortifyArgumentParser.error()`) are emitted to **`sys.stdout`** as UTF-8 JSON objects so callers can parse `stdout` unconditionally. Without `--json`, human-readable errors prefixed with `Error: ` and progress messages are written to **`sys.stderr`**.\n"
             '- **Error Payload Schema**: JSON errors emit `{"status": "error", "message": "<clean message>"}` (stripping any duplicate leading `\'Error: \'` prefix) plus command-specific context fields when available (such as `"job_id"` when `quarantine inspect` cannot find a record).\n'
             "- **Exit Codes**:\n"
-            "  - `0`: Command succeeded (including `quarantine` batch commands where `status` is `'success'` or `'partial_success'`).\n"
-            "  - `1`: Operational, validation, or runtime failure (missing directories, invalid configuration values, missing records, or `quarantine` batch runs where all jobs failed).\n"
+            "  - `0`: Command succeeded (full batch success with `status: 'success'`, or dry-run planning succeeded).\n"
+            "  - `1`: Operational, validation, or runtime failure (missing directories, invalid configuration values, missing records, or batch runs across `sort`, `drop`, `quarantine`, `ledger retry`, and `--demo` where all items/jobs failed with `status: 'failed'`).\n"
             "  - `2`: CLI usage or argument validation failure (unrecognized flags, invalid option choices, missing nested `ledger` or `quarantine` subcommand, missing required `<job_id>` / `--job-ids`, or invoking `smart-autosorter` with no target path or subcommand on a non-interactive `stdin` stream). Passing `--json` anywhere on the command line formats exit-code `2` parser errors as JSON on `sys.stdout`.\n"
+            "  - `3`: Partial success across batch commands (`sort`, `drop`, `quarantine process`, `quarantine release`, `quarantine dismiss`, `ledger retry`, and `--demo`) where at least one item/job succeeded and at least one failed (`status: 'partial_success'`). Note: `quarantine` batch partial failures deliberately exit `3` (previously `0`) to enforce one uniform batch outcome contract.\n"
             '- **Quarantine Batch Status Envelope (`quarantine process`, `release`, `dismiss`)**: Batch commands return `{"status": "<batch_status>", "count": N, "results": [...]}` (plus top-level convenience keys `"job_id"` and `"status_code"` when `count == 1`), where `status` is one of:\n'
             "  - `'success'`: Every requested job ID completed its target transition (`exit code 0`).\n"
-            "  - `'partial_success'`: At least one job succeeded and at least one job failed (`exit code 0`).\n"
+            "  - `'partial_success'`: At least one job succeeded and at least one job failed (`exit code 3`).\n"
             "  - `'failed'`: Zero requested jobs succeeded (`exit code 1`).\n\n"
         )
 

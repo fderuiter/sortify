@@ -9,6 +9,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Any
 
+from app.cli.batch_outcome import resolve_batch_outcome
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -571,15 +572,12 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     )
 
             failed_count = len(failed_results)
-            if failed_count == 0:
-                retry_status = "success"
-                exit_code = 0
-            elif total_verified > 0:
-                retry_status = "partial_success"
-                exit_code = 3
-            else:
-                retry_status = "failed"
-                exit_code = 1
+            batch_outcome = resolve_batch_outcome(
+                succeeded_count=total_verified,
+                failed_count=failed_count,
+            )
+            retry_status = batch_outcome.status
+            exit_code = batch_outcome.exit_code
 
             res = {
                 "status": retry_status,

@@ -281,7 +281,7 @@ def test_quarantine_process(mock_quarantine_environment, capsys):
     assert data["count"] == 1
     assert data["status"] == "success"
 
-    # Success in text mode
+    # Partial success in text mode exits with code 3
     args_text = argparse.Namespace(
         subcommand="quarantine",
         quarantine_command="process",
@@ -300,7 +300,7 @@ def test_quarantine_process(mock_quarantine_environment, capsys):
     ]
     with pytest.raises(SystemExit) as exc:
         handle_quarantine_command(args_text, settings)
-    assert exc.value.code == 0
+    assert exc.value.code == 3
     err = capsys.readouterr().err
     assert "Quarantine batch process complete" in err
 
