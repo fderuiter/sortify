@@ -395,6 +395,27 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     yield inp_prot
 
                     yield Label(
+                        "Ignored Directories (comma-separated):",
+                        classes="field-label",
+                    )
+                    ign_dirs = getattr(self.settings, "IGNORED_DIRS", [])
+                    ign_dirs_str = (
+                        ", ".join(ign_dirs)
+                        if isinstance(ign_dirs, (list, tuple, set))
+                        else str(ign_dirs)
+                    )
+                    inp_ign_dirs = Input(
+                        value=ign_dirs_str,
+                        placeholder="vendor/, build*/",
+                        id="input-ignored-dirs",
+                    )
+                    inp_ign_dirs.tooltip = (
+                        "Comma-separated relative directory names or glob patterns "
+                        "excluded from scanning"
+                    )
+                    yield inp_ign_dirs
+
+                    yield Label(
                         "Ignored Extensions (comma-separated):",
                         classes="field-label",
                     )
@@ -413,6 +434,24 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         "Comma-separated file extensions to ignore during scanning"
                     )
                     yield inp_ign
+
+                    yield LabeledSwitch(
+                        label="Protect Code Repositories (.git, pyproject.toml)",
+                        value=bool(
+                            getattr(self.settings, "PROTECT_PROJECT_DIRS", True)
+                        ),
+                        switch_id="switch-protect-project-dirs",
+                        tooltip="Skip and protect code repositories containing project sentinels (.git, pyproject.toml, package.json, Cargo.toml, go.mod)",
+                    )
+
+                    yield LabeledSwitch(
+                        label="Honor .sortifyignore Files",
+                        value=bool(
+                            getattr(self.settings, "RESPECT_SORTIFYIGNORE", True)
+                        ),
+                        switch_id="switch-respect-sortifyignore",
+                        tooltip="Load and honor per-folder .sortifyignore exclusion manifests",
+                    )
 
                     yield Label("Max Folders:", classes="field-label")
                     max_f_str = str(getattr(self.settings, "MAX_FOLDERS", 12))
@@ -1375,6 +1414,35 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
 
         try:
+            ign_dirs_raw = self.query_one("#input-ignored-dirs", Input).value
+            raw_ign_dirs = [d.strip() for d in ign_dirs_raw.split(",") if d.strip()]
+        except (NoMatches, LookupError, AttributeError):
+            existing_ign_dirs = getattr(self.settings, "IGNORED_DIRS", []) or []
+            raw_ign_dirs = [str(d) for d in existing_ign_dirs if d]
+        try:
+            ign_dirs_list = Settings.validate_ignored_dirs(raw_ign_dirs)
+        except ValueError as e:
+            self._report_settings_error(str(e))
+            return
+
+        try:
+            protect_project_dirs = bool(
+                self.query_one("#switch-protect-project-dirs", Switch).value
+            )
+        except (NoMatches, LookupError, AttributeError):
+            protect_project_dirs = bool(
+                getattr(self.settings, "PROTECT_PROJECT_DIRS", True)
+            )
+        try:
+            respect_sortifyignore = bool(
+                self.query_one("#switch-respect-sortifyignore", Switch).value
+            )
+        except (NoMatches, LookupError, AttributeError):
+            respect_sortifyignore = bool(
+                getattr(self.settings, "RESPECT_SORTIFYIGNORE", True)
+            )
+
+        try:
             conc_val = self.query_one("#input-concurrency", Input).value.strip()
             conc = int(conc_val)
             if not (1 <= conc <= 64):
@@ -1661,7 +1729,10 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         res = {
             "PROTECTED_PATHS": p_list,
+            "IGNORED_DIRS": ign_dirs_list,
             "IGNORED_EXTENSIONS": i_list,
+            "PROTECT_PROJECT_DIRS": protect_project_dirs,
+            "RESPECT_SORTIFYIGNORE": respect_sortifyignore,
             "WATCH_DIRECTORIES": watch_list,
             "DEBOUNCE_DELAY": debounce_delay,
             "MAX_DEBOUNCE_DELAY": max_debounce_delay,

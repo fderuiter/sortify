@@ -1951,10 +1951,24 @@ class DirectorySelectModal(
                 f"Protected path cannot be scanned: {clean_path} "
                 "(quarantine directory excluded by safety policy)"
             )
-        if scan_filter.is_app_bundle(expanded, base_dir=parent_dir):
+        bundle_reason = scan_filter._bundle_exclusion_reason(
+            expanded, base_dir=parent_dir
+        )
+        if bundle_reason == "app_bundle":
             return (
                 f"Protected path cannot be scanned: {clean_path} "
                 "(.app bundle excluded by safety policy)"
+            )
+        if bundle_reason == "package_bundle":
+            return (
+                f"Protected path cannot be scanned: {clean_path} "
+                "(macOS document package excluded by safety policy)"
+            )
+        if scan_filter.is_project_dir(expanded, base_dir=parent_dir):
+            return (
+                f"Code repository cannot be scanned: {clean_path} "
+                "(protected by PROTECT_PROJECT_DIRS; disable Protect Code Repositories "
+                "in Settings [Ctrl+O] to override)"
             )
         if scan_filter.is_protected(expanded, base_dir=parent_dir):
             return (

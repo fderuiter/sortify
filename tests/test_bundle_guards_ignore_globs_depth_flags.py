@@ -144,7 +144,8 @@ def test_scan_filter_detects_all_macos_package_suffixes_and_contents_info_plist(
 
         assert filt.is_package_bundle(str(bundle_dir), base_dir=str(ws)) is True
         assert filt.is_app_bundle(str(inner_file), base_dir=str(ws)) is True
-        assert filt.check_path(str(inner_file), base_dir=str(ws)) == "app_bundle"
+        expected_reason = "app_bundle" if suffix == ".app" else "package_bundle"
+        assert filt.check_path(str(inner_file), base_dir=str(ws)) == expected_reason
         assert (
             filt.can_descend_dir(
                 str(bundle_dir), f"Sample{suffix}", current_depth=0, base_dir=str(ws)
@@ -161,7 +162,7 @@ def test_scan_filter_detects_all_macos_package_suffixes_and_contents_info_plist(
 
     assert filt.is_package_bundle(str(custom_pkg), base_dir=str(ws)) is True
     assert filt.is_package_bundle(str(custom_res), base_dir=str(ws)) is True
-    assert filt.check_path(str(custom_res), base_dir=str(ws)) == "app_bundle"
+    assert filt.check_path(str(custom_res), base_dir=str(ws)) == "package_bundle"
 
     # Flat single-file iWork document is not a directory bundle and remains sortable
     flat_keynote = ws / "Deck.key"
