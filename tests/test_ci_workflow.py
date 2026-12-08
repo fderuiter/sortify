@@ -637,8 +637,17 @@ def test_pre_commit_ty_check_triggers_on_app_scripts_pyproject_and_lockfile():
     ty_hook = next(h for h in local_repo.get("hooks", []) if h.get("id") == "ty-check")
 
     assert "scripts/check_ty_warnings.py" in ty_hook.get("entry", "")
+    assert "uv run --no-sync " in ty_hook.get("entry", "")
     assert ty_hook.get("pass_filenames") is True
+    assert not ty_hook.get("always_run")
     assert ty_hook.get("require_serial") is True
+
+    ty_del_hook = next(
+        h for h in local_repo.get("hooks", []) if h.get("id") == "ty-check-deletions"
+    )
+    assert "--from-pre-commit --deleted-only" in ty_del_hook.get("entry", "")
+    assert ty_del_hook.get("always_run") is True
+    assert ty_del_hook.get("pass_filenames") is False
     pattern = re.compile(ty_hook["files"])
     for expected_match in (
         "sandbox_cli.py",
@@ -690,6 +699,7 @@ def _validate_gitleaks_config(gitleaks_cfg: dict) -> None:
         "tests/__pycache__/test_ci_workflow.cpython-312.pyc",
         ".pytest_cache/v/cache/nodeids",
         ".ruff_cache/0.17.5/cache",
+        ".cache/sortify-hooks/secret_scan_cache.json",
         ".coverage",
         "coverage.json",
         "coverage.xml",
@@ -817,13 +827,17 @@ def test_precommit_hooks_full_repo_readonly_parity():
             f"{hook_id} must set pass_filenames: false"
         )
 
-    assert "scripts/validate_ruleset.py --check" in hooks["validate-ruleset"]["entry"]
     assert (
-        "scripts/prepare_offline.py --cpu --verify-lockfile"
+        "uv run --no-sync python scripts/validate_ruleset.py --check"
+        in hooks["validate-ruleset"]["entry"]
+    )
+    assert (
+        "uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile"
         in hooks["verify-offline-lockfile"]["entry"]
     )
     assert (
-        "python -m app.ui.catalog --audit-only" in hooks["audit-tui-catalog"]["entry"]
+        "uv run --no-sync python -m app.ui.catalog --audit-only"
+        in hooks["audit-tui-catalog"]["entry"]
     )
 
     for hook_id in (
@@ -1094,7 +1108,7 @@ _OFFLINE_CI_GATE_SPECS = (
         "step_name": "Lint with Ruff",
         "ci_needle": "uv run ruff check",
         "hook_ids": ("ruff-check",),
-        "hook_needle": "uv run ruff check",
+        "hook_needle": "uv run --no-sync ruff check",
         "agents_needle": "uv run ruff check",
         "contributing_needle": "uv run ruff check",
     },
@@ -1112,7 +1126,7 @@ _OFFLINE_CI_GATE_SPECS = (
         "step_name": "Format with Ruff",
         "ci_needle": "uv run ruff format --check",
         "hook_ids": ("ruff-format",),
-        "hook_needle": "uv run ruff format",
+        "hook_needle": "uv run --no-sync ruff format",
         "agents_needle": "uv run ruff format",
         "contributing_needle": "uv run ruff format",
     },
@@ -1148,9 +1162,9 @@ _OFFLINE_CI_GATE_SPECS = (
         "step_name": "Check dependency declarations",
         "ci_needle": "uv run deptry .",
         "hook_ids": ("deptry",),
-        "hook_needle": "uv run deptry .",
+        "hook_needle": "uv run --no-sync deptry .",
         "agents_needle": "uv run deptry .",
-        "contributing_needle": "uv run deptry .",
+        "contributing_needle": "uv run --no-sync deptry .",
     },
     {
         "job": "static-checks",
@@ -1433,7 +1447,10 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
     assert "--local-only" in validate_docs_entry
 
     contributing = Path("CONTRIBUTING.md").read_text(encoding="utf-8")
-    assert "SKIP=no-commit-to-branch uv run pre-commit run --all-files" in contributing
+    assert (
+        "SKIP=no-commit-to-branch uv run --no-sync pre-commit run --all-files"
+        in contributing
+    )
     assert "scripts/generate_docs.py --check --no-build --local-only" in contributing
 
     pr_template = Path(".github/pull_request_template.md").read_text(encoding="utf-8")

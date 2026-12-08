@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
+import json
 import math
 import os
 import re
@@ -11,11 +14,16 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SECRET_SCAN_CACHE_VERSION = 1
+SECRET_SCAN_CACHE_REL_PATH = Path(".cache") / "sortify-hooks" / "secret_scan_cache.json"
+_PARALLEL_SCAN_THRESHOLD = 8
+_MAX_SCAN_WORKERS = 6
 
 # Credential file extensions that must never be assigned to Sortify *_key or API key identifiers.
 _CREDENTIAL_FILENAME_ASSIGNMENT_RE = re.compile(
@@ -142,6 +150,7 @@ _OFFLINE_SECRET_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
 
 _DEFAULT_GITLEAKS_GLOBAL_PATHS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:^|/)\.?gitleaks\.toml$"),
+    re.compile(r"(?:^|/)\.cache/sortify-hooks/"),
 )
 
 _GENERIC_API_KEY_STOPWORDS: tuple[str, ...] = (
@@ -596,6 +605,144 @@ def _print_findings(findings: list[SecretFinding]) -> None:
         )
 
 
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _scanner_fingerprint() -> str:
+    try:
+        return _sha256_bytes(Path(__file__).read_bytes())
+    except OSError:
+        return ""
+
+
+def _config_fingerprint(config_path: Path | None) -> str:
+    if config_path is None or not config_path.is_file():
+        return "none"
+    try:
+        return _sha256_bytes(config_path.read_bytes())
+    except OSError:
+        return ""
+
+
+def _load_secret_scan_cache(
+    cache_path: Path,
+    *,
+    scanner_fp: str,
+    config_fp: str,
+    backend: str,
+) -> dict[str, str]:
+    """Load clean working-tree file hashes; fail closed to empty dict on any mismatch."""
+    if not scanner_fp or not config_fp or not cache_path.is_file():
+        return {}
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    if (
+        payload.get("version") != SECRET_SCAN_CACHE_VERSION
+        or payload.get("scanner_sha256") != scanner_fp
+        or payload.get("config_sha256") != config_fp
+        or payload.get("backend") != backend
+    ):
+        return {}
+    raw_clean = payload.get("clean_files")
+    if not isinstance(raw_clean, dict):
+        return {}
+    clean_files: dict[str, str] = {}
+    for rel, digest in raw_clean.items():
+        if isinstance(rel, str) and isinstance(digest, str) and len(digest) == 64:
+            clean_files[rel] = digest
+        else:
+            return {}
+    return clean_files
+
+
+def _save_secret_scan_cache(
+    cache_path: Path,
+    *,
+    scanner_fp: str,
+    config_fp: str,
+    backend: str,
+    clean_files: dict[str, str],
+) -> None:
+    """Atomically persist clean working-tree file hashes under the local hook cache."""
+    if not scanner_fp or not config_fp:
+        return
+    payload = {
+        "version": SECRET_SCAN_CACHE_VERSION,
+        "scanner_sha256": scanner_fp,
+        "config_sha256": config_fp,
+        "backend": backend,
+        "clean_files": dict(sorted(clean_files.items())),
+    }
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix="secret_scan_cache_", suffix=".tmp", dir=cache_path.parent
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, separators=(",", ":"))
+            os.replace(tmp_path, cache_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _scan_blobs_offline_shard(
+    items: list[tuple[int, str, bytes]],
+    config_path_str: str | None,
+) -> list[tuple[int, str, list[SecretFinding]]]:
+    """Top-level picklable worker scanning a shard of blobs with offline Python rules."""
+    cfg_path = Path(config_path_str) if config_path_str else None
+    policy = _load_gitleaks_policy(cfg_path)
+    return [
+        (idx, rel, _scan_blob_offline(rel, payload, policy))
+        for idx, rel, payload in items
+    ]
+
+
+def _scan_blobs_offline_batch(
+    items: list[tuple[str, bytes]],
+    policy: _GitleaksPolicy,
+    resolved_cfg: Path | None,
+) -> list[tuple[str, list[SecretFinding]]]:
+    """Scan a batch of blobs sequentially or in parallel while preserving input order."""
+    if not items:
+        return []
+    worker_count = min(os.cpu_count() or 1, _MAX_SCAN_WORKERS, len(items))
+    if len(items) < _PARALLEL_SCAN_THRESHOLD or worker_count <= 1:
+        return [(rel, _scan_blob_offline(rel, data, policy)) for rel, data in items]
+
+    indexed = [(idx, rel, data) for idx, (rel, data) in enumerate(items)]
+    shards = [
+        shard
+        for shard in (indexed[i::worker_count] for i in range(worker_count))
+        if shard
+    ]
+    cfg_str = str(resolved_cfg) if resolved_cfg is not None else None
+    try:
+        with ProcessPoolExecutor(max_workers=len(shards)) as executor:
+            futures = [
+                executor.submit(_scan_blobs_offline_shard, shard, cfg_str)
+                for shard in shards
+            ]
+            combined: list[tuple[int, str, list[SecretFinding]]] = []
+            for fut in futures:
+                combined.extend(fut.result())
+    except (OSError, PermissionError):
+        return [(rel, _scan_blob_offline(rel, data, policy)) for rel, data in items]
+
+    combined.sort(key=lambda item: item[0])
+    return [(rel, findings) for _, rel, findings in combined]
+
+
 def run_secret_scan(
     *,
     mode: str = "working-tree",
@@ -603,6 +750,7 @@ def run_secret_scan(
     config_path: Path | None = None,
     filenames: list[str] | None = None,
     force_offline: bool = False,
+    use_cache: bool = True,
 ) -> int:
     """Scan staged changes or non-ignored working-tree files for hardcoded secrets."""
     root = (repo_root or REPO_ROOT).resolve()
@@ -747,9 +895,27 @@ def run_secret_scan(
     staged_set = set(staged_paths)
     staged_disk_bytes: dict[str, bytes] = {}
 
+    scanner_fp = _scanner_fingerprint() if use_cache else ""
+    config_fp = _config_fingerprint(resolved_cfg) if use_cache else ""
+    cache_path = root / SECRET_SCAN_CACHE_REL_PATH
+    backend = "gitleaks" if gitleaks_bin else "offline"
+    cached_clean = (
+        _load_secret_scan_cache(
+            cache_path,
+            scanner_fp=scanner_fp,
+            config_fp=config_fp,
+            backend=backend,
+        )
+        if use_cache
+        else {}
+    )
+    updated_clean: dict[str, str] = {}
+
     if gitleaks_bin:
         cred_wt_findings: list[SecretFinding] = []
         distinct_staged_blobs: dict[str, bytes] = {}
+        wt_paths_to_scan: list[str] = []
+        wt_scanned_digests: dict[str, str] = {}
 
         for rel in wt_paths:
             disk_path = root / rel
@@ -758,8 +924,19 @@ def run_secret_scan(
                     disk_bytes = disk_path.read_bytes()
                 except OSError:
                     continue
+                digest = _sha256_bytes(disk_bytes) if use_cache else ""
                 if rel in staged_set:
                     staged_disk_bytes[rel] = disk_bytes
+                    wt_paths_to_scan.append(rel)
+                    if use_cache:
+                        wt_scanned_digests[rel] = digest
+                elif use_cache and cached_clean.get(rel) == digest:
+                    updated_clean[rel] = digest
+                    continue
+                else:
+                    wt_paths_to_scan.append(rel)
+                    if use_cache:
+                        wt_scanned_digests[rel] = digest
                 cred_wt_findings.extend(
                     _scan_credential_filename_assignments(rel, disk_bytes, policy)
                 )
@@ -776,20 +953,39 @@ def run_secret_scan(
 
         rc_wt = 0
         rc_staged = 0
-        with tempfile.TemporaryDirectory(prefix="sortify_wt_scan_") as tmp:
-            base_tmp = Path(tmp)
-            wt_stage = base_tmp / "worktree"
-            wt_stage.mkdir(parents=True, exist_ok=True)
-            wt_count = _materialize_tree(wt_stage, root, wt_paths, policy)
-            if wt_count > 0:
-                rc_wt = _run_gitleaks_dir(gitleaks_bin, wt_stage, resolved_cfg)
+        if wt_paths_to_scan or distinct_staged_blobs:
+            with tempfile.TemporaryDirectory(prefix="sortify_wt_scan_") as tmp:
+                base_tmp = Path(tmp)
+                if wt_paths_to_scan:
+                    wt_stage = base_tmp / "worktree"
+                    wt_stage.mkdir(parents=True, exist_ok=True)
+                    wt_count = _materialize_tree(
+                        wt_stage, root, wt_paths_to_scan, policy
+                    )
+                    if wt_count > 0:
+                        rc_wt = _run_gitleaks_dir(gitleaks_bin, wt_stage, resolved_cfg)
 
-            if distinct_staged_blobs:
-                idx_stage = base_tmp / "index"
-                idx_stage.mkdir(parents=True, exist_ok=True)
-                idx_count = _materialize_blobs(idx_stage, distinct_staged_blobs, policy)
-                if idx_count > 0:
-                    rc_staged = _run_gitleaks_dir(gitleaks_bin, idx_stage, resolved_cfg)
+                if distinct_staged_blobs:
+                    idx_stage = base_tmp / "index"
+                    idx_stage.mkdir(parents=True, exist_ok=True)
+                    idx_count = _materialize_blobs(
+                        idx_stage, distinct_staged_blobs, policy
+                    )
+                    if idx_count > 0:
+                        rc_staged = _run_gitleaks_dir(
+                            gitleaks_bin, idx_stage, resolved_cfg
+                        )
+
+        if rc_wt == 0 and not cred_wt_findings:
+            updated_clean.update(wt_scanned_digests)
+            if use_cache:
+                _save_secret_scan_cache(
+                    cache_path,
+                    scanner_fp=scanner_fp,
+                    config_fp=config_fp,
+                    backend=backend,
+                    clean_files=updated_clean,
+                )
 
         if cred_wt_findings:
             _print_findings(cred_wt_findings)
@@ -797,6 +993,9 @@ def run_secret_scan(
         return 1 if (rc_wt != 0 or rc_staged != 0) else 0
 
     offline_wt_findings: list[SecretFinding] = []
+    to_scan: list[tuple[str, bytes]] = []
+    to_scan_digests: dict[str, str] = {}
+
     for rel in wt_paths:
         disk_path = root / rel
         if disk_path.is_file() and not disk_path.is_symlink():
@@ -804,9 +1003,24 @@ def run_secret_scan(
                 disk_bytes = disk_path.read_bytes()
             except OSError:
                 continue
+            digest = _sha256_bytes(disk_bytes) if use_cache else ""
             if rel in staged_set:
                 staged_disk_bytes[rel] = disk_bytes
-            offline_wt_findings.extend(_scan_blob_offline(rel, disk_bytes, policy))
+                to_scan.append((rel, disk_bytes))
+                if use_cache:
+                    to_scan_digests[rel] = digest
+            elif use_cache and cached_clean.get(rel) == digest:
+                updated_clean[rel] = digest
+            else:
+                to_scan.append((rel, disk_bytes))
+                if use_cache:
+                    to_scan_digests[rel] = digest
+
+    for rel, file_findings in _scan_blobs_offline_batch(to_scan, policy, resolved_cfg):
+        if file_findings:
+            offline_wt_findings.extend(file_findings)
+        elif use_cache and rel in to_scan_digests:
+            updated_clean[rel] = to_scan_digests[rel]
 
     for rel in staged_paths:
         blob = _read_staged_blob(root, rel)
@@ -814,6 +1028,15 @@ def run_secret_scan(
             continue
         if staged_disk_bytes.get(rel) != blob:
             offline_wt_findings.extend(_scan_blob_offline(rel, blob, policy))
+
+    if use_cache:
+        _save_secret_scan_cache(
+            cache_path,
+            scanner_fp=scanner_fp,
+            config_fp=config_fp,
+            backend=backend,
+            clean_files=updated_clean,
+        )
 
     if offline_wt_findings:
         _print_findings(offline_wt_findings)
@@ -869,6 +1092,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Force offline Python secret scanner even if gitleaks is installed on PATH.",
     )
     parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable local content-hash cache for clean CI and diagnostic runs.",
+    )
+    parser.add_argument(
         "filenames",
         nargs="*",
         help="Optional explicit files to scan.",
@@ -880,6 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
         config_path=args.config,
         filenames=list(args.filenames),
         force_offline=bool(args.offline),
+        use_cache=not bool(args.no_cache),
     )
 
 
