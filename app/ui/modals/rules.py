@@ -678,7 +678,18 @@ class TemplateGalleryModal(_CancelToCloseMixin, ResponsiveModalScreen[None]):
     def action_import_rules(self) -> None:
         """Open external rule importer modal scoped to the active target settings."""
         target_settings, _ = self._resolve_target_scope()
-        self.app.push_screen(RuleImportModal(target_settings))
+
+        def on_import_closed(result: Any | None = None) -> None:
+            if result is not None:
+                self._last_badge_state.clear()
+                self._last_preview_rows_sig = None
+                self._refresh_gallery_state()
+                if not self.defer_rescan:
+                    scan_fn = getattr(self.app, "action_scan_directory", None)
+                    if callable(scan_fn):
+                        scan_fn()
+
+        self.app.push_screen(RuleImportModal(target_settings), on_import_closed)
 
     @on(Button.Pressed, "#btn-export-rules")
     def action_export_rules(self) -> None:
@@ -1454,10 +1465,13 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         effective_import_disabled: bool | None
         if stage_disabled:
             effective_import_disabled = True
+            force_enable = False
         elif preserve_native:
             effective_import_disabled = None
+            force_enable = False
         else:
             effective_import_disabled = False
+            force_enable = True
 
         try:
             new_kw, new_pol = self.current_result.merge_into_settings(
@@ -1465,6 +1479,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 resolutions=self.conflict_resolutions,
                 default_strategy=bulk_strategy,
                 import_disabled=effective_import_disabled,
+                force_enable=force_enable,
             )
         except Exception as exc:
             err_msg = f"Failed to save imported rules: {exc}"
@@ -3307,6 +3322,8 @@ class DeleteRuleConfirmModal(ResponsiveModalScreen[bool]):
 class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     """Dedicated modal screen for viewing, adding, editing, toggling, and deleting rules."""
 
+    AUTO_FOCUS = "#rules-table"
+
     BINDINGS = [
         Binding("escape", "cancel", "Close manager", show=True),
         Binding("space", "toggle_rule", "Toggle Rule", show=False),
@@ -3328,6 +3345,45 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         max-width: 118;
         min-width: 35;
         max-height: 94%;
+    }
+    #rule-toolbar {
+        height: auto;
+        width: 100%;
+        margin-top: 0;
+        margin-bottom: 0;
+        align: left middle;
+    }
+    #status-filter-tabs {
+        width: 1fr;
+        height: auto;
+        margin-right: 1;
+    }
+    #status-filter-tabs Button {
+        min-width: 0;
+        width: auto;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin: 0 1 0 0;
+    }
+    #inp-rule-filter {
+        width: 100%;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    #btn-enable-all-disabled {
+        width: auto;
+        min-width: 0;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin: 0;
     }
     #rules-table {
         height: auto;
@@ -3367,13 +3423,36 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         padding: 0 1;
         margin: 0;
     }
-    Button:focus, DataTable:focus {
+    Button:focus, DataTable:focus, Input:focus {
         border: heavy $accent;
         text-style: bold;
     }
     ActiveRuleManagerModal {
         &.compact .modal-title {
             margin-bottom: 0;
+        }
+        &.compact #rule-toolbar, &.narrow #rule-toolbar {
+            layout: vertical;
+            margin-top: 0;
+        }
+        &.compact #status-filter-tabs, &.narrow #status-filter-tabs {
+            width: 100%;
+            margin-right: 0;
+            margin-bottom: 0;
+        }
+        &.compact #status-filter-tabs Button, &.narrow #status-filter-tabs Button {
+            min-width: 0;
+            width: 1fr;
+            padding: 0;
+            margin: 0;
+        }
+        &.compact #inp-rule-filter, &.narrow #inp-rule-filter {
+            width: 100%;
+            margin-right: 0;
+        }
+        &.compact #btn-enable-all-disabled, &.narrow #btn-enable-all-disabled {
+            width: 100%;
+            min-width: 0;
         }
         &.compact #rules-table {
             max-height: 7;
@@ -3405,7 +3484,74 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         super().__init__()
         self.settings = settings
         self._rules_data: list[dict] = []
+        self._filtered_rules_data: list[dict] = []
+        self._status_filter: str = "all"
+        self._search_query: str = ""
         self._mutated: bool = False
+
+    def _compute_status_counts(self) -> dict[str, int]:
+        """Compute counts for All, Active, Disabled, and Masked filter tabs."""
+        all_count = len(self._rules_data)
+        disabled_count = sum(1 for r in self._rules_data if not r.get("enabled", True))
+        masked_count = sum(1 for r in self._rules_data if r.get("masked_by"))
+        active_count = sum(
+            1
+            for r in self._rules_data
+            if r.get("enabled", True) and not r.get("masked_by")
+        )
+        return {
+            "all": all_count,
+            "active": active_count,
+            "disabled": disabled_count,
+            "masked": masked_count,
+        }
+
+    def _filter_rules_data(self, rules: list[dict]) -> list[dict]:
+        """Filter loaded rule rows by the active status tab and search query."""
+        status = self._status_filter
+        if status == "active":
+            filtered = [
+                r for r in rules if r.get("enabled", True) and not r.get("masked_by")
+            ]
+        elif status == "disabled":
+            filtered = [r for r in rules if not r.get("enabled", True)]
+        elif status == "masked":
+            filtered = [r for r in rules if r.get("masked_by")]
+        else:
+            filtered = list(rules)
+
+        q = self._search_query.strip().lower()
+        if q:
+            filtered = [
+                r
+                for r in filtered
+                if q in str(r.get("pattern", "")).lower()
+                or q in str(r.get("target_folder", "")).lower()
+                or q in str(r.get("type", "")).lower()
+                or q in str(r.get("action", "")).lower()
+            ]
+        return filtered
+
+    def _update_toolbar_state(self) -> None:
+        """Update filter tab labels, active variants, and Enable All Disabled button state."""
+        counts = self._compute_status_counts()
+        tab_specs = (
+            ("all", "#btn-filter-all", f"All ({counts['all']})"),
+            ("active", "#btn-filter-active", f"Active ({counts['active']})"),
+            ("disabled", "#btn-filter-disabled", f"Disabled ({counts['disabled']})"),
+            ("masked", "#btn-filter-masked", f"Masked ({counts['masked']})"),
+        )
+        for filter_key, btn_id, label in tab_specs:
+            with contextlib.suppress(NoMatches):
+                btn = self.query_one(btn_id, Button)
+                btn.label = label
+                btn.variant = (
+                    "primary" if self._status_filter == filter_key else "default"
+                )
+        with contextlib.suppress(NoMatches):
+            btn_enable_all = self.query_one("#btn-enable-all-disabled", Button)
+            btn_enable_all.label = f"Enable All Disabled ({counts['disabled']})"
+            btn_enable_all.disabled = counts["disabled"] == 0
 
     @staticmethod
     def _ensure_rules_table_columns(table: DataTable) -> None:
@@ -3474,6 +3620,11 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             step_text = (
                 f"Evaluation Step: #{order} of {active_count} active rules "
                 f"(Post-Learned Policy, Priority {prio} — runs ahead of Keyword rules)"
+            )
+        elif stage == "Extension":
+            step_text = (
+                f"Evaluation Step: #{order} of {active_count} active rules "
+                f"(Extension Rule, Priority {prio} — runs after Keyword rules)"
             )
         else:
             step_text = (
@@ -3558,11 +3709,12 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             pass
 
     def _populate_rules_table(self, table: DataTable, prev_cursor: int = 0) -> None:
-        """Populate rules table rows from current settings in runtime evaluation order."""
+        """Populate rules table rows from current settings in runtime evaluation order using active filters."""
         self._ensure_rules_table_columns(table)
         self._rules_data = self._load_rules_data()
+        self._filtered_rules_data = self._filter_rules_data(self._rules_data)
         table.clear()
-        for idx, r in enumerate(self._rules_data):
+        for idx, r in enumerate(self._filtered_rules_data):
             order_disp = (
                 str(r["execution_order"])
                 if r.get("execution_order") is not None
@@ -3587,14 +3739,22 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 key=f"rule_row_{idx}",
             )
         selected_rule: dict[str, Any] | None = None
-        if self._rules_data:
-            target_row = max(0, min(prev_cursor, len(self._rules_data) - 1))
+        if self._filtered_rules_data:
+            target_row = max(0, min(prev_cursor, len(self._filtered_rules_data) - 1))
             table.move_cursor(row=target_row)
-            selected_rule = self._rules_data[target_row]
+            selected_rule = self._filtered_rules_data[target_row]
         self._update_detail_pane(selected_rule)
 
     def compose(self) -> ComposeResult:
         """Compose active rule manager children."""
+        self._rules_data = self._load_rules_data()
+        counts = self._compute_status_counts()
+        folder_scope = getattr(self.settings, "folder_path", None)
+        desc_text = (
+            f"Target Scope: {folder_scope} (Folder Scope)"
+            if folder_scope
+            else "Manage keyword rules, policies, and extensions. Select a rule to edit, toggle, or delete:"
+        )
         with ModalBox(classes="rule-manager-box modal-box"):
             yield Heading(
                 "Active Rule Manager",
@@ -3603,14 +3763,69 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 id="modal-title",
             )
             with Vertical(classes="modal-body"):
-                yield Label(
-                    "Manage keyword rules and policies. Select a rule to edit, toggle, or delete:",
-                    id="lbl-rules-desc",
+                yield Label(desc_text, id="lbl-rules-desc")
+                with Horizontal(classes="rule-toolbar", id="rule-toolbar"):
+                    with Horizontal(
+                        classes="status-filter-tabs", id="status-filter-tabs"
+                    ):
+                        btn_all = Button(
+                            f"All ({counts['all']})",
+                            id="btn-filter-all",
+                            variant="primary"
+                            if self._status_filter == "all"
+                            else "default",
+                        )
+                        btn_all.tooltip = "Show all rules"
+                        yield btn_all
+                        btn_active = Button(
+                            f"Active ({counts['active']})",
+                            id="btn-filter-active",
+                            variant="primary"
+                            if self._status_filter == "active"
+                            else "default",
+                        )
+                        btn_active.tooltip = "Show only active rules"
+                        yield btn_active
+                        btn_disabled = Button(
+                            f"Disabled ({counts['disabled']})",
+                            id="btn-filter-disabled",
+                            variant="primary"
+                            if self._status_filter == "disabled"
+                            else "default",
+                        )
+                        btn_disabled.tooltip = "Show only disabled or staged rules"
+                        yield btn_disabled
+                        btn_masked = Button(
+                            f"Masked ({counts['masked']})",
+                            id="btn-filter-masked",
+                            variant="primary"
+                            if self._status_filter == "masked"
+                            else "default",
+                        )
+                        btn_masked.tooltip = (
+                            "Show only rules masked by higher-priority rules"
+                        )
+                        yield btn_masked
+                    btn_enable_all = Button(
+                        f"Enable All Disabled ({counts['disabled']})",
+                        id="btn-enable-all-disabled",
+                        variant="primary",
+                        disabled=(counts["disabled"] == 0),
+                    )
+                    btn_enable_all.tooltip = "Enable all disabled keywords, learned rules, policies, and extensions"
+                    yield btn_enable_all
+                inp_filter = Input(
+                    placeholder="Filter pattern or target folder...",
+                    id="inp-rule-filter",
                 )
+                inp_filter.tooltip = "Filter rules by pattern, target folder, or type"
+                yield inp_filter
                 table = DataTable(id="rules-table")
                 self._populate_rules_table(table)
                 yield table
-                initial_rule = self._rules_data[0] if self._rules_data else None
+                initial_rule = (
+                    self._filtered_rules_data[0] if self._filtered_rules_data else None
+                )
                 step_text, rename_text, mask_text, is_warning = (
                     self._format_rule_detail(initial_rule)
                 )
@@ -3682,6 +3897,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             return
         if not table.columns:
             self._populate_rules_table(table)
+        self._update_toolbar_state()
         if self.focused is None:
             table.focus()
         self._update_detail_pane(self._get_selected_rule())
@@ -3865,6 +4081,55 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 }
             )
 
+        active_extension: list[dict[str, Any]] = []
+
+        def _append_extension_rows(
+            ext_map: dict[str, Any], *, is_enabled: bool
+        ) -> None:
+            status_label = "Active" if is_enabled else "Disabled"
+            stage_label = "Extension" if is_enabled else "Disabled"
+            target_list = active_extension if is_enabled else disabled_rules
+            for ext_key, ext_val in sorted(ext_map.items()):
+                if isinstance(ext_val, (list, tuple, set)):
+                    pattern_str = ", ".join(str(e) for e in ext_val)
+                    target_str = str(ext_key)
+                    ext_shape = "category"
+                elif isinstance(ext_val, str):
+                    pattern_str = str(ext_key)
+                    target_str = str(ext_val)
+                    ext_shape = "flat"
+                else:
+                    continue
+                target_list.append(
+                    {
+                        "kind": "extension",
+                        "status": status_label,
+                        "enabled": is_enabled,
+                        "masked_by": None,
+                        "shadows": [],
+                        "type": "Extension",
+                        "action": "map",
+                        "pattern": pattern_str,
+                        "target_folder": target_str,
+                        "rename_pattern": "",
+                        "priority": 50,
+                        "precedence_stage": stage_label,
+                        "precedence_label": stage_label,
+                        "original_key": ext_key,
+                        "original_value": copy.deepcopy(ext_val),
+                        "ext_shape": ext_shape,
+                    }
+                )
+
+        _append_extension_rows(
+            getattr(self.settings, "EXTENSION_CATEGORIES", {}) or {},
+            is_enabled=True,
+        )
+        _append_extension_rows(
+            getattr(self.settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {},
+            is_enabled=False,
+        )
+
         active_pre_policies.sort(key=lambda item: (item[0], item[1]))
         active_post_policies.sort(key=lambda item: (item[0], item[1]))
 
@@ -3873,6 +4138,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             *active_learned,
             *(entry for _, _, entry in active_post_policies),
             *active_keyword,
+            *active_extension,
         ]
 
         active_total = len(ordered_active)
@@ -3915,6 +4181,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         prev_cursor = table.cursor_row if table.row_count > 0 else 0
 
         self._populate_rules_table(table, prev_cursor=prev_cursor)
+        self._update_toolbar_state()
 
         if preserve_focus:
             if had_table_focus:
@@ -3928,19 +4195,125 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     def _get_selected_rule(self) -> dict | None:
         """Return the currently highlighted rule dictionary."""
         table = self.query_one("#rules-table", DataTable)
-        if not self._rules_data or table.row_count == 0:
+        if not self._filtered_rules_data or table.row_count == 0:
             return None
         row_idx = table.cursor_row
-        if 0 <= row_idx < len(self._rules_data):
-            return self._rules_data[row_idx]
+        if 0 <= row_idx < len(self._filtered_rules_data):
+            return self._filtered_rules_data[row_idx]
         return None
+
+    def _set_status_filter(self, status_filter: str) -> None:
+        """Switch active status filter tab and refresh displayed rows."""
+        self._status_filter = status_filter
+        self._refresh_table(preserve_focus=False)
+        self.announce(
+            f"Filtered rules by {status_filter}: showing {len(self._filtered_rules_data)} rule(s)."
+        )
+
+    @on(Button.Pressed, "#btn-filter-all")
+    def action_filter_all(self) -> None:
+        """Show all rules."""
+        self._set_status_filter("all")
+
+    @on(Button.Pressed, "#btn-filter-active")
+    def action_filter_active(self) -> None:
+        """Show only active rules."""
+        self._set_status_filter("active")
+
+    @on(Button.Pressed, "#btn-filter-disabled")
+    def action_filter_disabled(self) -> None:
+        """Show only disabled rules."""
+        self._set_status_filter("disabled")
+
+    @on(Button.Pressed, "#btn-filter-masked")
+    def action_filter_masked(self) -> None:
+        """Show only masked rules."""
+        self._set_status_filter("masked")
+
+    @on(Input.Changed, "#inp-rule-filter")
+    def on_rule_filter_changed(self, event: Input.Changed) -> None:
+        """Filter displayed rules as the user types in the search box."""
+        self._search_query = str(event.value or "")
+        self._refresh_table(preserve_focus=True)
+
+    @on(Button.Pressed, "#btn-enable-all-disabled")
+    def action_enable_all_disabled(self) -> None:
+        """Enable all disabled keywords, learned rules, policies, and extensions in one action."""
+        enabled_count = 0
+
+        dis_kw = dict(getattr(self.settings, "DISABLED_KEYWORD_RULES", {}) or {})
+        if dis_kw:
+            kw_rules = dict(getattr(self.settings, "KEYWORD_RULES", {}) or {})
+            for kw, tgt in dis_kw.items():
+                kw_rules[kw] = tgt
+                enabled_count += 1
+            self.settings.KEYWORD_RULES = kw_rules
+            self.settings.DISABLED_KEYWORD_RULES = {}
+
+        dis_learned = dict(getattr(self.settings, "DISABLED_LEARNED_RULES", {}) or {})
+        if dis_learned:
+            learned_rules = dict(getattr(self.settings, "LEARNED_RULES", {}) or {})
+            for kw, tgt in dis_learned.items():
+                learned_rules[kw] = tgt
+                enabled_count += 1
+            self.settings.LEARNED_RULES = learned_rules
+            self.settings.DISABLED_LEARNED_RULES = {}
+
+        dis_ext = copy.deepcopy(
+            dict(getattr(self.settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {})
+        )
+        if dis_ext:
+            ext_cats = copy.deepcopy(
+                dict(getattr(self.settings, "EXTENSION_CATEGORIES", {}) or {})
+            )
+            for ext_key, ext_val in dis_ext.items():
+                if (
+                    ext_key in ext_cats
+                    and isinstance(ext_cats[ext_key], list)
+                    and isinstance(ext_val, list)
+                ):
+                    merged = list(ext_cats[ext_key])
+                    for item in ext_val:
+                        if item not in merged:
+                            merged.append(item)
+                    ext_cats[ext_key] = merged
+                else:
+                    ext_cats[ext_key] = copy.deepcopy(ext_val)
+                enabled_count += 1
+            self.settings.EXTENSION_CATEGORIES = ext_cats
+            self.settings.DISABLED_EXTENSION_CATEGORIES = {}
+
+        policies = [
+            copy.deepcopy(p) for p in (getattr(self.settings, "POLICIES", []) or [])
+        ]
+        pol_changed = False
+        for pol in policies:
+            if isinstance(pol, dict) and pol.get("enabled", True) is False:
+                pol["enabled"] = True
+                pol_changed = True
+                enabled_count += 1
+        if pol_changed:
+            self.settings.POLICIES = policies
+
+        if enabled_count == 0:
+            self.announce("No disabled rules to enable.")
+            return
+
+        if hasattr(self.settings, "flush"):
+            self.settings.flush()
+        self._mutated = True
+        self._refresh_table(preserve_focus=False)
+        msg = f"Enabled {enabled_count} disabled rule(s)."
+        self.announce(msg)
+        if hasattr(self.app, "notify"):
+            self.app.notify(msg)
 
     @on(DataTable.RowHighlighted, "#rules-table")
     def on_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         """Update docked detail pane when the highlighted rule row changes."""
         row_idx = event.cursor_row
-        if 0 <= row_idx < len(self._rules_data):
-            self._update_detail_pane(self._rules_data[row_idx])
+        if 0 <= row_idx < len(self._filtered_rules_data):
+            self._update_detail_pane(self._filtered_rules_data[row_idx])
         else:
             self._update_detail_pane(None)
 
@@ -4045,6 +4418,49 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             if hasattr(self.settings, "flush"):
                 self.settings.flush()
             msg = f"Toggled learned rule '{kw}' to {new_status}."
+        elif rule["kind"] == "extension":
+            ext_key = rule["original_key"]
+            act_ext = copy.deepcopy(
+                dict(getattr(self.settings, "EXTENSION_CATEGORIES", {}) or {})
+            )
+            dis_ext = copy.deepcopy(
+                dict(getattr(self.settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {})
+            )
+            if rule.get("enabled", rule["status"] == "Active"):
+                val = act_ext.pop(ext_key, copy.deepcopy(rule.get("original_value")))
+                if (
+                    ext_key in dis_ext
+                    and isinstance(dis_ext[ext_key], list)
+                    and isinstance(val, list)
+                ):
+                    merged = list(dis_ext[ext_key])
+                    for item in val:
+                        if item not in merged:
+                            merged.append(item)
+                    dis_ext[ext_key] = merged
+                else:
+                    dis_ext[ext_key] = val
+                new_status = "Disabled"
+            else:
+                val = dis_ext.pop(ext_key, copy.deepcopy(rule.get("original_value")))
+                if (
+                    ext_key in act_ext
+                    and isinstance(act_ext[ext_key], list)
+                    and isinstance(val, list)
+                ):
+                    merged = list(act_ext[ext_key])
+                    for item in val:
+                        if item not in merged:
+                            merged.append(item)
+                    act_ext[ext_key] = merged
+                else:
+                    act_ext[ext_key] = val
+                new_status = "Active"
+            self.settings.EXTENSION_CATEGORIES = act_ext
+            self.settings.DISABLED_EXTENSION_CATEGORIES = dis_ext
+            if hasattr(self.settings, "flush"):
+                self.settings.flush()
+            msg = f"Toggled extension rule '{rule['pattern']}' to {new_status}."
         elif rule["kind"] == "policy":
             policies = [
                 copy.deepcopy(p) for p in getattr(self.settings, "POLICIES", []) or []
@@ -4347,6 +4763,22 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
                 msg = f"Deleted learned rule '{pattern}' from settings."
+            elif rule["kind"] == "extension":
+                key = rule["original_key"]
+                is_active = bool(rule.get("enabled", rule["status"] == "Active"))
+                dict_name = (
+                    "EXTENSION_CATEGORIES"
+                    if is_active
+                    else "DISABLED_EXTENSION_CATEGORIES"
+                )
+                ext_dict = copy.deepcopy(
+                    dict(getattr(self.settings, dict_name, {}) or {})
+                )
+                ext_dict.pop(key, None)
+                setattr(self.settings, dict_name, ext_dict)
+                if hasattr(self.settings, "flush"):
+                    self.settings.flush()
+                msg = f"Deleted extension rule '{pattern}' from settings."
             elif rule["kind"] == "policy":
                 policies = [
                     copy.deepcopy(p)
@@ -4393,6 +4825,12 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             return
 
         focus_announcements = {
+            "btn-filter-all": "All filter tab focused. Show all rules.",
+            "btn-filter-active": "Active filter tab focused. Show only active rules.",
+            "btn-filter-disabled": "Disabled filter tab focused. Show only disabled or staged rules.",
+            "btn-filter-masked": "Masked filter tab focused. Show only rules masked by higher-priority rules.",
+            "inp-rule-filter": "Rule search input focused. Filter rules by pattern or target folder.",
+            "btn-enable-all-disabled": "Enable All Disabled button focused. Activate all disabled rules in one step.",
             "btn-import-rules": "Import Rules button focused. Import rules from Hazel, DropIt, or TagSpaces.",
             "btn-export-rules": "Export Rules button focused. Export active rules to Sortify JSON, Hazel, or DropIt.",
             "btn-browse-templates": "Browse Templates button focused. Browse and apply starter rule templates.",
@@ -4444,6 +4882,12 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             dict(getattr(self.settings, "DISABLED_KEYWORD_RULES", {}) or {}),
             dict(getattr(self.settings, "LEARNED_RULES", {}) or {}),
             dict(getattr(self.settings, "DISABLED_LEARNED_RULES", {}) or {}),
+            copy.deepcopy(
+                dict(getattr(self.settings, "EXTENSION_CATEGORIES", {}) or {})
+            ),
+            copy.deepcopy(
+                dict(getattr(self.settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {})
+            ),
             [dict(p) for p in (getattr(self.settings, "POLICIES", []) or [])],
         )
 
@@ -4453,6 +4897,15 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 dict(getattr(self.settings, "DISABLED_KEYWORD_RULES", {}) or {}),
                 dict(getattr(self.settings, "LEARNED_RULES", {}) or {}),
                 dict(getattr(self.settings, "DISABLED_LEARNED_RULES", {}) or {}),
+                copy.deepcopy(
+                    dict(getattr(self.settings, "EXTENSION_CATEGORIES", {}) or {})
+                ),
+                copy.deepcopy(
+                    dict(
+                        getattr(self.settings, "DISABLED_EXTENSION_CATEGORIES", {})
+                        or {}
+                    )
+                ),
                 [dict(p) for p in (getattr(self.settings, "POLICIES", []) or [])],
             )
             if after_snapshot != before_snapshot:

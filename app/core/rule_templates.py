@@ -537,8 +537,13 @@ def get_starter_template_status(
     }
     existing_policies = list(getattr(target_settings, "POLICIES", []) or [])
     existing_ext = dict(getattr(target_settings, "EXTENSION_CATEGORIES", {}) or {})
+    disabled_ext = dict(
+        getattr(target_settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {}
+    )
 
-    toggleable_total = len(pack.keyword_rules) + len(pack.policies)
+    total_rules = (
+        len(pack.keyword_rules) + len(pack.policies) + len(pack.extension_categories)
+    )
     active_count = 0
     staged_count = 0
 
@@ -557,26 +562,19 @@ def get_starter_template_status(
             else:
                 staged_count += 1
 
-    ext_total = len(pack.extension_categories)
-    ext_present = sum(
-        1
-        for cat_key, want_exts in pack.extension_categories.items()
-        if _pack_extension_category_installed(cat_key, want_exts, existing_ext)
-    )
+    for cat_key, want_exts in pack.extension_categories.items():
+        if _pack_extension_category_installed(cat_key, want_exts, existing_ext):
+            active_count += 1
+        elif _pack_extension_category_installed(cat_key, want_exts, disabled_ext):
+            staged_count += 1
 
-    if toggleable_total + ext_total == 0:
+    if total_rules == 0 or (active_count == 0 and staged_count == 0):
         return "none"
-    if active_count == 0 and staged_count == 0 and ext_present == 0:
-        return "none"
-
-    if toggleable_total > 0:
-        if active_count == toggleable_total and ext_present == ext_total:
-            return "active"
-        if staged_count == toggleable_total and ext_present == ext_total:
-            return "staged"
-        return "partial"
-
-    return "active" if ext_present == ext_total else "partial"
+    if active_count == total_rules:
+        return "active"
+    if staged_count == total_rules:
+        return "staged"
+    return "partial"
 
 
 def get_starter_template_statuses(
@@ -619,6 +617,7 @@ def build_starter_template_preview_rows(
     disabled_kw: dict[str, str] = {}
     existing_policies: list[dict[str, Any]] = []
     existing_ext: dict[str, Any] = {}
+    disabled_ext: dict[str, Any] = {}
     conflict_lookup: dict[tuple[str, str], RuleConflict] = {}
 
     if target_settings is not None:
@@ -634,6 +633,9 @@ def build_starter_template_preview_rows(
         }
         existing_policies = list(getattr(target_settings, "POLICIES", []) or [])
         existing_ext = dict(getattr(target_settings, "EXTENSION_CATEGORIES", {}) or {})
+        disabled_ext = dict(
+            getattr(target_settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {}
+        )
         import_res = build_starter_template_import_result(pack_ids)
         for conflict in RuleConflictAnalyzer.analyze(import_res, target_settings):
             conflict_lookup[(conflict.rule_type, conflict.identifier.lower())] = (
@@ -713,9 +715,18 @@ def build_starter_template_preview_rows(
                 pattern_str = ", ".join(str(e) for e in ext_val)
             else:
                 pattern_str = str(ext_val)
-            is_installed = _pack_extension_category_installed(
+            is_active = _pack_extension_category_installed(
                 cat_folder, ext_val, existing_ext
             )
+            is_staged = (not is_active) and _pack_extension_category_installed(
+                cat_folder, ext_val, disabled_ext
+            )
+            if is_active:
+                ext_status = "Active"
+            elif is_staged:
+                ext_status = "Staged"
+            else:
+                ext_status = planned_state
             rows.append(
                 {
                     "pack_id": pack.id,
@@ -724,7 +735,7 @@ def build_starter_template_preview_rows(
                     "kind": "Extension",
                     "target_folder": cat_folder,
                     "note": pack.notes.get(cat_folder, pack.description),
-                    "status": "Active" if is_installed else "Category Map",
+                    "status": ext_status,
                 }
             )
 
@@ -1041,6 +1052,14 @@ def export_active_rules(
         extension_categories = (
             copy.deepcopy(dict(raw_ext_cats)) if isinstance(raw_ext_cats, dict) else {}
         )
+        raw_dis_ext_cats = (
+            getattr(eff_source, "DISABLED_EXTENSION_CATEGORIES", {}) or {}
+        )
+        disabled_extension_categories = (
+            copy.deepcopy(dict(raw_dis_ext_cats))
+            if isinstance(raw_dis_ext_cats, dict)
+            else {}
+        )
         policies = [
             copy.deepcopy(dict(p)) for p in (getattr(eff_source, "POLICIES", []) or [])
         ]
@@ -1053,6 +1072,7 @@ def export_active_rules(
             "LEARNED_RULES": learned_rules,
             "DISABLED_LEARNED_RULES": disabled_learned_rules,
             "EXTENSION_CATEGORIES": extension_categories,
+            "DISABLED_EXTENSION_CATEGORIES": disabled_extension_categories,
             "POLICIES": policies,
             "FOLDER_RULE_SCOPES": exported_scopes,
         }
