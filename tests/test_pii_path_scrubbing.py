@@ -2,12 +2,16 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.core.analyzer_strategies import GenerativeNamingStrategy
 from app.core.path_utils import (
     _sanitize_folder_key_with_base,
     sanitize_name,
     scrub_pii_from_filename,
 )
+
+pytestmark = pytest.mark.cross_platform
 
 
 def test_scrub_pii_from_filename_ssn():

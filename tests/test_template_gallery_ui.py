@@ -10,7 +10,7 @@ from app.config import AppSettings
 from app.core.rule_templates import apply_starter_templates
 from app.ui.tui import AutoSorterTUI, SettingsModal, TemplateGalleryModal, WizardModal
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
 @pytest.fixture(autouse=True)

@@ -7,7 +7,7 @@ from textual.widgets import Input, Label, Switch
 from app.config import AppSettings
 from app.ui.tui import AutoSorterTUI, LabeledSwitch, SettingsModal, WizardModal
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
 class LabeledSwitchTestApp(App):

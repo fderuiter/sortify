@@ -16,7 +16,7 @@ from app.ui.modals.rules import ExportRulesModal, RuleImportModal, TemplateGalle
 from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
 
 @pytest.fixture(autouse=True)

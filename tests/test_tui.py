@@ -25,7 +25,7 @@ from app.ui.tui import (
     WizardModal,
 )
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_core")
 
 
 @pytest.fixture(autouse=True)

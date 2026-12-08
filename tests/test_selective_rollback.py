@@ -10,7 +10,7 @@ from app.core.store import open_store
 from app.ui.modals.session import RollbackConfirmModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 async def wait_for_rows(pilot, table: DataTable, expected: int) -> None:

@@ -12,6 +12,8 @@ from app.core.exceptions import ArchiveSafetyError
 from app.core.forensic_scanner import ForensicScanner
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_unpack_zip_max_files_limit_aborts_and_cleans_up(tmp_path):
     """Verify that unpacking a zip archive exceeding max_files aborts and cleans up staging files."""

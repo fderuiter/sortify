@@ -9,7 +9,7 @@ from app.core.session import AppSession
 from app.core.session_catalog import find_abandoned_sessions
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 @pytest.fixture

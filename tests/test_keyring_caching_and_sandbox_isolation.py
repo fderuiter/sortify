@@ -27,6 +27,8 @@ from app.core.path_utils import resolve_db_crypto
 from app.core.sample_corpus import generate_sample_corpus
 from app.core.text_utils import contains_secrets, sanitize_secret_patterns
 
+pytestmark = pytest.mark.cross_platform
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 

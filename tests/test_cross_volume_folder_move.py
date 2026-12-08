@@ -8,6 +8,8 @@ import pytest
 import app.core.resilient_file_ops as rfo
 from app.core.exceptions import PartialMoveError
 
+pytestmark = pytest.mark.cross_platform
+
 
 @pytest.fixture
 def cross_drive(tmp_path, monkeypatch):

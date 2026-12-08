@@ -18,6 +18,8 @@ from app.core.ipc import (
 )
 from app.main import build_parser, handle_daemon_command
 
+pytestmark = pytest.mark.cross_platform
+
 
 class DummySettings:
     def __init__(self):

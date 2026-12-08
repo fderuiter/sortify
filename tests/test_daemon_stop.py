@@ -8,6 +8,8 @@ import pytest
 
 from app.core.daemon import ContinuousWatchdogDaemon
 
+pytestmark = pytest.mark.cross_platform
+
 
 class DaemonSettings:
     LOG_FILE = "test.log"

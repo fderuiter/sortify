@@ -10,6 +10,8 @@ import pytest
 
 from app import frozen_runtime
 
+pytestmark = pytest.mark.cross_platform
+
 
 @pytest.fixture(autouse=True)
 def _reset_prepared(monkeypatch):
