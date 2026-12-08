@@ -502,7 +502,13 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     assert _ubuntu_latest_allocations(jobs) == 5
     assert [
         name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
-    ] == ["static-checks", "heavy-tests", "verify-offline-bundle", "required-ci"]
+    ] == [
+        "static-checks",
+        "build-and-test",
+        "heavy-tests",
+        "verify-offline-bundle",
+        "required-ci",
+    ]
 
     steps = job.get("steps", [])
     gate_step = next(
@@ -2684,25 +2690,20 @@ def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
     assert (tmp_path / "pytest_failures.txt").is_file()
 
 
-def test_build_and_test_os_tiered_pytest_linux_only_coverage_and_failure_artifacts() -> (
-    None
-):
-    """Verify build-and-test restricts coverage to ubuntu-latest, runs cross_platform on Windows/macOS, and uploads per-OS failure logs."""
+def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
+    """Verify build-and-test runs on ubuntu-latest only with coverage, floors, and failure logs."""
     workflow = _load_ci_workflow()
     jobs = workflow["jobs"]
     build_job = jobs["build-and-test"]
-    assert build_job["strategy"]["matrix"]["os"] == [
-        "ubuntu-latest",
-        "windows-latest",
-        "macos-latest",
-    ]
+    assert build_job.get("runs-on") == "ubuntu-latest"
+    assert "strategy" not in build_job
     assert _ubuntu_latest_allocations(jobs) == 5
 
     steps = build_job["steps"]
     by_name = {s.get("name"): s for s in steps if s.get("name")}
 
     linux_test = by_name["Fast Smoke Tests"]
-    assert linux_test.get("if") == "matrix.os == 'ubuntu-latest'"
+    assert "if" not in linux_test
     linux_run = linux_test.get("run", "")
     for required_flag in (
         'uv run pytest -m "not slow"',
@@ -2718,35 +2719,31 @@ def test_build_and_test_os_tiered_pytest_linux_only_coverage_and_failure_artifac
             f"Missing {required_flag!r} in Linux Fast Smoke Tests step"
         )
 
-    cross_os_test = by_name["Fast Smoke Tests (Cross-Platform)"]
-    assert cross_os_test.get("if") == "matrix.os != 'ubuntu-latest'"
-    cross_os_run = cross_os_test.get("run", "")
-    assert 'uv run pytest -m "cross_platform and not slow"' in cross_os_run
-    assert "--cov" not in cross_os_run
+    assert "Fast Smoke Tests (Cross-Platform)" not in by_name
 
     floor_step = by_name["Check Data-Safety Coverage Floors"]
-    assert floor_step.get("if") == "matrix.os == 'ubuntu-latest'"
+    assert "if" not in floor_step
     assert "scripts/check_coverage_floors.py coverage.json" in floor_step.get("run", "")
 
     cov_upload = by_name["Upload Test Coverage Artifacts"]
-    assert cov_upload.get("if") == "matrix.os == 'ubuntu-latest'"
+    assert "if" not in cov_upload
 
     fail_upload = by_name["Upload Pytest Failure Artifacts"]
     assert fail_upload.get("if") == "failure()"
     assert "actions/upload-artifact@" in fail_upload.get("uses", "")
     fail_with = fail_upload.get("with") or {}
-    assert "${{ matrix.os }}" in str(fail_with.get("name", ""))
+    assert fail_with.get("name") == "pytest-failures-ubuntu-latest"
     assert fail_with.get("path") == "pytest_failures.txt"
     assert fail_with.get("if-no-files-found") == "ignore"
 
-    # CLI smoke test, Lite build, and compiled smoke test remain on all 3 OSes
-    for all_os_step in (
+    # CLI smoke test, Lite build, and compiled smoke test remain unconditional on ubuntu-latest
+    for required_step in (
         "CLI Smoke Tests",
         "Build executable (Lite)",
         "Verify compiled executable (Smoke Test)",
     ):
-        assert all_os_step in by_name
-        assert "if" not in by_name[all_os_step]
+        assert required_step in by_name
+        assert "if" not in by_name[required_step]
 
 
 def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_coverage() -> (
