@@ -594,7 +594,7 @@ jobs:
 
   required-ci:
     name: Required CI
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [static-checks, build-and-test, heavy-tests, verify-offline-bundle]
     if: ${{ always() }}
