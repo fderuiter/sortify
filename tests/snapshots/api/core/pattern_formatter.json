@@ -1,12 +1,32 @@
 {
   "_metadata": {
-    "checksum": "998ef37dc3a98a6639db2cb3647b1fc0315e37e6004f1c838fe088361702fa46"
+    "checksum": "33057ca6af91ebf07bc24bc1e116dc1a77854228a478ca98acc015ce9e43915f"
   },
   "classes": [
     {
       "class_name": "PatternTokenFormatter",
       "decorators": [],
       "methods": [
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "find_unknown_tokens",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "pattern"
+            }
+          ],
+          "returns": "list[str]"
+        },
         {
           "async": false,
           "decorators": [

@@ -755,9 +755,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 btn_cancel.tooltip = "Cancel dropzone triage operation and close dialog"
                 yield btn_cancel
 
-                btn_help = Button(
-                    "Help", id="btn-help", variant="warning", classes="hidden"
-                )
+                btn_help = Button("Help", id="btn-help", variant="warning")
                 btn_help.tooltip = (
                     "Open troubleshooting documentation for dropzone errors"
                 )
@@ -1073,7 +1071,15 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if is_protected or reason == "protected":
             status = "BLOCKED"
             block_reason = "protected"
-        elif detail in ("app_bundle", "quarantine"):
+        elif detail in (
+            "app_bundle",
+            "package_bundle",
+            "project_dir",
+            "ignored_dir",
+            "sortifyignore",
+            "active_write",
+            "quarantine",
+        ):
             status = "BLOCKED"
             block_reason = str(detail)
         elif reason == "missing" or not os.path.exists(abs_p):
@@ -1133,10 +1139,18 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             status = "BLOCKED"
             block_reason = "protected"
             size_bytes = os.path.getsize(abs_p) if os.path.isfile(abs_p) else 0
-        elif issue_detail in ("app_bundle", "quarantine"):
+        elif issue_detail in (
+            "app_bundle",
+            "package_bundle",
+            "project_dir",
+            "ignored_dir",
+            "sortifyignore",
+            "active_write",
+            "quarantine",
+        ):
             status = "BLOCKED"
             block_reason = str(issue_detail)
-            size_bytes = 0
+            size_bytes = os.path.getsize(abs_p) if os.path.isfile(abs_p) else 0
         elif issue_reason == "missing" or not os.path.exists(abs_p):
             status = "Not Found"
             size_bytes = 0
@@ -1453,6 +1467,36 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     err_text = f"Application bundle blocked: {first_blk['filename']}"
                     status_err_detail = (
                         f"Application bundle blocked: {first_blk['path']}"
+                    )
+                elif blk_reason == "package_bundle":
+                    err_text = (
+                        f"macOS document package blocked: {first_blk['filename']}"
+                    )
+                    status_err_detail = (
+                        f"macOS document package blocked: {first_blk['path']}"
+                    )
+                elif blk_reason == "project_dir":
+                    err_text = f"Code repository blocked: {first_blk['filename']}"
+                    status_err_detail = (
+                        f"Code repository blocked: {first_blk['path']} "
+                        "(disable Protect Code Repositories in Settings to override)"
+                    )
+                elif blk_reason == "ignored_dir":
+                    err_text = f"Ignored directory blocked: {first_blk['filename']}"
+                    status_err_detail = (
+                        f"Ignored directory blocked: {first_blk['path']}"
+                    )
+                elif blk_reason == "sortifyignore":
+                    err_text = f".sortifyignore rule blocked: {first_blk['filename']}"
+                    status_err_detail = (
+                        f".sortifyignore rule blocked: {first_blk['path']}"
+                    )
+                elif blk_reason == "active_write":
+                    err_text = (
+                        f"Active write in progress blocked: {first_blk['filename']}"
+                    )
+                    status_err_detail = (
+                        f"Active write in progress blocked: {first_blk['path']}"
                     )
                 elif blk_reason == "quarantine":
                     err_text = f"Quarantine folder blocked: {first_blk['filename']}"

@@ -290,3 +290,236 @@ def test_export_unarchive_policy_roundtrip_all_formats(tmp_path):
     assert res_ini.policies[0]["action"] == "unarchive"
     assert res_ini.policies[0]["type"] == "unarchive"
     assert res_ini.policies[0]["target_path"] == "Archives/Unpacked"
+
+
+def test_dropit_fail_closed_export_skips_incompatible_and_wildcard_deletes(tmp_path):
+    """Verify DropIt INI skips duplicate, metadata, content-only, and disabled rules fail-closed."""
+    from app.core.rule_templates import plan_rule_export
+
+    settings = AppSettings(filepath=str(tmp_path / "fail_closed.json"))
+    settings.KEYWORD_RULES = {"invoice": "Finance/Invoices"}
+    settings.LEARNED_RULES = {"quarterly_ledger": "Finance/Ledgers"}
+    settings.EXTENSION_CATEGORIES = {"Design/Assets": [".psd", ".ai"]}
+    settings.POLICIES = [
+        {
+            "type": "duplicate",
+            "action": "trash",
+            "expression": "*",
+            "target_path": "",
+            "priority": 80,
+            "halting": False,
+        },
+        {
+            "type": "size",
+            "expression": "> 10MB",
+            "target_path": "LargeFiles",
+            "priority": 75,
+        },
+        {
+            "type": "age",
+            "expression": "older than 30d",
+            "target_path": "Archive/Old",
+            "priority": 75,
+        },
+        {
+            "type": "keyword",
+            "expression": "content-only",
+            "match_mode": "all",
+            "conditions": [
+                {"field": "content", "operator": "contains", "value": "secret-token"}
+            ],
+            "target_path": "Compliance/Secrets",
+            "priority": 95,
+        },
+        {
+            "type": "pattern",
+            "expression": "*.tmp",
+            "target_path": "Temp",
+            "enabled": False,
+            "priority": 75,
+        },
+        {
+            "type": "pattern",
+            "expression": r"^inv_\d+\.pdf$",
+            "regex": True,
+            "target_path": "Finance/Regex",
+            "rename_pattern": "{date}_{original}",
+            "priority": 92,
+            "halting": True,
+        },
+    ]
+
+    plan = plan_rule_export(settings, "dropit_ini")
+    assert plan.keyword_count == 1
+    assert plan.learned_count == 1
+    assert plan.extension_count == 1
+    assert plan.policy_count == 1
+    assert plan.written_count == 4
+    assert plan.skipped_count == 5
+    reasons = [s.reason for s in plan.skipped_rules]
+    assert any("byte-duplicate" in r for r in reasons)
+    assert any("only match filenames" in r for r in reasons)
+    assert any("content or path" in r for r in reasons)
+    assert any("Disabled rule omitted" in r for r in reasons)
+
+    ini_out = tmp_path / "fail_closed.ini"
+    export_active_rules(settings, "dropit_ini", ini_out)
+    ini_text = ini_out.read_text(encoding="utf-8")
+
+    # Never emit wildcard deletes or raw metadata masks
+    assert "Action = Delete" not in ini_text
+    assert "Rules = *\n" not in ini_text
+    assert "> 10MB" not in ini_text
+    assert "older than 30d" not in ini_text
+    assert "*.tmp" not in ini_text
+    assert "RenamePattern = {date}_{original}" in ini_text
+    assert "Regex = true" in ini_text
+    assert "SortifyPriority = 92" in ini_text
+    assert "SortifyHalting = true" in ini_text
+
+    # Re-import round-trips learned, extension, and regex/rename/priority/halting metadata
+    res = get_rule_importer(ini_out).parse_file(ini_out)
+    assert res.keyword_rules == {"invoice": "Finance/Invoices"}
+    assert res.learned_rules == {"quarterly_ledger": "Finance/Ledgers"}
+    assert res.extension_categories == {"Design/Assets": [".psd", ".ai"]}
+    assert len(res.policies) == 1
+    rx_pol = res.policies[0]
+    assert rx_pol["expression"] == r"^inv_\d+\.pdf$"
+    assert rx_pol["regex"] is True
+    assert rx_pol["rename_pattern"] == "{date}_{original}"
+    assert rx_pol["priority"] == 92
+    assert rx_pol["halting"] is True
+
+
+def test_dropit_only_incompatible_rules_writes_header_with_zero_associations(tmp_path):
+    """When only disabled/incompatible rules exist, DropIt writes [DropIt] header and reports 0 written."""
+    from app.core.rule_templates import plan_rule_export
+
+    settings = AppSettings(filepath=str(tmp_path / "only_incompat.json"))
+    settings.KEYWORD_RULES = {}
+    settings.POLICIES = [
+        {
+            "type": "duplicate",
+            "action": "trash",
+            "expression": "*",
+            "target_path": "",
+            "priority": 80,
+        },
+        {
+            "type": "pattern",
+            "expression": "*.bak",
+            "target_path": "Backups",
+            "priority": 75,
+            "enabled": False,
+        },
+    ]
+
+    plan = plan_rule_export(settings, "dropit_ini")
+    assert plan.written_count == 0
+    assert plan.skipped_count == 2
+
+    ini_out = tmp_path / "empty_incompat.ini"
+    export_active_rules(settings, "dropit_ini", ini_out)
+    ini_text = ini_out.read_text(encoding="utf-8")
+    assert "[DropIt]" in ini_text
+    assert "[Association_" not in ini_text
+
+
+def test_hazel_any_target_bare_extension_and_metadata_roundtrip(tmp_path):
+    """Verify Hazel exports Any targets, bare Extension targets, learned/extension stores, and Sortify metadata."""
+    settings = AppSettings(filepath=str(tmp_path / "hazel_fidelity.json"))
+    settings.KEYWORD_RULES = {"invoice": "Finance/Invoices"}
+    settings.LEARNED_RULES = {"q4_audit": "Finance/Audit"}
+    settings.EXTENSION_CATEGORIES = {"Media/Raw": [".cr2", ".nef"]}
+    settings.POLICIES = [
+        {
+            "type": "compliance",
+            "action": "quarantine",
+            "expression": "ssn_redacted",
+            "target_path": "Compliance/Quarantine",
+            "priority": 98,
+            "halting": True,
+        },
+        {
+            "type": "pattern",
+            "expression": r"^report\.v2\.pdf$",
+            "regex": True,
+            "target_path": "Reports/V2",
+            "rename_pattern": "{date}_{original}",
+            "priority": 88,
+            "halting": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "report.v2.pdf",
+            "target_path": "Reports/ExactName",
+            "priority": 75,
+            "halting": False,
+        },
+        {
+            "type": "pattern",
+            "expression": "*.csv",
+            "target_path": "Data/CSV",
+            "priority": 75,
+            "halting": False,
+        },
+    ]
+
+    hazel_out = tmp_path / "fidelity.hazelrules"
+    export_active_rules(settings, "hazel", hazel_out)
+
+    with open(hazel_out, "rb") as f:
+        plist_data = plistlib.load(f)
+
+    rules_by_name = {r["NSRuleName"]: r for r in plist_data["Rules"]}
+    # Keyword rule uses Any target
+    kw_rule = rules_by_name["Rule: invoice"]
+    assert kw_rule["NSRuleConditions"][0]["target"] == "Any"
+
+    # Compliance rule uses Any target and emits priority/halting/action metadata
+    comp_rule = next(
+        r for r in plist_data["Rules"] if "ssn_redacted" in r["NSRuleName"]
+    )
+    assert comp_rule["NSRuleConditions"][0]["target"] == "Any"
+    assert comp_rule["SortifyPriority"] == 98
+    assert comp_rule["SortifyHalting"] is True
+    assert comp_rule["SortifyAction"] == "quarantine"
+
+    # Dotted filename without wildcards uses Name, NOT Extension
+    dotted_rule = next(
+        r for r in plist_data["Rules"] if r["NSRuleName"].endswith(": report.v2.pdf")
+    )
+    assert dotted_rule["NSRuleConditions"][0]["target"] == "Name"
+
+    # Dotted regex uses Name + matches regex, NOT Extension
+    regex_rule = next(
+        r for r in plist_data["Rules"] if r"^report\.v2\.pdf$" in r["NSRuleName"]
+    )
+    assert regex_rule["NSRuleConditions"][0]["target"] == "Name"
+    assert regex_rule["NSRuleConditions"][0]["operator"] == "matches regex"
+
+    # Bare extension *.csv uses Extension
+    csv_rule = next(r for r in plist_data["Rules"] if "*.csv" in r["NSRuleName"])
+    assert csv_rule["NSRuleConditions"][0]["target"] == "Extension"
+    assert csv_rule["NSRuleConditions"][0]["value"] == "csv"
+
+    # Round-trip through HazelRuleImporter preserves all stores & policy semantics
+    res = get_rule_importer(hazel_out).parse_file(hazel_out)
+    assert res.keyword_rules == {"invoice": "Finance/Invoices"}
+    assert res.learned_rules == {"q4_audit": "Finance/Audit"}
+    assert res.extension_categories == {"Media/Raw": [".cr2", ".nef"]}
+
+    comp_rt = next(p for p in res.policies if p["expression"] == "ssn_redacted")
+    assert comp_rt["type"] == "compliance"
+    assert comp_rt["action"] == "quarantine"
+    assert comp_rt["priority"] == 98
+    assert comp_rt["halting"] is True
+
+    rx_rt = next(p for p in res.policies if p["expression"] == r"^report\.v2\.pdf$")
+    assert rx_rt["regex"] is True
+    assert rx_rt["rename_pattern"] == "{date}_{original}"
+    assert rx_rt["priority"] == 88
+    assert rx_rt["halting"] is True
+
+    csv_rt = next(p for p in res.policies if p["expression"] == "*.csv")
+    assert csv_rt["target_path"] == "Data/CSV"

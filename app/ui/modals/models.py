@@ -11,6 +11,7 @@ from textual.widgets import Button, Input, Label, ProgressBar, Select
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.notifications import TROUBLESHOOTING_URL
 
 
 def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
@@ -25,6 +26,8 @@ def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
 
 class ModelManagerModal(ResponsiveModalScreen[None]):
     """Modal screen for interactive local ONNX model, mirror, advisory, and offline zip management."""
+
+    HELP_URL = f"{TROUBLESHOOTING_URL}#model-download-failures"
 
     BINDINGS = [
         Binding("escape", "cancel", "Close dialog", show=True),
@@ -462,6 +465,12 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                 btn_delete.tooltip = "Unload in-memory models and delete only tracked ONNX weights (preserves untracked files)"
                 yield btn_delete
 
+                btn_help = Button("? Help", id="btn-help", variant="default")
+                btn_help.tooltip = (
+                    "Open offline troubleshooting guide for model download failures"
+                )
+                yield btn_help
+
                 btn_close = Button("Close", id="btn-close", variant="default")
                 btn_close.tooltip = "Close Model Management dialog"
                 yield btn_close
@@ -767,7 +776,11 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                     "Model download completed successfully.", priority="polite"
                 )
             elif err:
-                self.announce(f"Model download failed: {err}", priority="assertive")
+                self.announce(
+                    f"Model download failed: {err}",
+                    priority="assertive",
+                    help_url=self.HELP_URL,
+                )
 
         self._prev_is_downloading = is_dl
         self._prev_status_text = status_text
@@ -790,8 +803,10 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         except Exception as e:
             from app.ui.notifications import notify
 
-            notify(f"Download error: {e}", type="error")
-            self.announce(f"Download error: {e}", priority="assertive")
+            notify(f"Download error: {e}", type="error", help_url=self.HELP_URL)
+            self.announce(
+                f"Download error: {e}", priority="assertive", help_url=self.HELP_URL
+            )
 
     @on(Button.Pressed, "#btn-cancel-dl")
     def action_cancel_download(self) -> None:
@@ -820,8 +835,10 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         except Exception as e:
             from app.ui.notifications import notify
 
-            notify(f"Download error: {e}", type="error")
-            self.announce(f"Download error: {e}", priority="assertive")
+            notify(f"Download error: {e}", type="error", help_url=self.HELP_URL)
+            self.announce(
+                f"Download error: {e}", priority="assertive", help_url=self.HELP_URL
+            )
 
     @on(Button.Pressed, "#btn-hydrate")
     def action_hydrate_offline_zip(self) -> None:
@@ -846,8 +863,8 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                 self.announce(msg, priority="assertive")
         except Exception as e:
             msg = f"Offline zip hydration failed: {e}"
-            notify(msg, type="error")
-            self.announce(msg, priority="assertive")
+            notify(msg, type="error", help_url=self.HELP_URL)
+            self.announce(msg, priority="assertive", help_url=self.HELP_URL)
 
     @on(Button.Pressed, "#btn-delete")
     def action_delete_model(self) -> None:

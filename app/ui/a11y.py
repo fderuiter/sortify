@@ -72,19 +72,47 @@ class A11yMixin:
             return check_fn(action, parameters)
         return True
 
+    def _get_contextual_help_url(self, app_obj: Any | None = None) -> str | None:
+        """Return contextual help URL when the active modal specifies a topic anchor."""
+        active_screen = (
+            getattr(app_obj, "screen", None) if app_obj is not None else None
+        )
+        source = (
+            self
+            if isinstance(self, ModalScreen)
+            else (active_screen if isinstance(active_screen, ModalScreen) else None)
+        )
+        if source is None:
+            return None
+        candidate = getattr(source, "help_url", None) or getattr(
+            source, "HELP_URL", None
+        )
+        if isinstance(candidate, str) and "#" in candidate:
+            _, _, anchor = candidate.partition("#")
+            if anchor.strip():
+                return candidate
+        return None
+
     def action_open_help_overlay(self, from_character: bool = False) -> None:
-        """Open keyboard shortcut cheat sheet overlay lazily from any screen or modal."""
+        """Open contextual offline guide for topic modals, or shortcut cheat sheet otherwise."""
         if from_character and (
             self._is_character_input_focused()
             or not self._character_shortcuts_enabled()
         ):
             return
-        from app.ui.modals.help import ShortcutCheatSheetModal
+        from app.ui.modals.help import ShortcutCheatSheetModal, TroubleshootingHelpModal
 
         app_obj = self._resolve_app_instance()
         if app_obj is None:
             return
-        if isinstance(getattr(app_obj, "screen", None), ShortcutCheatSheetModal):
+        active_screen = getattr(app_obj, "screen", None)
+        if isinstance(
+            active_screen, (ShortcutCheatSheetModal, TroubleshootingHelpModal)
+        ):
+            return
+        contextual_url = self._get_contextual_help_url(app_obj)
+        if contextual_url is not None:
+            self.open_help_section(contextual_url)
             return
         push_fn = getattr(app_obj, "push_screen", None)
         if callable(push_fn):
