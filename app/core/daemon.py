@@ -8,6 +8,7 @@ import logging
 import multiprocessing
 import os
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -2588,6 +2589,45 @@ def validate_watch_directory(path: str, settings: Any | None = None) -> str:
     return resolved_str
 
 
+_STARTUP_STDERR_MAX_BYTES = 4096
+
+
+def _has_settings_source_arg(extra_args: list[str] | None) -> bool:
+    """Return True when extra_args already specifies --settings-file or --profile."""
+    if not extra_args:
+        return False
+    for arg in extra_args:
+        if arg == "--":
+            break
+        if arg in ("--settings-file", "--profile") or arg.startswith(
+            ("--settings-file=", "--profile=")
+        ):
+            return True
+    return False
+
+
+def _read_bounded_stderr_tail(
+    path: str,
+    max_bytes: int = _STARTUP_STDERR_MAX_BYTES,
+) -> str:
+    """Read at most the trailing max_bytes from a detached startup stderr file."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size <= 0:
+                return ""
+            start = max(0, size - max_bytes)
+            fh.seek(start)
+            data = fh.read(max_bytes)
+    except OSError:
+        return ""
+    text = data.decode("utf-8", errors="replace").strip()
+    if start > 0 and text:
+        return f"...(truncated)\n{text}"
+    return text
+
+
 def spawn_detached_daemon(
     target_dir: str,
     settings: Any | None = None,
@@ -2618,18 +2658,30 @@ def spawn_detached_daemon(
 
     cmd.extend(["daemon", "start", "--foreground", resolved_dir])
 
-    if settings is not None:
+    if settings is not None and not _has_settings_source_arg(extra_args):
         settings_fp = getattr(settings, "filepath", None)
-        if isinstance(settings_fp, str) and settings_fp and os.path.isfile(settings_fp):
-            cmd.extend(["--config", settings_fp])
+        if (
+            isinstance(settings_fp, str)
+            and settings_fp.strip()
+            and os.path.isfile(settings_fp)
+        ):
+            cmd.extend(["--settings-file", settings_fp])
 
     if extra_args:
         cmd.extend(extra_args)
 
+    stderr_file = tempfile.NamedTemporaryFile(
+        mode="w+b",
+        prefix="sortify_daemon_stderr_",
+        suffix=".log",
+        delete=False,
+    )
+    stderr_path = stderr_file.name
+
     popen_kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
+        "stderr": stderr_file,
         "close_fds": True,
     }
     if sys.platform == "win32":
@@ -2639,32 +2691,60 @@ def spawn_detached_daemon(
     else:
         popen_kwargs["start_new_session"] = True
 
-    proc = subprocess.Popen(cmd, **popen_kwargs)
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+    except OSError:
+        with contextlib.suppress(OSError):
+            stderr_file.close()
+        with contextlib.suppress(OSError):
+            os.unlink(stderr_path)
+        raise
 
-    deadline = time.monotonic() + max(1.0, float(startup_timeout))
-    while time.monotonic() < deadline:
-        exit_code = proc.poll()
-        if exit_code is not None:
-            raise RuntimeError(
-                f"Detached daemon process exited prematurely (exit code {exit_code}) for '{resolved_dir}'."
-            )
-        pid_info = read_pid_file(resolved_dir)
-        if pid_info:
-            pid = pid_info.get("pid")
-            if isinstance(pid, int) and is_process_alive(pid):
-                return {
-                    "status": "started",
-                    "pid": pid,
-                    "base_dir": resolved_dir,
-                    "socket_path": pid_info.get("socket_path"),
-                }
-        time.sleep(0.05)
+    try:
+        deadline = time.monotonic() + max(1.0, float(startup_timeout))
+        while time.monotonic() < deadline:
+            exit_code = proc.poll()
+            if exit_code is not None:
+                with contextlib.suppress(OSError):
+                    stderr_file.close()
+                stderr_tail = _read_bounded_stderr_tail(stderr_path)
+                with contextlib.suppress(OSError):
+                    os.unlink(stderr_path)
+                msg = (
+                    f"Detached daemon process exited prematurely "
+                    f"(exit code {exit_code}) for '{resolved_dir}'."
+                )
+                if stderr_tail:
+                    msg = f"{msg} Stderr:\n{stderr_tail}"
+                raise RuntimeError(msg)
+            pid_info = read_pid_file(resolved_dir)
+            if pid_info:
+                pid = pid_info.get("pid")
+                if isinstance(pid, int) and is_process_alive(pid):
+                    return {
+                        "status": "started",
+                        "pid": pid,
+                        "base_dir": resolved_dir,
+                        "socket_path": pid_info.get("socket_path"),
+                    }
+            time.sleep(0.05)
 
-    with contextlib.suppress(OSError):
-        proc.terminate()
-    raise RuntimeError(
-        f"Timed out waiting for detached daemon to start for '{resolved_dir}'."
-    )
+        with contextlib.suppress(OSError):
+            proc.terminate()
+        with contextlib.suppress(OSError):
+            stderr_file.close()
+        stderr_tail = _read_bounded_stderr_tail(stderr_path)
+        with contextlib.suppress(OSError):
+            os.unlink(stderr_path)
+        msg = f"Timed out waiting for detached daemon to start for '{resolved_dir}'."
+        if stderr_tail:
+            msg = f"{msg} Stderr:\n{stderr_tail}"
+        raise RuntimeError(msg)
+    finally:
+        with contextlib.suppress(OSError):
+            stderr_file.close()
+        with contextlib.suppress(OSError):
+            os.unlink(stderr_path)
 
 
 def start_daemon(settings: AppSettings, base_dir: str | None = None):

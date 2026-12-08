@@ -14,7 +14,11 @@ import pytest
 from textual.widgets import DataTable, Input, Static
 
 from app.config import AppSettings
-from app.core.daemon import start_daemon, validate_watch_directory
+from app.core.daemon import (
+    spawn_detached_daemon,
+    start_daemon,
+    validate_watch_directory,
+)
 from app.core.ipc import (
     DaemonIPCClient,
     get_daemons_dir,
@@ -481,3 +485,247 @@ def test_list_active_daemons_prunes_stale_entries(
     active = list_active_daemons(prune_stale=True)
     assert active == []
     assert not os.path.exists(stale_pid_file)
+
+
+def test_cli_daemon_detached_start_succeeds_with_saved_settings_file(
+    tmp_path: Path,
+) -> None:
+    """Detached CLI daemon start succeeds when a saved settings.json exists on disk."""
+    app_dir = tmp_path / "app_state"
+    app_dir.mkdir()
+    settings_file = app_dir / "settings.json"
+    settings_file.write_text(
+        json.dumps({"AI_CONSENT_GRANTED": False}), encoding="utf-8"
+    )
+
+    watch_dir = tmp_path / "downloads"
+    other_cwd = tmp_path / "other_shell"
+    watch_dir.mkdir()
+    other_cwd.mkdir()
+
+    start_proc = _run_cli(
+        ["daemon", "start", str(watch_dir)],
+        cwd=other_cwd,
+        app_dir=app_dir,
+    )
+    assert start_proc.returncode == 0, start_proc.stderr
+    assert "PID:" in start_proc.stdout
+    assert str(watch_dir.resolve()) in start_proc.stdout
+
+    pid_info = None
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+            pid_info = read_pid_file(str(watch_dir))
+            assert pid_info is not None
+            daemon_pid = int(pid_info["pid"])
+            assert is_process_alive(daemon_pid)
+
+        stop_proc = _run_cli(
+            ["daemon", "stop", "--target", str(watch_dir)],
+            cwd=other_cwd,
+            app_dir=app_dir,
+        )
+        assert stop_proc.returncode == 0, stop_proc.stderr
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and is_process_alive(daemon_pid):
+            time.sleep(0.1)
+        assert not is_process_alive(daemon_pid)
+    finally:
+        if pid_info and isinstance(pid_info.get("pid"), int):
+            pid = int(pid_info["pid"])
+            if is_process_alive(pid):
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+                    try:
+                        asyncio.run(
+                            DaemonIPCClient(str(watch_dir)).send_command(
+                                "stop", timeout=2.0
+                            )
+                        )
+                    except Exception:
+                        pass
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expect_settings_flag"),
+    [
+        (None, True),
+        (["--strategy", "rules"], True),
+        (["--settings-file", "/tmp/override.json"], False),
+        (["--settings-file=/tmp/override.json"], False),
+        (["--profile", "work"], False),
+        (["--profile=work"], False),
+    ],
+)
+def test_spawn_detached_daemon_passes_settings_file_and_deduplicates_extra_args(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str] | None,
+    expect_settings_flag: bool,
+) -> None:
+    """spawn_detached_daemon uses --settings-file and skips it when extra_args overrides settings source."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    settings_file = tmp_path / "custom_settings.json"
+    settings_file.write_text("{}", encoding="utf-8")
+
+    class _DummySettings:
+        filepath = str(settings_file)
+        PROTECTED_PATHS: list[str] = []
+
+    captured: dict[str, object] = {}
+
+    class _FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            return None
+
+    def _fake_popen(cmd, **kwargs):
+        captured["cmd"] = list(cmd)
+        captured["stderr"] = kwargs.get("stderr")
+        return _FakeProc()
+
+    read_calls = {"n": 0}
+
+    def _fake_read_pid(_path: str):
+        read_calls["n"] += 1
+        if read_calls["n"] == 1:
+            return None
+        return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+
+    with (
+        patch("subprocess.Popen", side_effect=_fake_popen),
+        patch("app.core.ipc.read_pid_file", side_effect=_fake_read_pid),
+        patch("app.core.ipc.is_process_alive", return_value=True),
+    ):
+        result = spawn_detached_daemon(
+            str(watch_dir),
+            _DummySettings(),
+            extra_args=extra_args,
+        )
+
+    assert result["status"] == "started"
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    assert "--config" not in cmd
+
+    if expect_settings_flag:
+        idx = cmd.index("--settings-file")
+        assert cmd[idx + 1] == str(settings_file)
+    else:
+        assert str(settings_file) not in cmd
+
+    stderr_handle = captured["stderr"]
+    assert stderr_handle is not subprocess.DEVNULL
+    assert stderr_handle is not subprocess.PIPE
+    assert getattr(stderr_handle, "closed", False) is True
+
+
+def test_spawn_detached_daemon_omits_settings_file_when_missing_or_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """spawn_detached_daemon skips --settings-file when settings.filepath is missing or nonexistent."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+
+    for bad_path in (None, "", "   ", str(tmp_path / "nonexistent.json")):
+
+        class _DummySettings:
+            filepath = bad_path
+            PROTECTED_PATHS: list[str] = []
+
+        captured_cmd: list[str] = []
+
+        class _FakeProc:
+            def poll(self):
+                return None
+
+        def _fake_popen(cmd, **_kwargs):
+            captured_cmd.extend(cmd)
+            return _FakeProc()
+
+        read_calls = {"n": 0}
+
+        def _fake_read_pid(_path: str):
+            read_calls["n"] += 1
+            if read_calls["n"] == 1:
+                return None
+            return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+
+        with (
+            patch("subprocess.Popen", side_effect=_fake_popen),
+            patch("app.core.ipc.read_pid_file", side_effect=_fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+        ):
+            spawn_detached_daemon(str(watch_dir), _DummySettings())
+
+        assert "--settings-file" not in captured_cmd
+        assert "--config" not in captured_cmd
+
+
+def test_spawn_detached_daemon_surfaces_child_stderr_on_premature_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Premature exit surfaces child stderr (e.g. argparse error) in the raised RuntimeError."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+
+    with pytest.raises(RuntimeError) as exc_info:
+        spawn_detached_daemon(
+            str(watch_dir),
+            extra_args=["--definitely-unrecognized-daemon-flag"],
+            startup_timeout=5.0,
+        )
+
+    err_msg = str(exc_info.value)
+    assert "exited prematurely (exit code 2)" in err_msg
+    assert "--definitely-unrecognized-daemon-flag" in err_msg
+
+
+def test_spawn_detached_daemon_truncates_large_stderr_and_cleans_up_temp_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Premature exit bounds large stderr output and removes the temporary stderr file."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+
+    temp_paths: list[str] = []
+
+    class _FakeProc:
+        def poll(self):
+            return 2
+
+    def _fake_popen(_cmd, **kwargs):
+        stderr_handle = kwargs["stderr"]
+        temp_paths.append(stderr_handle.name)
+        stderr_handle.write(
+            b"HEADER_NOISE\n" + (b"x" * 6000) + b"\nFINAL_CAUSE_TOKEN\n"
+        )
+        return _FakeProc()
+
+    with (
+        patch("subprocess.Popen", side_effect=_fake_popen),
+        patch("app.core.ipc.read_pid_file", return_value=None),
+        pytest.raises(RuntimeError) as exc_info,
+    ):
+        spawn_detached_daemon(str(watch_dir))
+
+    err_msg = str(exc_info.value)
+    assert "exited prematurely (exit code 2)" in err_msg
+    assert "...(truncated)" in err_msg
+    assert "FINAL_CAUSE_TOKEN" in err_msg
+    assert "HEADER_NOISE" not in err_msg
+    assert len(temp_paths) == 1
+    assert not os.path.exists(temp_paths[0])
