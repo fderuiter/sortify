@@ -56,7 +56,7 @@ def compute_routing_badge(file_info: Mapping[str, Any]) -> tuple[str, str]:
     routed_by = str(file_info.get("routed_by") or "").strip().lower()
     has_policy_prio = file_info.get("policy_priority") is not None
     if routed_by == "jev_classifier" or file_info.get("is_jev"):
-        return "[JEV]", "jev"
+        return "[CLASSIFIER]", "classifier"
     if has_policy_prio or routed_by in {
         "policy",
         "compliance",
@@ -1066,6 +1066,22 @@ class TreeViewMixin:
                                 "shortcut": "D",
                             },
                         )
+                    q_held = int(scan_diag.get("quarantine_files") or 0)
+                    if q_held > 0 or int(scan_diag.get("quarantine") or 0) > 0:
+                        q_detail = (
+                            f" ({q_held} held {'file' if q_held == 1 else 'files'})"
+                            if q_held > 0
+                            else ""
+                        )
+                        tree.root.add_leaf(
+                            f"▶ Press [Ctrl+U] to Open Quarantine Vault{q_detail}",
+                            data={
+                                "is_empty_state": True,
+                                "action": "open_quarantine_vault",
+                                "shortcut": "Ctrl+U",
+                                "quarantine_files": q_held,
+                            },
+                        )
                     tree.root.add_leaf(
                         "▶ Press [Ctrl+O] to Open Scan Filter Settings",
                         data={
@@ -1640,6 +1656,13 @@ class TreeViewMixin:
             diag_summary = data.get("diag_summary")
             if action == "scan_subfolders":
                 msg = "Filtered scan diagnostic action. Press [D] or [Enter] to rescan nested subfolders up to depth 5."
+            elif action == "open_quarantine_vault":
+                q_held = int(data.get("quarantine_files") or 0)
+                if q_held > 0:
+                    q_word = "file" if q_held == 1 else "files"
+                    msg = f"Quarantine vault action ({q_held} held {q_word}). Press [Ctrl+U] or [Enter] to open the Quarantine Vault."
+                else:
+                    msg = "Quarantine vault action. Press [Ctrl+U] or [Enter] to open the Quarantine Vault."
             elif action == "open_settings":
                 msg = "Filtered scan diagnostic action. Press [Ctrl+O] or [Enter] to open scan filter and depth settings."
             elif action == "generate_sample_corpus":

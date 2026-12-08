@@ -17,6 +17,67 @@ def literal_content(text: str) -> Content:
     return Content(text)
 
 
+_ROUTING_SOURCE_LABELS: dict[str, str] = {
+    "jev_classifier": "Compliance Classifier",
+    "jev": "Compliance Classifier",
+    "policy": "Compliance Policy",
+    "compliance": "Compliance Policy",
+    "override": "Policy Override",
+    "action": "Policy Action",
+    "unarchive": "Archive Policy",
+    "duplicate": "Duplicate Policy",
+    "secret": "Secret Detection Policy",
+    "credential": "Credential Detection Policy",
+    "age": "Policy (age)",
+    "modified_date": "Policy (modified date)",
+    "created_date": "Policy (created date)",
+    "exif_date": "Policy (EXIF date)",
+    "size": "Policy (file size)",
+    "keyword": "Keyword Rule",
+    "learned": "Learned Rule",
+    "pattern": "Filename Pattern Rule",
+    "extension_category": "Extension Category",
+    "extension": "Extension Category",
+    "historical": "Previous Location",
+    "similarity": "Content Similarity",
+    "existing_folder": "Existing Folder",
+    "clustering": "Content Clustering",
+    "fallback": "Default Fallback",
+}
+
+_POLICY_ACTION_LABELS: dict[str, str] = {
+    "sensitivity_hold": "Sensitivity Hold",
+    "quarantine": "Quarantine",
+    "redact": "Redact",
+    "archive": "Archive",
+    "unarchive": "Unarchive",
+    "retain": "Retain",
+    "release": "Release",
+    "dismiss": "Dismiss",
+    "trash": "Trash",
+    "move": "Move",
+    "skip": "Skip",
+}
+
+
+def _format_mapped_label(raw_value: Any, mapping: dict[str, str]) -> str:
+    """Map an internal token to its plain-language label using ``mapping``."""
+    text = str(raw_value or "").strip()
+    if not text:
+        return ""
+    return mapping.get(text.lower(), text.replace("_", " ").title())
+
+
+def format_routing_source_label(raw_source: Any) -> str:
+    """Map raw internal routing source tokens to plain-language labels."""
+    return _format_mapped_label(raw_source, _ROUTING_SOURCE_LABELS)
+
+
+def format_policy_action_label(raw_action: Any) -> str:
+    """Map raw internal policy action tokens to plain-language labels."""
+    return _format_mapped_label(raw_action, _POLICY_ACTION_LABELS)
+
+
 def format_labeled_markup_line(
     label: str, value: object, *, label_style: str = "bold"
 ) -> str:
@@ -113,7 +174,11 @@ def format_file_inspector_lines(
 
     routing_src = info.get("routed_by")
     if routing_src:
-        lines.append(format_labeled_markup_line("Routing Source", routing_src))
+        lines.append(
+            format_labeled_markup_line(
+                "Routing Source", format_routing_source_label(routing_src)
+            )
+        )
 
     pol_prio = info.get("policy_priority")
     if pol_prio is not None:
@@ -121,7 +186,11 @@ def format_file_inspector_lines(
 
     pol_action = info.get("policy_action")
     if pol_action:
-        lines.append(format_labeled_markup_line("Policy Action", pol_action))
+        lines.append(
+            format_labeled_markup_line(
+                "Policy Action", format_policy_action_label(pol_action)
+            )
+        )
 
     match_val = info.get("match") or info.get("keyword")
     if match_val and str(match_val).strip().lower() != "none":

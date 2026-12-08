@@ -637,6 +637,8 @@ class SortResult:
                 result.failed.append((src, rec.get("error") or status))
             elif status == "SKIPPED":
                 result.skipped.append(src)
+            elif status == "QUARANTINED":
+                result.quarantined.append(src)
             elif DUPLICATE_STAGING_DIR in dst_parts:
                 result.staged.append(src)
             elif quarantine_dir in dst_parts:

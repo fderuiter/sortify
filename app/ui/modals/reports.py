@@ -700,6 +700,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Close verification dialog", show=True),
+        Binding("ctrl+u", "open_quarantine_vault", "Quarantine Vault", show=True),
         Binding("ctrl+r", "retry_selected", "Retry Selected Failed Item", show=True),
         Binding("ctrl+t", "retry_all", "Retry All Failed Items", show=True),
         Binding("ctrl+j", "export_json", "Export JSON Report", show=True),
@@ -744,6 +745,10 @@ class AuditReportModal(ResponsiveModalScreen[None]):
     .stat-pass {
         color: $success;
         border: solid $success;
+    }
+    .stat-quarantined {
+        color: $warning;
+        border: solid $warning;
     }
     .stat-fail {
         color: $error;
@@ -866,6 +871,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
             total = self.report_data.get("total_files", 0)
             pass_cnt = self.report_data.get("verified_pass_count", 0)
+            quarantined_cnt = self.report_data.get("quarantined_count", 0)
             fail_cnt = self.report_data.get("mismatch_fail_count", 0)
             skip_cnt = self.report_data.get("skipped_count", 0)
             unverified_cnt = self.report_data.get("unverified_count", 0)
@@ -876,6 +882,11 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                     yield Static(
                         f"[PASS]: {pass_cnt}",
                         classes="stat-card stat-pass",
+                        markup=False,
+                    )
+                    yield Static(
+                        f"[QUARANTINED]: {quarantined_cnt}",
+                        classes="stat-card stat-quarantined",
                         markup=False,
                     )
                     yield Static(
@@ -912,6 +923,10 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                                     (
                                         literal_content("Verified Pass [PASS]"),
                                         "VERIFIED_PASS",
+                                    ),
+                                    (
+                                        literal_content("Quarantined [QUARANTINED]"),
+                                        "QUARANTINED",
                                     ),
                                     (
                                         literal_content("Mismatch Fail [FAIL]"),
@@ -970,6 +985,16 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 btn_csv.tooltip = "Export audit report to an external CSV file"
                 yield btn_csv
 
+                btn_vault = Button(
+                    "Quarantine Vault",
+                    id="btn-open-quarantine-vault",
+                    variant="warning",
+                )
+                btn_vault.tooltip = (
+                    "Open the Quarantine Vault to review or release held files [Ctrl+U]"
+                )
+                yield btn_vault
+
                 btn_close = Button("Close", id="btn-close", variant="default")
                 btn_close.tooltip = "Close verification audit report dialog"
                 yield btn_close
@@ -980,13 +1005,15 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         self._populate_table()
         total = self.report_data.get("total_files", 0)
         pass_cnt = self.report_data.get("verified_pass_count", 0)
+        quarantined_cnt = self.report_data.get("quarantined_count", 0)
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
         self.query_one("#audit-search-input", Input).focus()
         self.announce(
             f"Opened Audit Verification Report dialog. {total} total files: "
-            f"{pass_cnt} passed, {fail_cnt} failed, {skip_cnt} skipped, {unverified_cnt} unverified."
+            f"{pass_cnt} passed, {quarantined_cnt} quarantined, {fail_cnt} failed, "
+            f"{skip_cnt} skipped, {unverified_cnt} unverified."
         )
 
     def _populate_table(
@@ -1269,18 +1296,20 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         """Update stat card labels with current metrics."""
         total = self.report_data.get("total_files", 0)
         pass_cnt = self.report_data.get("verified_pass_count", 0)
+        quarantined_cnt = self.report_data.get("quarantined_count", 0)
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
 
         try:
             cards = list(self.query(".stat-card").results(Static))
-            if len(cards) >= 5:
+            if len(cards) >= 6:
                 cards[0].update(f"Total: {total}")
                 cards[1].update(f"[PASS]: {pass_cnt}")
-                cards[2].update(f"[FAIL]: {fail_cnt}")
-                cards[3].update(f"[SKIPPED]: {skip_cnt}")
-                cards[4].update(f"[UNVERIFIED]: {unverified_cnt}")
+                cards[2].update(f"[QUARANTINED]: {quarantined_cnt}")
+                cards[3].update(f"[FAIL]: {fail_cnt}")
+                cards[4].update(f"[SKIPPED]: {skip_cnt}")
+                cards[5].update(f"[UNVERIFIED]: {unverified_cnt}")
         except Exception:
             pass
 
@@ -1371,6 +1400,20 @@ class AuditReportModal(ResponsiveModalScreen[None]):
     def on_btn_export_csv(self) -> None:
         """Handle CSV export button press."""
         self.action_export_csv()
+
+    def action_open_quarantine_vault(self) -> None:
+        """Close the audit report dialog and open the Quarantine Vault."""
+        app_ref = getattr(self, "app", None)
+        self.dismiss()
+        if app_ref is not None and callable(
+            getattr(app_ref, "action_open_quarantine_vault", None)
+        ):
+            app_ref.action_open_quarantine_vault()
+
+    @on(Button.Pressed, "#btn-open-quarantine-vault")
+    def on_btn_open_quarantine_vault(self) -> None:
+        """Handle Quarantine Vault button press."""
+        self.action_open_quarantine_vault()
 
     @on(Button.Pressed, "#btn-close")
     def on_btn_close(self) -> None:

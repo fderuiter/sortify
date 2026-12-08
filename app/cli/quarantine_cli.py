@@ -8,7 +8,11 @@ import sys
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 from app.config import AppSettings
-from app.core.domain_contracts import VALID_QUARANTINE_STATES
+from app.core.domain_contracts import (
+    TERMINAL_QUARANTINE_STATES,
+    UI_VISIBLE_QUARANTINE_STATES,
+    VALID_QUARANTINE_STATES,
+)
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 from app.core.services import acquire_services
 
@@ -45,7 +49,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--status",
         type=str,
         default=None,
-        help="Filter items by quarantine status (e.g. STAGED, QUARANTINED, IN_INSPECTION, RELEASED, DEAD_LETTER_QUEUE)",
+        help=(
+            "Filter items by quarantine status "
+            "(ACTIVE, ALL, STAGED, QUARANTINED, MANUAL_REVIEW_REQUIRED, "
+            "IN_INSPECTION, REDACTED, ARCHIVED, UNARCHIVED, RELEASED, DISMISSED)"
+        ),
     )
     p_list.add_argument(
         "--base-dir",
@@ -269,26 +277,41 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
 
             if status_filter:
                 status_upper = status_filter.upper()
-                if status_upper not in VALID_QUARANTINE_STATES:
-                    allowed_str = ", ".join(sorted(VALID_QUARANTINE_STATES))
+                if (
+                    status_upper not in ("ACTIVE", "ALL")
+                    and status_upper not in VALID_QUARANTINE_STATES
+                ):
+                    allowed_str = ", ".join(
+                        ["ACTIVE", "ALL", *UI_VISIBLE_QUARANTINE_STATES]
+                    )
                     emit_cli_error(
                         f"Error: Invalid quarantine status '{status_filter}'. Allowed statuses: {allowed_str}.",
                         json_mode=is_json,
                         exit_code=1,
                     )
 
+            db_status_arg = (
+                status_upper if status_upper not in (None, "ACTIVE", "ALL") else None
+            )
             if base_dir:
                 records = db.get_quarantine_records_by_base_dir(
-                    base_dir, status=status_upper
+                    base_dir, status=db_status_arg
                 )
             else:
                 records = db.get_all_quarantine_records()
-                if status_upper:
+                if db_status_arg:
                     records = [
                         r
                         for r in records
-                        if (r.get("status") or "").upper() == status_upper
+                        if (r.get("status") or "").upper() == db_status_arg
                     ]
+
+            if status_upper == "ACTIVE":
+                records = [
+                    r
+                    for r in records
+                    if (r.get("status") or "").upper() not in TERMINAL_QUARANTINE_STATES
+                ]
 
             res = {
                 "status": "success",

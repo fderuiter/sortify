@@ -1705,7 +1705,7 @@ def _resolve_prepared_destination(
                         audit_entry={
                             "timestamp": time.time(),
                             "status": "IN_INSPECTION",
-                            "details": "Downstream AsyncMoveEngine compliance inspection",
+                            "details": "Compliance sensitivity inspection",
                         },
                     )
                     db.update_quarantine_status(
@@ -1717,7 +1717,7 @@ def _resolve_prepared_destination(
                             "status": "QUARANTINED",
                             "policy_action": "sensitivity_hold",
                             "details": (
-                                f"Downstream AsyncMoveEngine barrier intercepted {prepared['sens_rating_str']} sensitivity file; "
+                                f"Compliance hold intercepted {prepared['sens_rating_str']} sensitivity file; "
                                 f"redirected to {prepared['quarantine_dir_name']}"
                             ),
                             "sensitivity_rating": prepared["sens_rating_str"],
@@ -1766,7 +1766,7 @@ def _resolve_prepared_destination(
                 transitions=[
                     (
                         "IN_INSPECTION",
-                        {"details": f"SortPipeline {policy_action} policy inspection"},
+                        {"details": f"Policy inspection ({policy_action})"},
                     ),
                     (
                         status_for_action,
@@ -2195,7 +2195,7 @@ def _execute_special_policy_move(
                 transitions=[
                     (
                         "IN_INSPECTION",
-                        {"details": "SortPipeline archive safety inspection"},
+                        {"details": "Archive safety inspection"},
                     ),
                     (
                         "MANUAL_REVIEW_REQUIRED",
@@ -2331,7 +2331,7 @@ def _execute_special_policy_move(
             transitions=[
                 (
                     "IN_INSPECTION",
-                    {"details": "SortPipeline archive inspection completed"},
+                    {"details": "Archive inspection completed"},
                 ),
                 (
                     "UNARCHIVED",
@@ -2413,7 +2413,7 @@ def _execute_special_policy_move(
                 transitions=[
                     (
                         "IN_INSPECTION",
-                        {"details": "SortPipeline redaction format inspection"},
+                        {"details": "Redaction format inspection"},
                     ),
                     (
                         "QUARANTINED",
@@ -2621,7 +2621,7 @@ def _execute_special_policy_move(
             transitions=[
                 (
                     "IN_INSPECTION",
-                    {"details": "SortPipeline redaction inspection started"},
+                    {"details": "Redaction inspection started"},
                 ),
                 (
                     "REDACTED",
@@ -2826,7 +2826,7 @@ def _execute_prepared_move_group(
                 transitions=[
                     (
                         "IN_INSPECTION",
-                        {"details": f"SortPipeline {policy_action} policy inspection"},
+                        {"details": f"Policy inspection ({policy_action})"},
                     ),
                     (
                         status_for_action,
@@ -2868,6 +2868,7 @@ def _execute_prepared_move_group(
                 "destination_path": dest_path,
                 "pre_hash": pre_hash,
                 "post_hash": post_hash,
+                "quarantined": bool(p["is_quarantine_dest"]),
             },
         }
 
