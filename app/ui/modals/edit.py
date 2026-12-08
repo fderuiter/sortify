@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import re
+from datetime import datetime
 from typing import Any
 
 from rich.text import Text
@@ -2863,8 +2864,21 @@ class ManualPathFallbackModal(ResponsiveModalScreen[str | None]):
         self.dismiss(None)
 
 
-def _format_file_size(size_bytes: int) -> str:
-    """Format size in bytes to human readable string."""
+_UPPER_MARKUP_TAG_RE = re.compile(r"(\\*)\[([A-Z][^[]*?)\]")
+
+
+def _escape_modal_markup(value: object) -> str:
+    """Escape Rich/Textual markup brackets so filenames and badges render literally."""
+    from rich.markup import escape as rich_escape
+
+    escaped = rich_escape(str(value))
+    return _UPPER_MARKUP_TAG_RE.sub(lambda m: f"{m.group(1)}\\[{m.group(2)}]", escaped)
+
+
+def _format_file_size(size_bytes: int | None) -> str:
+    """Format size in bytes to human readable string, or ``Unknown`` when unavailable."""
+    if size_bytes is None or isinstance(size_bytes, bool):
+        return "Unknown"
     if size_bytes <= 0:
         return "0 B"
     size = float(size_bytes)
@@ -2877,7 +2891,45 @@ def _format_file_size(size_bytes: int) -> str:
     return f"{size:.1f} TB"
 
 
-class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
+def _format_mtime(mtime: float | int | None) -> str:
+    """Format POSIX modification timestamp as ``YYYY-MM-DD HH:MM`` or ``Unknown``."""
+    if mtime is None or isinstance(mtime, bool):
+        return "Unknown"
+    try:
+        return datetime.fromtimestamp(float(mtime)).strftime("%Y-%m-%d %H:%M")
+    except (OSError, ValueError, OverflowError, TypeError):
+        return "Unknown"
+
+
+def _resolve_file_metadata(
+    path: str,
+    byte_size: int | None = None,
+    mtime: float | int | None = None,
+) -> tuple[str, str]:
+    """Resolve human-readable ``(size_str, mtime_str)`` with graceful ``os.stat`` fallback."""
+    resolved_size: int | None = (
+        byte_size
+        if isinstance(byte_size, int) and not isinstance(byte_size, bool)
+        else None
+    )
+    resolved_mtime: float | int | None = (
+        mtime
+        if isinstance(mtime, (int, float)) and not isinstance(mtime, bool)
+        else None
+    )
+    if (resolved_size is None or resolved_mtime is None) and path:
+        try:
+            st = os.stat(path)
+            if resolved_size is None:
+                resolved_size = int(st.st_size)
+            if resolved_mtime is None:
+                resolved_mtime = float(st.st_mtime)
+        except OSError:
+            pass
+    return _format_file_size(resolved_size), _format_mtime(resolved_mtime)
+
+
+class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
     """Shared base modal screen for per-group collision and duplicate review dialogs."""
 
     NARROW_WIDTH_BREAKPOINT = 60
@@ -2890,15 +2942,39 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
 
     MODAL_CSS = """
     .modal-box {
-        max-width: 90;
+        max-width: 96;
         min-width: 40;
     }
     .modal-subtitle {
         color: $text-muted;
         margin-bottom: 1;
+        width: 100%;
+        height: auto;
+    }
+    .filter-bar {
+        height: 3;
+        align: left middle;
+        margin-bottom: 1;
+    }
+    .filter-input {
+        width: 1fr;
+        margin-right: 1;
+    }
+    .filter-count {
+        width: auto;
+        color: $text-muted;
+        padding: 0 1;
+    }
+    .filter-empty {
+        color: $text-muted;
+        text-style: italic;
+        margin: 1 0;
+    }
+    .filter-empty.hidden, .duplicate-card.hidden {
+        display: none;
     }
     .batch-bar {
-        margin-top: 1;
+        margin-top: 0;
         margin-bottom: 1;
         height: 3;
         align: left middle;
@@ -2923,9 +2999,34 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
     .card-subtitle {
         color: $text-muted;
     }
+    .file-row {
+        height: auto;
+        min-height: 1;
+        align: left middle;
+        margin-left: 1;
+    }
     .source-item {
         color: $text;
-        margin-left: 2;
+        margin-left: 1;
+        width: 1fr;
+        height: auto;
+    }
+    .existing-disk-item {
+        color: $warning;
+        text-style: bold;
+    }
+    .preview-btn {
+        width: auto;
+        min-width: 9;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin-left: 1;
+    }
+    .original-select {
+        margin-top: 1;
+        width: 100%;
     }
     .action-select {
         margin-top: 1;
@@ -2941,6 +3042,8 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
         padding: 0 1;
         margin-bottom: 1;
         text-style: bold;
+        width: 100%;
+        height: auto;
     }
     .trash-warning-banner.hidden {
         display: none;
@@ -2951,14 +3054,25 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
     .button-row Button {
         margin-left: 1;
     }
-    Button:focus, Select:focus {
+    Button:focus, Select:focus, Input:focus {
         border: heavy $accent;
         text-style: bold;
     }
     InteractiveCollisionResolverModal, DuplicateReviewModal {
         background: rgba(0, 0, 0, 0.65);
+        &.compact .modal-title {
+            margin-bottom: 0;
+        }
         &.compact .modal-subtitle {
             margin-bottom: 0;
+        }
+        &.compact .filter-bar {
+            height: 1;
+            margin-bottom: 0;
+        }
+        &.compact .filter-input {
+            height: 1;
+            border: none;
         }
         &.compact .trash-warning-banner {
             margin-bottom: 0;
@@ -2968,6 +3082,11 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
             margin-bottom: 0;
             height: auto;
         }
+        &.compact SelectCurrent {
+            border: none;
+            height: 1;
+            padding: 0 1;
+        }
         &.compact #btn-apply-all {
             height: 1;
             min-height: 1;
@@ -2976,6 +3095,9 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
         &.compact .duplicate-card {
             padding: 0 1;
             margin-bottom: 0;
+        }
+        &.compact .original-select {
+            margin-top: 0;
         }
         &.compact .action-select {
             margin-top: 0;
@@ -2988,6 +3110,14 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
             height: 1;
             min-height: 1;
             border: none;
+        }
+        &.narrow .filter-bar {
+            layout: vertical;
+            height: auto;
+        }
+        &.narrow .filter-input {
+            width: 100%;
+            margin-right: 0;
         }
         &.narrow .batch-bar {
             layout: vertical;
@@ -3012,10 +3142,170 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
 
     duplicate_groups: list[dict[str, Any]]
     user_selections: dict[str, str]
+    _visible_group_ids: set[str]
+    _preview_paths: dict[str, str]
+    _active_filter_query: str
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._visible_group_ids = set()
+        self._preview_paths = {}
+        self._active_filter_query = ""
+
+    def _compose_filter_bar(self, total_count: int) -> ComposeResult:
+        """Yield shared live filter bar and count indicator."""
+        with Horizontal(classes="filter-bar", id="group-filter-bar"):
+            filter_inp = Input(
+                value="",
+                placeholder="Filter by filename, source path, or folder...",
+                id="group-filter-input",
+                classes="filter-input",
+            )
+            filter_inp.tooltip = (
+                "Filter groups live by target filename, source path, or target folder"
+            )
+            setattr(filter_inp, "label", "Filter groups")
+            setattr(
+                filter_inp,
+                "aria_label",
+                "Filter groups by target filename, source path, or target directory",
+            )
+            yield filter_inp
+            yield Label(
+                f"Showing {total_count} of {total_count}",
+                id="lbl-filter-count",
+                classes="filter-count",
+            )
+
+    def _make_preview_button(
+        self, btn_id: str, file_path: str, display_label: str
+    ) -> Button:
+        """Create an accessible compact Preview button and register its target file path."""
+        self._preview_paths[btn_id] = file_path
+        btn = Button("Preview", id=btn_id, classes="preview-btn", variant="default")
+        btn.tooltip = f"Preview sanitized document text for {display_label}"
+        setattr(
+            btn,
+            "aria_label",
+            f"Preview sanitized document text for {display_label}",
+        )
+        return btn
+
+    def _group_matches_filter(self, group: dict[str, Any], query: str) -> bool:
+        """Return True if ``query`` matches the group's filename, target directory, or source paths."""
+        if not query:
+            return True
+        tokens: list[str] = [
+            str(group.get("target_filename") or ""),
+            str(group.get("target_dir") or ""),
+            str(group.get("target_path") or ""),
+            str(group.get("primary_source_path") or ""),
+        ]
+        for item in group.get("items", []):
+            tokens.append(str(item.get("relative_source") or ""))
+            tokens.append(str(item.get("source_path") or ""))
+            tokens.append(str(item.get("target_filename") or ""))
+        haystack = " ".join(tokens).lower()
+        return query in haystack
+
+    def _apply_group_filter(self, raw_query: str) -> None:
+        """Filter rendered group cards live while preserving selections on hidden cards."""
+        query = raw_query.strip().lower()
+        self._active_filter_query = query
+        total_count = len(self.duplicate_groups)
+        visible_ids: set[str] = set()
+
+        for group in self.duplicate_groups:
+            gid = str(group["group_id"])
+            matched = self._group_matches_filter(group, query)
+            if matched:
+                visible_ids.add(gid)
+            with contextlib.suppress(LookupError, AttributeError):
+                card = self.query_one(f"#card-{gid}", Vertical)
+                if matched:
+                    card.remove_class("hidden")
+                else:
+                    card.add_class("hidden")
+
+        self._visible_group_ids = visible_ids
+        visible_count = len(visible_ids)
+
+        with contextlib.suppress(LookupError, AttributeError):
+            count_lbl = self.query_one("#lbl-filter-count", Label)
+            suffix = " (filtered)" if query else ""
+            count_lbl.update(f"Showing {visible_count} of {total_count}{suffix}")
+
+        with contextlib.suppress(LookupError, AttributeError):
+            empty_lbl = self.query_one("#lbl-filter-empty", Label)
+            if visible_count == 0 and total_count > 0:
+                empty_lbl.remove_class("hidden")
+            else:
+                empty_lbl.add_class("hidden")
+
+        with contextlib.suppress(LookupError, AttributeError):
+            btn_apply = self.query_one("#btn-apply-all", Button)
+            if query and visible_count < total_count:
+                btn_apply.label = "Apply to Visible"
+                btn_apply.tooltip = (
+                    f"Apply selected action to the {visible_count} visible "
+                    f"{self.APPLY_ALL_SCOPE_LABEL}"
+                )
+            else:
+                btn_apply.label = "Apply to All"
+                btn_apply.tooltip = (
+                    f"Apply selected action to all {self.APPLY_ALL_SCOPE_LABEL}"
+                )
+
+    @on(Input.Changed, "#group-filter-input")
+    def _on_group_filter_changed(self, event: Input.Changed) -> None:
+        """Update visible group cards live as the user types in the filter input."""
+        self._apply_group_filter(event.value)
+
+    @on(Button.Pressed, ".preview-btn")
+    def _on_preview_button_pressed(self, event: Button.Pressed) -> None:
+        """Open read-only ExtractionPreviewModal for the clicked file row."""
+        btn_id = event.button.id or ""
+        file_path = self._preview_paths.get(btn_id, "")
+        self._open_file_preview(file_path, trigger_widget=event.button)
+
+    def _open_file_preview(
+        self, file_path: str, trigger_widget: Button | None = None
+    ) -> None:
+        """Launch ExtractionPreviewModal in read-only mode without triggering a workspace rescan."""
+        from app.config import AppSettings
+        from app.ui.modals.reports import ExtractionPreviewModal
+
+        if not file_path:
+            self.announce("File path unavailable for preview.")
+            return
+
+        settings = getattr(self.app, "settings", None) or AppSettings()
+        db = getattr(self.app, "db", None)
+        base_dir = getattr(self.app, "base_dir", None)
+
+        def _on_preview_closed(_result: int | None) -> None:
+            if trigger_widget is not None:
+                with contextlib.suppress(LookupError, AttributeError):
+                    trigger_widget.focus()
+            self.announce(
+                f"Closed document preview for '{os.path.basename(file_path)}'."
+            )
+
+        self.app.push_screen(
+            ExtractionPreviewModal(
+                file_path,
+                settings,
+                db=db,
+                base_dir=base_dir,
+                read_only=True,
+            ),
+            _on_preview_closed,
+        )
 
     def on_mount(self) -> None:
         """Focus initial widget on mount and announce to screen reader."""
         super().on_mount()
+        self._visible_group_ids = {str(g["group_id"]) for g in self.duplicate_groups}
         try:
             self.query_one("#batch-action-select", Select).focus()
         except (LookupError, AttributeError):
@@ -3034,7 +3324,7 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
 
     @on(Button.Pressed, "#btn-apply-all")
     def action_apply_to_all(self) -> None:
-        """Apply the selected batch action to all groups."""
+        """Apply the selected batch action to visible groups (or all groups when unfiltered)."""
         try:
             batch_sel = self.query_one("#batch-action-select", Select)
             batch_value = (
@@ -3045,16 +3335,32 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, str] | None]):
         except (LookupError, AttributeError):
             batch_value = self.DEFAULT_BATCH_ACTION
 
-        for group in self.duplicate_groups:
+        all_groups = self.duplicate_groups
+        filter_active = bool(self._active_filter_query)
+        target_groups = (
+            [g for g in all_groups if str(g["group_id"]) in self._visible_group_ids]
+            if filter_active
+            else all_groups
+        )
+
+        for group in target_groups:
             gid = group["group_id"]
             self.user_selections[gid] = batch_value
             with contextlib.suppress(LookupError, AttributeError):
                 sel_widget = self.query_one(f"#select-action-{gid}", Select)
                 sel_widget.value = batch_value
 
-        self.announce(
-            f"Applied '{batch_value}' action to all {self.APPLY_ALL_SCOPE_LABEL}."
-        )
+        if filter_active:
+            hidden_count = len(all_groups) - len(target_groups)
+            self.announce(
+                f"Applied '{batch_value}' action to {len(target_groups)} visible "
+                f"{self.APPLY_ALL_SCOPE_LABEL} ({hidden_count} hidden unchanged)."
+            )
+        else:
+            self.announce(
+                f"Applied '{batch_value}' action to all {len(target_groups)} "
+                f"{self.APPLY_ALL_SCOPE_LABEL}."
+            )
 
     @on(Select.Changed)
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -3087,6 +3393,10 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
     APPLY_ALL_SCOPE_LABEL = "collision groups"
     CONFIRM_ANNOUNCEMENT = "Applied collision resolution selections."
     CANCEL_ANNOUNCEMENT = "Cancelled collision resolver dialog."
+    OVERWRITE_WARNING_TEXT = (
+        "Warning: Overwriting replaces the existing destination file on disk "
+        "and may permanently lose its previous contents."
+    )
 
     RESOLVER_OPTIONS = [
         ("Rename (auto-number colliding files)", "rename"),
@@ -3120,6 +3430,16 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
     def compose(self) -> ComposeResult:
         """Compose interactive collision resolution dialog widgets."""
         valid_values = {opt[1] for opt in self.RESOLVER_OPTIONS}
+        has_initial_overwrite = any(
+            val == "overwrite" for val in self.user_selections.values()
+        )
+        warn_cls = (
+            "trash-warning-banner"
+            if has_initial_overwrite
+            else "trash-warning-banner hidden"
+        )
+        self._preview_paths = {}
+
         with ModalBox(classes="modal-box"):
             with Vertical(classes="modal-body"):
                 yield Heading(
@@ -3132,6 +3452,8 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                     "Distinct files share a proposed destination filename. Select per-target resolution actions:",
                     classes="modal-subtitle",
                 )
+
+                yield from self._compose_filter_bar(len(self.collision_groups))
 
                 with Horizontal(classes="batch-bar", id="batch-action-bar"):
                     batch_sel = Select(
@@ -3160,12 +3482,26 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                     )
                     yield btn_apply
 
+                yield Label(
+                    self.OVERWRITE_WARNING_TEXT,
+                    id="lbl-overwrite-warning",
+                    classes=warn_cls,
+                )
+
+                yield Label(
+                    "No collision groups match the current filter.",
+                    id="lbl-filter-empty",
+                    classes="filter-empty hidden",
+                )
+
                 with Vertical(id="duplicate-groups-list"):
                     for group in self.collision_groups:
                         gid = group["group_id"]
-                        tf_name = group.get("target_filename", "Collision")
-                        t_dir = group.get("target_dir", "")
+                        tf_name = str(group.get("target_filename", "Collision"))
+                        t_dir = str(group.get("target_dir", ""))
+                        t_path = str(group.get("target_path") or "")
                         items = group.get("items", [])
+                        existing_on_disk = bool(group.get("existing_file_on_disk"))
                         raw_default = group.get("default_action", "rename")
                         default_action = (
                             str(raw_default)
@@ -3173,30 +3509,80 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                             else "rename"
                         )
 
+                        tf_escaped = _escape_modal_markup(tf_name)
+                        t_dir_escaped = _escape_modal_markup(t_dir)
+                        if existing_on_disk:
+                            incoming_word = (
+                                "1 incoming file"
+                                if len(items) == 1
+                                else f"{len(items)} incoming files"
+                            )
+                            subtitle_text = f"Destination file already exists on disk ({incoming_word}):"
+                        else:
+                            subtitle_text = (
+                                f"Colliding distinct source files ({len(items)}):"
+                            )
+
                         with Vertical(classes="duplicate-card", id=f"card-{gid}"):
                             yield Label(
-                                f"Destination Target: {tf_name} ({t_dir})",
+                                f"Destination Target: {tf_escaped} ({t_dir_escaped})",
                                 classes="card-title",
                             )
                             yield Label(
-                                f"Colliding distinct source files ({len(items)}):",
+                                subtitle_text,
                                 classes="card-subtitle",
                             )
-                            for item in items:
-                                rel_src = item.get("relative_source") or item.get(
-                                    "source_path", ""
+                            if existing_on_disk:
+                                disk_display = t_path or (
+                                    os.path.join(t_dir, tf_name) if t_dir else tf_name
                                 )
-                                src_p = item.get("source_path", "")
-                                size_info = ""
-                                if src_p and os.path.exists(src_p):
-                                    try:
-                                        sz = os.path.getsize(src_p)
-                                        size_info = f" ({_format_file_size(sz)})"
-                                    except OSError:
-                                        pass
-                                yield Label(
-                                    f"• {rel_src}{size_info}", classes="source-item"
+                                disk_size, disk_mtime = _resolve_file_metadata(
+                                    disk_display,
+                                    byte_size=group.get("existing_file_size"),
+                                    mtime=group.get("existing_file_mtime"),
                                 )
+                                disk_tag = _escape_modal_markup("[Existing on Disk]")
+                                disk_meta = _escape_modal_markup(
+                                    f" ({disk_size}, modified {disk_mtime})"
+                                )
+                                with Horizontal(classes="file-row"):
+                                    yield Label(
+                                        f"• {disk_tag} {_escape_modal_markup(disk_display)}{disk_meta}",
+                                        id=f"lbl-disk-{gid}",
+                                        classes="source-item existing-disk-item",
+                                    )
+                                    yield self._make_preview_button(
+                                        f"btn-preview-disk-{gid}",
+                                        disk_display,
+                                        f"existing disk file {tf_name}",
+                                    )
+
+                            for idx, item in enumerate(items):
+                                rel_src = str(
+                                    item.get("relative_source")
+                                    or item.get("source_path", "")
+                                )
+                                src_p = str(item.get("source_path") or "")
+                                item_size, item_mtime = _resolve_file_metadata(
+                                    src_p,
+                                    byte_size=item.get("byte_size"),
+                                    mtime=item.get("mtime"),
+                                )
+                                meta_info = _escape_modal_markup(
+                                    f" ({item_size}, modified {item_mtime})"
+                                )
+                                with Horizontal(classes="file-row"):
+                                    yield Label(
+                                        f"• {_escape_modal_markup(rel_src)}{meta_info}",
+                                        id=f"lbl-item-{gid}-{idx}",
+                                        classes="source-item",
+                                    )
+                                    if src_p:
+                                        yield self._make_preview_button(
+                                            f"btn-preview-src-{gid}-{idx}",
+                                            src_p,
+                                            rel_src or os.path.basename(src_p),
+                                        )
 
                             sel = Select(
                                 self.RESOLVER_OPTIONS,
@@ -3240,6 +3626,31 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                 )
                 yield btn_cancel
 
+    def _sync_overwrite_warning(self, announce_warning: bool = False) -> None:
+        """Toggle the overwrite warning banner and optionally announce it."""
+        has_overwrite = any(val == "overwrite" for val in self.user_selections.values())
+        with contextlib.suppress(LookupError, AttributeError):
+            warn_lbl = self.query_one("#lbl-overwrite-warning", Label)
+            if has_overwrite:
+                warn_lbl.remove_class("hidden")
+            else:
+                warn_lbl.add_class("hidden")
+        if has_overwrite and announce_warning:
+            self.announce(self.OVERWRITE_WARNING_TEXT)
+
+    def action_apply_to_all(self) -> None:
+        """Apply batch action to visible/all collision groups and update overwrite warning."""
+        super().action_apply_to_all()
+        self._sync_overwrite_warning(announce_warning=True)
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        """Record collision action changes and warn when overwrite is chosen."""
+        super().on_select_changed(event)
+        if event.select.id and event.select.id.startswith("select-action-"):
+            self._sync_overwrite_warning(
+                announce_warning=(str(event.value) == "overwrite")
+            )
+
 
 class DuplicateReviewModal(_BaseGroupSelectionModal):
     """Dedicated review modal for exact byte-verified duplicate file clusters."""
@@ -3273,17 +3684,41 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
             )
             for g in self.duplicate_groups
         }
+        self.selected_originals: dict[str, str] = {}
+        self.primary_overrides: dict[str, str] = {}
+        self._group_item_meta: dict[str, list[dict[str, str]]] = {}
+        self._initial_originals: dict[str, str] = {}
+
+        for g in self.duplicate_groups:
+            gid = str(g["group_id"])
+            if g.get("existing_file_on_disk"):
+                continue
+            items = g.get("items", [])
+            if not items:
+                continue
+            default_primary = ""
+            for idx, item in enumerate(items):
+                cand_val = self._item_original_value(item, idx)
+                if item.get("is_primary") or (idx == 0 and not default_primary):
+                    default_primary = cand_val
+                    if item.get("is_primary"):
+                        break
+            if default_primary:
+                self.selected_originals[gid] = default_primary
+                self._initial_originals[gid] = default_primary
+
+    @staticmethod
+    def _item_original_value(item: dict[str, Any], idx: int) -> str:
+        """Return stable option value identifying a cluster member as surviving original."""
+        return str(
+            item.get("source_path")
+            or item.get("node_key")
+            or item.get("relative_source")
+            or f"item_{idx}"
+        )
 
     def compose(self) -> ComposeResult:
         """Compose byte-verified duplicate cluster review dialog widgets."""
-        from rich.markup import escape as rich_escape
-
-        upper_tag_re = re.compile(r"(\\*)\[([A-Z][^[]*?)\]")
-
-        def escape_markup(value: str) -> str:
-            escaped = rich_escape(str(value))
-            return upper_tag_re.sub(lambda m: f"{m.group(1)}\\[{m.group(2)}]", escaped)
-
         valid_values = {opt[1] for opt in self.DUPLICATE_OPTIONS}
         initial_batch = "stage"
         if self.duplicate_groups:
@@ -3296,6 +3731,8 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
             if has_initial_trash
             else "trash-warning-banner hidden"
         )
+        self._preview_paths = {}
+        self._group_item_meta = {}
 
         with ModalBox(classes="modal-box"):
             with Vertical(classes="modal-body"):
@@ -3309,6 +3746,8 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                     "Exact byte-identical copies detected. Redundant copies move only after the surviving original is verified:",
                     classes="modal-subtitle",
                 )
+
+                yield from self._compose_filter_bar(len(self.duplicate_groups))
 
                 with Horizontal(classes="batch-bar", id="batch-action-bar"):
                     batch_sel = Select(
@@ -3343,19 +3782,26 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                     classes=warn_cls,
                 )
 
+                yield Label(
+                    "No duplicate clusters match the current filter.",
+                    id="lbl-filter-empty",
+                    classes="filter-empty hidden",
+                )
+
                 with Vertical(id="duplicate-groups-list"):
                     for group in self.duplicate_groups:
-                        gid = group["group_id"]
+                        gid = str(group["group_id"])
                         tf_name = str(group.get("target_filename", "Duplicate"))
-                        tf_escaped = escape_markup(tf_name)
+                        tf_escaped = _escape_modal_markup(tf_name)
                         items = group.get("items", [])
+                        existing_on_disk = bool(group.get("existing_file_on_disk"))
                         raw_default = group.get("default_action", "stage")
                         default_action = (
                             str(raw_default) if raw_default in valid_values else "stage"
                         )
                         byte_size = group.get("byte_size")
                         sha_val = str(group.get("sha256") or "")
-                        sel_mode = escape_markup(
+                        sel_mode = _escape_modal_markup(
                             str(group.get("detect_original_by") or "first_seen")
                         )
                         meta_parts: list[str] = []
@@ -3364,10 +3810,15 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                         if sha_val:
                             meta_parts.append(f"sha256:{sha_val[:12]}")
                         meta_suffix = (
-                            escape_markup(f" ({', '.join(meta_parts)})")
+                            _escape_modal_markup(f" ({', '.join(meta_parts)})")
                             if meta_parts
                             else ""
                         )
+
+                        selected_orig = self.selected_originals.get(gid, "")
+                        original_options: list[tuple[str, str]] = []
+                        seen_opt_vals: set[str] = set()
+                        item_meta_entries: list[dict[str, str]] = []
 
                         with Vertical(classes="duplicate-card", id=f"card-{gid}"):
                             yield Label(
@@ -3378,46 +3829,112 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                                 f"Verified identical copies ({len(items)}) — original selector: {sel_mode}",
                                 classes="card-subtitle",
                             )
-                            if group.get("existing_file_on_disk") and group.get(
-                                "primary_source_path"
-                            ):
-                                disk_src_escaped = escape_markup(
-                                    str(group["primary_source_path"])
+                            if existing_on_disk and group.get("primary_source_path"):
+                                disk_path = str(group["primary_source_path"])
+                                disk_size, disk_mtime = _resolve_file_metadata(
+                                    disk_path,
+                                    byte_size=group.get("existing_file_size")
+                                    if group.get("existing_file_size") is not None
+                                    else byte_size,
+                                    mtime=group.get("existing_file_mtime"),
                                 )
-                                orig_disk_tag = escape_markup("[Original on Disk]")
-                                yield Label(
-                                    f"• {orig_disk_tag} {disk_src_escaped}",
-                                    classes="source-item",
+                                disk_src_escaped = _escape_modal_markup(disk_path)
+                                orig_disk_tag = _escape_modal_markup(
+                                    "[Original on Disk]"
                                 )
+                                disk_meta = _escape_modal_markup(
+                                    f" ({disk_size}, modified {disk_mtime})"
+                                )
+                                with Horizontal(classes="file-row"):
+                                    yield Label(
+                                        f"• {orig_disk_tag} {disk_src_escaped}{disk_meta}",
+                                        id=f"lbl-disk-{gid}",
+                                        classes="source-item existing-disk-item",
+                                    )
+                                    yield self._make_preview_button(
+                                        f"btn-preview-disk-{gid}",
+                                        disk_path,
+                                        f"original disk file {tf_name}",
+                                    )
+
                             for idx, item in enumerate(items):
                                 rel_src = str(
                                     item.get("relative_source")
                                     or item.get("source_path", "")
                                 )
-                                src_p = item.get("source_path", "")
-                                role_tag = escape_markup(
-                                    "[Original]"
-                                    if (
-                                        not group.get("existing_file_on_disk")
-                                        and (item.get("is_primary") or idx == 0)
+                                src_p = str(item.get("source_path") or "")
+                                opt_val = self._item_original_value(item, idx)
+                                if opt_val in seen_opt_vals:
+                                    opt_val = f"{opt_val}#{idx}"
+                                seen_opt_vals.add(opt_val)
+
+                                is_orig = not existing_on_disk and (
+                                    (selected_orig and opt_val == selected_orig)
+                                    or (
+                                        not selected_orig
+                                        and (bool(item.get("is_primary")) or idx == 0)
                                     )
-                                    else "[Duplicate]"
                                 )
-                                size_info = ""
-                                if isinstance(item.get("byte_size"), int):
-                                    size_info = (
-                                        f" ({_format_file_size(item['byte_size'])})"
+                                role_tag = _escape_modal_markup(
+                                    "[Original]" if is_orig else "[Duplicate]"
+                                )
+                                item_size, item_mtime = _resolve_file_metadata(
+                                    src_p,
+                                    byte_size=item.get("byte_size"),
+                                    mtime=item.get("mtime"),
+                                )
+                                meta_text = f" ({item_size}, modified {item_mtime})"
+                                item_meta_entries.append(
+                                    {
+                                        "opt_val": opt_val,
+                                        "rel_src": rel_src,
+                                        "meta_text": meta_text,
+                                        "label_id": f"lbl-item-{gid}-{idx}",
+                                    }
+                                )
+                                original_options.append(
+                                    (
+                                        f"Keep Original: {rel_src} (modified {item_mtime})",
+                                        opt_val,
                                     )
-                                elif src_p and os.path.exists(src_p):
-                                    try:
-                                        sz = os.path.getsize(src_p)
-                                        size_info = f" ({_format_file_size(sz)})"
-                                    except OSError:
-                                        pass
-                                yield Label(
-                                    f"• {role_tag} {escape_markup(rel_src)}{escape_markup(size_info)}",
-                                    classes="source-item",
                                 )
+                                with Horizontal(classes="file-row"):
+                                    yield Label(
+                                        f"• {role_tag} {_escape_modal_markup(rel_src)}{_escape_modal_markup(meta_text)}",
+                                        id=f"lbl-item-{gid}-{idx}",
+                                        classes="source-item",
+                                    )
+                                    if src_p:
+                                        yield self._make_preview_button(
+                                            f"btn-preview-src-{gid}-{idx}",
+                                            src_p,
+                                            rel_src or os.path.basename(src_p),
+                                        )
+
+                            self._group_item_meta[gid] = item_meta_entries
+
+                            if not existing_on_disk and len(original_options) >= 2:
+                                initial_orig_val = (
+                                    selected_orig
+                                    if any(
+                                        v == selected_orig for _, v in original_options
+                                    )
+                                    else original_options[0][1]
+                                )
+                                orig_sel = Select(
+                                    original_options,
+                                    value=initial_orig_val,
+                                    id=f"select-original-{gid}",
+                                    classes="original-select",
+                                    allow_blank=False,
+                                )
+                                orig_sel.tooltip = f"Choose surviving original copy for cluster {tf_name}"
+                                setattr(
+                                    orig_sel,
+                                    "aria_label",
+                                    f"Surviving original copy for duplicate cluster {tf_name}",
+                                )
+                                yield orig_sel
 
                             sel = Select(
                                 self.DUPLICATE_OPTIONS,
@@ -3461,6 +3978,26 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                 )
                 yield btn_cancel
 
+    def _refresh_cluster_role_labels(self, gid: str, chosen_orig: str) -> None:
+        """Update [Original] and [Duplicate] row labels immediately for a cluster."""
+        chosen_rel = ""
+        for entry in self._group_item_meta.get(gid, []):
+            is_orig = entry["opt_val"] == chosen_orig
+            if is_orig:
+                chosen_rel = entry["rel_src"]
+            role_tag = _escape_modal_markup("[Original]" if is_orig else "[Duplicate]")
+            new_text = (
+                f"• {role_tag} {_escape_modal_markup(entry['rel_src'])}"
+                f"{_escape_modal_markup(entry['meta_text'])}"
+            )
+            with contextlib.suppress(LookupError, AttributeError):
+                lbl = self.query_one(f"#{entry['label_id']}", Label)
+                lbl.update(new_text)
+        if chosen_rel:
+            self.announce(
+                f"Selected surviving original for duplicate cluster: {chosen_rel}"
+            )
+
     def _sync_trash_warning(self, announce_warning: bool = False) -> None:
         """Toggle the OS Trash irreversibility warning banner and optionally announce it."""
         has_trash = any(val == "trash" for val in self.user_selections.values())
@@ -3476,15 +4013,40 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
             )
 
     def action_apply_to_all(self) -> None:
-        """Apply the selected batch action to all duplicate clusters and update trash warning."""
+        """Apply the selected batch action to visible/all duplicate clusters and update trash warning."""
         super().action_apply_to_all()
         self._sync_trash_warning(announce_warning=True)
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        """Record cluster selection changes and warn when OS Trash disposal is chosen."""
+        """Record cluster selection or surviving-original changes and warn on OS Trash."""
         super().on_select_changed(event)
-        if event.select.id and event.select.id.startswith("select-action-"):
+        sel_id = event.select.id or ""
+        if sel_id.startswith("select-action-"):
             self._sync_trash_warning(announce_warning=(str(event.value) == "trash"))
+        elif sel_id.startswith("select-original-") and event.value is not None:
+            gid = sel_id.removeprefix("select-original-")
+            chosen = str(event.value)
+            self.selected_originals[gid] = chosen
+            if self._initial_originals.get(gid) == chosen:
+                self.primary_overrides.pop(gid, None)
+            else:
+                self.primary_overrides[gid] = chosen
+            self._refresh_cluster_role_labels(gid, chosen)
+
+    @on(Button.Pressed, "#btn-confirm-duplicates")
+    def action_confirm(self) -> None:
+        """Confirm selections (including any per-cluster original overrides) and dismiss dialog."""
+        if self.CONFIRM_ANNOUNCEMENT:
+            self.announce(self.CONFIRM_ANNOUNCEMENT)
+        if self.primary_overrides:
+            self.dismiss(
+                {
+                    "actions": dict(self.user_selections),
+                    "primary_overrides": dict(self.primary_overrides),
+                }
+            )
+        else:
+            self.dismiss(self.user_selections)
 
 
 DirectoryModal = DirectorySelectModal

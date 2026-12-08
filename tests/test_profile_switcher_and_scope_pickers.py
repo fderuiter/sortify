@@ -22,7 +22,7 @@ from app.ui.modals.profile import ProfileSwitcherModal
 from app.ui.modals.rules import ActiveRuleManagerModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
 @pytest.fixture(autouse=True)

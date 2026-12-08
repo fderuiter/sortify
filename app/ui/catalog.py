@@ -8,9 +8,12 @@ for inspecting components and running automated accessibility audits via
 import argparse
 import asyncio
 import contextlib
+import multiprocessing
 import os
 import sys
+import tempfile
 from collections.abc import Generator
+from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 import keyring
@@ -64,6 +67,9 @@ from app.ui.modals.settings import (
 )
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
+
+_DEFAULT_INSPECT_TUI_COMPONENT = inspect_tui_component
+_MAX_AUDIT_WORKERS = 6
 
 
 def _build_default_settings() -> AppSettings:
@@ -456,37 +462,141 @@ def get_catalog_registry() -> list[dict[str, Any]]:
     return CATALOG_REGISTRY
 
 
-async def _audit_components_async(
-    target_components: list[dict[str, Any]], settings: AppSettings
-) -> tuple[int, list[A11yViolation]]:
-    """Run accessibility scans against target components inside a headless Textual test pilot."""
-    all_violations: list[A11yViolation] = []
-    scanned_count = 0
+async def _audit_components_sequential_with_indices_async(
+    indexed_components: list[tuple[int, dict[str, Any]]], settings: AppSettings
+) -> list[tuple[int, list[A11yViolation]]]:
+    """Run accessibility scans sequentially inside a headless Textual test pilot."""
+    results: list[tuple[int, list[A11yViolation]]] = []
 
     app = AutoSorterTUI(settings=settings)
     async with app.run_test() as pilot:
-        for comp_def in target_components:
+        for idx, comp_def in indexed_components:
             comp_id = comp_def["id"]
             factory = comp_def["factory"]
 
             if comp_id == "autosorter_tui":
-                v = inspect_tui_component(app)
-                all_violations.extend(v)
-                scanned_count += 1
+                violations = inspect_tui_component(app)
+                results.append((idx, violations))
             else:
                 comp_instance = factory(settings=settings)
                 app.push_screen(comp_instance)
                 await pilot.pause(0.02)
-                v = inspect_tui_component(comp_instance)
-                all_violations.extend(v)
-                scanned_count += 1
-                with contextlib.suppress(Exception):
-                    await pilot.press("escape")
-                    await pilot.pause(0.01)
+                violations = inspect_tui_component(comp_instance)
+                results.append((idx, violations))
                 with contextlib.suppress(Exception):
                     app.pop_screen()
 
-    return scanned_count, all_violations
+    return results
+
+
+def _audit_component_shard(
+    indexed_component_ids: list[tuple[int, str]],
+    settings_filepath: str | None,
+    ai_consent_granted: bool,
+) -> list[tuple[int, list[A11yViolation]]]:
+    """Top-level picklable worker that audits a shard of catalog components."""
+    with (
+        _headless_keyring_guard(),
+        tempfile.TemporaryDirectory(prefix="sortify_catalog_audit_") as worker_app_dir,
+    ):
+        prev_app_dir = os.environ.get("AUTOSORTER_APP_DIR")
+        os.environ["AUTOSORTER_APP_DIR"] = worker_app_dir
+        try:
+            settings_obj = (
+                AppSettings(filepath=settings_filepath)
+                if settings_filepath
+                else AppSettings()
+            )
+            with contextlib.suppress(Exception):
+                settings_obj.AI_CONSENT_GRANTED = ai_consent_granted
+            registry_by_id = {c["id"]: c for c in CATALOG_REGISTRY}
+            indexed_components = [
+                (idx, registry_by_id[comp_id]) for idx, comp_id in indexed_component_ids
+            ]
+            return asyncio.run(
+                _audit_components_sequential_with_indices_async(
+                    indexed_components, settings_obj
+                )
+            )
+        finally:
+            if prev_app_dir is None:
+                os.environ.pop("AUTOSORTER_APP_DIR", None)
+            else:
+                os.environ["AUTOSORTER_APP_DIR"] = prev_app_dir
+
+
+def _can_parallelize_audit(target_components: list[dict[str, Any]]) -> bool:
+    """Return True when target_components can safely run in ProcessPoolExecutor workers."""
+    if len(target_components) <= 1:
+        return False
+    if inspect_tui_component is not _DEFAULT_INSPECT_TUI_COMPONENT:
+        return False
+    registry_by_id = {c["id"]: c for c in CATALOG_REGISTRY}
+    return all(
+        registry_by_id.get(comp_def.get("id")) is comp_def
+        for comp_def in target_components
+    )
+
+
+async def _audit_components_async(
+    target_components: list[dict[str, Any]], settings: AppSettings
+) -> tuple[int, list[A11yViolation]]:
+    """Run accessibility scans against target components, sharded across worker processes."""
+    if not target_components:
+        return 0, []
+
+    worker_count = min(os.cpu_count() or 1, _MAX_AUDIT_WORKERS, len(target_components))
+    if worker_count > 1 and _can_parallelize_audit(target_components):
+        indexed_ids = [
+            (idx, comp_def["id"]) for idx, comp_def in enumerate(target_components)
+        ]
+        shards = [
+            shard
+            for shard in (indexed_ids[i::worker_count] for i in range(worker_count))
+            if shard
+        ]
+        raw_filepath = getattr(settings, "filepath", None)
+        settings_filepath = str(raw_filepath) if raw_filepath else None
+        ai_consent_granted = bool(getattr(settings, "AI_CONSENT_GRANTED", True))
+        try:
+            loop = asyncio.get_running_loop()
+            mp_ctx = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(
+                max_workers=len(shards), mp_context=mp_ctx
+            ) as executor:
+                shard_results = await asyncio.gather(
+                    *(
+                        loop.run_in_executor(
+                            executor,
+                            _audit_component_shard,
+                            shard,
+                            settings_filepath,
+                            ai_consent_granted,
+                        )
+                        for shard in shards
+                    )
+                )
+        except (OSError, PermissionError):
+            shard_results = None
+
+        if shard_results is not None:
+            ordered_results: list[tuple[int, list[A11yViolation]]] = []
+            for shard_out in shard_results:
+                ordered_results.extend(shard_out)
+            ordered_results.sort(key=lambda item: item[0])
+            all_violations: list[A11yViolation] = []
+            for _, violations in ordered_results:
+                all_violations.extend(violations)
+            return len(ordered_results), all_violations
+
+    indexed_components = list(enumerate(target_components))
+    seq_results = await _audit_components_sequential_with_indices_async(
+        indexed_components, settings
+    )
+    all_violations = []
+    for _, violations in seq_results:
+        all_violations.extend(violations)
+    return len(seq_results), all_violations
 
 
 DEFAULT_HEADLESS_KEYRING_BACKEND = "keyring.backends.fail.Keyring"

@@ -188,6 +188,22 @@ DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = [
         action_name="action_open_extraction_preview",
     ),
     PaletteCommand(
+        id="open_selected_file",
+        title="Open File Externally",
+        category="Tools",
+        shortcut="o",
+        description="Open focused file or folder in default OS application",
+        action_name="action_open_selected_file",
+    ),
+    PaletteCommand(
+        id="reveal_selected_file",
+        title="Reveal in File Manager",
+        category="Tools",
+        shortcut="O",
+        description="Reveal focused file or folder in the system file manager",
+        action_name="action_reveal_selected_file",
+    ),
+    PaletteCommand(
         id="focus_search",
         title="Search Plan Tree",
         category="Tools",

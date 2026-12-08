@@ -1023,6 +1023,14 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         ),
     )
     parser.add_argument(
+        "--deleted-only",
+        action="store_true",
+        help=(
+            "Exit 0 immediately unless staged Git deletions match a tracked Python "
+            "or configuration path; otherwise run --from-pre-commit type checks"
+        ),
+    )
+    parser.add_argument(
         "--github-annotations",
         action="store_true",
         help="Emit GitHub Actions ::error workflow annotations on failure",
@@ -1112,6 +1120,20 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
             f"({len(synced_map)} test files, {total_rules} (file, rule) ceilings)."
         )
         return 0
+
+    if args.deleted_only:
+        configured_base = _configured_baseline_path(pyproject_path)
+        trigger_paths = set(CONFIG_TRIGGER_PATHS)
+        if configured_base is not None:
+            trigger_paths.add(_normalize_path(str(configured_base), root))
+        relevant_deleted = [
+            path
+            for path in _staged_deleted_paths(root)
+            if _is_relevant_deleted_path(path, trigger_paths)
+        ]
+        if not relevant_deleted:
+            return 0
+        args.from_pre_commit = True
 
     report_path, scoped_paths, skip_commit = _resolve_cli_mode(
         args.targets,

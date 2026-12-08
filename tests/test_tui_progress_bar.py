@@ -11,7 +11,10 @@ from app.config import AppSettings
 from app.core.progress import ProgressUpdate
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_snapshots_layout"),
+    pytest.mark.cross_platform,
+]
 
 
 @pytest.fixture(autouse=True)

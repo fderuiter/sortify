@@ -455,6 +455,16 @@ class DaemonIPCServer:
             return self.daemon.get_health_telemetry()
         elif method == "metrics":
             return self.daemon.get_metrics_telemetry()
+        elif method == "recent_events":
+            raw_limit = params.get("limit") if isinstance(params, dict) else None
+            limit: int | None = None
+            if raw_limit is not None:
+                if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+                    raise ValueError("Parameter 'limit' must be an integer")
+                if raw_limit < 0:
+                    raise ValueError("Parameter 'limit' must be non-negative")
+                limit = raw_limit
+            return self.daemon.get_recent_events(limit=limit)
         elif method == "pause":
             self.daemon.pause()
             return {"status": "paused", "message": "Daemon triage pipeline paused"}

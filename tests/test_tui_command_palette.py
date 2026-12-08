@@ -16,7 +16,7 @@ from app.ui.modals.rules import ExportRulesModal, RuleImportModal, TemplateGalle
 from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
 
 @pytest.fixture(autouse=True)
@@ -528,12 +528,12 @@ async def test_model_manager_ctrl_g_binding_and_catalog_entry(tmp_path):
 async def test_command_palette_renders_literal_category_prefixes_for_all_23_entries(
     tmp_path,
 ):
-    """Verify all 27 entries in #palette-list preserve literal [Category] prefixes and filter across all fields."""
+    """Verify all 29 entries in #palette-list preserve literal [Category] prefixes and filter across all fields."""
     import re
 
     from textual.content import Content
 
-    assert len(DEFAULT_COMMAND_CATALOG) == 27
+    assert len(DEFAULT_COMMAND_CATALOG) == 29
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     settings._settings_model.AI_CONSENT_GRANTED = True
@@ -551,7 +551,7 @@ async def test_command_palette_renders_literal_category_prefixes_for_all_23_entr
         modal = app.screen
         inp = modal.query_one("#palette-input", Input)
         lst = modal.query_one("#palette-list", OptionList)
-        assert lst.option_count == 27
+        assert lst.option_count == 29
 
         for idx, cmd in enumerate(DEFAULT_COMMAND_CATALOG):
             opt = lst.get_option_at_index(idx)

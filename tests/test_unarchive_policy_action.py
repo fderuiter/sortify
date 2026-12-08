@@ -13,6 +13,8 @@ from app.core.db_worker import DBWorker
 from app.core.policy_engine import PolicyEngine
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 
+pytestmark = pytest.mark.cross_platform
+
 
 def create_sample_zip(zip_path: str, files_dict: dict[str, str]) -> None:
     """Helper to create a zip file at zip_path with file contents from files_dict."""

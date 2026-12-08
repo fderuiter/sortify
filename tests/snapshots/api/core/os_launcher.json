@@ -1,0 +1,87 @@
+{
+  "_metadata": {
+    "checksum": "7b36c0c5b521ed7ec09848470d8276edef6f81bda36b47e2a5713c17c1f95ae0"
+  },
+  "classes": [
+    {
+      "class_name": "LaunchResult",
+      "decorators": [
+        "@dataclass(frozen=True)"
+      ],
+      "methods": []
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "open_path_externally",
+      "parameters": [
+        {
+          "annotation": "str | os.PathLike[str] | None",
+          "default": null,
+          "name": "path"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Mapping[str, str] | None",
+          "default": "None",
+          "name": "env"
+        },
+        {
+          "annotation": "WhichFn | None",
+          "default": "None",
+          "name": "which"
+        },
+        {
+          "annotation": "PopenFn | None",
+          "default": "None",
+          "name": "popen"
+        },
+        {
+          "annotation": "StartfileFn | None",
+          "default": "None",
+          "name": "startfile"
+        }
+      ],
+      "returns": "LaunchResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "reveal_path_in_file_manager",
+      "parameters": [
+        {
+          "annotation": "str | os.PathLike[str] | None",
+          "default": null,
+          "name": "path"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Mapping[str, str] | None",
+          "default": "None",
+          "name": "env"
+        },
+        {
+          "annotation": "WhichFn | None",
+          "default": "None",
+          "name": "which"
+        },
+        {
+          "annotation": "PopenFn | None",
+          "default": "None",
+          "name": "popen"
+        }
+      ],
+      "returns": "LaunchResult"
+    }
+  ]
+}

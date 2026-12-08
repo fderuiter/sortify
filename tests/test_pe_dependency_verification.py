@@ -3,10 +3,14 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from scripts.verify_pe_dependencies import (
     is_system_dll,
     verify_pe_dependencies,
 )
+
+pytestmark = pytest.mark.cross_platform
 
 
 def test_is_system_dll_whitelist():

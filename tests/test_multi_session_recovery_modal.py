@@ -15,7 +15,7 @@ from app.ui.modals.session import (
 )
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 @pytest.fixture(autouse=True)
