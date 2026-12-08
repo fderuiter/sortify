@@ -513,30 +513,27 @@ def _extract_ui_protocols_payload(ui_protocols_path: str) -> dict:
         return {"classes": [], "functions": [], "protocols": {}}
 
 
+def _collect_single_module_definitions(path, default_path, extractor):
+    resolved_path = default_path if path is None else path
+    data = {}
+    if os.path.exists(resolved_path):
+        rel_path = safe_relpath(resolved_path, BASE_DIR).replace("\\", "/")
+        data[rel_path] = extractor(resolved_path)
+    return dict(sorted(data.items()))
+
+
 def collect_config_definitions(config_path=None):
     """Extract configuration contract signatures from config module."""
-    if config_path is None:
-        config_path = CONFIG_PATH
-
-    config_data = {}
-    if os.path.exists(config_path):
-        rel_path = safe_relpath(config_path, BASE_DIR).replace("\\", "/")
-        config_data[rel_path] = extract_module_signatures(config_path)
-
-    return dict(sorted(config_data.items()))
+    return _collect_single_module_definitions(
+        config_path, CONFIG_PATH, extract_module_signatures
+    )
 
 
 def collect_ui_protocol_definitions(ui_protocols_path=None):
     """Extract UI host protocol contract signatures from app/ui/protocols.py."""
-    if ui_protocols_path is None:
-        ui_protocols_path = UI_PROTOCOLS_PATH
-
-    ui_data = {}
-    if os.path.exists(ui_protocols_path):
-        rel_path = safe_relpath(ui_protocols_path, BASE_DIR).replace("\\", "/")
-        ui_data[rel_path] = _extract_ui_protocols_payload(ui_protocols_path)
-
-    return dict(sorted(ui_data.items()))
+    return _collect_single_module_definitions(
+        ui_protocols_path, UI_PROTOCOLS_PATH, _extract_ui_protocols_payload
+    )
 
 
 def discover_monitored_modules(

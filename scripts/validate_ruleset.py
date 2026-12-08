@@ -20,20 +20,29 @@ Supports four complementary modes:
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
 import requests
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._github_app_auth import (  # noqa: E402
+    create_github_app_jwt as create_github_app_jwt,
+)
+from scripts._github_app_auth import (  # noqa: E402
+    mint_github_app_installation_token as _mint_github_app_installation_token,
+)
+from scripts._github_app_auth import (  # noqa: E402
+    resolve_github_app_token,
+)
+
 DEFAULT_RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "main.json"
 DEFAULT_REPOSITORY = "fderuiter/sortify"
 MAIN_REF = "refs/heads/main"
@@ -216,52 +225,7 @@ def _github_headers(token: str | None) -> dict[str, str]:
     return headers
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def create_github_app_jwt(
-    app_id: str,
-    private_key_pem: str,
-    *,
-    now: int | None = None,
-) -> str:
-    """Create a short-lived RS256 JWT for authenticating as a GitHub App."""
-    app_id_clean = app_id.strip()
-    if not app_id_clean:
-        raise ValueError("GitHub App ID must not be empty.")
-
-    pem_clean = private_key_pem.strip()
-    if "\\n" in pem_clean and "\n" not in pem_clean:
-        pem_clean = pem_clean.replace("\\n", "\n")
-    if not pem_clean:
-        raise ValueError("GitHub App private key must not be empty.")
-
-    private_key = serialization.load_pem_private_key(
-        pem_clean.encode("utf-8"), password=None
-    )
-    if not isinstance(private_key, rsa.RSAPrivateKey):
-        raise ValueError("GitHub App private key must be an RSA private key.")
-
-    ts = int(time.time()) if now is None else int(now)
-    header = {"alg": "RS256", "typ": "JWT"}
-    payload = {
-        "iat": ts - 60,
-        "exp": ts + 540,
-        "iss": app_id_clean,
-    }
-    header_b64 = _b64url_encode(
-        json.dumps(header, separators=(",", ":")).encode("utf-8")
-    )
-    payload_b64 = _b64url_encode(
-        json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    )
-    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    signature = private_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-    return f"{header_b64}.{payload_b64}.{_b64url_encode(signature)}"
-
-
-def mint_github_app_installation_token(
+def _mint_ruleset_app_token(
     app_id: str,
     private_key_pem: str,
     repo: str,
@@ -270,50 +234,18 @@ def mint_github_app_installation_token(
 ) -> str:
     """Mint a short-lived GitHub App token scoped to administration:write for repo."""
     owner, repo_name = _parse_repo(repo)
-    jwt_token = create_github_app_jwt(app_id, private_key_pem)
-    jwt_headers = _github_headers(jwt_token)
-    http = session if session is not None else requests
-
-    install_url = f"https://api.github.com/repos/{owner}/{repo_name}/installation"
-    install_resp = http.get(install_url, headers=jwt_headers, timeout=30)
-    if install_resp.status_code != 200:
-        raise RuntimeError(
-            f"Failed to look up GitHub App installation for {owner}/{repo_name}: "
-            f"HTTP {install_resp.status_code}"
-        )
-    install_data = install_resp.json()
-    installation_id = install_data.get("id") if isinstance(install_data, dict) else None
-    if not installation_id:
-        raise RuntimeError(
-            f"GitHub App installation response missing 'id' for {owner}/{repo_name}."
-        )
-
-    token_url = (
-        f"https://api.github.com/app/installations/{installation_id}/access_tokens"
+    return _mint_github_app_installation_token(
+        app_id,
+        private_key_pem,
+        owner,
+        repo_name,
+        permissions={"administration": "write"},
+        session=session if session is not None else requests,
+        api_version=GITHUB_API_VERSION,
     )
-    token_resp = http.post(
-        token_url,
-        headers=jwt_headers,
-        json={
-            "repositories": [repo_name],
-            "permissions": {"administration": "write"},
-        },
-        timeout=30,
-    )
-    if token_resp.status_code not in (200, 201):
-        raise RuntimeError(
-            f"Failed to mint GitHub App installation token for {owner}/{repo_name}: "
-            f"HTTP {token_resp.status_code}"
-        )
-    token_data = token_resp.json()
-    minted_token = token_data.get("token") if isinstance(token_data, dict) else None
-    if not minted_token or not isinstance(minted_token, str):
-        raise RuntimeError("GitHub App access_tokens response did not include a token.")
 
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        print(f"::add-mask::{minted_token}", flush=True)
 
-    return minted_token
+mint_github_app_installation_token = _mint_ruleset_app_token
 
 
 def resolve_apply_token(
@@ -326,29 +258,26 @@ def resolve_apply_token(
     session: Any | None = None,
 ) -> str:
     """Resolve an authentication token for --apply, preferring a scoped GitHub App token."""
-    app_id_clean = (app_id or "").strip()
-    app_key_clean = (app_private_key or "").strip()
-
-    if bool(app_id_clean) != bool(app_key_clean):
-        raise ValueError(
-            f"Both {RULESET_SYNC_APP_ID_ENV} and {RULESET_SYNC_APP_PRIVATE_KEY_ENV} must be provided together."
-        )
-
-    if app_id_clean and app_key_clean:
-        return mint_github_app_installation_token(
-            app_id_clean, app_key_clean, repo, session=session
-        )
-
-    if require_app_token:
-        raise ValueError(
-            f"{RULESET_SYNC_APP_ID_ENV} and {RULESET_SYNC_APP_PRIVATE_KEY_ENV} are required when --require-app-token is set."
-        )
-
-    if token and token.strip():
-        return token.strip()
-
-    raise ValueError(
-        "No GitHub App credentials or GITHUB_TOKEN/GH_TOKEN available for --apply."
+    owner, repo_name = _parse_repo(repo)
+    return resolve_github_app_token(
+        owner,
+        repo_name,
+        app_id=app_id,
+        app_private_key=app_private_key,
+        fallback_token=token,
+        require_app_token=require_app_token,
+        permissions={"administration": "write"},
+        session=session if session is not None else requests,
+        app_id_env=RULESET_SYNC_APP_ID_ENV,
+        app_private_key_env=RULESET_SYNC_APP_PRIVATE_KEY_ENV,
+        missing_required_message=(
+            f"{RULESET_SYNC_APP_ID_ENV} and {RULESET_SYNC_APP_PRIVATE_KEY_ENV} "
+            "are required when --require-app-token is set."
+        ),
+        missing_any_message=(
+            "No GitHub App credentials or GITHUB_TOKEN/GH_TOKEN available for --apply."
+        ),
+        error_cls=ValueError,
     )
 
 

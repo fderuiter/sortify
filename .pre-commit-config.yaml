@@ -135,7 +135,7 @@ repos:
         entry: uv run --no-sync python scripts/validate_architecture.py
         language: system
         pass_filenames: true
-        files: '^(app/.*\.py|scripts/validate_architecture\.py|scripts/diagram_schema\.py|docs/assets/diagrams/.*|pyproject\.toml|uv\.lock)$'
+        files: '^((app|scripts)/.*\.py|docs/assets/diagrams/.*|pyproject\.toml|uv\.lock)$'
       - id: deptry
         name: Check dependency declarations
         entry: uv run --no-sync deptry .

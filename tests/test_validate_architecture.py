@@ -851,9 +851,14 @@ def test_validate_architecture_full_scan_visits_each_ast_once_without_ast_walk(
             main()
     assert exc_info.value.code == 0
     app_parses = [p for p in parsed_paths if p.startswith("app/") or "/app/" in p]
+    script_parses = [
+        p for p in parsed_paths if p.startswith("scripts/") or "/scripts/" in p
+    ]
     assert app_parses
+    assert script_parses
     assert len(app_parses) == len(set(app_parses))
-    assert len(visited_module_ids) == len(app_parses)
+    assert len(script_parses) == len(set(script_parses))
+    assert len(visited_module_ids) == len(app_parses) + len(script_parses)
     assert len(visited_module_ids) == len(set(visited_module_ids))
 
 
@@ -1099,3 +1104,110 @@ def test_validate_architecture_ast_cache_detects_duplicate_against_cached_file(
     )
     assert "app/core/original.py" in parsed_filenames
     assert any("compute_score_copy" in err for err in nocache_errors)
+
+
+def test_validate_architecture_detects_duplicate_functions_in_scripts_full_and_incremental(
+    monkeypatch, tmp_path, capsys
+):
+    """Verify validate_architecture flags duplicate multi-statement functions across scripts/ in full and incremental runs."""
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "app"
+    scripts_dir = tmp_path / "scripts"
+    app_dir.mkdir()
+    scripts_dir.mkdir()
+    (app_dir / "config.py").write_text(
+        "class Settings:\n    DEBUG: bool = False\n", encoding="utf-8"
+    )
+    (scripts_dir / "alpha.py").write_text(
+        "def build_payload(owner, repo):\n"
+        "    headers = {'Accept': 'application/vnd.github+json'}\n"
+        "    url = f'https://api.github.com/repos/{owner}/{repo}'\n"
+        "    data = {'url': url, 'headers': headers}\n"
+        "    return data\n",
+        encoding="utf-8",
+    )
+    (scripts_dir / "beta.py").write_text(
+        "def make_request_info(org, name):\n"
+        "    hdrs = {'Accept': 'application/vnd.github+json'}\n"
+        "    endpoint = f'https://api.github.com/repos/{org}/{name}'\n"
+        "    result = {'url': endpoint, 'headers': hdrs}\n"
+        "    return result\n",
+        encoding="utf-8",
+    )
+
+    # Full scan flags cross-script duplicate
+    monkeypatch.setattr(sys, "argv", ["validate_architecture.py", "--no-cache"])
+    with pytest.raises(SystemExit) as full_exc:
+        main()
+    assert full_exc.value.code == 1
+    full_out = capsys.readouterr().out
+    assert "Duplicate function body found for 'make_request_info'" in full_out
+    assert "scripts/alpha.py" in full_out
+
+    # Incremental scan on scripts/beta.py also flags duplicate against scripts/alpha.py
+    monkeypatch.setattr(sys, "argv", ["validate_architecture.py", "scripts/beta.py"])
+    with pytest.raises(SystemExit) as inc_exc:
+        main()
+    assert inc_exc.value.code == 1
+    inc_out = capsys.readouterr().out
+    assert "Duplicate function body found for 'make_request_info'" in inc_out
+    assert "scripts/alpha.py" in inc_out
+
+
+def test_validate_architecture_enforces_canonical_registry_on_scripts_without_app_only_rules(
+    monkeypatch, tmp_path, capsys
+):
+    """Verify scripts/*.py enforce CANONICAL_UTILITY_REGISTRY while skipping app/-only architecture rules."""
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "app"
+    scripts_dir = tmp_path / "scripts"
+    app_dir.mkdir()
+    scripts_dir.mkdir()
+    (app_dir / "config.py").write_text(
+        "class Settings:\n    DEBUG: bool = False\n", encoding="utf-8"
+    )
+
+    # Script using app/-only forbidden patterns (Settings, DBWorker, ModalScreen, sys.frozen) must pass
+    (scripts_dir / "tooling.py").write_text(
+        "import sys\n"
+        "from app.core.db_worker import DBWorker\n"
+        "from textual.screen import ModalScreen\n\n"
+        "class FakeModal(ModalScreen):\n"
+        "    CSS = 'FakeModal { align: center middle; }'\n\n"
+        "def run_helper(settings):\n"
+        "    _ = getattr(settings, 'UNDECLARED_SCRIPT_SETTING', None)\n"
+        "    _ = getattr(sys, 'frozen', False)\n"
+        "    return DBWorker()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["validate_architecture.py", "--no-cache", "scripts/tooling.py"]
+    )
+    with pytest.raises(SystemExit) as ok_exc:
+        main()
+    assert ok_exc.value.code == 0
+    capsys.readouterr()
+
+    # Re-defining canonical GitHub App auth utility outside scripts/_github_app_auth.py must fail
+    (scripts_dir / "rogue_auth.py").write_text(
+        "def create_github_app_jwt(app_id, key):\n"
+        "    return f'{app_id}:{key}'\n\n"
+        "def mint_github_app_installation_token(app_id, key, owner, repo):\n"
+        "    return f'{owner}/{repo}'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["validate_architecture.py", "--no-cache", "scripts/rogue_auth.py"],
+    )
+    with pytest.raises(SystemExit) as fail_exc:
+        main()
+    assert fail_exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "Re-definition of canonical utility 'create_github_app_jwt'" in out
+    assert "scripts._github_app_auth.create_github_app_jwt" in out
+    assert (
+        "Re-definition of canonical utility 'mint_github_app_installation_token'" in out
+    )
+    assert "scripts._github_app_auth.mint_github_app_installation_token" in out
