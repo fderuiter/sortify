@@ -14,6 +14,7 @@ from app.ui.modals.edit import (
     ReassignModal,
     RenameModal,
     RenameResult,
+    resolve_workspace_subfolder,
 )
 from app.ui.protocols import TUIHostProtocol
 from app.ui.tree_search import collect_scoped_file_nodes
@@ -26,6 +27,45 @@ def _resolve_plan_folder_dict(
     from app.core.path_utils import resolve_plan_folder_dict
 
     return resolve_plan_folder_dict(plan, folder_path, create=create)
+
+
+def _resolve_item_keywords(
+    host: Any,
+    info_dict: dict[str, Any],
+    db_base: str,
+    doc_relpath: str,
+) -> str:
+    """Resolve extracted document keywords from plan node metadata or persisted document text."""
+    existing = str(info_dict.get("keywords") or "").strip()
+    if existing:
+        return existing
+
+    app_session = getattr(host, "app_session", None)
+    db = getattr(app_session, "db", None) if app_session is not None else None
+    if db is None or not doc_relpath or not callable(getattr(db, "get_document", None)):
+        return ""
+
+    try:
+        doc = db.get_document(db_base, doc_relpath)
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return ""
+    if not isinstance(doc, dict):
+        return ""
+    raw_text = doc.get("extracted_text")
+    if (
+        not isinstance(raw_text, str)
+        or not raw_text.strip()
+        or raw_text.startswith("[STATUS:")
+    ):
+        return ""
+
+    from app.core.file_renamer import FileRenamerEngine
+
+    renamer = FileRenamerEngine(runtime_settings=getattr(host, "settings", None))
+    safe_kw, _ = renamer._extract_contextual_keywords(raw_text)
+    if safe_kw:
+        info_dict["keywords"] = safe_kw
+    return safe_kw
 
 
 def _resolve_source_disk_path(
@@ -752,7 +792,6 @@ class SelectionActionsMixin:
             from app.core.metadata import derive_learned_pattern_for_files
             from app.core.path_utils import (
                 _disambiguate_key,
-                _is_absolute_path,
                 prune_empty_plan_ancestors,
             )
 
@@ -765,15 +804,23 @@ class SelectionActionsMixin:
 
             host: Any = self
             can_learn_rule = False
-            if not _is_absolute_path(target_folder):
-                try:
-                    target_folder = _normalize_validated_folder(target_folder)
-                    can_learn_rule = True
-                except ValueError as err:
-                    host.announce(
-                        f"Invalid destination folder: {err}", priority="assertive"
-                    )
-                    return
+            resolved_tf, tf_err = resolve_workspace_subfolder(
+                target_folder, getattr(host, "base_dir", None)
+            )
+            if tf_err or not resolved_tf:
+                host.announce(
+                    f"Invalid destination folder: {tf_err or 'Empty destination folder'}",
+                    priority="assertive",
+                )
+                return
+            try:
+                target_folder = _normalize_validated_folder(resolved_tf)
+                can_learn_rule = True
+            except ValueError as err:
+                host.announce(
+                    f"Invalid destination folder: {err}", priority="assertive"
+                )
+                return
 
             from app.config import resolve_scoped_settings
 
@@ -1507,11 +1554,14 @@ class SelectionActionsMixin:
                                 )
                                 or ""
                             )
-                            _, doc_rel, _ = _resolve_source_identity(
+                            db_b_sel, doc_rel, _ = _resolve_source_identity(
                                 self,
                                 file_key=entry_key,
                                 filepath=resolved_fp,
                                 info=info_dict,
+                            )
+                            resolved_kw = _resolve_item_keywords(
+                                self, info_dict, db_b_sel, doc_rel
                             )
                             entries.append(
                                 {
@@ -1524,6 +1574,7 @@ class SelectionActionsMixin:
                                     "date": resolved_date,
                                     "file_date": resolved_date,
                                     "category": entry_folder,
+                                    "keywords": resolved_kw,
                                     "node_data": data,
                                 }
                             )
@@ -1568,8 +1619,11 @@ class SelectionActionsMixin:
                                     )
                                     or ""
                                 )
-                                _, doc_rel_p, _ = _resolve_source_identity(
+                                db_b_plan, doc_rel_p, _ = _resolve_source_identity(
                                     self, file_key=k, filepath=fp, info=v
+                                )
+                                resolved_kw = _resolve_item_keywords(
+                                    self, v, db_b_plan, doc_rel_p
                                 )
                                 fld = str(v.get("folder") or current_folder)
                                 entries.append(
@@ -1583,6 +1637,7 @@ class SelectionActionsMixin:
                                         "date": resolved_date,
                                         "file_date": resolved_date,
                                         "category": fld,
+                                        "keywords": resolved_kw,
                                     }
                                 )
                     else:
@@ -1641,13 +1696,18 @@ class SelectionActionsMixin:
                 if not raw_target:
                     return
 
-                if dest_override or _is_absolute_path(raw_target):
-                    eff_folder_path = (
-                        raw_target
-                        if _is_absolute_path(raw_target)
-                        else raw_target.replace("\\", "/").strip("/")
+                resolved_raw, raw_err = resolve_workspace_subfolder(
+                    raw_target, getattr(self, "base_dir", None)
+                )
+                if raw_err or not resolved_raw:
+                    self.announce(
+                        f"Invalid folder path: {raw_err or 'Empty folder path'}",
+                        priority="assertive",
                     )
-                elif "/" in raw_target or "\\" in raw_target:
+                    return
+                raw_target = resolved_raw
+
+                if dest_override or "/" in raw_target or "\\" in raw_target:
                     eff_folder_path = raw_target.replace("\\", "/").strip("/")
                 elif (
                     "/" in old_folder_path
@@ -1659,14 +1719,11 @@ class SelectionActionsMixin:
                 else:
                     eff_folder_path = raw_target
 
-                if not _is_absolute_path(eff_folder_path):
-                    try:
-                        eff_folder_path = _normalize_validated_folder(eff_folder_path)
-                    except ValueError as err:
-                        self.announce(
-                            f"Invalid folder path: {err}", priority="assertive"
-                        )
-                        return
+                try:
+                    eff_folder_path = _normalize_validated_folder(eff_folder_path)
+                except ValueError as err:
+                    self.announce(f"Invalid folder path: {err}", priority="assertive")
+                    return
 
                 if not eff_folder_path or eff_folder_path == old_folder_path:
                     return
@@ -1839,14 +1896,23 @@ class SelectionActionsMixin:
 
                 from app.core.path_utils import (
                     _disambiguate_key,
-                    _is_absolute_path,
                     prune_empty_plan_ancestors,
                 )
 
+                is_batch_reset = bool(getattr(result, "is_reset", False))
                 dest_override = getattr(result, "destination_override", None)
-                if dest_override and not _is_absolute_path(str(dest_override)):
+                if dest_override:
+                    resolved_dest, dest_err = resolve_workspace_subfolder(
+                        str(dest_override), getattr(self, "base_dir", None)
+                    )
+                    if dest_err or not resolved_dest:
+                        self.announce(
+                            f"Invalid destination folder: {dest_err or 'Empty destination'}",
+                            priority="assertive",
+                        )
+                        return
                     try:
-                        dest_override = _normalize_validated_folder(str(dest_override))
+                        dest_override = _normalize_validated_folder(resolved_dest)
                     except ValueError as err:
                         self.announce(
                             f"Invalid destination folder: {err}", priority="assertive"
@@ -1877,6 +1943,7 @@ class SelectionActionsMixin:
 
                 manual_folders = getattr(self, "_manual_empty_folders", set())
                 renamed_count = 0
+                reverted_count = 0
                 for item in batch_items:
                     old_name = str(item.get("key") or item.get("old_name") or "")
                     new_filename = str(item.get("new_name") or "")
@@ -1886,9 +1953,14 @@ class SelectionActionsMixin:
                         if dest_override
                         else (item.get("folder") or old_folder)
                     )
-                    if target_folder and not _is_absolute_path(target_folder):
+                    if target_folder:
+                        resolved_tf, tf_err = resolve_workspace_subfolder(
+                            target_folder, getattr(self, "base_dir", None)
+                        )
+                        if tf_err or resolved_tf is None:
+                            continue
                         try:
-                            target_folder = _normalize_validated_folder(target_folder)
+                            target_folder = _normalize_validated_folder(resolved_tf)
                         except ValueError:
                             continue
                     data_info = item.get("info")
@@ -1927,6 +1999,61 @@ class SelectionActionsMixin:
                         filepath=raw_item_fp if isinstance(raw_item_fp, str) else None,
                         info=data_info if isinstance(data_info, dict) else None,
                     )
+                    item_orig_basename = os.path.basename(
+                        str(doc_relpath or abs_fp or old_name or "").replace("\\", "/")
+                    )
+                    is_item_revert = is_batch_reset or (
+                        not dest_override
+                        and bool(item_orig_basename)
+                        and new_filename == item_orig_basename
+                        and target_folder == old_folder
+                    )
+                    if is_item_revert and item_orig_basename:
+                        restored_key = item_orig_basename
+                        if old_container is not None:
+                            if old_name in old_container and old_name != restored_key:
+                                old_container.pop(old_name, None)
+                            if (
+                                restored_key in old_container
+                                and old_container[restored_key] is not data_info
+                            ):
+                                restored_key = _disambiguate_key(
+                                    old_container, restored_key, is_file=True
+                                )
+                            if isinstance(data_info, dict):
+                                old_container[restored_key] = data_info
+                        if isinstance(data_info, dict):
+                            if doc_relpath and not data_info.get("source_path"):
+                                data_info["source_path"] = doc_relpath
+                            if abs_fp and not data_info.get("filepath"):
+                                data_info["filepath"] = abs_fp
+                            data_info["key"] = restored_key
+                            data_info.pop("target_filename", None)
+                            data_info.pop("rename_source", None)
+                            data_info.pop("confirmed", None)
+                            data_info.pop("is_confirmed", None)
+                            data_info.pop("user_confirmed", None)
+                        if old_name and old_name != restored_key:
+                            self.locked_files.pop(old_name, None)
+                        if doc_relpath:
+                            if self.app_session:
+                                self.app_session.db.set_user_verified_target_name(
+                                    db_base,
+                                    doc_relpath,
+                                    item_orig_basename,
+                                )
+                            _record_manual_edit(
+                                self,
+                                db_base,
+                                doc_relpath,
+                                abs_fp,
+                                target_filename=None,
+                                rename_source=None,
+                                confirmed=False,
+                                reverted_target_name=True,
+                            )
+                        reverted_count += 1
+                        continue
 
                     # Remove from old location in self.plan
                     if old_container is not None and old_name in old_container:
@@ -2013,7 +2140,12 @@ class SelectionActionsMixin:
                     renamed_count += 1
 
                 self.rebuild_tree(run_validation=True)
-                self.announce(f"Batch renamed {renamed_count} files [Locked]")
+                if reverted_count and not renamed_count:
+                    self.announce(
+                        f"Restored original filenames for {reverted_count} file(s)"
+                    )
+                else:
+                    self.announce(f"Batch renamed {renamed_count} files [Locked]")
 
             self.push_screen(modal, on_batch_renamed)
             return
@@ -2061,7 +2193,7 @@ class SelectionActionsMixin:
                 info_dict,
                 explicit_fp=data.get("filepath"),
             )
-            _, doc_relpath_init, _ = _resolve_source_identity(
+            db_base_init, doc_relpath_init, _ = _resolve_source_identity(
                 self,
                 file_key=str(old_name or ""),
                 filepath=filepath,
@@ -2083,6 +2215,9 @@ class SelectionActionsMixin:
                 or resolve_disk_file_date(filepath, base_dir=self.base_dir)
                 or ""
             )
+            resolved_keywords = _resolve_item_keywords(
+                self, info_dict, db_base_init, doc_relpath_init
+            )
             modal = RenameModal(
                 title=f"Rename File: {orig_basename or old_name}",
                 current_name=active_stem,
@@ -2094,6 +2229,7 @@ class SelectionActionsMixin:
                 base_dir=self.base_dir,
                 source_path=filepath,
                 original_name=orig_stem,
+                keywords=resolved_keywords,
             )
 
             def on_renamed(new_formatted: str | Any | None) -> None:
@@ -2102,7 +2238,6 @@ class SelectionActionsMixin:
 
                 from app.core.path_utils import (
                     _disambiguate_key,
-                    _is_absolute_path,
                     prune_empty_plan_ancestors,
                 )
 
@@ -2113,24 +2248,42 @@ class SelectionActionsMixin:
                 else:
                     new_formatted_str = str(new_formatted)
 
-                if dest_override and not _is_absolute_path(str(dest_override)):
+                if dest_override:
+                    resolved_dest, dest_err = resolve_workspace_subfolder(
+                        str(dest_override), getattr(self, "base_dir", None)
+                    )
+                    if dest_err or not resolved_dest:
+                        self.announce(
+                            f"Invalid destination folder: {dest_err or 'Empty destination'}",
+                            priority="assertive",
+                        )
+                        return
                     try:
-                        dest_override = _normalize_validated_folder(str(dest_override))
+                        dest_override = _normalize_validated_folder(resolved_dest)
                     except ValueError as err:
                         self.announce(
                             f"Invalid destination folder: {err}", priority="assertive"
                         )
                         return
 
-                if ext and not new_formatted_str.endswith(ext):
+                if ext and not new_formatted_str.lower().endswith(ext.lower()):
                     new_filename = f"{new_formatted_str}{ext}"
                 else:
                     new_filename = new_formatted_str
 
                 target_folder = str(dest_override if dest_override else folder_cat)
-                if target_folder and not _is_absolute_path(target_folder):
+                if target_folder:
+                    resolved_tf, tf_err = resolve_workspace_subfolder(
+                        target_folder, getattr(self, "base_dir", None)
+                    )
+                    if tf_err or resolved_tf is None:
+                        self.announce(
+                            f"Invalid destination folder: {tf_err or 'Empty destination'}",
+                            priority="assertive",
+                        )
+                        return
                     try:
-                        target_folder = _normalize_validated_folder(target_folder)
+                        target_folder = _normalize_validated_folder(resolved_tf)
                     except ValueError as err:
                         self.announce(
                             f"Invalid destination folder: {err}", priority="assertive"
@@ -2147,7 +2300,7 @@ class SelectionActionsMixin:
                     has_active_rename = (old_name != orig_basename) or (
                         bool(existing_tf) and str(existing_tf) != orig_basename
                     )
-                    if not has_active_rename:
+                    if not has_active_rename and not is_reset:
                         return
 
                     old_folder = str(folder_cat or "")
@@ -2204,7 +2357,7 @@ class SelectionActionsMixin:
                             self.app_session.db.set_user_verified_target_name(
                                 db_base,
                                 doc_relpath,
-                                None,
+                                orig_basename or restored_key,
                             )
                         _record_manual_edit(
                             self,

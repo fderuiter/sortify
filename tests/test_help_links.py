@@ -94,3 +94,42 @@ def test_extract_troubleshooting_section_full_doc_and_missing_fallbacks(tmp_path
     assert no_file_found is False
     assert "Session Recovery" in no_file_title
     assert "Local troubleshooting documentation could not be loaded" in no_file_md
+
+
+def test_troubleshooting_relative_markdown_links_resolve_within_docs():
+    from app.ui.modals.help import extract_troubleshooting_section
+
+    docs_root = (REPO / "docs").resolve()
+    page = (docs_root / "troubleshooting.md").read_text(encoding="utf-8")
+    rel_links = re.findall(r"\]\((?!https?:)([^)]+\.md(?:#[\w-]+)?)\)", page)
+    assert rel_links, "expected relative markdown links in docs/troubleshooting.md"
+
+    for href in rel_links:
+        path_part, _, anchor = href.partition("#")
+        target = (docs_root / path_part).resolve()
+        assert target.is_relative_to(docs_root)
+        assert target.is_file(), f"Missing relative doc target: {href}"
+        title, content, found = extract_troubleshooting_section(
+            f"#{anchor}" if anchor else None,
+            docs_path=target,
+        )
+        assert found is True, f"Failed to resolve {href}"
+        assert title
+        assert content
+
+
+def test_modal_help_urls_cover_model_manager_and_wizard():
+    from app.ui.modals.drop_zone import DropZoneModal
+    from app.ui.modals.models import ModelManagerModal
+    from app.ui.modals.settings import SettingsModal
+    from app.ui.modals.wizard import WizardModal
+
+    assert (
+        ModelManagerModal.HELP_URL == f"{TROUBLESHOOTING_URL}#model-download-failures"
+    )
+    assert (
+        WizardModal.HELP_URL
+        == f"{TROUBLESHOOTING_URL}#granting-consent-and-retrying-the-download"
+    )
+    assert SettingsModal.HELP_URL == f"{TROUBLESHOOTING_URL}#settings-configuration"
+    assert DropZoneModal.HELP_URL == f"{TROUBLESHOOTING_URL}#dropzone-errors"

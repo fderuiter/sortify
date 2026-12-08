@@ -137,7 +137,8 @@ def test_scanner_and_pipeline_record_structured_exclusion_counts(
     assert diag["max_depth"] == 2
     assert diag["ignored_extension"] == 2
     assert diag["hidden"] == 1
-    assert diag["protected"] == 2  # VaultProtected + Calculator.app
+    assert diag["protected"] == 1  # VaultProtected only
+    assert diag["app_bundle"] == 1  # Calculator.app
     assert diag["quarantine"] == 1
     assert diag["total_excluded"] == 8
     assert diag["effective_max_depth"] == 0
@@ -149,7 +150,8 @@ def test_scanner_and_pipeline_record_structured_exclusion_counts(
     assert "2 subfolders" in summary_text
     assert "2 ignored extensions" in summary_text
     assert "1 hidden entry" in summary_text
-    assert "2 protected paths" in summary_text
+    assert "1 protected path" in summary_text
+    assert "1 application bundle" in summary_text
     assert "1 quarantine folder" in summary_text
 
     # Multi-source contract & diagnostics aggregation
@@ -341,10 +343,13 @@ def test_single_pass_directory_checks_rel_path_samples_and_api_snapshot(
     diag = scan_filter.diagnostics.to_dict()
     assert diag["max_depth"] == 1
     assert diag["samples"]["max_depth"] == ["Allowed/TooDeep"]
-    assert diag["ignored_extension"] == 2  # .tmp + ~$LockDir
-    assert (
-        diag["protected"] == 5
-    )  # VaultProtected, CustomBundle, ServiceRepo, vendor, DirOnlyIgnored
+    assert diag["ignored_extension"] == 1  # .tmp
+    assert diag["transient_lock"] == 1  # ~$LockDir
+    assert diag["protected"] == 1  # VaultProtected
+    assert diag["package_bundle"] == 1  # CustomBundle
+    assert diag["project_dir"] == 1  # ServiceRepo
+    assert diag["ignored_dir"] == 1  # vendor
+    assert diag["sortifyignore"] == 1  # DirOnlyIgnored
 
     # Verify folder discovery also evaluates directory predicates once per candidate
     for counter in call_counts.values():
@@ -381,7 +386,7 @@ def test_single_pass_directory_checks_rel_path_samples_and_api_snapshot(
         get_files_recursively(str(ws), rel_path="vendor/nested", scan_filter=rel_filter)
         == []
     )
-    assert rel_filter.diagnostics.to_dict()["samples"]["protected"] == ["vendor"]
+    assert rel_filter.diagnostics.to_dict()["samples"]["ignored_dir"] == ["vendor"]
     norm_vendor_nested = os.path.normcase(
         os.path.abspath(str(ws / "vendor" / "nested"))
     )

@@ -1765,7 +1765,15 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             files = get_files_recursively(self.base_dir)
         if resolve_paths:
             files = [p for f in files if (p := self._resolve_event_path(f))]
-        return [f for f in files if not self.should_ignore_path(f)]
+        filtered: list[str] = []
+        for f in files:
+            if self.should_ignore_path(f):
+                continue
+            abs_f = f if resolve_paths else self._resolve_event_path(f)
+            if abs_f and self._is_file_actively_written(abs_f):
+                continue
+            filtered.append(f)
+        return filtered
 
     async def _run_reconciliation_audit(
         self, cancel_token: threading.Event | None = None

@@ -361,7 +361,7 @@ def test_rename_folder_merges_recursively_without_clobbering(tmp_path):
 
 
 def test_rename_file_with_destination_override_external_path(tmp_path):
-    """Verify renaming a file with absolute external destination path override."""
+    """Verify external destination overrides are blocked inline while in-workspace absolute paths normalize."""
     temp_workspace = str(tmp_path)
 
     async def _test():
@@ -394,21 +394,33 @@ def test_rename_file_with_destination_override_external_path(tmp_path):
             modal = app.screen
             assert isinstance(modal, RenameModal)
 
-            # Rename file to document_final and override destination to /Volumes/Backup/External
+            # 1. External destination path is blocked inline and keeps modal open
             name_inp = modal.query_one("#input-name", Input)
             name_inp.value = "document_final"
             dest_inp = modal.query_one("#input-destination", Input)
             dest_inp.value = "/Volumes/Backup/External"
             await pilot.pause(0.1)
 
+            warn_lbl = modal.query_one("#warning-collision", Label)
+            assert warn_lbl.has_class("modal-error")
+            assert "Ctrl+B" in str(warn_lbl.render())
+
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            assert app.screen is modal
+            assert "scan.pdf" in app.plan.get("Inbox", {})
+
+            # 2. Absolute path inside active workspace normalizes to relative subfolder
+            in_ws_dest = os.path.join(temp_workspace, "Backup", "Archive")
+            dest_inp.value = in_ws_dest
+            await pilot.pause(0.1)
+
             await pilot.press("enter")
             await pilot.pause(0.1)
 
-            # File should be removed from Inbox and staged in /Volumes/Backup/External
             assert "scan.pdf" not in app.plan.get("Inbox", {})
-            assert "/Volumes/Backup/External" in app.plan
-            staged = app.plan["/Volumes/Backup/External"]["document_final.pdf"]
+            staged = app.plan["Backup"]["Archive"]["document_final.pdf"]
             assert staged["target_filename"] == "document_final.pdf"
-            assert staged["folder"] == "/Volumes/Backup/External"
+            assert staged["folder"] == "Backup/Archive"
 
     asyncio.run(_test())

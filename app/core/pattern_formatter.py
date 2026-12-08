@@ -82,6 +82,8 @@ def _split_date_parts(date_str: str) -> tuple[str, str, str]:
 class PatternTokenFormatter:
     """Parses and formats filename and folder pattern templates using metadata tokens."""
 
+    SUPPORTED_TOKENS: frozenset[str] = frozenset(DEFAULT_TOKEN_FALLBACKS.keys())
+
     @classmethod
     def parse_tokens(cls, pattern: str) -> list[str]:
         """Extract token placeholder names enclosed in braces from pattern string.
@@ -96,6 +98,24 @@ class PatternTokenFormatter:
         if not pattern:
             return []
         return re.findall(r"\{([a-zA-Z0-9_]+)\}", pattern)
+
+    @classmethod
+    def find_unknown_tokens(cls, pattern: str) -> list[str]:
+        """Return unrecognized or malformed brace token placeholders in pattern order."""
+        if not pattern or "{" not in pattern:
+            return []
+        unknown: list[str] = []
+        seen: set[str] = set()
+        for raw_token in re.findall(r"\{([^{}]*)\}", pattern):
+            cleaned = raw_token.strip()
+            placeholder = f"{{{raw_token}}}"
+            is_valid_name = bool(re.fullmatch(r"[a-zA-Z0-9_]+", cleaned))
+            if not is_valid_name or cleaned.lower() not in cls.SUPPORTED_TOKENS:
+                key = placeholder.lower()
+                if key not in seen:
+                    seen.add(key)
+                    unknown.append(placeholder)
+        return unknown
 
     @classmethod
     def _prepare_metadata(
@@ -185,6 +205,11 @@ class PatternTokenFormatter:
             or str(meta["category"]).strip() == ""
         ):
             meta["category"] = DEFAULT_TOKEN_FALLBACKS["category"]
+        else:
+            cat_norm = str(meta["category"]).replace("\\", "/").strip("/")
+            if "/" in cat_norm:
+                cat_norm = cat_norm.rsplit("/", 1)[-1].strip()
+            meta["category"] = cat_norm or DEFAULT_TOKEN_FALLBACKS["category"]
 
         raw_keywords = meta.get("keywords")
         meta["keywords"] = "" if raw_keywords is None else str(raw_keywords).strip()
@@ -248,7 +273,9 @@ class PatternTokenFormatter:
             # If no tokens present in pattern string, treat pattern as static string
             if not tokens_in_pattern:
                 safe_stem = sanitize_name(pattern)
-                if fallback_ext and not safe_stem.endswith(fallback_ext):
+                if fallback_ext and not safe_stem.lower().endswith(
+                    fallback_ext.lower()
+                ):
                     return f"{safe_stem}{fallback_ext}"
                 return safe_stem
 
@@ -307,7 +334,7 @@ class PatternTokenFormatter:
                             meta.get("stem") or DEFAULT_TOKEN_FALLBACKS["stem"]
                         )
                 safe_stem = sanitize_name(stem_candidate)
-                if ext_val and not safe_stem.endswith(ext_val):
+                if ext_val and not safe_stem.lower().endswith(ext_val.lower()):
                     return f"{safe_stem}{ext_val}"
                 return safe_stem
 
