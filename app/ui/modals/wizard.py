@@ -12,6 +12,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Static, Switch
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ PRIVACY_GUARANTEE_ANNOUNCEMENT = (
 
 class WizardModal(ResponsiveModalScreen[None]):
     """Modal dialog for model onboarding wizard."""
+
+    HELP_URL = f"{TROUBLESHOOTING_URL}#granting-consent-and-retrying-the-download"
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
@@ -112,6 +115,14 @@ class WizardModal(ResponsiveModalScreen[None]):
         min-height: 4;
         align: right middle;
     }
+    .wizard-actions {
+        width: 100%;
+        height: auto;
+        align: right middle;
+    }
+    .wizard-actions Button {
+        margin-left: 1;
+    }
     .rule-summary {
         width: 100%;
         height: 1;
@@ -175,7 +186,8 @@ class WizardModal(ResponsiveModalScreen[None]):
         &.narrow .preset-row {
             grid-size: 2;
         }
-        &.narrow .button-row Button {
+        &.narrow .button-row Button,
+        &.narrow .wizard-actions Button {
             min-width: 0;
             padding: 0 1;
         }
@@ -405,11 +417,17 @@ class WizardModal(ResponsiveModalScreen[None]):
                     classes="rule-summary",
                     markup=False,
                 )
-                btn_finish = Button("Finish & Save", id="btn-finish", variant="primary")
-                btn_finish.tooltip = (
-                    "Save AI consent setting and complete onboarding wizard"
-                )
-                yield btn_finish
+                with Horizontal(classes="wizard-actions"):
+                    btn_help = Button("? Help", id="btn-help", variant="default")
+                    btn_help.tooltip = "Open offline troubleshooting guide for AI consent and model downloads"
+                    yield btn_help
+                    btn_finish = Button(
+                        "Finish & Save", id="btn-finish", variant="primary"
+                    )
+                    btn_finish.tooltip = (
+                        "Save AI consent setting and complete onboarding wizard"
+                    )
+                    yield btn_finish
 
     def _format_model_status_text(
         self,
@@ -1082,12 +1100,18 @@ class WizardModal(ResponsiveModalScreen[None]):
                         "Started background AI model download. Using local keyword clustering until verification completes."
                     )
             except Exception as dl_exc:
+                from app.ui.notifications import notify
+
+                download_help_url = f"{TROUBLESHOOTING_URL}#model-download-failures"
                 logger.warning(
                     f"Background model provisioning could not start during onboarding: {dl_exc}"
                 )
-                self.announce(
-                    f"Model download unavailable ({dl_exc}). Continuing with local keyword clustering."
+                msg = (
+                    f"Model download unavailable ({dl_exc}). "
+                    "Continuing with local keyword clustering."
                 )
+                notify(msg, type="warning", help_url=download_help_url)
+                self.announce(msg, help_url=download_help_url)
 
         if hasattr(self.app, "base_dir"):
             setattr(self.app, "base_dir", target_dir)

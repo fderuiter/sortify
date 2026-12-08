@@ -755,9 +755,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 btn_cancel.tooltip = "Cancel dropzone triage operation and close dialog"
                 yield btn_cancel
 
-                btn_help = Button(
-                    "Help", id="btn-help", variant="warning", classes="hidden"
-                )
+                btn_help = Button("Help", id="btn-help", variant="warning")
                 btn_help.tooltip = (
                     "Open troubleshooting documentation for dropzone errors"
                 )
