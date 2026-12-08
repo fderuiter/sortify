@@ -6,6 +6,7 @@ import functools
 import os
 import re
 import sys
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -78,108 +79,130 @@ _AGE_UNIT_SECONDS: dict[str, float] = {
 }
 
 
+_NUMERIC_UNIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$")
+_BETWEEN_RE = re.compile(r"(?i)^between\s+(.+?)\s+and\s+(.+)$")
+_SYMBOLIC_OP_RE = re.compile(r"^(>=|<=|==|!=|>|<|=)\s*(.+)$")
+
+_SIZE_NATURAL_PREFIXES: tuple[tuple[str, str], ...] = (
+    (r"(?i)^(?:greater\s+than|larger\s+than|more\s+than|over)\s+(.+)$", ">"),
+    (r"(?i)^(?:at\s+least)\s+(.+)$", ">="),
+    (r"(?i)^(?:less\s+than|smaller\s+than|under)\s+(.+)$", "<"),
+    (r"(?i)^(?:at\s+most)\s+(.+)$", "<="),
+)
+
+_AGE_NATURAL_PREFIXES: tuple[tuple[str, str], ...] = (
+    (r"(?i)^(?:older\s+than|more\s+than|over)\s+(.+)$", ">"),
+    (r"(?i)^(?:at\s+least)\s+(.+)$", ">="),
+    (
+        r"(?i)^(?:newer\s+than|younger\s+than|less\s+than|under|within|in\s+the\s+last)\s+(.+)$",
+        "<=",
+    ),
+)
+
+_DATE_NATURAL_PREFIXES: tuple[tuple[str, str], ...] = (
+    (r"(?i)^(?:in\s+the\s+last|within)\s+(.+)$", "rel_recent"),
+    (r"(?i)^(?:older\s+than|more\s+than)\s+(.+)$", "rel_older"),
+    (r"(?i)^(?:on\s+or\s+after|since|from)\s+(.+)$", ">="),
+    (r"(?i)^(?:after)\s+(.+)$", ">"),
+    (r"(?i)^(?:on\s+or\s+before|until)\s+(.+)$", "<="),
+    (r"(?i)^(?:before)\s+(.+)$", "<"),
+    (r"(?i)^(?:on)\s+(.+)$", "=="),
+)
+
+
+def _parse_numeric_quantity(
+    token: str,
+    unit_table: Mapping[str, int | float],
+    *,
+    literal_label: str,
+    unit_label: str,
+) -> tuple[float, float]:
+    """Parse a numeric-with-unit literal into ``(scaled_value, unit_multiplier)``."""
+    m = _NUMERIC_UNIT_RE.match(token)
+    if not m:
+        raise ValueError(f"Invalid {literal_label} literal: '{token}'")
+    num = float(m.group(1))
+    raw_unit = m.group(2)
+    unit = raw_unit.lower()
+    if unit not in unit_table:
+        raise ValueError(f"Unsupported {unit_label} unit '{raw_unit}' in '{token}'")
+    multiplier = float(unit_table[unit])
+    return num * multiplier, multiplier
+
+
+def _parse_expression_parts(
+    expression: str,
+    *,
+    empty_label: str,
+    natural_prefixes: tuple[tuple[str, str], ...],
+    allow_between: bool = False,
+) -> tuple[str, str, str | None, bool]:
+    """Split a metadata expression into ``(op, primary, secondary, is_between_or_symbolic)``."""
+    cleaned = str(expression or "").strip()
+    if not cleaned:
+        raise ValueError(f"{empty_label} expression cannot be empty.")
+
+    if ".." in cleaned:
+        left, right = cleaned.split("..", 1)
+        return "range", left, right, False
+
+    if allow_between and (between_m := _BETWEEN_RE.match(cleaned)):
+        return "range", between_m.group(1), between_m.group(2), True
+
+    for pat, op in natural_prefixes:
+        if nm := re.match(pat, cleaned):
+            return op, nm.group(1), None, False
+
+    if op_m := _SYMBOLIC_OP_RE.match(cleaned):
+        op = "==" if op_m.group(1) == "=" else op_m.group(1)
+        return op, op_m.group(2), None, True
+
+    return "==", cleaned, None, False
+
+
 def _parse_size_quantity(token: str) -> int:
     """Parse a byte size literal such as '50MB', '1.5 GB', or '1024' into integer bytes."""
-    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$", token)
-    if not m:
-        raise ValueError(f"Invalid size literal: '{token}'")
-    num = float(m.group(1))
-    unit = m.group(2).lower()
-    if unit not in _SIZE_UNIT_MULTIPLIERS:
-        raise ValueError(f"Unsupported size unit '{m.group(2)}' in '{token}'")
-    return int(round(num * _SIZE_UNIT_MULTIPLIERS[unit]))
+    scaled, _ = _parse_numeric_quantity(
+        token, _SIZE_UNIT_MULTIPLIERS, literal_label="size", unit_label="size"
+    )
+    return int(round(scaled))
 
 
 def _parse_size_expression(expression: str) -> tuple[str, int, int | None]:
     """Parse a size rule expression into (operator, primary_bytes, secondary_bytes)."""
-    cleaned = str(expression or "").strip()
-    if not cleaned:
-        raise ValueError("Size expression cannot be empty.")
-
-    if ".." in cleaned:
-        parts = cleaned.split("..", 1)
-        low = _parse_size_quantity(parts[0])
-        high = _parse_size_quantity(parts[1])
-        if low > high:
-            low, high = high, low
-        return "range", low, high
-
-    between_m = re.match(r"(?i)^between\s+(.+?)\s+and\s+(.+)$", cleaned)
-    if between_m:
-        low = _parse_size_quantity(between_m.group(1))
-        high = _parse_size_quantity(between_m.group(2))
-        if low > high:
-            low, high = high, low
-        return "range", low, high
-
-    natural_prefixes = (
-        (r"(?i)^(?:greater\s+than|larger\s+than|more\s+than|over)\s+(.+)$", ">"),
-        (r"(?i)^(?:at\s+least)\s+(.+)$", ">="),
-        (r"(?i)^(?:less\s+than|smaller\s+than|under)\s+(.+)$", "<"),
-        (r"(?i)^(?:at\s+most)\s+(.+)$", "<="),
+    op, primary, secondary, _ = _parse_expression_parts(
+        expression,
+        empty_label="Size",
+        natural_prefixes=_SIZE_NATURAL_PREFIXES,
+        allow_between=True,
     )
-    for pat, op in natural_prefixes:
-        nm = re.match(pat, cleaned)
-        if nm:
-            return op, _parse_size_quantity(nm.group(1)), None
-
-    op_m = re.match(r"^(>=|<=|==|!=|>|<|=)\s*(.+)$", cleaned)
-    if op_m:
-        op = "==" if op_m.group(1) == "=" else op_m.group(1)
-        return op, _parse_size_quantity(op_m.group(2)), None
-
-    return "==", _parse_size_quantity(cleaned), None
+    if op == "range" and secondary is not None:
+        low, high = _parse_size_quantity(primary), _parse_size_quantity(secondary)
+        return ("range", high, low) if low > high else ("range", low, high)
+    return op, _parse_size_quantity(primary), None
 
 
 def _parse_duration_quantity(token: str) -> tuple[float, float]:
     """Parse an age/duration literal such as '30d', '2 weeks', or '12h' into (seconds, unit_seconds)."""
-    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$", token)
-    if not m:
-        raise ValueError(f"Invalid age/duration literal: '{token}'")
-    num = float(m.group(1))
-    unit = m.group(2).lower()
-    if unit not in _AGE_UNIT_SECONDS:
-        raise ValueError(f"Unsupported age unit '{m.group(2)}' in '{token}'")
-    unit_sec = _AGE_UNIT_SECONDS[unit]
-    return num * unit_sec, unit_sec
+    return _parse_numeric_quantity(
+        token, _AGE_UNIT_SECONDS, literal_label="age/duration", unit_label="age"
+    )
 
 
 def _parse_age_expression(expression: str) -> tuple[str, float, float]:
     """Parse an age rule expression into (operator, primary_seconds, secondary_or_unit_seconds)."""
-    cleaned = str(expression or "").strip()
-    if not cleaned:
-        raise ValueError("Age expression cannot be empty.")
-
-    if ".." in cleaned:
-        parts = cleaned.split("..", 1)
-        low, _ = _parse_duration_quantity(parts[0])
-        high, _ = _parse_duration_quantity(parts[1])
-        if low > high:
-            low, high = high, low
-        return "range", low, high
-
-    natural_prefixes = (
-        (r"(?i)^(?:older\s+than|more\s+than|over)\s+(.+)$", ">"),
-        (r"(?i)^(?:at\s+least)\s+(.+)$", ">="),
-        (
-            r"(?i)^(?:newer\s+than|younger\s+than|less\s+than|under|within|in\s+the\s+last)\s+(.+)$",
-            "<=",
-        ),
+    op, primary, secondary, _ = _parse_expression_parts(
+        expression,
+        empty_label="Age",
+        natural_prefixes=_AGE_NATURAL_PREFIXES,
+        allow_between=False,
     )
-    for pat, op in natural_prefixes:
-        nm = re.match(pat, cleaned)
-        if nm:
-            sec, unit_sec = _parse_duration_quantity(nm.group(1))
-            return op, sec, unit_sec
-
-    op_m = re.match(r"^(>=|<=|==|!=|>|<|=)\s*(.+)$", cleaned)
-    if op_m:
-        op = "==" if op_m.group(1) == "=" else op_m.group(1)
-        sec, unit_sec = _parse_duration_quantity(op_m.group(2))
-        return op, sec, unit_sec
-
-    sec, unit_sec = _parse_duration_quantity(cleaned)
-    return "==", sec, unit_sec
+    if op == "range" and secondary is not None:
+        low, _ = _parse_duration_quantity(primary)
+        high, _ = _parse_duration_quantity(secondary)
+        return ("range", high, low) if low > high else ("range", low, high)
+    sec, unit_sec = _parse_duration_quantity(primary)
+    return op, sec, unit_sec
 
 
 def _parse_date_bounds(token: str) -> tuple[datetime, datetime]:
@@ -230,54 +253,25 @@ def _parse_date_expression(
     expression: str,
 ) -> tuple[str, Any, Any]:
     """Parse a date rule expression into an evaluable specification."""
-    cleaned = str(expression or "").strip()
-    if not cleaned:
-        raise ValueError("Date expression cannot be empty.")
-
-    if ".." in cleaned:
-        parts = cleaned.split("..", 1)
-        start_low, _ = _parse_date_bounds(parts[0])
-        _, end_high = _parse_date_bounds(parts[1])
-        if start_low > end_high:
-            start_low, end_high = (
-                _parse_date_bounds(parts[1])[0],
-                _parse_date_bounds(parts[0])[1],
-            )
-        return "range", start_low, end_high
-
-    between_m = re.match(r"(?i)^between\s+(.+?)\s+and\s+(.+)$", cleaned)
-    if between_m:
-        start_low, _ = _parse_date_bounds(between_m.group(1))
-        _, end_high = _parse_date_bounds(between_m.group(2))
-        return "range", start_low, end_high
-
-    rel_recent = re.match(r"(?i)^(?:in\s+the\s+last|within)\s+(.+)$", cleaned)
-    if rel_recent:
-        sec, _ = _parse_duration_quantity(rel_recent.group(1))
-        return "rel_recent", sec, None
-
-    rel_older = re.match(r"(?i)^(?:older\s+than|more\s+than)\s+(.+)$", cleaned)
-    if rel_older:
-        sec, _ = _parse_duration_quantity(rel_older.group(1))
-        return "rel_older", sec, None
-
-    natural_date_ops = (
-        (r"(?i)^(?:on\s+or\s+after|since|from)\s+(.+)$", ">="),
-        (r"(?i)^(?:after)\s+(.+)$", ">"),
-        (r"(?i)^(?:on\s+or\s+before|until)\s+(.+)$", "<="),
-        (r"(?i)^(?:before)\s+(.+)$", "<"),
-        (r"(?i)^(?:on)\s+(.+)$", "=="),
+    op, primary, secondary, flag = _parse_expression_parts(
+        expression,
+        empty_label="Date",
+        natural_prefixes=_DATE_NATURAL_PREFIXES,
+        allow_between=True,
     )
-    for pat, op in natural_date_ops:
-        nm = re.match(pat, cleaned)
-        if nm:
-            start_b, end_b = _parse_date_bounds(nm.group(1))
-            return op, start_b, end_b
+    if op == "range" and secondary is not None:
+        low_start, low_end = _parse_date_bounds(primary)
+        high_start, high_end = _parse_date_bounds(secondary)
+        if not flag and low_start > high_end:
+            low_start, high_end = high_start, low_end
+        return "range", low_start, high_end
 
-    op_m = re.match(r"^(>=|<=|==|!=|>|<|=)\s*(.+)$", cleaned)
-    if op_m:
-        op = "==" if op_m.group(1) == "=" else op_m.group(1)
-        rhs = op_m.group(2).strip()
+    if op in ("rel_recent", "rel_older"):
+        sec, _ = _parse_duration_quantity(primary)
+        return op, sec, None
+
+    if flag:
+        rhs = primary.strip()
         try:
             start_b, end_b = _parse_date_bounds(rhs)
             return op, start_b, end_b
@@ -290,8 +284,8 @@ def _parse_date_expression(
                 return "rel_older", sec, None
             raise
 
-    start_b, end_b = _parse_date_bounds(cleaned)
-    return "==", start_b, end_b
+    start_b, end_b = _parse_date_bounds(primary)
+    return op, start_b, end_b
 
 
 def validate_metadata_expression(rule_type: str, expression: str) -> None:
@@ -309,19 +303,32 @@ def validate_metadata_expression(rule_type: str, expression: str) -> None:
     raise ValueError(f"Unsupported metadata policy rule type: '{rule_type}'")
 
 
+def _evaluate_scalar_relation(
+    op: str,
+    value: float,
+    primary: float,
+    secondary: float | None = None,
+) -> bool | None:
+    """Evaluate shared range and ordering operators, returning None for equality operators."""
+    if op == "range" and secondary is not None:
+        return primary <= value <= secondary
+    if op == ">":
+        return value > primary
+    if op == ">=":
+        return value >= primary
+    if op == "<":
+        return value < primary
+    if op == "<=":
+        return value <= primary
+    return None
+
+
 def evaluate_size_expression(expression: str, size_bytes: int) -> bool:
     """Evaluate a parsed size expression against a file's byte count."""
     op, primary, secondary = _parse_size_expression(expression)
-    if op == "range" and secondary is not None:
-        return primary <= size_bytes <= secondary
-    if op == ">":
-        return size_bytes > primary
-    if op == ">=":
-        return size_bytes >= primary
-    if op == "<":
-        return size_bytes < primary
-    if op == "<=":
-        return size_bytes <= primary
+    rel = _evaluate_scalar_relation(op, size_bytes, primary, secondary)
+    if rel is not None:
+        return rel
     if op == "!=":
         return size_bytes != primary
     return size_bytes == primary
@@ -342,23 +349,14 @@ def evaluate_age_expression(
     norm_mtime = _to_local_naive(mtime)
     age_sec = max(0.0, (ref_now - norm_mtime).total_seconds())
     op, primary, secondary = _parse_age_expression(expression)
-    if op == "range":
-        return primary <= age_sec <= secondary
-    if op == ">":
-        return age_sec > primary
-    if op == ">=":
-        return age_sec >= primary
-    if op == "<":
-        return age_sec < primary
-    if op == "<=":
-        return age_sec <= primary
-    if op == "!=":
-        if secondary >= 86400.0:
-            return int(age_sec // secondary) != int(primary // secondary)
-        return abs(age_sec - primary) >= 1.0
+    rel = _evaluate_scalar_relation(op, age_sec, primary, secondary)
+    if rel is not None:
+        return rel
     if secondary >= 86400.0:
-        return int(age_sec // secondary) == int(primary // secondary)
-    return abs(age_sec - primary) < 1.0
+        is_equal = int(age_sec // secondary) == int(primary // secondary)
+    else:
+        is_equal = abs(age_sec - primary) < 1.0
+    return (not is_equal) if op == "!=" else is_equal
 
 
 def evaluate_date_expression(
@@ -834,6 +832,22 @@ def summarize_policy_conditions(
     return f"NOT({summary})" if negate else summary
 
 
+def _has_glob_wildcard(expression: str) -> bool:
+    """Return True when ``expression`` contains fnmatch wildcard syntax."""
+    return (
+        "*" in expression
+        or "?" in expression
+        or ("[" in expression and "]" in expression)
+    )
+
+
+def _is_extension_mask(expression: str) -> bool:
+    """Return True when ``expression`` is a bare filename extension mask such as '.pdf'."""
+    return (
+        expression.startswith(".") and "/" not in expression and "\\" not in expression
+    )
+
+
 def match_pattern_expression(
     expression: str,
     filename: str,
@@ -880,13 +894,10 @@ def match_pattern_expression(
     target_fn = fn_base if case_sensitive else fn_base.lower()
     expr_cmp = expr_clean if case_sensitive else expr_clean.lower()
 
-    has_wildcard = (
-        "*" in expr_cmp or "?" in expr_cmp or ("[" in expr_cmp and "]" in expr_cmp)
-    )
-    if has_wildcard:
+    if _has_glob_wildcard(expr_cmp):
         return fnmatch.fnmatchcase(target_fn, expr_cmp)
 
-    if expr_cmp.startswith(".") and "/" not in expr_cmp and "\\" not in expr_cmp:
+    if _is_extension_mask(expr_cmp):
         return fnmatch.fnmatchcase(target_fn, f"*{expr_cmp}")
 
     return expr_cmp in target_fn
@@ -1084,16 +1095,7 @@ class PolicyEngine:
     @staticmethod
     def _is_static_filename_glob(expression: str) -> bool:
         """Return True when ``expression`` is a filename wildcard or extension mask."""
-        return (
-            "*" in expression
-            or "?" in expression
-            or ("[" in expression and "]" in expression)
-            or (
-                expression.startswith(".")
-                and "/" not in expression
-                and "\\" not in expression
-            )
-        )
+        return _has_glob_wildcard(expression) or _is_extension_mask(expression)
 
     @classmethod
     def rule_inspects_content(cls, rule: Any) -> bool:
@@ -1361,36 +1363,7 @@ class PolicyEngine:
     ) -> bool:
         """Combine child condition results using ``all``, ``any``, or ``none``."""
         mode = match_mode if match_mode in VALID_MATCH_MODES else "all"
-        if mode == "all":
-            return all(
-                cls._evaluate_condition_node(
-                    item,
-                    basename_raw=basename_raw,
-                    ext_bare=ext_bare,
-                    path_norm=path_norm,
-                    full_path_norm=full_path_norm,
-                    doc_text_str=doc_text_str,
-                    has_extracted_text=has_extracted_text,
-                    default_case_sensitive=default_case_sensitive,
-                )
-                for item in conditions
-            )
-        if mode == "any":
-            return any(
-                cls._evaluate_condition_node(
-                    item,
-                    basename_raw=basename_raw,
-                    ext_bare=ext_bare,
-                    path_norm=path_norm,
-                    full_path_norm=full_path_norm,
-                    doc_text_str=doc_text_str,
-                    has_extracted_text=has_extracted_text,
-                    default_case_sensitive=default_case_sensitive,
-                )
-                for item in conditions
-            )
-        # mode == "none"
-        return not any(
+        results = (
             cls._evaluate_condition_node(
                 item,
                 basename_raw=basename_raw,
@@ -1403,6 +1376,12 @@ class PolicyEngine:
             )
             for item in conditions
         )
+        if mode == "all":
+            return all(results)
+        if mode == "any":
+            return any(results)
+        # mode == "none"
+        return not any(results)
 
     @staticmethod
     def _match_metadata_rule(
@@ -1557,80 +1536,42 @@ class PolicyEngine:
         ):
             return False
 
-        matched = False
-        if rule_type == "duplicate":
-            if not raw_expression or raw_expression == "*":
-                matched = True
-            elif compiled_regex is not None:
-                matched = bool(compiled_regex.search(basename_raw)) or (
+        def _match_text(*, allow_glob: bool) -> bool:
+            if compiled_regex is not None:
+                return bool(compiled_regex.search(basename_raw)) or (
                     has_extracted_text and bool(compiled_regex.search(doc_text_str))
                 )
-            elif match_pattern_expression(
+            if allow_glob and match_pattern_expression(
                 raw_expression,
                 basename_raw,
                 regex=False,
                 case_sensitive=case_sensitive,
             ):
-                matched = True
-            else:
-                haystack = (
-                    (basename_raw if case_sensitive else fn_only)
-                    if status_match
-                    else (
-                        f"{basename_raw} {doc_text_str}"
-                        if case_sensitive
-                        else f"{fn_only} {dl_lower}"
-                    )
+                return True
+            haystack = (
+                (
+                    f"{basename_raw} {doc_text_str}"
+                    if case_sensitive
+                    else f"{fn_only} {dl_lower}"
                 )
-                needle = raw_expression if case_sensitive else expr_lower
-                matched = needle in haystack
-        elif rule_type == "unarchive":
-            if raw_expression:
-                if compiled_regex is not None:
-                    matched = bool(compiled_regex.search(basename_raw)) or (
-                        has_extracted_text and bool(compiled_regex.search(doc_text_str))
-                    )
-                elif match_pattern_expression(
-                    raw_expression,
-                    basename_raw,
-                    regex=False,
-                    case_sensitive=case_sensitive,
-                ):
-                    matched = True
-                else:
-                    haystack = (
-                        (basename_raw if case_sensitive else fn_only)
-                        if status_match
-                        else (
-                            f"{basename_raw} {doc_text_str}"
-                            if case_sensitive
-                            else f"{fn_only} {dl_lower}"
-                        )
-                    )
-                    needle = raw_expression if case_sensitive else expr_lower
-                    matched = needle in haystack
-            else:
-                matched = bool(_rule_attr(rule, "action"))
-        elif rule_type in ("keyword", "action", "compliance", ""):
-            if raw_expression:
-                if compiled_regex is not None:
-                    matched = bool(compiled_regex.search(basename_raw)) or (
-                        has_extracted_text and bool(compiled_regex.search(doc_text_str))
-                    )
-                else:
-                    haystack = (
-                        (basename_raw if case_sensitive else fn_only)
-                        if status_match
-                        else (
-                            f"{basename_raw} {doc_text_str}"
-                            if case_sensitive
-                            else f"{fn_only} {dl_lower}"
-                        )
-                    )
-                    needle = raw_expression if case_sensitive else expr_lower
-                    matched = needle in haystack
-            else:
-                matched = bool(_rule_attr(rule, "action"))
+                if has_extracted_text
+                else (basename_raw if case_sensitive else fn_only)
+            )
+            return (raw_expression if case_sensitive else expr_lower) in haystack
+
+        matched = False
+        if rule_type == "duplicate":
+            matched = (
+                True
+                if not raw_expression or raw_expression == "*"
+                else _match_text(allow_glob=True)
+            )
+        elif rule_type in ("unarchive", "keyword", "action", "compliance", ""):
+            matched = (
+                _match_text(allow_glob=(rule_type == "unarchive"))
+                if raw_expression
+                else bool(_rule_attr(rule, "action"))
+            )
         elif rule_type == "pattern":
             matched = match_pattern_expression(
                 raw_expression,
@@ -1647,20 +1588,14 @@ class PolicyEngine:
                     or compiled_regex.search(path_norm)
                     or compiled_regex.search(full_path_norm)
                 )
-            elif case_sensitive:
-                matched = (
-                    raw_expression == basename_raw
-                    or raw_expression in basename_raw
-                    or raw_expression in fp_str
-                    or raw_expression in path_norm
-                )
             else:
-                matched = (
-                    expr_lower == fn_only
-                    or expr_lower in fn_only
-                    or expr_lower in fp_str.lower()
-                    or expr_lower in path_norm.lower()
+                needle = raw_expression if case_sensitive else expr_lower
+                candidates = (
+                    (basename_raw, fp_str, path_norm)
+                    if case_sensitive
+                    else (fn_only, fp_str.lower(), path_norm.lower())
                 )
+                matched = any(needle in candidate for candidate in candidates)
 
         return (not matched) if effective_negate else matched
 
@@ -1791,17 +1726,17 @@ class PolicyEngine:
             raise ValueError(error_msg)
 
 
-def _canonicalize_condition_node(
+def canonicalize_condition_node(
     node: dict[str, Any], default_case: bool = False
 ) -> tuple[Any, ...]:
-    """Build a hashable canonical representation of a condition node."""
+    """Return a hashable canonical tuple for a condition clause or group."""
     sub = node.get("conditions")
     if isinstance(sub, list):
         mode = str(node.get("match_mode", "all") or "all").strip().lower()
         neg = bool(node.get("negate", False))
         children = tuple(
             sorted(
-                _canonicalize_condition_node(c, default_case)
+                canonicalize_condition_node(c, default_case)
                 for c in sub
                 if isinstance(c, dict)
             )
@@ -1821,13 +1756,6 @@ def _canonicalize_condition_node(
         val = val.lstrip(".")
     neg = bool(node.get("negate", False))
     return ("leaf", fld, op, val, neg, eff_case)
-
-
-def canonicalize_condition_node(
-    node: dict[str, Any], default_case: bool = False
-) -> tuple[Any, ...]:
-    """Return a hashable canonical tuple for a condition clause or group."""
-    return _canonicalize_condition_node(node, default_case=default_case)
 
 
 COMPLIANCE_POLICY_ACTIONS: frozenset[str] = frozenset(
@@ -1871,6 +1799,28 @@ def _type_subsumes(ha_type: str, lo_type: str) -> bool:
     return False
 
 
+def _extract_rule_match_flags(rule: Any) -> tuple[str, bool, bool, bool]:
+    """Return normalized ``(match_mode, negate, regex, case_sensitive)`` flags for ``rule``."""
+    mode = str(_rule_attr(rule, "match_mode", "all") or "all").strip().lower()
+    negate = bool(_rule_attr(rule, "negate", False))
+    is_regex = bool(_rule_attr(rule, "regex", False))
+    case_sensitive = bool(_rule_attr(rule, "case_sensitive", False))
+    return mode, negate, is_regex, case_sensitive
+
+
+def _canonical_condition_set(
+    conditions: Any, *, default_case: bool
+) -> set[tuple[Any, ...]]:
+    """Build a set of canonical condition tuples from a rule's ``conditions`` list."""
+    if not isinstance(conditions, list):
+        return set()
+    return {
+        canonicalize_condition_node(c, default_case=default_case)
+        for c in conditions
+        if isinstance(c, dict)
+    }
+
+
 def is_masked_by(higher_rule: Any, lower_rule: Any) -> bool:
     """Check if a lower priority policy or rule is masked by a higher priority rule."""
     ha_type = str(_rule_attr(higher_rule, "type", "") or "").lower()
@@ -1883,28 +1833,14 @@ def is_masked_by(higher_rule: Any, lower_rule: Any) -> bool:
     ha_has_conds = isinstance(ha_conds, list) and len(ha_conds) > 0
     lo_has_conds = isinstance(lo_conds, list) and len(lo_conds) > 0
 
-    ha_mode = str(_rule_attr(higher_rule, "match_mode", "all") or "all").strip().lower()
-    lo_mode = str(_rule_attr(lower_rule, "match_mode", "all") or "all").strip().lower()
-    ha_neg = bool(_rule_attr(higher_rule, "negate", False))
-    lo_neg = bool(_rule_attr(lower_rule, "negate", False))
-    ha_regex = bool(_rule_attr(higher_rule, "regex", False))
-    lo_regex = bool(_rule_attr(lower_rule, "regex", False))
-    ha_case = bool(_rule_attr(higher_rule, "case_sensitive", False))
-    lo_case = bool(_rule_attr(lower_rule, "case_sensitive", False))
+    ha_mode, ha_neg, ha_regex, ha_case = _extract_rule_match_flags(higher_rule)
+    lo_mode, lo_neg, lo_regex, lo_case = _extract_rule_match_flags(lower_rule)
 
     if ha_has_conds or lo_has_conds:
         if not (ha_has_conds and lo_has_conds):
             return False
-        ha_set = {
-            _canonicalize_condition_node(c, ha_case)
-            for c in ha_conds
-            if isinstance(c, dict)
-        }
-        lo_set = {
-            _canonicalize_condition_node(c, lo_case)
-            for c in lo_conds
-            if isinstance(c, dict)
-        }
+        ha_set = _canonical_condition_set(ha_conds, default_case=ha_case)
+        lo_set = _canonical_condition_set(lo_conds, default_case=lo_case)
         if not ha_set or not lo_set:
             return False
         if ha_mode == lo_mode and ha_neg == lo_neg and ha_set == lo_set:
@@ -1984,6 +1920,51 @@ def is_masked_by(higher_rule: Any, lower_rule: Any) -> bool:
     return ha_cmp in lo_cmp
 
 
+def _ordered_policy_mask_entries(
+    enabled_policies: list[tuple[int, dict[str, Any]]],
+    *,
+    pre_learned: bool,
+) -> list[tuple[tuple[str, Any], dict[str, Any], str, bool]]:
+    """Filter, priority-sort, and format pre- or post-learned policies for masking."""
+    selected = sorted(
+        (
+            (idx, pol)
+            for idx, pol in enabled_policies
+            if is_pre_learned_policy(pol) is pre_learned
+        ),
+        key=lambda pair: int(pair[1].get("priority", 0) or 0),
+        reverse=True,
+    )
+    return [
+        (
+            ("policy", idx),
+            pol,
+            str(pol.get("expression", "")),
+            bool(pol.get("halting", False)),
+        )
+        for idx, pol in selected
+    ]
+
+
+def _build_rule_table_mask_entries(
+    rules: Any,
+    rule_type: str,
+    priority: int,
+) -> list[tuple[tuple[str, Any], dict[str, Any], str, bool]]:
+    """Convert a learned or keyword rule mapping into ordered masking tuples."""
+    if not isinstance(rules, dict):
+        return []
+    return [
+        (
+            (rule_type, kw),
+            {"type": rule_type, "expression": str(kw), "priority": priority},
+            str(kw),
+            False,
+        )
+        for kw in rules
+    ]
+
+
 def compute_active_rule_masking(view: Any) -> dict[tuple[str, Any], str]:
     """Compute ``masked_by`` labels across active policies, learned rules, and keyword rules.
 
@@ -2002,53 +1983,12 @@ def compute_active_rule_masking(view: Any) -> dict[tuple[str, Any], str]:
         for idx, pol in enumerate(policies)
         if isinstance(pol, dict) and pol.get("enabled", True) is not False
     ]
-    pre_pols = sorted(
-        [(idx, pol) for idx, pol in enabled_policies if is_pre_learned_policy(pol)],
-        key=lambda pair: int(pair[1].get("priority", 0) or 0),
-        reverse=True,
-    )
-    post_pols = sorted(
-        [(idx, pol) for idx, pol in enabled_policies if not is_pre_learned_policy(pol)],
-        key=lambda pair: int(pair[1].get("priority", 0) or 0),
-        reverse=True,
-    )
-
-    ordered_active: list[tuple[tuple[str, Any], dict[str, Any], str, bool]] = []
-    for idx, pol in pre_pols:
-        expr = str(pol.get("expression", ""))
-        ordered_active.append(
-            (("policy", idx), pol, expr, bool(pol.get("halting", False)))
-        )
-
-    if isinstance(learned_rules, dict):
-        for kw in learned_rules:
-            pat = str(kw)
-            ordered_active.append(
-                (
-                    ("learned", kw),
-                    {"type": "learned", "expression": pat, "priority": 90},
-                    pat,
-                    False,
-                )
-            )
-
-    for idx, pol in post_pols:
-        expr = str(pol.get("expression", ""))
-        ordered_active.append(
-            (("policy", idx), pol, expr, bool(pol.get("halting", False)))
-        )
-
-    if isinstance(keyword_rules, dict):
-        for kw in keyword_rules:
-            pat = str(kw)
-            ordered_active.append(
-                (
-                    ("keyword", kw),
-                    {"type": "keyword", "expression": pat, "priority": 80},
-                    pat,
-                    False,
-                )
-            )
+    ordered_active: list[tuple[tuple[str, Any], dict[str, Any], str, bool]] = [
+        *_ordered_policy_mask_entries(enabled_policies, pre_learned=True),
+        *_build_rule_table_mask_entries(learned_rules, "learned", 90),
+        *_ordered_policy_mask_entries(enabled_policies, pre_learned=False),
+        *_build_rule_table_mask_entries(keyword_rules, "keyword", 80),
+    ]
 
     masked: dict[tuple[str, Any], str] = {}
     for pos, (low_id, low_rule, _low_label, _low_halt) in enumerate(ordered_active):
