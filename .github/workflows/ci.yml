@@ -357,12 +357,7 @@ jobs:
   build-and-test:
     name: Build & Test
     needs: [static-checks]
-    strategy:
-      # Let every OS finish so a failure on one doesn't hide the others' results.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
       run:
@@ -394,7 +389,6 @@ jobs:
         uv run python scripts/test_cli.py
 
     - name: Fast Smoke Tests
-      if: matrix.os == 'ubuntu-latest'
       env:
         SMOKE_TEST: "0"
       shell: bash
@@ -413,30 +407,11 @@ jobs:
           exit 1
         fi
 
-    - name: Fast Smoke Tests (Cross-Platform)
-      if: matrix.os != 'ubuntu-latest'
-      env:
-        SMOKE_TEST: "0"
-      shell: bash
-      run: |
-        # Windows and macOS PR runs execute the uninstrumented OS-sensitive
-        # cross_platform subset; the full non-slow suite runs nightly in
-        # scheduled-cross-os-tests.yml.
-        if ! uv run pytest -m "cross_platform and not slow" -n auto tests/; then
-          if [ -f pytest_failures.txt ]; then
-            echo "=== PYTEST FAILURES ==="
-            cat pytest_failures.txt
-          else
-            echo "No pytest_failures.txt found."
-          fi
-          exit 1
-        fi
-
     - name: Upload Pytest Failure Artifacts
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: pytest-failures-${{ matrix.os }}
+        name: pytest-failures-ubuntu-latest
         path: pytest_failures.txt
         if-no-files-found: ignore
         retention-days: 7
@@ -445,19 +420,17 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: snapshot-mismatches-${{ matrix.os }}
+        name: snapshot-mismatches-ubuntu-latest
         path: |
           tests/snapshots/tui_svg/*.actual
           tests/snapshots/*.actual
         retention-days: 7
 
     - name: Check Data-Safety Coverage Floors
-      if: matrix.os == 'ubuntu-latest'
       run: |
         uv run python scripts/check_coverage_floors.py coverage.json
 
     - name: Upload Test Coverage Artifacts
-      if: matrix.os == 'ubuntu-latest'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: test-coverage-report
