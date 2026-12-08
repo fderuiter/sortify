@@ -252,6 +252,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     MAX_QUIESCENCE_RETRIES: int = 10
     ACTIVITY_BUFFER_CAPACITY: int = 200
     MAX_ACTIVITY_REASON_LENGTH: int = 240
+    RECONCILIATION_CHUNK_SIZE: int = 24
 
     def __init__(self, settings: AppSettings, base_dir: str):
         self.settings = settings
@@ -290,6 +291,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._pending_retriage_paths: set[str] = set()
         self._quiescence_retries: dict[str, int] = {}
         self._deferred_requeue_handles: dict[str, asyncio.TimerHandle] = {}
+        self._deferred_requeue_tasks: set[asyncio.Task[Any]] = set()
         self._last_settings_stat: tuple[int, int] | None = None
         self._worker_tasks: list[asyncio.Task] = []
         self._reconciliation_task: asyncio.Task | None = None
@@ -782,8 +784,10 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 else:
                     self.trigger_recalculation()
 
-    def should_ignore_path(self, path: str) -> bool:
-        """Check if path should be ignored to prevent infinite feedback loop."""
+    def _should_ignore_path_with_filter(
+        self, path: str, *, scan_filter: Any = None
+    ) -> bool:
+        """Check if path should be ignored, reusing a caller-supplied ScanFilter when provided."""
         if not path:
             return True
         norm_path = os.path.normpath(path).replace("\\", "/")
@@ -831,12 +835,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             if self.base_dir and not os.path.isabs(path)
             else norm_path
         )
-        scan_filter = ScanFilter.from_settings(
+        sf = scan_filter or ScanFilter.from_settings(
             self.settings,
             base_dir=self.base_dir,
         )
         if (
-            scan_filter.check_path(
+            sf.check_path(
                 filter_target,
                 base_dir=self.base_dir,
                 check_depth=bool(self.base_dir),
@@ -847,6 +851,10 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             return True
 
         return False
+
+    def should_ignore_path(self, path: str) -> bool:
+        """Check if path should be ignored to prevent infinite feedback loop."""
+        return self._should_ignore_path_with_filter(path)
 
     @staticmethod
     def _load_jev_classifier() -> Any:
@@ -898,49 +906,49 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             return True
         return False
 
-    def enqueue_event(self, change_event: FileChangeEvent) -> bool:
-        """Publish a FileChangeEvent directly to the asynchronous PriorityQueue with deduplication."""
-        if not change_event or not change_event.file_path:
-            return False
-
-        file_path = self._resolve_event_path(change_event.file_path)
-        if not file_path or self.should_ignore_path(file_path):
-            return False
-        change_event.file_path = file_path
-
-        norm_p = os.path.normcase(file_path)
-        now = time.time()
-
-        with self._lock:
-            if self._should_skip_event_locked(
-                norm_p, change_event, now, reset_stale_queue=True
-            ):
-                return False
-
-        if change_event.priority_key is None:
-            try:
-                jev_engine = self._load_jev_classifier()
-                jev_res = jev_engine.classify(file_path)
-                if jev_res:
-                    change_event.archival_priority = getattr(
-                        jev_res, "archival_priority", 5
-                    )
-                    change_event.archival_priority_score = getattr(
-                        jev_res, "archival_priority_score", 0.0
-                    )
-            except Exception:
-                logger.debug(
-                    f"Jev priority classification failed for {file_path}",
-                    exc_info=True,
-                )
-                change_event.archival_priority = 5
-                change_event.archival_priority_score = 0.0
-
-            change_event.priority_key = (
-                change_event.archival_priority,
-                -change_event.archival_priority_score,
+    def _classify_event_priority(
+        self,
+        change_event: FileChangeEvent,
+        *,
+        jev_engine: Any = None,
+    ) -> None:
+        """Populate JEV archival priority fields and priority_key on change_event."""
+        if change_event.priority_key is not None:
+            return
+        file_path = change_event.file_path
+        try:
+            engine = (
+                jev_engine if jev_engine is not None else self._load_jev_classifier()
             )
+            jev_res = engine.classify(file_path)
+            if jev_res:
+                change_event.archival_priority = getattr(
+                    jev_res, "archival_priority", 5
+                )
+                change_event.archival_priority_score = getattr(
+                    jev_res, "archival_priority_score", 0.0
+                )
+        except Exception:
+            logger.debug(
+                f"Jev priority classification failed for {file_path}",
+                exc_info=True,
+            )
+            change_event.archival_priority = 5
+            change_event.archival_priority_score = 0.0
 
+        change_event.priority_key = (
+            change_event.archival_priority,
+            -change_event.archival_priority_score,
+        )
+
+    def _commit_event_to_queue(
+        self,
+        change_event: FileChangeEvent,
+        norm_p: str,
+        now: float,
+    ) -> bool:
+        """Validate deduplication/capacity under lock and insert classified event into _event_queue."""
+        file_path = change_event.file_path
         with self._lock:
             if self._should_skip_event_locked(norm_p, change_event, now):
                 return False
@@ -978,8 +986,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         queue_entry = (change_event.priority_key, seq, change_event)
         loop = self._event_loop
+        try:
+            running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
 
-        if loop and loop.is_running():
+        if loop and loop.is_running() and loop is not running_loop:
 
             def _put_on_loop() -> None:
                 if not queue.full():
@@ -1009,6 +1021,77 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             )
             logger.warning(f"Queue full, dropping event: {file_path}")
             return False
+
+    def enqueue_event(self, change_event: FileChangeEvent) -> bool:
+        """Publish a FileChangeEvent directly to the asynchronous PriorityQueue with deduplication."""
+        if not change_event or not change_event.file_path:
+            return False
+
+        file_path = self._resolve_event_path(change_event.file_path)
+        if not file_path or self.should_ignore_path(file_path):
+            return False
+        change_event.file_path = file_path
+
+        norm_p = os.path.normcase(file_path)
+        now = time.time()
+
+        with self._lock:
+            if self._should_skip_event_locked(
+                norm_p, change_event, now, reset_stale_queue=True
+            ):
+                return False
+
+        self._classify_event_priority(change_event)
+        return self._commit_event_to_queue(change_event, norm_p, now)
+
+    async def _enqueue_event_async(
+        self,
+        change_event: FileChangeEvent,
+        *,
+        skip_ignore_check: bool = False,
+        scan_filter: Any = None,
+        jev_engine: Any = None,
+    ) -> bool:
+        """Asynchronously validate, classify, and enqueue a FileChangeEvent without blocking the event loop."""
+        if not change_event or not change_event.file_path:
+            return False
+
+        file_path = self._resolve_event_path(change_event.file_path)
+        if not file_path:
+            return False
+        if not skip_ignore_check:
+            if scan_filter is not None and (
+                getattr(self.should_ignore_path, "__func__", None)
+                is ContinuousWatchdogDaemon.should_ignore_path
+            ):
+                is_ignored = await asyncio.to_thread(
+                    self._should_ignore_path_with_filter,
+                    file_path,
+                    scan_filter=scan_filter,
+                )
+            else:
+                is_ignored = await asyncio.to_thread(self.should_ignore_path, file_path)
+            if is_ignored:
+                return False
+        change_event.file_path = file_path
+
+        norm_p = os.path.normcase(file_path)
+        now = time.time()
+
+        with self._lock:
+            if self._should_skip_event_locked(
+                norm_p, change_event, now, reset_stale_queue=True
+            ):
+                return False
+
+        if change_event.priority_key is None:
+            await asyncio.to_thread(
+                self._classify_event_priority,
+                change_event,
+                jev_engine=jev_engine,
+            )
+
+        return self._commit_event_to_queue(change_event, norm_p, time.time())
 
     def _get_path_lock(self, norm_path: str) -> asyncio.Lock:
         """Retrieve or create an asyncio.Lock for a specific normalized file path."""
@@ -1080,6 +1163,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     task.cancel()
                 if self._reconciliation_task:
                     self._reconciliation_task.cancel()
+                with self._lock:
+                    deferred_tasks = list(self._deferred_requeue_tasks)
+                    self._deferred_requeue_tasks.clear()
+                for task in deferred_tasks:
+                    task.cancel()
 
                 pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
                 if pending:
@@ -1235,7 +1323,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 ):
                     with self._lock:
                         self._recent_events.pop(norm_p, None)
-                    self.enqueue_event(
+                    await self._enqueue_event_async(
                         FileChangeEvent(
                             event_type="modified",
                             file_path=abs_path,
@@ -1324,6 +1412,21 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         with self._lock:
             self._deferred_requeue_handles[norm_p] = handle
 
+    def _on_deferred_requeue_task_done(self, task: asyncio.Task[Any]) -> None:
+        """Remove completed deferred requeue task and log unexpected failures."""
+        with self._lock:
+            self._deferred_requeue_tasks.discard(task)
+        if task.cancelled():
+            return
+        with contextlib.suppress(asyncio.InvalidStateError):
+            exc = task.exception()
+            if exc is not None:
+                logger.debug(
+                    "Deferred quiescence requeue task failed: %s",
+                    exc,
+                    exc_info=exc,
+                )
+
     def _schedule_quiescence_requeue(
         self, abs_path: str, cancel_token: threading.Event | None = None
     ) -> bool:
@@ -1371,23 +1474,41 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         if target_loop is None or target_loop.is_closed():
             return False
 
+        async def _requeue_async() -> None:
+            if not self.is_running or self._is_cancelled(cancel_token):
+                return
+            should_skip = await asyncio.to_thread(
+                lambda: (
+                    not os.path.isfile(abs_path) or self.should_ignore_path(abs_path)
+                )
+            )
+            if should_skip:
+                with self._lock:
+                    self._quiescence_retries.pop(norm_p, None)
+                return
+            if not self.is_running or self._is_cancelled(cancel_token):
+                return
+            await self._enqueue_event_async(
+                FileChangeEvent(
+                    event_type="modified",
+                    file_path=abs_path,
+                    timestamp=time.time(),
+                ),
+                skip_ignore_check=True,
+            )
+
         def _requeue() -> None:
             with self._lock:
                 self._deferred_requeue_handles.pop(norm_p, None)
                 if not self.is_running or self._is_cancelled(cancel_token):
                     return
                 self._recent_events.pop(norm_p, None)
-            if not os.path.isfile(abs_path) or self.should_ignore_path(abs_path):
-                with self._lock:
-                    self._quiescence_retries.pop(norm_p, None)
+            if target_loop.is_closed():
                 return
-            self.enqueue_event(
-                FileChangeEvent(
-                    event_type="modified",
-                    file_path=abs_path,
-                    timestamp=time.time(),
-                )
-            )
+            task = target_loop.create_task(_requeue_async())
+            with self._lock:
+                self._deferred_requeue_tasks.add(task)
+            task.add_done_callback(self._on_deferred_requeue_task_done)
 
         try:
             if running_loop is target_loop:
@@ -1522,26 +1643,29 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         pipeline._defer_unarchive_children = True
         return self._plan_and_execute_phase(pipeline, items, **plan_kwargs)
 
-    def _enqueue_unarchived_children(self, outcome: Any, rel_path: str) -> int:
+    async def _enqueue_unarchived_children(self, outcome: Any, rel_path: str) -> int:
         """Enqueue extracted archive children from a SortPipeline outcome onto the triage queue."""
         if outcome is None:
             return 0
         unpacked_files = list(
             (getattr(outcome, "summary", None) or {}).get("unarchived_children") or []
         )
+        if not unpacked_files:
+            return 0
         registered_count = 0
         for child_path in unpacked_files:
             resolved_child = self._resolve_event_path(child_path)
-            if os.path.isfile(resolved_child) and not self.should_ignore_path(
-                resolved_child
+            if not resolved_child or not await asyncio.to_thread(
+                os.path.isfile, resolved_child
             ):
-                child_event = FileChangeEvent(
-                    event_type="created",
-                    file_path=resolved_child,
-                    timestamp=time.time(),
-                )
-                if self.enqueue_event(child_event):
-                    registered_count += 1
+                continue
+            child_event = FileChangeEvent(
+                event_type="created",
+                file_path=resolved_child,
+                timestamp=time.time(),
+            )
+            if await self._enqueue_event_async(child_event):
+                registered_count += 1
         if registered_count > 0:
             logger.info(
                 "SortPipeline unarchived %s: enqueued %d child files into triage loop",
@@ -1729,7 +1853,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 cancel_check=cancel_check,
             )
             if fast_outcome is not None:
-                self._enqueue_unarchived_children(fast_outcome, rel_path)
+                await self._enqueue_unarchived_children(fast_outcome, rel_path)
                 self._record_activity(
                     "triaged",
                     abs_path,
@@ -1773,7 +1897,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                         cancel_check=cancel_check,
                     )
                     if jev_outcome is not None:
-                        self._enqueue_unarchived_children(jev_outcome, rel_path)
+                        await self._enqueue_unarchived_children(jev_outcome, rel_path)
                         self._record_activity(
                             "triaged",
                             abs_path,
@@ -1821,7 +1945,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             **slow_plan_kwargs,
         )
         if slow_outcome is not None:
-            self._enqueue_unarchived_children(slow_outcome, rel_path)
+            await self._enqueue_unarchived_children(slow_outcome, rel_path)
             self._record_activity(
                 "triaged",
                 abs_path,
@@ -1871,13 +1995,21 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         sf = scan_filter or ScanFilter.from_settings(
             self.settings, base_dir=self.base_dir
         )
+        use_shared_filter = (
+            getattr(self.should_ignore_path, "__func__", None)
+            is ContinuousWatchdogDaemon.should_ignore_path
+        )
         with active_scan_filter(sf):
             files = get_files_recursively(self.base_dir)
         if resolve_paths:
             files = [p for f in files if (p := self._resolve_event_path(f))]
         filtered: list[str] = []
         for f in files:
-            if self.should_ignore_path(f):
+            if (
+                self._should_ignore_path_with_filter(f, scan_filter=sf)
+                if use_shared_filter
+                else self.should_ignore_path(f)
+            ):
                 continue
             abs_f = f if resolve_paths else self._resolve_event_path(f)
             if abs_f and self._is_file_actively_written(abs_f):
@@ -1893,34 +2025,92 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             return
 
         token = cancel_token or self._cancel_event
+        if self._is_cancelled(token):
+            return
 
-        scanned_files = await asyncio.to_thread(
-            self._scan_filtered_workspace, resolve_paths=True
-        )
-        now = time.time()
-        enqueued_count = 0
+        def _scan_pass() -> list[str]:
+            from app.core.scanner import ScanFilter
 
-        for file_path in scanned_files:
-            if self._is_cancelled(token):
-                break
-            abs_file = self._resolve_event_path(file_path)
-            norm_p = os.path.normcase(abs_file)
-            with self._lock:
-                if norm_p in self._active_triage_paths:
-                    continue
-                last_t = self._recent_events.get(norm_p)
-                if last_t is not None and (now - last_t) < self.dedup_window * 2:
-                    continue
-
-            change_event = FileChangeEvent(
-                event_type="reconciliation",
-                file_path=abs_file,
-                timestamp=now,
+            scan_filter = ScanFilter.from_settings(
+                self.settings, base_dir=self.base_dir
             )
+            return self._scan_filtered_workspace(
+                scan_filter=scan_filter, resolve_paths=True
+            )
+
+        scanned_files = await asyncio.to_thread(_scan_pass)
+        if not scanned_files or self._is_cancelled(token):
+            return
+
+        audit_now = time.time()
+        enqueued_count = 0
+        chunk_size = self.RECONCILIATION_CHUNK_SIZE
+
+        def _classify_chunk(
+            chunk_events: list[tuple[str, FileChangeEvent]],
+        ) -> None:
+            for _norm_p, change_event in chunk_events:
+                if self._is_cancelled(token):
+                    break
+                self._classify_event_priority(change_event)
+
+        for start in range(0, len(scanned_files), chunk_size):
             if self._is_cancelled(token):
                 break
-            if self.enqueue_event(change_event):
-                enqueued_count += 1
+            chunk = scanned_files[start : start + chunk_size]
+            candidates: list[tuple[str, FileChangeEvent]] = []
+            seen_in_chunk: set[str] = set()
+            for file_path in chunk:
+                if self._is_cancelled(token):
+                    break
+                abs_file = self._resolve_event_path(file_path)
+                if not abs_file:
+                    continue
+                norm_p = os.path.normcase(abs_file)
+                if norm_p in seen_in_chunk:
+                    continue
+                change_event = FileChangeEvent(
+                    event_type="reconciliation",
+                    file_path=abs_file,
+                    timestamp=audit_now,
+                )
+                with self._lock:
+                    if norm_p in self._active_triage_paths:
+                        continue
+                    last_t = self._recent_events.get(norm_p)
+                    if (
+                        last_t is not None
+                        and (audit_now - last_t) < self.dedup_window * 2
+                    ):
+                        continue
+                    if self._should_skip_event_locked(
+                        norm_p, change_event, audit_now, reset_stale_queue=True
+                    ):
+                        continue
+                seen_in_chunk.add(norm_p)
+                candidates.append((norm_p, change_event))
+
+            if self._is_cancelled(token):
+                break
+
+            if candidates:
+                await asyncio.to_thread(_classify_chunk, candidates)
+
+            if self._is_cancelled(token):
+                break
+
+            for norm_p, change_event in candidates:
+                if self._is_cancelled(token):
+                    break
+                if change_event.priority_key is None:
+                    continue
+                if self._commit_event_to_queue(change_event, norm_p, time.time()):
+                    enqueued_count += 1
+
+            if self._is_cancelled(token):
+                break
+
+            await asyncio.sleep(0)
 
         if enqueued_count > 0:
             logger.info(
@@ -2144,6 +2334,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._pending_retriage_paths.clear()
             self._quiescence_retries.clear()
             self._deferred_requeue_handles.clear()
+            self._deferred_requeue_tasks.clear()
             self._last_settings_stat = None
             self._sorting_process = None
             self._proc_cancel_event = None
@@ -2187,6 +2378,23 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 with contextlib.suppress(RuntimeError):
                     handle.cancel()
             self._deferred_requeue_handles.clear()
+            deferred_tasks = list(self._deferred_requeue_tasks)
+            self._deferred_requeue_tasks.clear()
+            try:
+                running_loop: asyncio.AbstractEventLoop | None = (
+                    asyncio.get_running_loop()
+                )
+            except RuntimeError:
+                running_loop = None
+            for task in deferred_tasks:
+                task_loop = task.get_loop()
+                if task_loop.is_closed():
+                    continue
+                if task_loop.is_running() and task_loop is not running_loop:
+                    with contextlib.suppress(RuntimeError):
+                        task_loop.call_soon_threadsafe(task.cancel)
+                else:
+                    task.cancel()
             self._quiescence_retries.clear()
             self._cancel_event.set()
             self._shutdown_event.set()
