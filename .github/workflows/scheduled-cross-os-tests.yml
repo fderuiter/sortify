@@ -48,15 +48,7 @@ jobs:
 
       - name: Run Full Non-Slow Test Suite
         run: |
-          if ! uv run pytest -m "not slow" -n auto tests/; then
-            if [ -f pytest_failures.txt ]; then
-              echo "=== PYTEST FAILURES ==="
-              cat pytest_failures.txt
-            else
-              echo "No pytest_failures.txt found."
-            fi
-            exit 1
-          fi
+          python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto tests/
 
       - name: Upload Pytest Failure Artifacts
         if: failure()

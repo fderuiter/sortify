@@ -513,7 +513,7 @@ def test_release_workflow_smoke_test_before_archiving():
     assert "if" not in smoke_step, (
         "Smoke test step must run on Windows, Linux, and macOS without an OS filter"
     )
-    assert smoke_step.get("shell") == "python"
+    assert "shell" not in smoke_step
 
     keyring_backend = (smoke_step.get("env") or {}).get("PYTHON_KEYRING_BACKEND") or (
         build_job.get("env") or {}
@@ -521,12 +521,21 @@ def test_release_workflow_smoke_test_before_archiving():
     assert keyring_backend == "keyring.backends.fail.Keyring"
     assert (smoke_step.get("env") or {}).get("CPU_BUILD") == "1"
 
-    run_script = smoke_step.get("run", "")
-    assert "smart-autosorter" in run_script
-    assert "--smoke-test" in run_script
-    assert "--help" in run_script
-    assert "smoke_test_error.txt" in run_script
-    assert "sys.exit(" in run_script
+    run_script = smoke_step.get("run", "").strip()
+    assert run_script == "python scripts/verify_compiled_executable.py"
+
+    # Verify cross-workflow parity with ci.yml
+    from pathlib import Path
+
+    ci_workflow = yaml.safe_load(
+        Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )
+    ci_smoke_step = next(
+        s
+        for s in ci_workflow["jobs"]["build-and-test"]["steps"]
+        if s.get("name") == "Verify compiled executable (Smoke Test)"
+    )
+    assert ci_smoke_step.get("run", "").strip() == run_script
 
     step_names = [s.get("name") for s in build_steps]
     build_idx = step_names.index("Build executable")

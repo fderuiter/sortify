@@ -553,7 +553,9 @@ def test_heavy_tests_runs_single_uv_sync_with_ml_extra():
     )
     assert test_step is not None, "Missing 'Heavy ML and Integration Tests' step"
     assert "uv sync" not in test_step.get("run", "")
-    assert 'pytest -m "slow"' in test_step.get("run", "")
+    assert 'python scripts/run_pytest_with_failure_dump.py -m "slow"' in test_step.get(
+        "run", ""
+    )
     assert "--ignore=tests/test_visual_snapshots.py" in test_step.get("run", "")
     assert steps.index(install_step) < steps.index(test_step)
 
@@ -1916,6 +1918,11 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
     )
     sync_script = sync_step["run"]
     compile_script = compile_step["run"]
+    assert "python scripts/detect_docs_build_flag.py" in sync_script
+    assert "python scripts/detect_docs_build_flag.py" in compile_script
+    for script_body in (sync_script, compile_script):
+        assert "git diff" not in script_body
+        assert "git merge-base" not in script_body
     bash_exe = _find_git_bash()
 
     origin_dir = tmp_path / "origin.git"
@@ -1930,6 +1937,11 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
     (repo_dir / "README.md").write_text("# Sortify\n", encoding="utf-8")
     (repo_dir / "app").mkdir()
     (repo_dir / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (repo_dir / "scripts").mkdir()
+    (repo_dir / "scripts" / "detect_docs_build_flag.py").write_text(
+        Path("scripts/detect_docs_build_flag.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     _run_git(repo_dir, "add", ".")
     _run_git(repo_dir, "commit", "--quiet", "-m", "initial")
     base_sha = _run_git(repo_dir, "rev-parse", "HEAD")
@@ -2706,7 +2718,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     assert "if" not in linux_test
     linux_run = linux_test.get("run", "")
     for required_flag in (
-        'uv run pytest -m "not slow"',
+        'python scripts/run_pytest_with_failure_dump.py -m "not slow"',
         "--cov=app",
         "--cov-branch",
         "--cov-report=xml",
@@ -2718,6 +2730,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
         assert required_flag in linux_run, (
             f"Missing {required_flag!r} in Linux Fast Smoke Tests step"
         )
+    assert "pytest_failures.txt" not in linux_run
 
     assert "Fast Smoke Tests (Cross-Platform)" not in by_name
 
@@ -2744,6 +2757,13 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     ):
         assert required_step in by_name
         assert "if" not in by_name[required_step]
+
+    smoke_step = by_name["Verify compiled executable (Smoke Test)"]
+    assert (
+        smoke_step.get("run", "").strip()
+        == "python scripts/verify_compiled_executable.py"
+    )
+    assert "shell" not in smoke_step
 
 
 def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_coverage() -> (
@@ -2777,9 +2797,15 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     assert sync_step is not None
     assert "--frozen" in sync_step.get("run", "")
 
-    test_step = next((s for s in steps if "uv run pytest" in s.get("run", "")), None)
+    test_step = next(
+        (s for s in steps if s.get("name") == "Run Full Non-Slow Test Suite"), None
+    )
     assert test_step is not None
-    assert 'uv run pytest -m "not slow"' in test_step.get("run", "")
+    assert (
+        'python scripts/run_pytest_with_failure_dump.py -m "not slow"'
+        in test_step.get("run", "")
+    )
+    assert "pytest_failures.txt" not in test_step.get("run", "")
     assert "--cov" not in test_step.get("run", "")
 
     fail_upload = next(
