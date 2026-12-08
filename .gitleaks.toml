@@ -121,7 +121,7 @@ id = "generic-api-key"
     ]
 
     [[rules.allowlists]]
-    description = "Document filename identifiers assigned to node_key/file_key/dest_key/item_key/scoped_key/row_key in app, scripts, and tests"
+    description = "Document filename identifiers assigned to key/node_key/file_key/dest_key/item_key/scoped_key/row_key in app, scripts, and tests"
     condition = "AND"
     paths = [
         '''(?:^|/)(?:app|tests|scripts)/.*\.py$''',
@@ -129,7 +129,7 @@ id = "generic-api-key"
     ]
     regexTarget = "match"
     regexes = [
-        '''(?i)^['"]?(?:node_key|file_key|dest_key|item_key|scoped_key|row_key)['"]?\s*[:=]\s*['"][^'"]+\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|png|jpe?g|md|json|mp3|wav)['"]?$''',
+        '''(?i)^['"]?(?:key|node_key|file_key|dest_key|item_key|scoped_key|row_key)['"]?\s*[:=]\s*['"][^'"]+\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|png|jpe?g|md|json|mp3|wav)['"]?$''',
     ]
 
 [[rules]]

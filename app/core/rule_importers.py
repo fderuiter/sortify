@@ -2049,11 +2049,7 @@ class BaseRuleImporter(abc.ABC):
             return "move", "Move"
 
         compact = re.sub(r"[^a-z0-9]+", "", raw_label.lower())
-        core = (
-            compact[len("nsruleaction") :]
-            if compact.startswith("nsruleaction")
-            else compact
-        )
+        core = compact.removeprefix("nsruleaction")
 
         if core in _TRASH_ACTION_CORES:
             return "trash", raw_label

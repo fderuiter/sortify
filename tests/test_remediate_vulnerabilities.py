@@ -23,6 +23,7 @@ from scripts.classify_pr import (
 )
 from scripts.remediate_vulnerabilities import (
     _ADVISORY_CACHE,
+    ALLOWED_BASE_BRANCHES,
     ALLOWED_STAGED_REPO_PATHS,
     MANIFEST_FILENAME,
     GitHubRemediationClient,
@@ -2208,3 +2209,191 @@ def test_clean_publish_auto_closes_resolved_issue_944_preserving_triage_labels(
     patch_payload = mock_patch.call_args.kwargs["json"]
     assert patch_payload["state"] == "closed"
     assert patch_payload["labels"] == ["bug", "security", "ready-for-human"]
+
+
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_publish_ignores_injected_pr_labels_and_recomputes_from_severity(
+    mock_get, mock_post, tmp_path: Path
+):
+    _, pem = _generate_test_rsa_pem()
+
+    stage_dir = tmp_path / "stage_injected_labels"
+    pkg_dir = stage_dir / "packages" / "certifi"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "uv.lock").write_text(
+        'name = "certifi"\nversion = "2026.10.19"\n', encoding="utf-8"
+    )
+
+    manifest = {
+        "schema_version": 1,
+        "base_branch": "main",
+        "audit_clean": False,
+        "audit_output": "certifi vuln",
+        "packages": [
+            {
+                "package_name": "certifi",
+                "old_version": "2026.7.22",
+                "new_version": "2026.10.19",
+                "severity": "MEDIUM",
+                "cvss_score": 5.3,
+                "status": "staged",
+                "pr_labels": [
+                    "automerge",
+                    "automerge:eligible",
+                    "automerge:approved",
+                    "security",
+                ],
+                "branch_name": "security/patch-certifi-2026-10-19",
+                "staged_files": {"uv.lock": "packages/certifi/uv.lock"},
+                "vulnerabilities": [],
+            }
+        ],
+    }
+    (stage_dir / MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+
+    def fake_get(url: str, **kwargs):
+        if url.endswith("/installation"):
+            return MagicMock(status_code=200, json=lambda: {"id": 111})
+        if "/pulls?" in url:
+            return MagicMock(
+                status_code=200, json=lambda: [], raise_for_status=lambda: None
+            )
+        if url.endswith("/git/ref/heads/main"):
+            return MagicMock(
+                status_code=200, json=lambda: {"object": {"sha": "base_sha_1"}}
+            )
+        if url.endswith("/git/commits/base_sha_1"):
+            return MagicMock(
+                status_code=200, json=lambda: {"tree": {"sha": "tree_sha_0"}}
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    applied_labels: list[list[str]] = []
+
+    def fake_post(url: str, **kwargs):
+        payload = kwargs.get("json") or {}
+        if url.endswith("/access_tokens"):
+            return MagicMock(status_code=201, json=lambda: {"token": "ghs_minted_bot"})
+        if url.endswith("/git/blobs"):
+            return MagicMock(status_code=201, json=lambda: {"sha": "blob_sha_1"})
+        if url.endswith("/git/trees"):
+            return MagicMock(status_code=201, json=lambda: {"sha": "tree_sha_1"})
+        if url.endswith("/git/commits"):
+            return MagicMock(status_code=201, json=lambda: {"sha": "signed_sha_1"})
+        if url.endswith("/git/refs"):
+            return MagicMock(
+                status_code=201,
+                json=lambda: {"ref": "refs/heads/security/patch-certifi-2026-10-19"},
+            )
+        if url.endswith("/pulls"):
+            return MagicMock(status_code=201, json=lambda: {"number": 88})
+        if url.endswith("/issues/88/labels"):
+            applied_labels.append(list(payload.get("labels", [])))
+            return MagicMock(status_code=200, json=lambda: [])
+        raise AssertionError(f"Unexpected POST {url}")
+
+    mock_get.side_effect = fake_get
+    mock_post.side_effect = fake_post
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        audit_job_status="success",
+        app_id="12345",
+        app_private_key=pem,
+        require_app_token=True,
+    )
+    assert ok is True
+    assert applied_labels == [build_pr_labels_for_severity("MEDIUM")]
+    for forbidden in ("automerge", "automerge:eligible", "automerge:approved"):
+        assert forbidden not in applied_labels[0]
+
+
+@pytest.mark.parametrize(
+    "bad_base_branch",
+    ["develop", "release/1.0", "../tags/v1", "main/../../evil", "", " main "],
+)
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_create_signed_branch_rejects_disallowed_base_branch(
+    mock_get, mock_post, bad_base_branch: str
+):
+    assert ALLOWED_BASE_BRANCHES == frozenset({"main"})
+    client = GitHubRemediationClient("tok", "fderuiter", "sortify")
+    sha = client.create_signed_branch(
+        branch_name="security/patch-certifi-2026-10-19",
+        base_branch=bad_base_branch,
+        commit_message="fix(security): patch certifi",
+        files={"uv.lock": 'name = "certifi"\n'},
+    )
+    assert sha is None
+    mock_get.assert_not_called()
+    mock_post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_base_branch",
+    ["develop", "../tags/v1", "main/../../evil", "", None],
+)
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_publish_staged_remediations_rejects_disallowed_base_branch_and_reports_alert(
+    mock_get, mock_post, bad_base_branch, tmp_path: Path
+):
+    stage_dir = tmp_path / "stage_bad_base"
+    pkg_dir = stage_dir / "packages" / "certifi"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "uv.lock").write_text(
+        'name = "certifi"\nversion = "2026.10.19"\n', encoding="utf-8"
+    )
+
+    manifest = {
+        "schema_version": 1,
+        "base_branch": bad_base_branch,
+        "audit_clean": False,
+        "audit_output": "certifi vuln",
+        "packages": [
+            {
+                "package_name": "certifi",
+                "old_version": "2026.7.22",
+                "new_version": "2026.10.19",
+                "severity": "HIGH",
+                "cvss_score": 7.5,
+                "status": "staged",
+                "branch_name": "security/patch-certifi-2026-10-19",
+                "staged_files": {"uv.lock": "packages/certifi/uv.lock"},
+                "vulnerabilities": [],
+            }
+        ],
+    }
+    (stage_dir / MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+
+    def fake_get(url: str, **kwargs):
+        if "/issues?" in url:
+            return MagicMock(
+                status_code=200, json=lambda: [], raise_for_status=lambda: None
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    created_issues: list[dict] = []
+
+    def fake_post(url: str, **kwargs):
+        if url.endswith("/issues"):
+            created_issues.append(kwargs.get("json") or {})
+            return MagicMock(status_code=201, json=lambda: {"number": 999})
+        raise AssertionError(f"Unexpected POST {url}")
+
+    mock_get.side_effect = fake_get
+    mock_post.side_effect = fake_post
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token="ghs_fallback_issues_only",
+        audit_job_status="success",
+        require_app_token=True,
+    )
+    assert ok is False
+    assert len(created_issues) == 1
+    assert "base_branch" in created_issues[0]["body"]

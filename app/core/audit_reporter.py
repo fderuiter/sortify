@@ -15,6 +15,7 @@ from app.core.path_utils import safe_relpath
 logger = logging.getLogger(__name__)
 
 VERIFIED_PASS = "VERIFIED_PASS"
+QUARANTINED = "QUARANTINED"
 MISMATCH_FAIL = "MISMATCH_FAIL"
 MOVE_FAIL = "MOVE_FAIL"
 SKIPPED = "SKIPPED"
@@ -22,6 +23,7 @@ UNVERIFIED = "UNVERIFIED"
 
 STATUS_BADGES = {
     VERIFIED_PASS: "[PASS]",
+    QUARANTINED: "[QUARANTINED]",
     MISMATCH_FAIL: "[FAIL]",
     MOVE_FAIL: "[MOVE FAIL]",
     SKIPPED: "[SKIPPED]",
@@ -56,6 +58,7 @@ def generate_audit_report(
     failed_items: list[dict[str, Any]] = []
 
     pass_count = 0
+    quarantined_count = 0
     fail_count = 0
     skipped_count = 0
     unverified_count = 0
@@ -66,6 +69,7 @@ def generate_audit_report(
         pre_hash = item.get("pre_hash") or item.get("original_hash")
         post_hash = item.get("post_hash") or item.get("new_hash")
         override_status = item.get("status")
+        is_quarantined_item = bool(item.get("quarantined"))
         err_msg = (
             item.get("error")
             or item.get("error_message")
@@ -75,6 +79,7 @@ def generate_audit_report(
 
         if override_status in (
             VERIFIED_PASS,
+            QUARANTINED,
             MISMATCH_FAIL,
             MOVE_FAIL,
             SKIPPED,
@@ -85,11 +90,12 @@ def generate_audit_report(
             status = MOVE_FAIL
         elif not dst or src == dst or item.get("skipped"):
             status = SKIPPED
+        elif pre_hash and post_hash and pre_hash != post_hash:
+            status = MISMATCH_FAIL
+        elif is_quarantined_item:
+            status = QUARANTINED
         elif pre_hash and post_hash:
-            if pre_hash == post_hash:
-                status = VERIFIED_PASS
-            else:
-                status = MISMATCH_FAIL
+            status = VERIFIED_PASS
         else:
             status = UNVERIFIED
 
@@ -101,6 +107,8 @@ def generate_audit_report(
 
         if status in (MISMATCH_FAIL, MOVE_FAIL):
             fail_count += 1
+        elif status == QUARANTINED:
+            quarantined_count += 1
         elif status == VERIFIED_PASS:
             pass_count += 1
         elif status == SKIPPED:
@@ -140,6 +148,7 @@ def generate_audit_report(
         "timestamp": datetime.now(UTC).isoformat(),
         "total_files": total_files,
         "verified_pass_count": pass_count,
+        "quarantined_count": quarantined_count,
         "mismatch_fail_count": fail_count,
         "skipped_count": skipped_count,
         "unverified_count": unverified_count,

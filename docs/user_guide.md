@@ -71,7 +71,22 @@ By default, workspace scans (`scan`, `sort`, and the TUI) inspect **top-level fi
 3. Review the plan. `[Ctrl+F]` searches the tree (press `[Enter]`, `[Down]`, or `[Esc]` inside the search box to return focus to the tree while keeping the filter active, and press `[Esc]` again on the tree to clear the filter), `[Space]` selects items for batch edits, `[X]` / `[I]` excludes or includes items in the plan, `[Ctrl+L]` locks a file in place, `[F2]` renames a file or folder category node, `[Ctrl+N]` creates a folder, and `[Ctrl+R]` opens the active rule manager modal. Press `[R]` to reassign selected files or the active item to a target folder (if a text input field such as the search box is focused, defocus it first before pressing `[F2]`, `[Ctrl+R]`, or `[R]`; see [Keyboard Shortcuts](keyboard_shortcuts.md)). You can also press `[Ctrl+K]` to open the [Command Palette](#command-palette) for command discovery and to trigger all system actions without memorizing keybindings.
 4. Press `[Ctrl+E]` to execute. You can review duplicates first, and an audit report is shown when the moves finish.
 
-Press `[Ctrl+K]` for the command palette, `[Ctrl+G]` for the Model Manager, `[?]` or `[F1]` for the full list of shortcuts, and `[Ctrl+Q]` to quit. Every shortcut is also listed in [Keyboard Shortcuts](keyboard_shortcuts.md).
+Press `[Ctrl+K]` for the command palette, `[Ctrl+U]` for the Quarantine Vault, `[Ctrl+G]` for the Model Manager, `[?]` or `[F1]` for the full list of shortcuts, and `[Ctrl+Q]` to quit. Every shortcut is also listed in [Keyboard Shortcuts](keyboard_shortcuts.md).
+
+### Reviewing Quarantined Files (Quarantine Vault)
+
+When compliance policies or the sensitivity classifier place sensitive files on hold, Sortify moves them into a quarantine directory (excluded from repeat clustering scans so held files are never auto-moved) and records each hold in the Quarantine Vault:
+
+- **Discovering Holds**: Whenever a workspace contains held files, the TUI status bar displays a `[Quarantine: N held]` badge, the footer shows `[Ctrl+U] Quarantine Vault`, empty-workspace scan trees offer an interactive `[Ctrl+U]` action, and CLI `scan`/`sort` output prints the exact held-file count and review hint to `stderr`. Post-sort audit reports and `sort --json` track quarantined files separately from normal moved files (`quarantined_count` and `quarantined`).
+- **TUI Vault Workflow (`[Ctrl+U]`)**: Press `[Ctrl+U]` from the main screen or select **Quarantine Vault** from the post-sort audit report to open the Quarantine Vault modal. The status filter defaults to **Active Holds** and lets you filter by **All Statuses**, **Staged**, **Quarantined**, **Manual Review**, **In Inspection**, **Redacted**, **Archived**, **Unarchived**, **Released**, or **Dismissed**. Select one or more rows to **Release (`[r]`)** to a destination folder, **Dismiss (`[d]`)** (restoring to the original source or moving to OS Trash), or **Re-inspect (`[i]`)**.
+- **CLI Quarantine Commands**:
+```bash
+smart-autosorter quarantine list [--status ACTIVE|ALL|STAGED|QUARANTINED|MANUAL_REVIEW_REQUIRED|IN_INSPECTION|REDACTED|ARCHIVED|UNARCHIVED|RELEASED|DISMISSED] [--base-dir DIR] [--json]
+smart-autosorter quarantine inspect <JOB_ID> [--json]
+smart-autosorter quarantine process <JOB_ID ...> [--timeout 300] [--json]
+smart-autosorter quarantine release <JOB_ID ...> [--dest-dir DIR] [--conflict-policy rename|skip|overwrite] [--allow-external-dest] [--json]
+smart-autosorter quarantine dismiss <JOB_ID ...> [--restore-source | --trash] [--yes] [--json]
+```
 
 ### From the command line
 ```bash

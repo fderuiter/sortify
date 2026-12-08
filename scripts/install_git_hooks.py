@@ -40,8 +40,17 @@ def _get_configured_hooks_path(repo_root: Path) -> str | None:
     return value if value else None
 
 
+def _configure_snapshot_merge_drivers(git_root: Path) -> int:
+    """Configure local Git snapshot merge drivers in `git_root`."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts.snapshot_merge_driver import run_git_setup
+
+    return run_git_setup(repo_root=git_root)
+
+
 def install_git_hooks(repo_root: Path | None = None) -> int:
-    """Install pre-commit hooks or skip cleanly with exit code 0 when `core.hooksPath` is set."""
+    """Install pre-commit hooks and configure snapshot merge drivers in the target repository."""
     target_dir = (repo_root or REPO_ROOT).resolve()
     git_root = _resolve_git_repo_root(target_dir)
     if git_root is None:
@@ -50,6 +59,10 @@ def install_git_hooks(repo_root: Path | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    merge_driver_rc = _configure_snapshot_merge_drivers(git_root)
+    if merge_driver_rc != 0:
+        return merge_driver_rc
 
     hooks_path = _get_configured_hooks_path(git_root)
     if hooks_path is not None:

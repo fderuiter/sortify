@@ -1,7 +1,7 @@
 """Unit tests for ActiveRuleManagerModal, RuleEditModal, DeleteRuleConfirmModal, and rule navigation."""
 
 import pytest
-from textual.widgets import Button, DataTable, Input, Label
+from textual.widgets import Button, DataTable, Input, Label, Select
 
 from app.config import AppSettings, Settings
 from app.ui.modals.command_palette import DEFAULT_COMMAND_CATALOG
@@ -722,3 +722,270 @@ async def test_active_rule_manager_dismissal(tmp_path, mocker):
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(app.screen, ActiveRuleManagerModal)
+
+
+@pytest.mark.anyio
+async def test_edit_active_and_disabled_extension_rules_flat_and_category(tmp_path):
+    """Editing active/disabled flat and category extension rules persists changes and merges duplicate categories."""
+    settings_file = tmp_path / "settings.json"
+    settings = AppSettings(filepath=str(settings_file))
+    settings.EXTENSION_CATEGORIES = {
+        ".log": "Logs",
+        "Documents": [".pdf", ".docx"],
+        "Reports": [".pdf", ".csv"],
+    }
+    settings.DISABLED_EXTENSION_CATEGORIES = {
+        ".bak": "Backups",
+        "Archives": [".zip", ".7z"],
+    }
+
+    modal = ActiveRuleManagerModal(settings)
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+
+        table = modal.query_one("#rules-table", DataTable)
+
+        def _select_rule(pattern: str, *, enabled: bool) -> None:
+            idx = next(
+                i
+                for i, r in enumerate(modal._filtered_rules_data)
+                if r["pattern"] == pattern and bool(r.get("enabled")) is enabled
+            )
+            table.move_cursor(row=idx)
+
+        # 1. Edit active flat extension rule (.log -> .txt / TextLogs)
+        _select_rule(".log", enabled=True)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        assert editor.initial_kind == "extension"
+        assert editor.query_one("#select-rule-kind", Select).value == "extension"
+        editor.query_one("#input-rule-pattern", Input).value = ".txt"
+        editor.query_one("#input-rule-target", Input).value = "TextLogs"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert ".log" not in settings.EXTENSION_CATEGORIES
+        assert settings.EXTENSION_CATEGORIES[".txt"] == "TextLogs"
+        assert any(
+            r["pattern"] == ".txt" and r["target_folder"] == "TextLogs"
+            for r in modal._rules_data
+        )
+        assert any(
+            "Updated extension rule" in a["message"] for a in modal.announcements
+        )
+
+        # 2. Edit disabled flat extension rule (.bak -> .old / OldBackups)
+        _select_rule(".bak", enabled=False)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        assert editor.query_one("#select-rule-kind", Select).value == "extension"
+        editor.query_one("#input-rule-pattern", Input).value = ".old"
+        editor.query_one("#input-rule-target", Input).value = "OldBackups"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert ".bak" not in settings.DISABLED_EXTENSION_CATEGORIES
+        assert settings.DISABLED_EXTENSION_CATEGORIES[".old"] == "OldBackups"
+        assert ".old" not in settings.EXTENSION_CATEGORIES
+
+        # 3. Edit active category extension rule and rename into existing category (merges without duplicates)
+        _select_rule(".pdf, .docx", enabled=True)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        assert editor.query_one("#select-rule-kind", Select).value == "extension"
+        editor.query_one("#input-rule-pattern", Input).value = ".pdf, .rtf, .rtf"
+        editor.query_one("#input-rule-target", Input).value = "Reports"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert "Documents" not in settings.EXTENSION_CATEGORIES
+        assert settings.EXTENSION_CATEGORIES["Reports"] == [".pdf", ".csv", ".rtf"]
+
+        # 4. Edit disabled category extension rule preserving list shape and disabled status
+        _select_rule(".zip, .7z", enabled=False)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        editor.query_one("#input-rule-pattern", Input).value = ".zip, .tar.gz"
+        editor.query_one("#input-rule-target", Input).value = "Compressed"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert "Archives" not in settings.DISABLED_EXTENSION_CATEGORIES
+        assert settings.DISABLED_EXTENSION_CATEGORIES["Compressed"] == [
+            ".zip",
+            ".tar.gz",
+        ]
+        assert "Compressed" not in settings.EXTENSION_CATEGORIES
+
+
+@pytest.mark.anyio
+async def test_convert_extension_rule_to_keyword_and_policy(tmp_path):
+    """Converting an extension rule to a keyword rule or policy removes original_key and persists the new rule."""
+    settings_file = tmp_path / "settings.json"
+    settings = AppSettings(filepath=str(settings_file))
+    settings.EXTENSION_CATEGORIES = {
+        ".csv": "Spreadsheets",
+        "Media": [".mp4", ".mov"],
+    }
+    settings.DISABLED_EXTENSION_CATEGORIES = {
+        ".raw": "Photos/RAW",
+    }
+
+    modal = ActiveRuleManagerModal(settings)
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+
+        table = modal.query_one("#rules-table", DataTable)
+
+        def _select_rule(pattern: str, *, enabled: bool) -> None:
+            idx = next(
+                i
+                for i, r in enumerate(modal._filtered_rules_data)
+                if r["pattern"] == pattern and bool(r.get("enabled")) is enabled
+            )
+            table.move_cursor(row=idx)
+
+        # 1. Convert active extension rule (.csv) to keyword rule
+        _select_rule(".csv", enabled=True)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        editor.query_one("#select-rule-kind", Select).value = "keyword"
+        editor.query_one("#input-rule-pattern", Input).value = "spreadsheet"
+        editor.query_one("#input-rule-target", Input).value = "Spreadsheets/Reports"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert ".csv" not in settings.EXTENSION_CATEGORIES
+        assert settings.KEYWORD_RULES["spreadsheet"] == "Spreadsheets/Reports"
+
+        # 2. Convert active category extension rule (Media) to policy via rename_pattern promotion
+        _select_rule(".mp4, .mov", enabled=True)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        editor.query_one("#input-rule-pattern", Input).value = ".mp4"
+        editor.query_one("#input-rule-target", Input).value = "Videos"
+        editor.query_one("#input-rule-rename-pattern", Input).value = "{date}_{stem}"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert "Media" not in settings.EXTENSION_CATEGORIES
+        assert len(settings.POLICIES) == 1
+        assert settings.POLICIES[0]["expression"] == ".mp4"
+        assert settings.POLICIES[0]["target_path"] == "Videos"
+        assert settings.POLICIES[0]["rename_pattern"] == "{date}_{stem}"
+        assert settings.POLICIES[0]["enabled"] is True
+
+        # 3. Convert disabled flat extension rule (.raw) to policy via Rule Category selector
+        _select_rule(".raw", enabled=False)
+        modal.action_edit_rule()
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        editor.query_one("#select-rule-kind", Select).value = "policy"
+        editor.query_one("#input-rule-target", Input).value = "Photos/Archive"
+        editor.action_save()
+        await pilot.pause()
+        await pilot.pause()
+
+        assert ".raw" not in settings.DISABLED_EXTENSION_CATEGORIES
+        assert len(settings.POLICIES) == 2
+        assert settings.POLICIES[1]["expression"] == ".raw"
+        assert settings.POLICIES[1]["target_path"] == "Photos/Archive"
+        assert settings.POLICIES[1]["enabled"] is False
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_extension_validation_and_live_preview(tmp_path):
+    """RuleEditModal rejects empty extension lists and template targets, and previews comma-separated extensions."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "report.pdf").write_text("quarterly report", encoding="utf-8")
+    (workspace / "backup.tar.gz").write_bytes(b"gz")
+    (workspace / "notes.txt").write_text("plain notes", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(workspace))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(
+            title="Edit Extension Rule",
+            pattern=".pdf, tar.gz",
+            target_folder="Documents",
+            rule_kind="extension",
+            settings=settings,
+            base_dir=str(workspace),
+        )
+        app.push_screen(editor)
+        await pilot.pause()
+        await pilot.pause()
+
+        assert editor.initial_kind == "extension"
+        assert editor.query_one("#select-rule-kind", Select).value == "extension"
+
+        # Live preview matches report.pdf and backup.tar.gz (2 of 3 files)
+        preview_lbl = editor.query_one("#lbl-rule-preview", Label)
+        assert "Workspace matches: 2 of 3 file(s)" in str(preview_lbl.render())
+
+        draft = editor._read_draft_state()
+        assert editor._matches_draft(draft, str(workspace), "report.pdf") is True
+        assert editor._matches_draft(draft, str(workspace), "backup.tar.gz") is True
+        assert editor._matches_draft(draft, str(workspace), "notes.txt") is False
+
+        inp_pattern = editor.query_one("#input-rule-pattern", Input)
+        inp_target = editor.query_one("#input-rule-target", Input)
+        err_lbl = editor.query_one("#lbl-rule-error", Label)
+
+        # Reject empty comma-separated extension list
+        inp_pattern.value = " , , "
+        editor.action_save()
+        await pilot.pause()
+        assert "empty" in str(err_lbl.render()).lower()
+        assert isinstance(app.screen, RuleEditModal)
+
+        # Reject {token} template target path for simple extension rule
+        inp_pattern.value = ".pdf, .docx"
+        inp_target.value = "Documents/{year}"
+        editor.action_save()
+        await pilot.pause()
+        assert "template" in str(err_lbl.render()).lower()
+        assert isinstance(app.screen, RuleEditModal)
+
+        # Valid save dismisses modal with kind="extension"
+        inp_target.value = "Documents/PDFs"
+        editor.action_save()
+        await pilot.pause()
+        assert not isinstance(app.screen, RuleEditModal)

@@ -292,7 +292,7 @@ class AutoSorterTUI(
         Binding("p", "toggle_daemon(True)", "Toggle Daemon", show=False),
         Binding("ctrl+s", "scan_directory", "Scan", show=True),
         Binding("ctrl+y", "open_history", "History View", show=False),
-        Binding("ctrl+u", "open_quarantine_vault", "Quarantine Vault", show=False),
+        Binding("ctrl+u", "open_quarantine_vault", "Vault", show=True),
         Binding("ctrl+e", "execute_sort", "Execute Plan", show=True),
         Binding("ctrl+z", "undo_last_sort", "Undo Sort", show=True),
         Binding("ctrl+a", "open_audit_report", "Audit Report", show=False),
@@ -1189,6 +1189,18 @@ class AutoSorterTUI(
             return "[Daemon: Paused]"
         return "[Daemon: Idle]"
 
+    def _get_quarantine_status_badge(self) -> str:
+        """Return visual quarantine held-file badge when active scan diagnostics detect holds."""
+        scan_diag = (
+            self._get_active_scan_diagnostics()
+            if hasattr(self, "_get_active_scan_diagnostics")
+            else {}
+        )
+        q_count = int((scan_diag or {}).get("quarantine_files") or 0)
+        if q_count > 0:
+            return f"[Quarantine: {q_count} held]"
+        return ""
+
     def _collect_watched_poll_dirs(self) -> list[str]:
         """Collect deduplicated candidate directories for daemon status polling without stat calls."""
         from app.core.ipc import normalize_watch_path
@@ -1382,6 +1394,7 @@ class AutoSorterTUI(
                 ):
                     if clean_text.startswith(badge_str):
                         clean_text = clean_text[len(badge_str) :].lstrip()
+                clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
                 self._current_status_text = clean_text
             elif not hasattr(self, "_current_status_text"):
                 self._current_status_text = (
@@ -1391,7 +1404,10 @@ class AutoSorterTUI(
             ai_badge = self._get_ai_status_badge()
             self._last_ai_badge = ai_badge
             daemon_badge = self._get_daemon_status_badge()
-            badges = f"{ai_badge} {daemon_badge}"
+            quarantine_badge = self._get_quarantine_status_badge()
+            badges = " ".join(
+                b for b in (ai_badge, daemon_badge, quarantine_badge) if b
+            )
             full_text = (
                 f"{badges} {self._current_status_text}"
                 if getattr(self, "_current_status_text", "")
@@ -2666,6 +2682,8 @@ class AutoSorterTUI(
                     self.action_generate_sample_corpus()
                 elif action == "scan_subfolders":
                     self.action_scan_subfolders()
+                elif action == "open_quarantine_vault":
+                    self.action_open_quarantine_vault()
                 elif action == "open_settings":
                     self.action_open_settings()
                 elif action == "select_dir":

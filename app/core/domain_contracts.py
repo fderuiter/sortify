@@ -32,6 +32,18 @@ TERMINAL_QUARANTINE_STATES: frozenset[str] = frozenset(
     }
 )
 
+UI_VISIBLE_QUARANTINE_STATES: tuple[str, ...] = (
+    "STAGED",
+    "QUARANTINED",
+    "MANUAL_REVIEW_REQUIRED",
+    "IN_INSPECTION",
+    "REDACTED",
+    "ARCHIVED",
+    "UNARCHIVED",
+    "RELEASED",
+    "DISMISSED",
+)
+
 QUARANTINE_TRANSITION_MATRIX: dict[str | None, frozenset[str]] = {
     None: frozenset({"STAGED"}),
     "STAGED": frozenset(

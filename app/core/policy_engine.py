@@ -243,7 +243,7 @@ def _parse_date_bounds(token: str) -> tuple[datetime, datetime]:
         return start, end
 
     # Full ISO datetime
-    iso_dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    iso_dt = datetime.fromisoformat(cleaned)
     if iso_dt.tzinfo is not None:
         iso_dt = iso_dt.astimezone().replace(tzinfo=None)
     return iso_dt, iso_dt

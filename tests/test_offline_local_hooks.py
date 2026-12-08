@@ -561,19 +561,20 @@ def test_staged_secret_force_staged_dotenv_and_partial_staging_fail_both_modes(
 def test_sortify_key_document_filenames_allowed_while_credentials_rejected(
     tmp_path: Path, force_offline: bool
 ):
-    """Verify *_key benign document filenames pass whereas sk_live_ and secret.key fail with exit 1."""
+    """Verify key/*_key benign document filenames pass whereas tokens and credential files fail with exit 1."""
     repo_dir = tmp_path / "repo"
     _init_temp_repo(repo_dir)
 
     benign_code = "\n".join(
         [
+            'key = "statement_q4.pdf"',
             'node_key = "invoice_q4.pdf"',
             'file_key = "quarterly_report_2026.docx"',
             'dest_key = "Finance/invoice_q4.pdf"',
             'item_key = "budget_2026_v2.xlsx"',
             'scoped_key = "workspace::invoice_q4.pdf"',
             'row_key = "study_0042_summary.csv"',
-            'fixture = {"node_key": "invoice_q4.pdf", "file_key": "scan_01.png"}',
+            'fixture = {"key": "statement_q4.pdf", "node_key": "invoice_q4.pdf", "file_key": "scan_01.png"}',
             "",
         ]
     )
@@ -602,10 +603,42 @@ def test_sortify_key_document_filenames_allowed_while_credentials_rejected(
         == 0
     )
 
-    # Disallowed credential extensions on Sortify *_key identifiers must fail with exit code 1
-    for ext in ("key", "pem", "env", "pfx", "p12"):
-        bad_file = repo_dir / "tests" / "test_bad_ext.py"
-        bad_file.write_text(f'node_key = "secret.{ext}"\n', encoding="utf-8")
+    # Disallowed credential extensions on bare key and Sortify *_key identifiers must fail with exit code 1
+    for ident in ("node_key", "key"):
+        for ext in ("key", "pem", "env", "pfx", "p12"):
+            bad_file = repo_dir / "tests" / "test_bad_ext.py"
+            bad_file.write_text(f'{ident} = "secret.{ext}"\n', encoding="utf-8")
+            _git(repo_dir, "add", "tests/test_bad_ext.py")
+            assert (
+                run_secret_scan(
+                    mode="staged",
+                    repo_root=repo_dir,
+                    config_path=repo_dir / ".gitleaks.toml",
+                    force_offline=force_offline,
+                )
+                == 1
+            )
+            assert (
+                run_secret_scan(
+                    mode="working-tree",
+                    repo_root=repo_dir,
+                    config_path=repo_dir / ".gitleaks.toml",
+                    force_offline=force_offline,
+                )
+                == 1
+            )
+
+    # Real tokens and high-entropy non-document values assigned to api_key or bare key must fail with exit code 1
+    high_entropy_probe = "".join(("Zx9qW3mN8pR2vK7j", "L4bT6yH1cF5dG0sA"))
+    for bad_assignment in (
+        f'api_key = "{make_stripe_key("ABCDEF1234567890abcdef1234")}"\n',
+        f'key = "{make_stripe_key("ABCDEF1234567890abcdef1234")}"\n',
+        f'key = "{high_entropy_probe}"\n',
+    ):
+        (repo_dir / "tests" / "test_bad_ext.py").write_text(
+            bad_assignment,
+            encoding="utf-8",
+        )
         _git(repo_dir, "add", "tests/test_bad_ext.py")
         assert (
             run_secret_scan(
@@ -625,31 +658,6 @@ def test_sortify_key_document_filenames_allowed_while_credentials_rejected(
             )
             == 1
         )
-
-    # Real API key assignment must also fail with exit code 1
-    (repo_dir / "tests" / "test_bad_ext.py").write_text(
-        f'api_key = "{make_stripe_key("ABCDEF1234567890abcdef1234")}"\n',
-        encoding="utf-8",
-    )
-    _git(repo_dir, "add", "tests/test_bad_ext.py")
-    assert (
-        run_secret_scan(
-            mode="staged",
-            repo_root=repo_dir,
-            config_path=repo_dir / ".gitleaks.toml",
-            force_offline=force_offline,
-        )
-        == 1
-    )
-    assert (
-        run_secret_scan(
-            mode="working-tree",
-            repo_root=repo_dir,
-            config_path=repo_dir / ".gitleaks.toml",
-            force_offline=force_offline,
-        )
-        == 1
-    )
 
 
 def test_run_actionlint_offline_validates_repo_workflows_and_rejects_invalid_yaml(
@@ -867,13 +875,30 @@ def test_install_git_hooks_handles_standard_repo_and_core_hookspath(
     hook_file = std_repo / ".git" / "hooks" / "pre-commit"
     assert hook_file.is_file()
     assert os.access(hook_file, os.X_OK) or os.name == "nt"
+    assert (
+        _git(std_repo, "config", "--local", "--get", "merge.snapshot-json.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P"
+    )
+    assert (
+        _git(std_repo, "config", "--local", "--get", "merge.snapshot-svg.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P"
+    )
 
     # 2. Sandbox repository where Git sets core.hooksPath exits 0 cleanly without error
+    # and still configures snapshot merge drivers
     sandbox_repo = tmp_path / "sandbox_repo"
     _init_temp_repo(sandbox_repo)
     _git(sandbox_repo, "config", "core.hooksPath", "/dev/null")
     assert install_git_hooks(repo_root=sandbox_repo) == 0
     assert not (sandbox_repo / ".git" / "hooks" / "pre-commit").exists()
+    assert (
+        _git(sandbox_repo, "config", "--local", "--get", "merge.snapshot-json.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P"
+    )
+    assert (
+        _git(sandbox_repo, "config", "--local", "--get", "merge.snapshot-svg.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P"
+    )
 
 
 def test_pr_adding_key_fixture_and_redaction_test_stays_low_risk_eligible():

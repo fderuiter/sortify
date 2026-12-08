@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "0f7fa1a3d8bc021037bc9f44b52d7ec2a55966e07c7ef959c1cf3f911fd4b12e"
+    "checksum": "329a5be33752a8f8041264ec8544b0c93781930a92349f4240ee17d607f67a83"
   },
   "classes": [
     {
@@ -45,6 +45,21 @@
         },
         {
           "async": false,
+          "decorators": [
+            "@property"
+          ],
+          "name": "quarantine_files",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
           "decorators": [],
           "name": "record",
           "parameters": [
@@ -62,6 +77,24 @@
               "annotation": "str | None",
               "default": "None",
               "name": "sample"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "record_quarantine_files",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int",
+              "default": null,
+              "name": "count"
             }
           ],
           "returns": "None"

@@ -9,12 +9,13 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# A new push or workflow_dispatch supersedes any in-progress run in the same
-# branch concurrency group, including on main (documentation deployment runs
-# independently in .github/workflows/docs.yml).
+# A new push or workflow_dispatch cancels superseded in-progress runs on pull
+# requests and feature branches. On main (refs/heads/main), active runs finish
+# intact while only the newest pending run stays queued in ci-main (documentation
+# deployment runs independently in .github/workflows/docs.yml).
 concurrency:
   group: ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege: jobs that need more ask for it themselves.
 permissions:
@@ -226,6 +227,10 @@ jobs:
         GITHUB_EVENT_NAME: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && 'push' || github.event_name }}
         GITHUB_EVENT_PATH: ${{ steps.scope-gitleaks.outputs.event_path || github.event_path }}
 
+    - name: Offline Secret Scanning Parity
+      run: |
+        uv run python scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml
+
     - name: Workflow Linting
       uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
 
@@ -257,6 +262,21 @@ jobs:
     - name: Format with Ruff
       run: |
         uv run ruff format --check .
+
+    - name: Run Pre-Commit Hygiene Hooks
+      run: |
+        set -euo pipefail
+        for hook in \
+          check-added-large-files \
+          check-case-conflict \
+          check-json \
+          check-toml \
+          check-yaml \
+          check-merge-conflict \
+          debug-statements \
+          forbid-cache-files; do
+          uv run pre-commit run "$hook" --all-files
+        done
 
     - name: Validate External Links
       run: |
@@ -594,7 +614,7 @@ jobs:
 
   required-ci:
     name: Required CI
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [static-checks, build-and-test, heavy-tests, verify-offline-bundle]
     if: ${{ always() }}
