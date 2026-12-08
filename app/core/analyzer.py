@@ -2451,7 +2451,7 @@ class IncrementalAnalyzer:
 
                     if use_semantic and corrupted_vector_paths:
 
-                        def _delete_corrupted(paths=list(corrupted_vector_paths)):
+                        def _delete_corrupted(paths=tuple(corrupted_vector_paths)):
                             conn = get_db_connection(self.db.db_path)
                             with conn:
                                 conn.executemany(

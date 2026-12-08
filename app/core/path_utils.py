@@ -827,10 +827,7 @@ def _sanitize_plan_with_base(
                     file_content.setdefault("source_root", norm_root)
                     if not file_content.get("source_path"):
                         file_content["source_path"] = rel_part
-                    if (
-                        "target_filename" in file_content
-                        and file_content["target_filename"]
-                    ):
+                    if file_content.get("target_filename"):
                         old_tf = file_content["target_filename"]
                         raw_old_tf = old_tf
                         if isinstance(old_tf, str) and "::" in old_tf:
@@ -851,10 +848,7 @@ def _sanitize_plan_with_base(
                     warnings.append(f"Sanitized filename '{key}' to '{safe_file_key}'")
 
                 if isinstance(file_content, dict):
-                    if (
-                        "target_filename" in file_content
-                        and file_content["target_filename"]
-                    ):
+                    if file_content.get("target_filename"):
                         old_tf = file_content["target_filename"]
                         safe_tf, tf_transformed = sanitize_filename(old_tf)
                         if tf_transformed:

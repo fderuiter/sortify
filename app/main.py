@@ -720,6 +720,28 @@ def resolve_preset_and_directory(
     return target
 
 
+def _emit_quarantine_hint_stderr(
+    scan_diagnostics: dict[str, Any] | None,
+) -> None:
+    """Print held-file count and quarantine CLI hint to stderr when holds exist."""
+    if not isinstance(scan_diagnostics, dict):
+        return
+    q_files = int(scan_diagnostics.get("quarantine_files") or 0)
+    q_dirs = int(scan_diagnostics.get("quarantine") or 0)
+    if q_files > 0:
+        noun = "file" if q_files == 1 else "files"
+        print(
+            f"Quarantine holds: {q_files} held {noun} skipped. "
+            "Run 'smart-autosorter quarantine list' to review or release.",
+            file=sys.stderr,
+        )
+    elif q_dirs > 0:
+        print(
+            "Tip: Run 'smart-autosorter quarantine list' to review quarantined items.",
+            file=sys.stderr,
+        )
+
+
 def _emit_scan_filter_diagnostics_stderr(
     scan_diagnostics: dict[str, Any] | None,
 ) -> None:
@@ -735,6 +757,7 @@ def _emit_scan_filter_diagnostics_stderr(
             "Tip: Pass --max-depth 5 to include nested subfolders.",
             file=sys.stderr,
         )
+    _emit_quarantine_hint_stderr(scan_diagnostics)
 
 
 def _emit_simulation_warnings_stderr(warnings: list[str] | None) -> None:
@@ -791,6 +814,7 @@ def _print_plan_for_humans(
             f"{verb} {n_files} file(s) into {n_folders} folder(s){dup_note} in '{target_path}':",
             file=sys.stderr,
         )
+        _emit_quarantine_hint_stderr(scan_diagnostics)
     print("\n".join(lines))
     if simulation is not None:
         _emit_simulation_warnings_stderr(simulation.get("warnings"))
@@ -1039,7 +1063,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             )
             flush_trash = bool(getattr(args, "flush_trash", False))
             outcome = pipeline.execute(plan, flush_trash=flush_trash)
-            moved_count = len(outcome.moved) + len(outcome.quarantined)
+            moved_count = len(outcome.moved)
+            quarantined_count = len(outcome.quarantined)
             staged_count = len(outcome.staged)
             trashed_count = len(outcome.trashed)
             trash_handoff = (outcome.summary or {}).get("trash_handoff") or {}
@@ -1052,8 +1077,10 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     str(Path(dest_dir).resolve()) if dest_dir else str(target_path)
                 ),
                 "moved_count": moved_count,
+                "quarantined_count": quarantined_count,
                 "staged_count": staged_count,
                 "trashed_count": trashed_count,
+                "quarantined": list(outcome.quarantined),
                 "staged": list(outcome.staged),
                 "trashed": list(outcome.trashed),
                 "scan_diagnostics": scan_diagnostics,
@@ -1088,8 +1115,10 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         file=sys.stderr,
                     )
             else:
-                reversible_count = moved_count + staged_count
-                total_handled = moved_count + staged_count + trashed_count
+                reversible_count = moved_count + quarantined_count + staged_count
+                total_handled = (
+                    moved_count + quarantined_count + staged_count + trashed_count
+                )
                 if total_handled == 0 and not outcome.failed:
                     print(
                         f"Nothing to sort in '{target_path}'.",
@@ -1104,6 +1133,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                     if lines:
                         if not quiet:
                             extra_counts: list[str] = []
+                            if quarantined_count > 0:
+                                extra_counts.append(f"{quarantined_count} quarantined")
                             if staged_count > 0:
                                 extra_counts.append(f"{staged_count} staged")
                             if trashed_count > 0:
@@ -1123,6 +1154,13 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         )
                     if not quiet:
                         print(outcome.describe(), file=sys.stderr)
+                        if quarantined_count > 0:
+                            print(
+                                "To review quarantined files, run: smart-autosorter quarantine list",
+                                file=sys.stderr,
+                            )
+                        else:
+                            _emit_quarantine_hint_stderr(scan_diagnostics)
                         for source, reason in outcome.failed:
                             print(f"  Failed: {source}: {reason}", file=sys.stderr)
                     for staged_p, err_msg in trash_errors.items():
@@ -1707,7 +1745,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 return
             for idx, item in enumerate(results):
                 if idx > 0:
-                    print("")
+                    print()
                 _print_daemon_control_result(action, item)
     except Exception as e:
         emit_cli_error(

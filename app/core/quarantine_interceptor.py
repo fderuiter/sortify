@@ -842,10 +842,6 @@ class QuarantineInterceptorService:
             logger.debug("Could not finalize Phase 0 release state %s", job_id)
             return False
 
-    def _delete_phase0_record(self, job_id: str) -> None:
-        """Remove a transient Phase 0 staging record when SortPipeline will execute downstream routing."""
-        self._finalize_phase0_release(job_id, delete_db_record=True)
-
     def _run_quarantine_job(
         self,
         job_id: str,

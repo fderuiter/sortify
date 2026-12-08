@@ -24,11 +24,51 @@ from textual.widgets import (
 )
 from textual.widgets.data_table import ColumnKey, RowKey
 
+from app.core.domain_contracts import (
+    TERMINAL_QUARANTINE_STATES,
+    UI_VISIBLE_QUARANTINE_STATES,
+)
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.markup_utils import format_policy_action_label
 from app.ui.modals.edit import DirectorySelectModal
 
 logger = logging.getLogger(__name__)
+
+_QUARANTINE_STATUS_LABELS: dict[str, str] = {
+    "STAGED": "Staged",
+    "QUARANTINED": "Quarantined",
+    "MANUAL_REVIEW_REQUIRED": "Manual Review",
+    "IN_INSPECTION": "In Inspection",
+    "REDACTED": "Redacted",
+    "ARCHIVED": "Archived",
+    "UNARCHIVED": "Unarchived",
+    "RELEASED": "Released",
+    "DISMISSED": "Dismissed",
+    "DEAD_LETTER_QUEUE": "Failed Queue",
+}
+
+
+def format_quarantine_status_label(raw_status: Any) -> str:
+    """Format a quarantine DB status constant into a plain-language UI label."""
+    text = str(raw_status or "").strip()
+    if not text:
+        return "-"
+    upper = text.upper()
+    if upper in _QUARANTINE_STATUS_LABELS:
+        return _QUARANTINE_STATUS_LABELS[upper]
+    return text.replace("_", " ").title()
+
+
+def format_quarantine_job_label(raw_job_id: Any) -> str:
+    """Format a quarantine job identifier for table display without internal mover prefixes."""
+    text = str(raw_job_id or "").strip()
+    if not text:
+        return "-"
+    for prefix in ("qjob_mover_", "qjob_"):
+        if text.startswith(prefix):
+            return f"Hold {text.removeprefix(prefix)}"
+    return text
 
 
 class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
@@ -423,15 +463,14 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
                     sel = Select(
                         [
-                            ("ALL Statuses", "ALL"),
-                            ("STAGED", "STAGED"),
-                            ("QUARANTINED", "QUARANTINED"),
-                            ("IN_INSPECTION", "IN_INSPECTION"),
-                            ("RELEASED", "RELEASED"),
-                            ("DISMISSED", "DISMISSED"),
-                            ("DEAD_LETTER_QUEUE", "DEAD_LETTER_QUEUE"),
+                            ("Active Holds", "ACTIVE"),
+                            ("All Statuses", "ALL"),
+                            *(
+                                (format_quarantine_status_label(st), st)
+                                for st in UI_VISIBLE_QUARANTINE_STATES
+                            ),
                         ],
-                        value="ALL",
+                        value="ACTIVE",
                         id="quarantine-status-filter",
                         allow_blank=False,
                     )
@@ -632,21 +671,25 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
     def _apply_filters(self) -> None:
         search_term = ""
-        status_term = "ALL"
+        status_term = "ACTIVE"
         try:
             search_term = (
                 self.query_one("#quarantine-search-input", Input).value.strip().lower()
             )
             status_term = str(
-                self.query_one("#quarantine-status-filter", Select).value or "ALL"
+                self.query_one("#quarantine-status-filter", Select).value or "ACTIVE"
             )
         except Exception:
             pass
 
         filtered = []
         for r in self.records:
-            st = r.get("status", "")
-            if status_term != "ALL" and st != status_term:
+            st = str(r.get("status") or "")
+            st_upper = st.upper()
+            if status_term == "ACTIVE":
+                if st_upper in TERMINAL_QUARANTINE_STATES:
+                    continue
+            elif status_term != "ALL" and st_upper != status_term:
                 continue
 
             if search_term:
@@ -654,12 +697,16 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 orig_file = (r.get("original_filepath") or "").lower()
                 staged_file = (r.get("staged_filepath") or "").lower()
                 action = (r.get("policy_action") or "").lower()
+                status_label = format_quarantine_status_label(st).lower()
+                action_label = format_policy_action_label(action).lower()
                 if (
                     search_term not in job_id
                     and search_term not in orig_file
                     and search_term not in staged_file
                     and search_term not in action
+                    and search_term not in action_label
                     and search_term not in st.lower()
+                    and search_term not in status_label
                 ):
                     continue
             filtered.append(r)
@@ -670,10 +717,12 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
         for r in filtered:
             job_id = r.get("job_id", "")
+            job_display = format_quarantine_job_label(job_id)
             orig_path = r.get("original_filepath", "")
-            fname = os.path.basename(orig_path) if orig_path else job_id
-            st = r.get("status", "")
-            act = r.get("policy_action") or "-"
+            fname = os.path.basename(orig_path) if orig_path else job_display
+            st = format_quarantine_status_label(r.get("status", ""))
+            raw_act = r.get("policy_action") or ""
+            act = format_policy_action_label(raw_act) if raw_act else "-"
             created_ts = r.get("created_at", 0)
             created_str = (
                 time.strftime("%Y-%m-%d %H:%M", time.localtime(created_ts))
@@ -681,7 +730,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 else "-"
             )
             sel_str = "[x]" if job_id in self.selected_job_ids else "[ ]"
-            dt.add_row(sel_str, job_id, fname, st, act, created_str, key=job_id)
+            dt.add_row(sel_str, job_display, fname, st, act, created_str, key=job_id)
 
         if filtered:
             if not self.selected_job_id or not any(
@@ -751,11 +800,16 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
         title_lbl.update(f"Job Details: {record.get('job_id')}")
 
+        raw_status = record.get("status", "")
+        status_display = format_quarantine_status_label(raw_status)
+        raw_action = record.get("policy_action") or ""
+        action_display = format_policy_action_label(raw_action) if raw_action else "-"
         lines = [
+            f"[bold]Job ID:[/bold] {record.get('job_id', '-')}",
             f"[bold]Original Path:[/bold] {record.get('original_filepath', '-')}",
             f"[bold]Staged Path:[/bold] {record.get('staged_filepath', '-')}",
-            f"[bold]Status:[/bold] {record.get('status', '-')}",
-            f"[bold]Policy Action:[/bold] {record.get('policy_action') or '-'}",
+            f"[bold]Status:[/bold] {status_display}",
+            f"[bold]Policy Action:[/bold] {action_display}",
             f"[bold]File Hash:[/bold] {record.get('file_hash') or '-'}",
             f"[bold]Base Directory:[/bold] {record.get('base_dir', '-')}",
         ]
@@ -774,7 +828,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                         if ts
                         else "--:--:--"
                     )
-                    st = entry.get("status", "")
+                    st = format_quarantine_status_label(entry.get("status", ""))
                     det = entry.get("details", "")
                     lines.append(f"  [dim]{ts_str}[/dim] [bold]{st}[/bold]: {det}")
                 else:
