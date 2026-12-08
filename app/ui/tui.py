@@ -1945,6 +1945,21 @@ class AutoSorterTUI(
                 "WATCH_DIRECTORIES",
                 "MAX_WORKERS",
                 "MAX_FOLDERS",
+                "MAX_DEPTH",
+                "MAX_FEATURES",
+                "COHERENCE_THRESHOLD",
+                "SNAPSHOT_RETENTION_DAYS",
+                "MODEL_THREADS",
+                "VISION_ENGINE",
+                "OCR_LANGUAGES",
+                "OCR_GPU_ENABLED",
+                "VISUAL_TIMEOUT",
+                "IMAGE_MAX_DIMENSION",
+                "AUDIO_GPU_ENABLED",
+                "AUDIO_MAX_WORKERS",
+                "TABULAR_MAX_SHEETS",
+                "TABULAR_MAX_ROWS",
+                "TABULAR_MAX_CHARACTERS",
                 "SORTING_STRATEGY",
                 "AI_ASSISTED_NAMING",
                 "CLINICAL_SMART_RENAMING",
@@ -1953,6 +1968,7 @@ class AutoSorterTUI(
                 "ENABLE_CHARACTER_KEY_SHORTCUTS",
                 "PDF_TEXT_DENSITY_THRESHOLD",
                 "CONFLICT_POLICY",
+                "MOVE_ERROR_POLICY",
                 "DUPLICATE_ACTION",
                 "DETECT_ORIGINAL_BY",
                 "CLEANUP_EMPTY_FOLDERS",
@@ -1997,6 +2013,11 @@ class AutoSorterTUI(
 
             validation_errors: list[str] = []
             model_obj = getattr(settings_obj, "_settings_model", None)
+            prior_fields_set = (
+                set(getattr(model_obj, "model_fields_set", set()) or set())
+                if model_obj is not None
+                else None
+            )
             if model_obj is not None and hasattr(model_obj, "model_copy"):
                 candidate_model = model_obj.model_copy(deep=True)
                 for key in settings_keys:
@@ -2089,6 +2110,13 @@ class AutoSorterTUI(
                     settings_obj, "_validation_errors"
                 ):
                     settings_obj._validation_errors = prior_val_errors
+                if (
+                    prior_fields_set is not None
+                    and model_obj is not None
+                    and hasattr(model_obj, "model_fields_set")
+                ):
+                    model_obj.model_fields_set.clear()
+                    model_obj.model_fields_set.update(prior_fields_set)
                 if not had_save_timer:
                     pending_timer = getattr(settings_obj, "_save_timer", None)
                     if pending_timer is not None:
@@ -2105,6 +2133,13 @@ class AutoSorterTUI(
                 if hasattr(self, "notify"):
                     self.notify(err_msg, severity="error")
                 return
+
+            if (
+                "MOVE_ERROR_POLICY" in res
+                and model_obj is not None
+                and hasattr(model_obj, "model_fields_set")
+            ):
+                model_obj.model_fields_set.add("MOVE_ERROR_POLICY")
 
             if hasattr(self.settings, "_save"):
                 self.settings._save()

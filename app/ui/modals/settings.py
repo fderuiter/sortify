@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import math
 import os
 from typing import Any, cast
 
@@ -307,6 +308,42 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         margin-bottom: 0;
         border: none;
     }
+    .settings-section {
+        height: auto;
+        width: 100%;
+        padding: 0 1;
+        margin-top: 1;
+        margin-bottom: 1;
+        border: round $primary;
+    }
+    .settings-row {
+        width: 100%;
+        height: auto;
+    }
+    .settings-field-col {
+        width: 1fr;
+        height: auto;
+        margin-right: 1;
+    }
+    .settings-field-col-last {
+        width: 1fr;
+        height: auto;
+        margin-right: 0;
+    }
+    SettingsModal.compact .settings-section {
+        padding: 0;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    SettingsModal.narrow .settings-row {
+        layout: vertical;
+        height: auto;
+    }
+    SettingsModal.narrow .settings-field-col,
+    SettingsModal.narrow .settings-field-col-last {
+        width: 100%;
+        margin-right: 0;
+    }
     """
 
     def __init__(self, settings):
@@ -487,6 +524,36 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     sel_conflict.tooltip = "Select collision handling strategy for conflicting target files"
                     yield sel_conflict
 
+                    yield Label("Move Error Policy:", classes="field-label")
+                    move_err_raw = str(
+                        getattr(self.settings, "MOVE_ERROR_POLICY", "rollback")
+                        or "rollback"
+                    ).lower()
+                    move_err_options = [
+                        ("Rollback (atomic undo on error)", "rollback"),
+                        ("Partial Commit (keep verified moves)", "partial_commit"),
+                    ]
+                    valid_move_errs = {val for _lbl, val in move_err_options}
+                    move_err_val = (
+                        move_err_raw if move_err_raw in valid_move_errs else "rollback"
+                    )
+                    sel_move_err = Select(
+                        options=move_err_options,
+                        value=move_err_val,
+                        allow_blank=False,
+                        id="select-move-error-policy",
+                    )
+                    sel_move_err.tooltip = (
+                        "Select failure handling policy during file moves: "
+                        "rollback entire batch or keep verified moves"
+                    )
+                    setattr(
+                        sel_move_err,
+                        "aria_label",
+                        "File move error handling policy",
+                    )
+                    yield sel_move_err
+
                     yield Heading("Duplicate Handling:", level=2, classes="field-label")
                     dup_act_raw = str(
                         getattr(self.settings, "DUPLICATE_ACTION", "off") or "off"
@@ -590,6 +657,85 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                     yield inp_scan_depth
 
+                    yield Label(
+                        "Snapshot Retention Days (> 0):",
+                        classes="field-label",
+                    )
+                    retention_str = str(
+                        getattr(self.settings, "SNAPSHOT_RETENTION_DAYS", 30)
+                    )
+                    inp_retention = Input(
+                        value=retention_str,
+                        placeholder="30",
+                        id="input-snapshot-retention-days",
+                    )
+                    inp_retention.tooltip = (
+                        "Number of days (> 0) to retain sorting session history "
+                        "and rollback snapshots before pruning"
+                    )
+                    yield inp_retention
+
+                    clustering_section = Vertical(
+                        classes="settings-section", id="section-clustering-limits"
+                    )
+                    clustering_section.border_title = "Clustering Limits"
+                    with clustering_section:
+                        with Horizontal(classes="settings-row"):
+                            with Vertical(classes="settings-field-col"):
+                                yield Label(
+                                    "Max Depth (1-10):",
+                                    classes="field-label",
+                                )
+                                max_depth_str = str(
+                                    getattr(self.settings, "MAX_DEPTH", 5)
+                                )
+                                inp_max_depth = Input(
+                                    value=max_depth_str,
+                                    placeholder="5",
+                                    id="input-max-depth",
+                                )
+                                inp_max_depth.tooltip = (
+                                    "Maximum directory recursion depth for "
+                                    "hierarchical clustering (1 to 10)"
+                                )
+                                yield inp_max_depth
+                            with Vertical(classes="settings-field-col"):
+                                yield Label(
+                                    "Max Terms (1-10):",
+                                    classes="field-label",
+                                )
+                                max_feat_str = str(
+                                    getattr(self.settings, "MAX_FEATURES", 3)
+                                )
+                                inp_max_feat = Input(
+                                    value=max_feat_str,
+                                    placeholder="3",
+                                    id="input-max-features",
+                                )
+                                inp_max_feat.tooltip = (
+                                    "Maximum TF-IDF keyword terms combined when "
+                                    "naming generated cluster folders (1 to 10)"
+                                )
+                                yield inp_max_feat
+                            with Vertical(classes="settings-field-col-last"):
+                                yield Label(
+                                    "Coherence (0-1):",
+                                    classes="field-label",
+                                )
+                                coh_str = str(
+                                    getattr(self.settings, "COHERENCE_THRESHOLD", 0.5)
+                                )
+                                inp_coh = Input(
+                                    value=coh_str,
+                                    placeholder="0.5",
+                                    id="input-coherence-threshold",
+                                )
+                                inp_coh.tooltip = (
+                                    "Minimum semantic similarity coherence score "
+                                    "(0.0 to 1.0) required to form a topic cluster"
+                                )
+                                yield inp_coh
+
                 with TabPane(
                     "AI & Privacy Settings",
                     id="tab-ai-privacy",
@@ -670,6 +816,22 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         )
                         lbl_guidance.display = bool(gguf_guidance_txt)
                         yield lbl_guidance
+
+                    yield Label(
+                        "Model Inference Threads (1-32):",
+                        classes="field-label",
+                    )
+                    model_threads_str = str(getattr(self.settings, "MODEL_THREADS", 2))
+                    inp_model_threads = Input(
+                        value=model_threads_str,
+                        placeholder="2",
+                        id="input-model-threads",
+                    )
+                    inp_model_threads.tooltip = (
+                        "Number of CPU threads allocated per local ML/ONNX/GGUF "
+                        "model inference worker (1 to 32)"
+                    )
+                    yield inp_model_threads
 
                     yield Heading(
                         "Compliance & Renaming Toggles:",
@@ -835,30 +997,219 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     id="tab-extraction",
                     classes="modal-body",
                 ):
-                    yield Label(
-                        "PDF Text Density Threshold (chars/page):",
-                        classes="field-label",
+                    vision_section = Vertical(
+                        classes="settings-section", id="section-vision-ocr"
                     )
-                    density_val = getattr(
-                        self.settings, "PDF_TEXT_DENSITY_THRESHOLD", 50
-                    )
-                    inp_density = Input(
-                        value=str(density_val),
-                        placeholder="50",
-                        id="input-pdf-density-threshold",
-                    )
-                    inp_density.tooltip = "Pages with fewer embedded characters trigger EasyOCR rasterization fallback"
-                    yield inp_density
+                    vision_section.border_title = "Vision & OCR"
+                    with vision_section:
+                        with Horizontal(classes="settings-row"):
+                            with Vertical(classes="settings-field-col"):
+                                yield Label("Vision Engine:", classes="field-label")
+                                vision_eng_raw = str(
+                                    getattr(self.settings, "VISION_ENGINE", "easyocr")
+                                    or "easyocr"
+                                ).lower()
+                                vision_options = [
+                                    ("EasyOCR", "easyocr"),
+                                    ("Florence-2", "florence-2"),
+                                ]
+                                valid_vision = {val for _lbl, val in vision_options}
+                                vision_eng_val = (
+                                    vision_eng_raw
+                                    if vision_eng_raw in valid_vision
+                                    else "easyocr"
+                                )
+                                sel_vision = Select(
+                                    options=vision_options,
+                                    value=vision_eng_val,
+                                    allow_blank=False,
+                                    id="select-vision-engine",
+                                )
+                                sel_vision.tooltip = (
+                                    "Visual text and caption extraction backend "
+                                    "(EasyOCR or Florence-2)"
+                                )
+                                setattr(
+                                    sel_vision,
+                                    "aria_label",
+                                    "Visual extraction engine",
+                                )
+                                yield sel_vision
+                            with Vertical(classes="settings-field-col-last"):
+                                yield Label("OCR Languages:", classes="field-label")
+                                ocr_langs_val = str(
+                                    getattr(self.settings, "OCR_LANGUAGES", "en")
+                                    or "en"
+                                )
+                                inp_ocr_langs = Input(
+                                    value=ocr_langs_val,
+                                    placeholder="en, fr, de",
+                                    id="input-ocr-languages",
+                                )
+                                inp_ocr_langs.tooltip = (
+                                    "Comma-separated OCR language codes "
+                                    "(alphanumeric and underscores, e.g. en,fr,de)"
+                                )
+                                yield inp_ocr_langs
 
-                    slider_density = DensitySlider(
-                        value=int(density_val),
-                        min_value=0,
-                        max_value=500,
-                        step=5,
-                        id="slider-pdf-density-threshold",
+                        yield LabeledSwitch(
+                            label="Enable OCR GPU Acceleration",
+                            value=bool(
+                                getattr(self.settings, "OCR_GPU_ENABLED", False)
+                            ),
+                            switch_id="switch-ocr-gpu-enabled",
+                            tooltip="Enable GPU hardware acceleration for EasyOCR and vision extraction when available",
+                        )
+
+                        with Horizontal(classes="settings-row"):
+                            with Vertical(classes="settings-field-col"):
+                                yield Label(
+                                    "Visual Timeout (seconds):",
+                                    classes="field-label",
+                                )
+                                vis_timeout_str = str(
+                                    getattr(self.settings, "VISUAL_TIMEOUT", 30)
+                                )
+                                inp_vis_timeout = Input(
+                                    value=vis_timeout_str,
+                                    placeholder="30",
+                                    id="input-visual-timeout",
+                                )
+                                inp_vis_timeout.tooltip = (
+                                    "Per-file timeout in seconds (> 0) for OCR "
+                                    "and vision model extraction"
+                                )
+                                yield inp_vis_timeout
+                            with Vertical(classes="settings-field-col-last"):
+                                yield Label(
+                                    "Image Max Dimension (px):",
+                                    classes="field-label",
+                                )
+                                img_max_dim_str = str(
+                                    getattr(self.settings, "IMAGE_MAX_DIMENSION", 1000)
+                                )
+                                inp_img_max_dim = Input(
+                                    value=img_max_dim_str,
+                                    placeholder="1000",
+                                    id="input-image-max-dimension",
+                                )
+                                inp_img_max_dim.tooltip = (
+                                    "Maximum width or height in pixels (> 0) "
+                                    "before downscaling images for OCR/vision"
+                                )
+                                yield inp_img_max_dim
+
+                        yield Label(
+                            "PDF Text Density Threshold (chars/page):",
+                            classes="field-label",
+                        )
+                        density_val = getattr(
+                            self.settings, "PDF_TEXT_DENSITY_THRESHOLD", 50
+                        )
+                        inp_density = Input(
+                            value=str(density_val),
+                            placeholder="50",
+                            id="input-pdf-density-threshold",
+                        )
+                        inp_density.tooltip = "Pages with fewer embedded characters trigger EasyOCR rasterization fallback"
+                        yield inp_density
+
+                        slider_density = DensitySlider(
+                            value=int(density_val),
+                            min_value=0,
+                            max_value=500,
+                            step=5,
+                            id="slider-pdf-density-threshold",
+                        )
+                        slider_density.tooltip = (
+                            "Adjust PDF text density threshold slider"
+                        )
+                        yield slider_density
+
+                    audio_section = Vertical(
+                        classes="settings-section", id="section-audio-transcription"
                     )
-                    slider_density.tooltip = "Adjust PDF text density threshold slider"
-                    yield slider_density
+                    audio_section.border_title = "Audio Transcription"
+                    with audio_section:
+                        yield LabeledSwitch(
+                            label="Enable Audio GPU Acceleration",
+                            value=bool(
+                                getattr(self.settings, "AUDIO_GPU_ENABLED", False)
+                            ),
+                            switch_id="switch-audio-gpu-enabled",
+                            tooltip="Enable GPU hardware acceleration for Whisper audio transcription",
+                        )
+                        yield Label(
+                            "Audio Max Workers (1-64):",
+                            classes="field-label",
+                        )
+                        audio_workers_str = str(
+                            getattr(self.settings, "AUDIO_MAX_WORKERS", 2)
+                        )
+                        inp_audio_workers = Input(
+                            value=audio_workers_str,
+                            placeholder="2",
+                            id="input-audio-max-workers",
+                        )
+                        inp_audio_workers.tooltip = (
+                            "Maximum concurrent worker processes for audio "
+                            "transcription (1 to 64)"
+                        )
+                        yield inp_audio_workers
+
+                    tabular_section = Vertical(
+                        classes="settings-section", id="section-tabular-limits"
+                    )
+                    tabular_section.border_title = "Tabular Extraction Limits"
+                    with tabular_section:
+                        with Horizontal(classes="settings-row"):
+                            with Vertical(classes="settings-field-col"):
+                                yield Label("Max Sheets:", classes="field-label")
+                                tab_sheets_str = str(
+                                    getattr(self.settings, "TABULAR_MAX_SHEETS", 10)
+                                )
+                                inp_tab_sheets = Input(
+                                    value=tab_sheets_str,
+                                    placeholder="10",
+                                    id="input-tabular-max-sheets",
+                                )
+                                inp_tab_sheets.tooltip = (
+                                    "Maximum workbook sheets (> 0) sampled per "
+                                    "spreadsheet during tabular extraction"
+                                )
+                                yield inp_tab_sheets
+                            with Vertical(classes="settings-field-col"):
+                                yield Label("Max Rows:", classes="field-label")
+                                tab_rows_str = str(
+                                    getattr(self.settings, "TABULAR_MAX_ROWS", 10000)
+                                )
+                                inp_tab_rows = Input(
+                                    value=tab_rows_str,
+                                    placeholder="10000",
+                                    id="input-tabular-max-rows",
+                                )
+                                inp_tab_rows.tooltip = (
+                                    "Maximum rows (> 0) read per sheet or CSV "
+                                    "during tabular extraction"
+                                )
+                                yield inp_tab_rows
+                            with Vertical(classes="settings-field-col-last"):
+                                yield Label("Max Characters:", classes="field-label")
+                                tab_chars_str = str(
+                                    getattr(
+                                        self.settings, "TABULAR_MAX_CHARACTERS", 50000
+                                    )
+                                )
+                                inp_tab_chars = Input(
+                                    value=tab_chars_str,
+                                    placeholder="50000",
+                                    id="input-tabular-max-characters",
+                                )
+                                inp_tab_chars.tooltip = (
+                                    "Maximum total extracted characters (> 0) "
+                                    "retained per tabular document"
+                                )
+                                yield inp_tab_chars
 
                 with TabPane(
                     "Watchers",
@@ -962,22 +1313,24 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         elif gen_status == "MISSING_ML_EXTRA":
             gguf_txt = "Generative AI (GGUF): Disabled — llama-cpp-python missing"
             guidance_txt = (
-                "Generative AI setup: local GGUF found via GENERATIVE_NAMING_PATH, "
-                "but llama_cpp is missing. Install 'smart-autosorter[ml]' (uv sync --extra ml)."
+                "Generative AI setup: local GGUF found via Model Manager "
+                "(GENERATIVE_MODEL_PATH), but llama_cpp is missing. "
+                "Install 'smart-autosorter[ml]' (uv sync --extra ml)."
             )
         elif gen_status == "INVALID_WEIGHTS":
             gguf_txt = "Generative AI (GGUF): Disabled — invalid local GGUF weights"
             guidance_txt = (
                 f"{gen_state.get('detail') or 'Invalid GGUF weights.'} "
-                "Set GENERATIVE_NAMING_PATH=/path/to/model.gguf and install 'smart-autosorter[ml]'."
+                "Open Model Manager to set GENERATIVE_MODEL_PATH to a valid .gguf file "
+                "and install 'smart-autosorter[ml]'."
             )
         else:
             gguf_txt = (
                 "Generative AI (GGUF): Disabled — local GGUF weights not configured"
             )
             guidance_txt = (
-                "Generative AI setup: set GENERATIVE_NAMING_PATH=/path/to/model.gguf "
-                "and install 'smart-autosorter[ml]' (uv sync --extra ml)."
+                "Generative AI setup: open Model Manager to set GENERATIVE_MODEL_PATH "
+                "to a local .gguf file and install 'smart-autosorter[ml]' (uv sync --extra ml)."
             )
         return onnx_txt, gguf_txt, guidance_txt
 
@@ -1034,6 +1387,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "#switch-character-key-shortcuts",
             "#switch-quarantine-critical",
             "#switch-quarantine-high",
+            "#switch-ocr-gpu-enabled",
+            "#switch-audio-gpu-enabled",
         ):
             try:
                 sw = self.query_one(sw_id, Switch)
@@ -1066,6 +1421,16 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         elif switch_id == "#switch-quarantine-high":
             self.announce(
                 f"Automatic HIGH sensitivity quarantine {state_str}.",
+                priority="polite",
+            )
+        elif switch_id == "#switch-ocr-gpu-enabled":
+            self.announce(
+                f"OCR GPU acceleration {state_str}.",
+                priority="polite",
+            )
+        elif switch_id == "#switch-audio-gpu-enabled":
+            self.announce(
+                f"Audio GPU acceleration {state_str}.",
                 priority="polite",
             )
 
@@ -1230,8 +1595,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             finally:
                 self._syncing_strategy_select = False
             msg = (
-                "Generative AI is unavailable: set GENERATIVE_NAMING_PATH to a valid "
-                "local .gguf model and install 'smart-autosorter[ml]'."
+                "Generative AI is unavailable: open Model Manager to set GENERATIVE_MODEL_PATH "
+                "to a valid local .gguf model and install 'smart-autosorter[ml]'."
             )
             from app.ui.notifications import notify
 
@@ -1475,8 +1840,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
         if strat == "generative" and not self._generative_ready:
             self._report_settings_error(
-                "Generative AI requires valid local GGUF weights via GENERATIVE_NAMING_PATH "
-                "and optional ML extras ('smart-autosorter[ml]')."
+                "Generative AI requires valid local GGUF weights configured via Model Manager "
+                "(GENERATIVE_MODEL_PATH) and optional ML extras ('smart-autosorter[ml]')."
             )
             return
 
@@ -1726,6 +2091,243 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._report_settings_error(f"Invalid daemon debounce timing: {err}")
             return
 
+        try:
+            move_error_policy = _read_select_value(
+                self.query_one("#select-move-error-policy", Select),
+                str(
+                    getattr(self.settings, "MOVE_ERROR_POLICY", "rollback")
+                    or "rollback"
+                ),
+            )
+        except (NoMatches, LookupError, AttributeError):
+            move_error_policy = str(
+                getattr(self.settings, "MOVE_ERROR_POLICY", "rollback") or "rollback"
+            )
+        move_error_policy = move_error_policy.strip().lower()
+        if move_error_policy not in ("rollback", "partial_commit"):
+            self._report_settings_error(
+                "Move Error Policy must be 'rollback' or 'partial_commit'."
+            )
+            return
+
+        try:
+            retention_str = self.query_one(
+                "#input-snapshot-retention-days", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            retention_str = str(getattr(self.settings, "SNAPSHOT_RETENTION_DAYS", 30))
+        try:
+            snapshot_retention_days = int(retention_str)
+            if snapshot_retention_days <= 0:
+                raise ValueError("Snapshot Retention Days must be greater than 0.")
+        except ValueError:
+            self._report_settings_error(
+                "Snapshot Retention Days must be an integer greater than 0."
+            )
+            return
+
+        try:
+            max_depth_str = self.query_one("#input-max-depth", Input).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            max_depth_str = str(getattr(self.settings, "MAX_DEPTH", 5))
+        try:
+            max_depth = int(max_depth_str)
+            if not (1 <= max_depth <= 10):
+                raise ValueError("Max Clustering Depth must be between 1 and 10.")
+        except ValueError:
+            self._report_settings_error(
+                "Max Clustering Depth must be an integer between 1 and 10."
+            )
+            return
+
+        try:
+            max_features_str = self.query_one(
+                "#input-max-features", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            max_features_str = str(getattr(self.settings, "MAX_FEATURES", 3))
+        try:
+            max_features = int(max_features_str)
+            if not (1 <= max_features <= 10):
+                raise ValueError("Max Folder Name Terms must be between 1 and 10.")
+        except ValueError:
+            self._report_settings_error(
+                "Max Folder Name Terms must be an integer between 1 and 10."
+            )
+            return
+
+        try:
+            coherence_str = self.query_one(
+                "#input-coherence-threshold", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            coherence_str = str(getattr(self.settings, "COHERENCE_THRESHOLD", 0.5))
+        try:
+            coherence_threshold = float(coherence_str)
+            if not math.isfinite(coherence_threshold) or not (
+                0.0 <= coherence_threshold <= 1.0
+            ):
+                raise ValueError("Coherence Threshold must be between 0.0 and 1.0.")
+        except ValueError:
+            self._report_settings_error(
+                "Coherence Threshold must be a number between 0.0 and 1.0."
+            )
+            return
+
+        try:
+            model_threads_str = self.query_one(
+                "#input-model-threads", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            model_threads_str = str(getattr(self.settings, "MODEL_THREADS", 2))
+        try:
+            model_threads = int(model_threads_str)
+            if not (1 <= model_threads <= 32):
+                raise ValueError("Model Inference Threads must be between 1 and 32.")
+        except ValueError:
+            self._report_settings_error(
+                "Model Inference Threads must be an integer between 1 and 32."
+            )
+            return
+
+        try:
+            vision_engine_raw = _read_select_value(
+                self.query_one("#select-vision-engine", Select),
+                str(getattr(self.settings, "VISION_ENGINE", "easyocr") or "easyocr"),
+            )
+        except (NoMatches, LookupError, AttributeError):
+            vision_engine_raw = str(
+                getattr(self.settings, "VISION_ENGINE", "easyocr") or "easyocr"
+            )
+        try:
+            vision_engine = Settings.validate_vision_engine(vision_engine_raw)
+        except ValueError as err:
+            self._report_settings_error(str(err))
+            return
+
+        try:
+            ocr_languages_raw = self.query_one(
+                "#input-ocr-languages", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            ocr_languages_raw = str(getattr(self.settings, "OCR_LANGUAGES", "en"))
+        try:
+            ocr_languages = Settings.validate_ocr_languages(ocr_languages_raw)
+        except ValueError as err:
+            self._report_settings_error(str(err))
+            return
+
+        try:
+            ocr_gpu_enabled = bool(
+                self.query_one("#switch-ocr-gpu-enabled", Switch).value
+            )
+        except (NoMatches, LookupError, AttributeError):
+            ocr_gpu_enabled = bool(getattr(self.settings, "OCR_GPU_ENABLED", False))
+
+        try:
+            visual_timeout_str = self.query_one(
+                "#input-visual-timeout", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            visual_timeout_str = str(getattr(self.settings, "VISUAL_TIMEOUT", 30))
+        try:
+            visual_timeout = int(visual_timeout_str)
+            if visual_timeout <= 0:
+                raise ValueError("Visual Timeout must be greater than 0.")
+        except ValueError:
+            self._report_settings_error(
+                "Visual Timeout must be an integer greater than 0."
+            )
+            return
+
+        try:
+            image_max_dim_str = self.query_one(
+                "#input-image-max-dimension", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            image_max_dim_str = str(getattr(self.settings, "IMAGE_MAX_DIMENSION", 1000))
+        try:
+            image_max_dimension = int(image_max_dim_str)
+            if image_max_dimension <= 0:
+                raise ValueError("Image Max Dimension must be greater than 0.")
+        except ValueError:
+            self._report_settings_error(
+                "Image Max Dimension must be an integer greater than 0."
+            )
+            return
+
+        try:
+            audio_gpu_enabled = bool(
+                self.query_one("#switch-audio-gpu-enabled", Switch).value
+            )
+        except (NoMatches, LookupError, AttributeError):
+            audio_gpu_enabled = bool(getattr(self.settings, "AUDIO_GPU_ENABLED", False))
+
+        try:
+            audio_workers_str = self.query_one(
+                "#input-audio-max-workers", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            audio_workers_str = str(getattr(self.settings, "AUDIO_MAX_WORKERS", 2))
+        try:
+            audio_max_workers = int(audio_workers_str)
+            if not (1 <= audio_max_workers <= 64):
+                raise ValueError("Audio Max Workers must be between 1 and 64.")
+        except ValueError:
+            self._report_settings_error(
+                "Audio Max Workers must be an integer between 1 and 64."
+            )
+            return
+
+        try:
+            tab_sheets_str = self.query_one(
+                "#input-tabular-max-sheets", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            tab_sheets_str = str(getattr(self.settings, "TABULAR_MAX_SHEETS", 10))
+        try:
+            tabular_max_sheets = int(tab_sheets_str)
+            if tabular_max_sheets <= 0:
+                raise ValueError("Tabular Max Sheets must be greater than 0.")
+        except ValueError:
+            self._report_settings_error(
+                "Tabular Max Sheets must be an integer greater than 0."
+            )
+            return
+
+        try:
+            tab_rows_str = self.query_one(
+                "#input-tabular-max-rows", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            tab_rows_str = str(getattr(self.settings, "TABULAR_MAX_ROWS", 10000))
+        try:
+            tabular_max_rows = int(tab_rows_str)
+            if tabular_max_rows <= 0:
+                raise ValueError("Tabular Max Rows must be greater than 0.")
+        except ValueError:
+            self._report_settings_error(
+                "Tabular Max Rows must be an integer greater than 0."
+            )
+            return
+
+        try:
+            tab_chars_str = self.query_one(
+                "#input-tabular-max-characters", Input
+            ).value.strip()
+        except (NoMatches, LookupError, AttributeError):
+            tab_chars_str = str(getattr(self.settings, "TABULAR_MAX_CHARACTERS", 50000))
+        try:
+            tabular_max_characters = int(tab_chars_str)
+            if tabular_max_characters <= 0:
+                raise ValueError("Tabular Max Characters must be greater than 0.")
+        except ValueError:
+            self._report_settings_error(
+                "Tabular Max Characters must be an integer greater than 0."
+            )
+            return
+
+        self._clear_settings_error()
         res = {
             "PROTECTED_PATHS": p_list,
             "IGNORED_DIRS": ign_dirs_list,
@@ -1737,8 +2339,24 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "MAX_DEBOUNCE_DELAY": max_debounce_delay,
             "MAX_WORKERS": conc,
             "MAX_FOLDERS": max_f,
+            "MAX_DEPTH": max_depth,
+            "MAX_FEATURES": max_features,
+            "COHERENCE_THRESHOLD": coherence_threshold,
+            "SNAPSHOT_RETENTION_DAYS": snapshot_retention_days,
+            "MODEL_THREADS": model_threads,
+            "VISION_ENGINE": vision_engine,
+            "OCR_LANGUAGES": ocr_languages,
+            "OCR_GPU_ENABLED": ocr_gpu_enabled,
+            "VISUAL_TIMEOUT": visual_timeout,
+            "IMAGE_MAX_DIMENSION": image_max_dimension,
             "PDF_TEXT_DENSITY_THRESHOLD": pdf_density,
+            "AUDIO_GPU_ENABLED": audio_gpu_enabled,
+            "AUDIO_MAX_WORKERS": audio_max_workers,
+            "TABULAR_MAX_SHEETS": tabular_max_sheets,
+            "TABULAR_MAX_ROWS": tabular_max_rows,
+            "TABULAR_MAX_CHARACTERS": tabular_max_characters,
             "CONFLICT_POLICY": conflict_pol,
+            "MOVE_ERROR_POLICY": move_error_policy,
             "DUPLICATE_ACTION": duplicate_action,
             "DETECT_ORIGINAL_BY": detect_original_by,
             "SORTING_STRATEGY": strat,

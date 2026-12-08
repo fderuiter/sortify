@@ -156,11 +156,13 @@ def test_ac2_settings_modal_gates_generative_ai_and_toggles_ai_assisted_naming_i
             )
             assert overlay.get_option_at_index(gen_idx).disabled is True
 
-            # Guidance explicitly mentions GENERATIVE_NAMING_PATH and smart-autosorter[ml]
+            # Guidance explicitly mentions Model Manager, GENERATIVE_MODEL_PATH, and smart-autosorter[ml]
             guidance_lbl = modal.query_one("#lbl-gguf-setup-guidance", Label)
             guidance_text = str(guidance_lbl.render())
             assert guidance_lbl.display is True
-            assert "GENERATIVE_NAMING_PATH" in guidance_text
+            assert "Model Manager" in guidance_text
+            assert "GENERATIVE_MODEL_PATH" in guidance_text
+            assert "GENERATIVE_NAMING_PATH" not in guidance_text
             assert "smart-autosorter[ml]" in guidance_text
 
             # Programmatic selection of 'generative' is rejected back to 'default'
