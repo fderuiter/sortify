@@ -62,6 +62,7 @@ from app.ui.modals.edit import RenameModal as RenameModal
 from app.ui.modals.help import ShortcutCheatSheetModal
 from app.ui.modals.help import TroubleshootingHelpModal as TroubleshootingHelpModal
 from app.ui.modals.models import ModelManagerModal
+from app.ui.modals.profile import ProfileSwitcherModal as ProfileSwitcherModal
 from app.ui.modals.quarantine import QuarantineVaultModal
 from app.ui.modals.reports import (
     AuditReportModal,
@@ -278,6 +279,7 @@ class AutoSorterTUI(
         Binding("plus", "rate_positive", "Rating (+)", show=False),
         Binding("minus", "rate_negative", "Rating (-)", show=False),
         Binding("ctrl+o", "open_settings", "Settings", show=False),
+        Binding("ctrl+alt+p", "switch_profile", "Switch Profile", show=False),
         Binding("ctrl+g", "open_model_manager", "Model Manager", show=False),
         Binding(
             "ctrl+k",
@@ -819,7 +821,12 @@ class AutoSorterTUI(
         pb.tooltip = "Active operation background progress indicator"
         pb.display = False
         yield pb
-        initial_status = f"{self._get_ai_status_badge()} {self._get_daemon_status_badge()} Ready. Press [Ctrl+S] to Scan or [Ctrl+B] to select Directory."
+        initial_status = (
+            f"{self._get_ai_status_badge()} "
+            f"{self._get_daemon_status_badge()} "
+            f"{self._get_profile_status_badge()} "
+            "Ready. Press [Ctrl+S] to Scan or [Ctrl+B] to select Directory."
+        )
         sb = Static(
             initial_status,
             id="status-bar",
@@ -1327,6 +1334,13 @@ class AutoSorterTUI(
 
         trigger_ai_active_rescan_if_eligible(self)
 
+    def _get_profile_status_badge(self) -> str:
+        """Return visual status badge showing the active configuration profile."""
+        from app.core.rule_scopes import resolve_profile_display_label
+
+        label = resolve_profile_display_label(getattr(self, "settings", None))
+        return f"[Profile: {label}]"
+
     def _get_ai_status_badge(self) -> str:
         """Return visual AI runtime status badge distinguishing active, downloading, fallback, and disabled."""
         from app.core.downloader import get_ai_runtime_state
@@ -1390,7 +1404,7 @@ class AutoSorterTUI(
             pass
 
     def update_status(self, text: str | None = None) -> None:
-        """Update status bar label with current message, truthful AI badge, and daemon badge."""
+        """Update status bar label with current message, truthful AI badge, daemon badge, and profile badge."""
         try:
             if text is not None:
                 import re
@@ -1404,6 +1418,7 @@ class AutoSorterTUI(
                 ):
                     if clean_text.startswith(badge_str):
                         clean_text = clean_text[len(badge_str) :].lstrip()
+                clean_text = re.sub(r"^\[Profile:[^\]]+\]\s*", "", clean_text)
                 clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
                 self._current_status_text = clean_text
             elif not hasattr(self, "_current_status_text"):
@@ -1414,9 +1429,12 @@ class AutoSorterTUI(
             ai_badge = self._get_ai_status_badge()
             self._last_ai_badge = ai_badge
             daemon_badge = self._get_daemon_status_badge()
+            profile_badge = self._get_profile_status_badge()
             quarantine_badge = self._get_quarantine_status_badge()
             badges = " ".join(
-                b for b in (ai_badge, daemon_badge, quarantine_badge) if b
+                b
+                for b in (ai_badge, daemon_badge, profile_badge, quarantine_badge)
+                if b
             )
             full_text = (
                 f"{badges} {self._current_status_text}"
@@ -1666,6 +1684,101 @@ class AutoSorterTUI(
                 settings=self.settings,
             ),
             on_selected,
+        )
+
+    def _apply_switched_profile(self, target_filepath: str) -> None:
+        """Flush outgoing settings, load target profile settings, refresh status, and rescan."""
+        from app.config import AppSettings
+        from app.core.rule_scopes import resolve_profile_display_label
+
+        old_settings = getattr(self, "settings", None)
+        old_root = getattr(old_settings, "root_settings", old_settings)
+        if old_root is not None and hasattr(old_root, "flush"):
+            old_root.flush()
+
+        existed = os.path.exists(target_filepath)
+        new_settings = AppSettings(filepath=target_filepath)
+        if not existed and hasattr(new_settings, "flush"):
+            new_settings.flush()
+
+        self.locked_files.clear()
+        self._ratings_cache.clear()
+        self._clear_manual_plan_edits()
+        self.has_critical_errors = False
+        self.verification_result = {}
+        self.critical_error_paths.clear()
+        self.warning_paths.clear()
+        self.collision_paths.clear()
+
+        self.settings = new_settings
+        self.pipeline = None
+        self._active_folder_settings = None
+        self._last_ai_poll_token = None
+
+        self.update_status()
+        self._poll_ai_provisioning_status()
+        self.run_worker(
+            self._poll_daemon_status(), name="poll_daemon_on_profile_switch"
+        )
+        with contextlib.suppress(RuntimeError, LookupError):
+            self.refresh_bindings()
+
+        label = resolve_profile_display_label(self.settings)
+        self.announce(
+            f"Switched configuration profile to '{label}'.", priority="assertive"
+        )
+        if getattr(self, "base_dir", None):
+            self.action_scan_directory()
+
+    def action_switch_profile(self) -> None:
+        """Open configuration profile switcher modal and apply selected profile safely."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        from app.core.rule_scopes import resolve_profile_display_label
+
+        def on_profile_selected(target_path: str | None) -> None:
+            if not target_path:
+                return
+            target_abs = os.path.abspath(os.path.expanduser(str(target_path)))
+            curr_root = getattr(self.settings, "root_settings", self.settings)
+            curr_fp = getattr(
+                curr_root, "filepath", getattr(curr_root, "_filepath", None)
+            )
+            curr_abs = (
+                os.path.abspath(os.path.expanduser(str(curr_fp))) if curr_fp else ""
+            )
+            if curr_abs and os.path.normcase(target_abs) == os.path.normcase(curr_abs):
+                label = resolve_profile_display_label(self.settings)
+                self.announce(f"Already using configuration profile '{label}'.")
+                return
+
+            from app.ui.ai_runtime import plan_has_manual_modifications
+
+            if not getattr(
+                self, "non_interactive", False
+            ) and plan_has_manual_modifications(self):
+                summary = self._describe_manual_modifications()
+                target_label = resolve_profile_display_label(target_abs)
+
+                def _on_confirm_switch(confirmed: bool | None) -> None:
+                    if confirmed is True:
+                        self._apply_switched_profile(target_abs)
+
+                self.push_screen(
+                    UnsavedWorkspaceSwitchModal(
+                        new_sources=[f"profile '{target_label}'"],
+                        modification_summary=summary,
+                    ),
+                    _on_confirm_switch,
+                )
+                return
+
+            self._apply_switched_profile(target_abs)
+
+        self.push_screen(
+            ProfileSwitcherModal(current_settings=self.settings),
+            on_profile_selected,
         )
 
     def action_open_daemon_manager(self) -> None:

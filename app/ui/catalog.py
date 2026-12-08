@@ -39,6 +39,7 @@ from app.ui.modals.edit import (
 )
 from app.ui.modals.help import ShortcutCheatSheetModal, TroubleshootingHelpModal
 from app.ui.modals.models import ModelManagerModal
+from app.ui.modals.profile import ProfileSwitcherModal
 from app.ui.modals.quarantine import QuarantineVaultModal
 from app.ui.modals.reports import (
     AuditReportModal,
@@ -121,6 +122,15 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
         "category": "modal",
         "description": "Modal dialog for browsing and selecting workspace directories.",
         "factory": lambda settings=None: DirectorySelectModal(),
+    },
+    {
+        "id": "profile_switcher_modal",
+        "name": "Profile Switcher Modal",
+        "category": "modal",
+        "description": "Modal dialog for switching between or creating named configuration profiles.",
+        "factory": lambda settings=None: ProfileSwitcherModal(
+            current_settings=settings or _build_default_settings()
+        ),
     },
     {
         "id": "manual_path_fallback_modal",

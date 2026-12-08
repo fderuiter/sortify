@@ -76,6 +76,14 @@ DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = [
         action_name="action_open_settings",
     ),
     PaletteCommand(
+        id="switch_profile",
+        title="Switch Configuration Profile",
+        category="Settings",
+        shortcut="Ctrl+Alt+P",
+        description="Switch or create a named configuration profile without restarting",
+        action_name="action_switch_profile",
+    ),
+    PaletteCommand(
         id="open_active_rules",
         title="Open Active Rule Manager",
         category="Settings",
