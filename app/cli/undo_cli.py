@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -75,6 +76,12 @@ def register_subparser(
         "--force",
         action="store_true",
         help="Force undo even if sorted files are missing",
+    )
+    add_confirmation_args(
+        parser_undo,
+        add_yes=True,
+        add_dry_run=False,
+        yes_help="Confirm reverting files on disk without prompting",
     )
     extend_undo_parser(parser_undo)
     return parser_undo
@@ -317,7 +324,25 @@ def execute_undo_command(
         finally:
             lease.close()
 
-    # Constraint: Default to --latest when no session ID or --list flag specified
+    has_action_flag = any(
+        (
+            list_flag,
+            list_moves_flag,
+            dry_run_flag,
+            latest_flag,
+            bool(session_id_arg),
+            bool(raw_step_ids),
+            bool(raw_files),
+        )
+    )
+    if not has_action_flag:
+        emit_cli_error(
+            "Error: Missing undo action flag. Use --latest, --session-id, --list, or --dry-run.",
+            json_mode=json_output,
+            exit_code=2,
+            hint="Use --list to view sessions, --latest --dry-run to preview, or --latest --yes to revert.",
+        )
+
     if not list_flag and not latest_flag and not session_id_arg:
         latest_flag = True
 
@@ -514,6 +539,41 @@ def execute_undo_command(
                     f"  [{item.get('step_id')}] ({marker}) {item.get('target_path')} -> {dest_display}{detail_suffix}"
                 )
         sys.exit(0)
+
+    assume_yes = bool(getattr(args, "yes", False))
+    if selected_step_ids is not None:
+        scope_count = len(selected_step_ids)
+        scope_label = f"{scope_count} selected move(s) in session '{target_session_id}'"
+    else:
+        scope_count = int(
+            target_session_dict.get("step_count")
+            or target_session_dict.get("file_count")
+            or 0
+        )
+        scope_label = (
+            f"session '{target_session_id}' ({scope_count} move(s))"
+            if scope_count > 0
+            else f"session '{target_session_id}'"
+        )
+    preview_lines = [f"Undo target: {scope_label}"]
+    if target_base_dir:
+        preview_lines.append(f"  Base directory: {target_base_dir}")
+
+    require_confirmation(
+        f"Revert {scope_label} on disk? [y/N]: ",
+        args=args,
+        settings=settings,
+        confirmed=assume_yes,
+        is_json=json_output,
+        non_interactive_message=(
+            f"Undoing {scope_label} requires confirmation in non-interactive mode."
+        ),
+        hint="Re-run with --yes (-y) to confirm, or --dry-run to preview rollback.",
+        cancel_message="Undo operation cancelled.",
+        preview_lines=preview_lines,
+        quiet=quiet,
+        extra={"session_id": target_session_id},
+    )
 
     try:
         from app.core.pipeline import SortPipeline

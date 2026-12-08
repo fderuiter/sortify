@@ -4,6 +4,17 @@
 *.sh text eol=lf
 *.bat text eol=crlf
 
-tests/snapshots/api_snapshot.json merge=snapshot-json
-tests/snapshots/api/**/*.json merge=snapshot-json
-tests/snapshots/tui_svg/*.svg merge=snapshot-svg
+# Auto-generated snapshots with custom 3-way merge drivers
+tests/snapshots/api_snapshot.json merge=snapshot-json linguist-generated=true
+tests/snapshots/api/**/*.json merge=snapshot-json linguist-generated=true
+tests/snapshots/tui_svg/*.svg merge=snapshot-svg linguist-generated=true
+
+# Auto-generated documentation, schemas, diagrams, and lockfiles
+docs/admin_guide.md linguist-generated=true
+docs/api_reference.md linguist-generated=true
+docs/keyboard_shortcuts.md linguist-generated=true
+docs/ui.md linguist-generated=true
+docs/assets/diagrams/*.mmd linguist-generated=true
+docs/assets/diagrams/*.svg linguist-generated=true
+app/config_schema.json linguist-generated=true
+uv.lock linguist-generated=true

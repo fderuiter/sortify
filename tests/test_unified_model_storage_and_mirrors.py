@@ -108,7 +108,7 @@ def test_working_directory_model_folder_is_ignored_and_preserved_on_remove(
 
     settings = AppSettings(filepath=str(tmp_path / "settings.json"))
     parser = build_parser()
-    args_rm = parser.parse_args(["model", "remove", "--json"])
+    args_rm = parser.parse_args(["model", "remove", "--yes", "--json"])
     with pytest.raises(SystemExit) as exc_info:
         handle_model_command(args_rm, settings)
     assert exc_info.value.code == 0

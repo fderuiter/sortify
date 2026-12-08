@@ -292,7 +292,7 @@ def test_cli_sort_and_undo_latest_succeed_with_active_write_stream(
         open_stream.flush()
 
     rc_undo, _out_undo, err_undo = _invoke_cli_inproc(
-        ["undo", "--latest"],
+        ["undo", "--latest", "--yes"],
         cwd=tmp_path,
         app_dir=app_dir,
         keys_dir=keys_dir,

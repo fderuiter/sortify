@@ -9,6 +9,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from app.cli.batch_outcome import resolve_batch_outcome
+from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -254,12 +255,10 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=False,
         help="Move staged copy to OS Trash before dismissing",
     )
-    p_dismiss.add_argument(
-        "--yes",
-        "-y",
-        action="store_true",
-        default=False,
-        help="Confirm non-interactive dismissal without prompting",
+    add_confirmation_args(
+        p_dismiss,
+        yes_help="Confirm destructive --trash dismissal without prompting",
+        dry_run_help="Preview quarantine items that would be dismissed without modifying files or database",
     )
 
 
@@ -569,6 +568,7 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
             restore_source = bool(getattr(args, "restore_source", False))
             use_trash = bool(getattr(args, "trash", False))
             assume_yes = bool(getattr(args, "yes", False))
+            dry_run = bool(getattr(args, "dry_run", False))
 
             if restore_source and use_trash:
                 emit_cli_error(
@@ -578,21 +578,94 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                 )
 
             disposition = "trash" if use_trash else "restore"
-            if disposition == "trash" and not assume_yes:
-                if is_json or not sys.stdin.isatty():
-                    emit_cli_error(
-                        "Error: Destructive --trash dismissal requires --yes in non-interactive mode.",
-                        json_mode=is_json,
-                        exit_code=2,
+
+            preview_items: list[dict[str, Any]] = []
+            preview_lines: list[str] = []
+            if dry_run or disposition == "trash":
+                for jid in job_ids:
+                    rec = (
+                        db.get_quarantine_record(jid)
+                        if hasattr(db, "get_quarantine_record")
+                        else None
                     )
-                prompt = (
+                    if isinstance(rec, dict):
+                        item_preview = {
+                            "job_id": jid,
+                            "status": rec.get("status", "UNKNOWN"),
+                            "disposition": disposition,
+                            "original_filepath": rec.get("original_filepath"),
+                            "staged_filepath": rec.get("staged_filepath"),
+                        }
+                        path_hint = (
+                            rec.get("staged_filepath")
+                            or rec.get("original_filepath")
+                            or ""
+                        )
+                        suffix = f" ({path_hint})" if path_hint else ""
+                        preview_lines.append(
+                            f"  [{item_preview['status']}] {jid}{suffix}"
+                        )
+                    else:
+                        item_preview = {
+                            "job_id": jid,
+                            "status": "UNKNOWN",
+                            "disposition": disposition,
+                        }
+                        preview_lines.append(f"  {jid}")
+                    preview_items.append(item_preview)
+
+            if dry_run:
+                res: dict[str, Any] = {
+                    "status": "success",
+                    "dry_run": True,
+                    "count": len(preview_items),
+                    "disposition": disposition,
+                    "results": preview_items,
+                }
+                if len(preview_items) == 1:
+                    res["job_id"] = preview_items[0]["job_id"]
+                    res["status_code"] = preview_items[0]["status"]
+
+                if is_json:
+                    sys.stdout.write(
+                        json.dumps(res, indent=2, default=json_default) + "\n"
+                    )
+                    sys.stdout.flush()
+                else:
+                    if not quiet:
+                        action_label = (
+                            "move to OS Trash and mark DISMISSED"
+                            if disposition == "trash"
+                            else "restore to original source and mark DISMISSED"
+                        )
+                        print(
+                            f"Dry-run: would {action_label} for {len(preview_items)} quarantine item(s):",
+                            file=sys.stderr,
+                        )
+                    for line in preview_lines:
+                        print(line, file=sys.stderr)
+                sys.exit(0)
+
+            if disposition == "trash":
+                require_confirmation(
                     f"Move {len(job_ids)} staged quarantine item(s) to OS Trash "
-                    f"and mark DISMISSED permanently? [y/N]: "
+                    "and mark DISMISSED permanently? [y/N]: ",
+                    args=args,
+                    settings=settings,
+                    confirmed=assume_yes,
+                    is_json=is_json,
+                    non_interactive_message=(
+                        "Destructive --trash dismissal requires --yes in non-interactive mode."
+                    ),
+                    hint="Re-run with --yes (-y) to confirm trashing, or --dry-run to preview.",
+                    cancel_message="Quarantine dismiss cancelled.",
+                    preview_lines=[
+                        f"Quarantine items to trash ({len(job_ids)}):",
+                        *preview_lines,
+                    ],
+                    quiet=quiet,
+                    extra={"count": len(job_ids), "disposition": disposition},
                 )
-                reply = input(prompt).strip().lower()
-                if reply not in ("y", "yes"):
-                    print("Quarantine dismiss cancelled.", file=sys.stderr)
-                    sys.exit(1)
 
             active_settings = (
                 settings if settings is not None else _resolve_app_settings_cls()()

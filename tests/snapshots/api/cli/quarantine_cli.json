@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "f6e2ce8f1189d4d16933de128895b8245c84c9a64828ab0c012ae329066cfcd8"
+    "checksum": "7c7eae8f9616ede33deb0df2738d4f3234d019f6a14ab8110d19e52b7e8e9ff1"
   },
   "classes": [],
   "cli": [
@@ -304,19 +304,6 @@
         "action": "store_true",
         "default": false,
         "help": "Move staged copy to OS Trash before dismissing"
-      },
-      "method": "add_argument"
-    },
-    {
-      "args": [
-        "--yes",
-        "-y"
-      ],
-      "caller": "p_dismiss",
-      "keywords": {
-        "action": "store_true",
-        "default": false,
-        "help": "Confirm non-interactive dismissal without prompting"
       },
       "method": "add_argument"
     },
