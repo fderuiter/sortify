@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from app.core.analyzer_strategies import GenerativeNamingStrategy
 from app.core.path_utils import (
-    sanitize_folder_key,
+    _sanitize_folder_key_with_base,
     sanitize_name,
     scrub_pii_from_filename,
 )
@@ -69,9 +69,9 @@ def test_sanitize_name_invokes_pii_scrubbing():
 
 
 def test_sanitize_folder_key_invokes_pii_scrubbing():
-    """Verify sanitize_folder_key scrubs PII from folder keys."""
+    """Verify _sanitize_folder_key_with_base scrubs PII from folder keys."""
     raw = "Folder/123-45-6789/Documents"
-    sanitized_key, transformed = sanitize_folder_key(raw)
+    sanitized_key, transformed = _sanitize_folder_key_with_base(raw)
     assert transformed is True
     assert "123-45-6789" not in sanitized_key
     assert "Folder" in sanitized_key

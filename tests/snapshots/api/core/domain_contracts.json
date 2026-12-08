@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "10641406e09e7c507ee8ea60525c5e7344d1f447ccb52404e3db2e5bad59e474"
+    "checksum": "979dc65f2c5c245f4ce2c0734e1415294cc2d4bd3b0bef2686f81ef6f3fb5b58"
   },
   "classes": [
     {
@@ -153,97 +153,6 @@
       ]
     },
     {
-      "class_name": "SortingPlanModel",
-      "decorators": [],
-      "methods": [
-        {
-          "async": false,
-          "decorators": [],
-          "name": "dict",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            },
-            {
-              "annotation": "Any",
-              "default": null,
-              "name": "*args"
-            },
-            {
-              "annotation": "Any",
-              "default": null,
-              "name": "**kwargs"
-            }
-          ],
-          "returns": "dict[str, Any]"
-        },
-        {
-          "async": false,
-          "decorators": [],
-          "name": "get",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            },
-            {
-              "annotation": "str",
-              "default": null,
-              "name": "item"
-            },
-            {
-              "annotation": "Any",
-              "default": "None",
-              "name": "default"
-            }
-          ],
-          "returns": "Any"
-        },
-        {
-          "async": false,
-          "decorators": [],
-          "name": "items",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            }
-          ],
-          "returns": "Any"
-        },
-        {
-          "async": false,
-          "decorators": [],
-          "name": "keys",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            }
-          ],
-          "returns": "Any"
-        },
-        {
-          "async": false,
-          "decorators": [],
-          "name": "values",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            }
-          ],
-          "returns": "Any"
-        }
-      ]
-    },
-    {
       "class_name": "SortingPlanNodeModel",
       "decorators": [],
       "methods": [
@@ -290,11 +199,6 @@
           "returns": "str"
         }
       ]
-    },
-    {
-      "class_name": "VectorBatchPayloadModel",
-      "decorators": [],
-      "methods": []
     }
   ],
   "functions": [
@@ -359,32 +263,6 @@
         }
       ],
       "returns": "None"
-    },
-    {
-      "async": false,
-      "decorators": [],
-      "name": "validate_sorting_plan_node",
-      "parameters": [
-        {
-          "annotation": "Any",
-          "default": null,
-          "name": "payload"
-        }
-      ],
-      "returns": "SortingPlanNodeModel"
-    },
-    {
-      "async": false,
-      "decorators": [],
-      "name": "validate_vector_batch_payload",
-      "parameters": [
-        {
-          "annotation": "Any",
-          "default": null,
-          "name": "payload"
-        }
-      ],
-      "returns": "VectorBatchPayloadModel"
     }
   ]
 }

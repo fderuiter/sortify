@@ -11,14 +11,10 @@ from app.core.domain_contracts import (
     CorpusPreFetchBatchModel,
     DictCompatMixin,
     QuarantineRecordModel,
-    SortingPlanModel,
     SortingPlanNodeModel,
-    VectorBatchPayloadModel,
     validate_corpus_prefetch_batch,
     validate_jev_classification_result,
     validate_quarantine_record,
-    validate_sorting_plan_node,
-    validate_vector_batch_payload,
 )
 from app.core.exceptions import SchemaValidationError
 from app.core.jev_classifier import JevClassificationResult
@@ -183,8 +179,8 @@ def test_ipc_payload_serialization_with_domain_models():
     assert ipc_decrypted["pre_fetched_corpus"]["examples"][0]["filepath"] == "a.txt"
 
 
-def test_sorting_plan_node_and_plan_validation():
-    """Test SortingPlanNodeModel and SortingPlanModel contracts."""
+def test_sorting_plan_node_validation():
+    """Test SortingPlanNodeModel contract."""
     node_payload = {
         "__type__": "file",
         "routed_by": "jev_classifier",
@@ -193,7 +189,7 @@ def test_sorting_plan_node_and_plan_validation():
         "sensitivity_rating": "HIGH",
     }
 
-    node = validate_sorting_plan_node(node_payload)
+    node = SortingPlanNodeModel.model_validate(node_payload)
     assert isinstance(node, SortingPlanNodeModel)
     assert isinstance(node, DictCompatMixin)
     assert issubclass(SortingPlanNodeModel, DictCompatMixin)
@@ -204,38 +200,6 @@ def test_sorting_plan_node_and_plan_validation():
     assert node.category == "Financial"
     assert node["confidence"] == 0.92
     assert node.dict()["__type__"] == "file"
-
-    plan_payload = {"nodes": {"Financial": {"report.pdf": node.dict()}}}
-
-    plan_model = SortingPlanModel.model_validate(plan_payload)
-    assert "Financial" in plan_model
-    assert plan_model.get("nodes")["Financial"]["report.pdf"]["category"] == "Financial"
-
-
-def test_vector_batch_payload_validation():
-    """Test VectorBatchPayloadModel validation."""
-    payload = {
-        "base_dir": "/tmp/workspace",
-        "vectors": {
-            "file1.pdf": [0.1, 0.2, 0.3],
-            "file2.pdf": None,
-        },
-        "metadata": {"count": 2},
-    }
-
-    model = validate_vector_batch_payload(payload)
-    assert isinstance(model, VectorBatchPayloadModel)
-    assert isinstance(model, DictCompatMixin)
-    assert issubclass(VectorBatchPayloadModel, DictCompatMixin)
-    assert model.base_dir == "/tmp/workspace"
-    assert len(model.vectors) == 2
-
-    invalid_payload = {
-        "vectors": "not_a_dict",
-    }
-
-    with pytest.raises((SchemaValidationError, ValidationError)):
-        validate_vector_batch_payload(invalid_payload)
 
 
 def test_pydantic_validation_latency_sla():
@@ -274,7 +238,7 @@ def test_pydantic_validation_latency_sla():
 
 
 def test_domain_contracts_containment_checks():
-    """Verify containment check (__contains__) behavior for all 6 domain contract models without deprecation warnings."""
+    """Verify containment check (__contains__) behavior for all 4 domain contract models without deprecation warnings."""
     # 1. QuarantineRecordModel
     q_rec = QuarantineRecordModel(job_id="q1", custom_extra="extra_val")
     assert "job_id" in q_rec
@@ -289,37 +253,19 @@ def test_domain_contracts_containment_checks():
     assert "extra_prop" in node
     assert "unknown_field" not in node
 
-    # 3. SortingPlanModel
-    plan = SortingPlanModel(
-        nodes={"node1": {}}, model_status="HEALTHY", extra_info="test"
-    )
-    assert "node1" in plan
-    assert "nodes" in plan
-    assert "model_status" in plan
-    assert "extra_info" in plan
-    assert "absent_key" not in plan
-
-    # 4. CorpusExampleModel
+    # 3. CorpusExampleModel
     example = CorpusExampleModel(filepath="a/b.txt", extra_tag="tag1")
     assert "filepath" in example
     assert "text" in example
     assert "extra_tag" in example
     assert "missing" not in example
 
-    # 5. CorpusPreFetchBatchModel
+    # 4. CorpusPreFetchBatchModel
     batch = CorpusPreFetchBatchModel(custom_meta="val")
     assert "model_metadata" in batch
     assert "examples" in batch
     assert "custom_meta" in batch
     assert "missing" not in batch
-
-    # 6. VectorBatchPayloadModel
-    vector_payload = VectorBatchPayloadModel(base_dir="/tmp", extra_v="val")
-    assert "base_dir" in vector_payload
-    assert "vectors" in vector_payload
-    assert "metadata" in vector_payload
-    assert "extra_v" in vector_payload
-    assert "missing" not in vector_payload
 
 
 def test_refactored_domain_models_inherit_dict_compat_mixin():
@@ -328,7 +274,6 @@ def test_refactored_domain_models_inherit_dict_compat_mixin():
         QuarantineRecordModel,
         SortingPlanNodeModel,
         CorpusExampleModel,
-        VectorBatchPayloadModel,
     ]
     for model_cls in refactored_models:
         assert issubclass(model_cls, DictCompatMixin)

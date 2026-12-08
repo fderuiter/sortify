@@ -323,58 +323,6 @@ class SortingPlanNodeModel(DictCompatMixin, BaseModel):
         return v
 
 
-class SortingPlanModel(BaseModel):
-    """Pydantic v2 contract model for complete sorting plans."""
-
-    nodes: dict[str, Any] = Field(default_factory=dict)
-    model_status: str = "HEALTHY"
-    degradation_reason: str | None = None
-    recovery_action: str | None = None
-    suggested_recovery_action: str | None = None
-    failure_reason: str | None = None
-    invalid_locks: dict[str, str] = Field(default_factory=dict)
-    scan_diagnostics: dict[str, Any] = Field(default_factory=dict)
-
-    model_config = ConfigDict(extra="allow")
-
-    def __getitem__(self, item: str) -> Any:
-        """Provide item lookup subscripting for plan node dictionary compatibility."""
-        if item in self.nodes:
-            return self.nodes[item]
-        try:
-            return getattr(self, item)
-        except AttributeError:
-            raise KeyError(item) from None
-
-    def get(self, item: str, default: Any = None) -> Any:
-        """Provide dictionary get method for plan nodes."""
-        if item in self.nodes:
-            return self.nodes[item]
-        return getattr(self, item, default)
-
-    def __contains__(self, item: str) -> bool:
-        """Provide in containment check for plan nodes."""
-        if item in self.nodes or item in type(self).model_fields:
-            return True
-        return self.__pydantic_extra__ is not None and item in self.__pydantic_extra__
-
-    def items(self) -> Any:
-        """Return plan dictionary items."""
-        return self.nodes.items()
-
-    def keys(self) -> Any:
-        """Return plan dictionary keys."""
-        return self.nodes.keys()
-
-    def values(self) -> Any:
-        """Return plan dictionary values."""
-        return self.nodes.values()
-
-    def dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """Provide dict conversion method for backward compatibility."""
-        return self.model_dump(*args, **kwargs)
-
-
 class CorpusExampleModel(DictCompatMixin, BaseModel):
     """Pydantic v2 contract model for individual historical corpus examples."""
 
@@ -431,16 +379,6 @@ class CorpusPreFetchBatchModel(BaseModel):
         return self.model_dump(*args, **kwargs)
 
 
-class VectorBatchPayloadModel(DictCompatMixin, BaseModel):
-    """Pydantic v2 contract model for vector batch payloads."""
-
-    base_dir: str | None = None
-    vectors: dict[str, list[float] | None] = Field(default_factory=dict)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-    model_config = ConfigDict(extra="allow")
-
-
 def validate_quarantine_record(payload: Any) -> QuarantineRecordModel:
     """Validate quarantine record payload against QuarantineRecordModel."""
     if isinstance(payload, QuarantineRecordModel):
@@ -455,8 +393,7 @@ def validate_quarantine_record(payload: Any) -> QuarantineRecordModel:
             extra={"payload": str(payload), "error": str(err)},
         )
         raise SchemaValidationError(
-            f"QuarantineRecordModel validation failed: {err}",
-            payload_context=str(payload),
+            f"QuarantineRecordModel validation failed: {err}"
         ) from err
 
 
@@ -476,8 +413,7 @@ def validate_jev_classification_result(payload: Any) -> JevClassificationResult:
             extra={"payload": str(payload), "error": str(err)},
         )
         raise SchemaValidationError(
-            f"JevClassificationResult validation failed: {err}",
-            payload_context=str(payload),
+            f"JevClassificationResult validation failed: {err}"
         ) from err
 
 
@@ -497,48 +433,7 @@ def validate_corpus_prefetch_batch(payload: Any) -> CorpusPreFetchBatchModel:
             extra={"payload": str(payload), "error": str(err)},
         )
         raise SchemaValidationError(
-            f"CorpusPreFetchBatchModel validation failed: {err}",
-            payload_context=str(payload),
-        ) from err
-
-
-def validate_vector_batch_payload(payload: Any) -> VectorBatchPayloadModel:
-    """Validate vector batch payload against VectorBatchPayloadModel."""
-    if isinstance(payload, VectorBatchPayloadModel):
-        return payload
-    try:
-        if isinstance(payload, dict):
-            return VectorBatchPayloadModel.model_validate(payload)
-        raise ValueError(
-            f"Expected dict or VectorBatchPayloadModel, got {type(payload)}"
-        )
-    except (ValidationError, ValueError, TypeError) as err:
-        logger.error(
-            "Schema contract validation failed for VectorBatchPayloadModel",
-            extra={"payload": str(payload), "error": str(err)},
-        )
-        raise SchemaValidationError(
-            f"VectorBatchPayloadModel validation failed: {err}",
-            payload_context=str(payload),
-        ) from err
-
-
-def validate_sorting_plan_node(payload: Any) -> SortingPlanNodeModel:
-    """Validate sorting plan node payload against SortingPlanNodeModel."""
-    if isinstance(payload, SortingPlanNodeModel):
-        return payload
-    try:
-        if isinstance(payload, dict):
-            return SortingPlanNodeModel.model_validate(payload)
-        raise ValueError(f"Expected dict or SortingPlanNodeModel, got {type(payload)}")
-    except (ValidationError, ValueError, TypeError) as err:
-        logger.error(
-            "Schema contract validation failed for SortingPlanNodeModel",
-            extra={"payload": str(payload), "error": str(err)},
-        )
-        raise SchemaValidationError(
-            f"SortingPlanNodeModel validation failed: {err}",
-            payload_context=str(payload),
+            f"CorpusPreFetchBatchModel validation failed: {err}"
         ) from err
 
 

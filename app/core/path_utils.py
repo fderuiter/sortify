@@ -642,19 +642,6 @@ def _sanitize_folder_key_with_base(
     return s, transformed
 
 
-def sanitize_folder_key(key: str) -> tuple[str, bool]:
-    """Sanitize a folder hierarchy key to be OS-safe and clean.
-
-    Strips secret patterns, PII expressions, path traversal elements, removes null bytes,
-    replaces illegal filesystem characters and slashes with safe delimiters,
-    strips trailing dots/spaces, and maps OS-reserved names to safe variants.
-    Accepts and preserves validated absolute destination paths.
-
-    Returns (safe_key, transformed).
-    """
-    return _sanitize_folder_key_with_base(key)
-
-
 def _disambiguate_key(existing_keys, key: str, is_file: bool = True) -> str:
     """Disambiguate a key if it already exists in existing_keys."""
     if key not in existing_keys:
@@ -957,14 +944,6 @@ def _sanitize_plan_with_base(
             sanitized_plan[key] = content
 
     return sanitized_plan, warnings
-
-
-def sanitize_plan(plan: Any) -> tuple[dict, list[str]]:
-    """Recursively sanitize folder keys, leaf file names, and target filenames in a plan dictionary or SortingPlan.
-
-    Returns (sanitized_plan, warnings).
-    """
-    return _sanitize_plan_with_base(plan)
 
 
 def is_valid_name(name: str) -> bool:

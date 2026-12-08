@@ -246,13 +246,6 @@ class VerificationEngine:
         )
 
     @staticmethod
-    def sanitize_plan(plan: dict) -> tuple[dict, list[str]]:
-        """Sanitize plan folder keys and file targets, returning (sanitized_plan, warnings)."""
-        from app.core.path_utils import sanitize_plan as _sp
-
-        return _sp(plan)
-
-    @staticmethod
     def verify_plan_integrity(
         base_dir: str, plan: Any, conflict_policy: str = "skip"
     ) -> dict:

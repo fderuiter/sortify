@@ -7,7 +7,11 @@ import time
 from textual.widgets import Input, Label, Select
 
 from app.config import AppSettings
-from app.core.path_utils import _is_absolute_path, sanitize_folder_key, sanitize_plan
+from app.core.path_utils import (
+    _is_absolute_path,
+    _sanitize_folder_key_with_base,
+    _sanitize_plan_with_base,
+)
 from app.core.verifier import VerificationEngine
 from app.ui.modals.edit import ReassignModal, RenameModal, RenameResult
 from app.ui.tui import AutoSorterTUI
@@ -38,27 +42,27 @@ def test_is_absolute_path_detection():
 
 
 def test_sanitize_folder_key_preserves_absolute_paths():
-    """Verify sanitize_folder_key accepts and preserves validated absolute paths."""
+    """Verify _sanitize_folder_key_with_base accepts and preserves validated absolute paths."""
     posix_path = "/Volumes/External/Backup_2026"
-    safe_posix, transformed = sanitize_folder_key(posix_path)
+    safe_posix, transformed = _sanitize_folder_key_with_base(posix_path)
     assert safe_posix == posix_path
     assert transformed is False
 
     win_path = r"D:\External\Backup_2026"
-    safe_win, transformed_win = sanitize_folder_key(win_path)
+    safe_win, transformed_win = _sanitize_folder_key_with_base(win_path)
     assert safe_win == win_path
     assert transformed_win is False
 
     # Traversal segments in absolute path must be stripped
     traversal_path = "/Volumes/Backup/../etc/passwd"
-    safe_traversal, trans_trav = sanitize_folder_key(traversal_path)
+    safe_traversal, trans_trav = _sanitize_folder_key_with_base(traversal_path)
     assert trans_trav is True
     assert ".." not in safe_traversal
     assert safe_traversal == "/Volumes/Backup/etc/passwd"
 
 
 def test_sanitize_plan_preserves_absolute_destination_keys():
-    """Verify sanitize_plan preserves absolute destination directories without flattening."""
+    """Verify _sanitize_plan_with_base preserves absolute destination directories without flattening."""
     raw_plan = {
         "/Volumes/Backup/Finance": {
             "invoice.pdf": {
@@ -75,7 +79,7 @@ def test_sanitize_plan_preserves_absolute_destination_keys():
             }
         },
     }
-    sanitized, warnings = sanitize_plan(raw_plan)
+    sanitized, warnings = _sanitize_plan_with_base(raw_plan)
     assert "/Volumes/Backup/Finance" in sanitized
     assert r"D:\Archive\Reports" in sanitized
     assert "invoice.pdf" in sanitized["/Volumes/Backup/Finance"]

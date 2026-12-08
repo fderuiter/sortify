@@ -22,6 +22,17 @@ def mock_find_abandoned_sessions(monkeypatch):
     )
 
 
+async def _wait_for_mounted_screen(pilot, screen_cls, *, max_pauses: int = 10):
+    """Drain pilot cycles until ``screen_cls`` is active and fully mounted."""
+    for _ in range(max_pauses):
+        await pilot.pause()
+        screen = pilot.app.screen
+        if isinstance(screen, screen_cls) and screen.is_mounted:
+            await pilot.pause()
+            return screen
+    return pilot.app.screen
+
+
 def test_wizard_modal_starter_templates_applied(tmp_path):
     """Verify clean wizard onboarding leaves starter packs unchecked, and checking packs populates settings."""
     from textual.widgets import Checkbox
@@ -34,9 +45,9 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
         app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
 
         async with app.run_test() as pilot:
-            await pilot.pause(0.2)
-            modal = app.screen
+            modal = await _wait_for_mounted_screen(pilot, WizardModal)
             assert isinstance(modal, WizardModal)
+            assert modal.is_mounted
 
             # Clean profile: all starter packs default to unchecked
             for pack in BUILTIN_STARTER_TEMPLATES:
@@ -45,7 +56,7 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
 
             # Finishing with none checked adds zero hidden rules
             modal.action_finish()
-            await pilot.pause(0.1)
+            await pilot.pause()
 
             scoped = settings.for_folder(app.base_dir)
             assert scoped.KEYWORD_RULES == {}
@@ -53,15 +64,15 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
 
             # Re-open wizard, opt into starter templates (default stages disabled for review), and finish
             modal2 = WizardModal(settings, current_dir=app.base_dir)
-            app.push_screen(modal2)
-            await pilot.pause(0.1)
+            await app.push_screen(modal2)
+            await pilot.pause()
             assert (
                 modal2.query_one("#chk-wizard-stage-disabled", Checkbox).value is True
             )
             modal2.query_one("#chk-template-financial_tax", Checkbox).value = True
             modal2.query_one("#chk-template-personal_admin", Checkbox).value = True
             modal2.action_finish()
-            await pilot.pause(0.1)
+            await pilot.pause()
 
             scoped_after = settings.for_folder(app.base_dir)
             assert "invoice" in scoped_after.DISABLED_KEYWORD_RULES
@@ -71,12 +82,12 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
 
             # Opting out of disabled staging writes active rules immediately
             modal3 = WizardModal(settings, current_dir=app.base_dir)
-            app.push_screen(modal3)
-            await pilot.pause(0.1)
+            await app.push_screen(modal3)
+            await pilot.pause()
             modal3.query_one("#chk-wizard-stage-disabled", Checkbox).value = False
             modal3.query_one("#chk-template-office_hr", Checkbox).value = True
             modal3.action_finish()
-            await pilot.pause(0.1)
+            await pilot.pause()
 
             scoped_active = settings.for_folder(app.base_dir)
             assert "resume" in scoped_active.KEYWORD_RULES

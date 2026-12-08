@@ -56,7 +56,6 @@ REDUNDANT_DICT_MODELS = {
     "QuarantineRecordModel",
     "SortingPlanNodeModel",
     "CorpusExampleModel",
-    "VectorBatchPayloadModel",
     "FoundEssentialDocument",
     "MissingEssentialDocument",
     "ClinicalComplianceResult",
@@ -797,7 +796,6 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
                         and self.current_class
                         not in (
                             "DictCompatMixin",
-                            "SortingPlanModel",
                             "CorpusPreFetchBatchModel",
                         )
                     )

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "21a7a89f1c5421209970181d3356b6efb20feb02277def537ea6326dcd959626"
+    "checksum": "2e768c379cd8bcecf25aea218d4938dd2f3c3d04984a9cc3f9e2082be87bedd4"
   },
   "classes": [
     {
@@ -105,31 +105,7 @@
     {
       "class_name": "SchemaValidationError",
       "decorators": [],
-      "methods": [
-        {
-          "async": false,
-          "decorators": [],
-          "name": "__init__",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            },
-            {
-              "annotation": "str",
-              "default": null,
-              "name": "message"
-            },
-            {
-              "annotation": "str | None",
-              "default": "None",
-              "name": "payload_context"
-            }
-          ],
-          "returns": "None"
-        }
-      ]
+      "methods": []
     },
     {
       "class_name": "SemanticEmbeddingError",

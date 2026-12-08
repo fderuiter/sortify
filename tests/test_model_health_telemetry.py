@@ -5,7 +5,6 @@ import pytest
 from app.core.analyzer import IncrementalAnalyzer, SortingPlan
 from app.core.analyzer_strategies import GenerativeNamingStrategy
 from app.core.db import Database, DBWorker
-from app.core.domain_contracts import SortingPlanModel
 from app.core.exceptions import (
     ArchiveCorruptionError,
     HashVerificationError,
@@ -169,16 +168,7 @@ def test_generative_naming_strategy_degradation_telemetry():
 
 
 def test_sorting_plan_diagnostic_metadata_contract():
-    """Verify SortingPlanModel and SortingPlan store and expose diagnostic metadata fields."""
-    plan_model = SortingPlanModel(
-        nodes={"Invoices": {}},
-        model_status="DEGRADED_FALLBACK",
-        degradation_reason="SHA-256 hash mismatch",
-        recovery_action="RE_DOWNLOAD_MODEL",
-    )
-    assert plan_model.model_status == "DEGRADED_FALLBACK"
-    assert plan_model.degradation_reason == "SHA-256 hash mismatch"
-
+    """Verify SortingPlan stores and exposes diagnostic metadata fields."""
     plan = SortingPlan(
         plan={"Invoices": {}},
         model_status="DEGRADED_FALLBACK",
