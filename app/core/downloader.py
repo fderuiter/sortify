@@ -1192,7 +1192,15 @@ def get_user_model_dir() -> str:
         from app.config import get_app_dir
 
         return str(get_app_dir() / "model")
-    except (OSError, ValueError, RuntimeError):
+    except (ImportError, OSError, ValueError, RuntimeError):
+        override = os.environ.get("AUTOSORTER_APP_DIR")
+        if override:
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                from pathlib import Path
+
+                app_dir = Path(override).resolve()
+                app_dir.mkdir(parents=True, exist_ok=True)
+                return str(app_dir / "model")
         return os.path.expanduser("~/.autosorter/model")
 
 

@@ -398,3 +398,29 @@ def test_tui_model_manager_mirror_controls_and_offline_zip_hydration(tmp_path):
             assert "hydrated" in modal.get_last_announcement().lower()
 
     asyncio.run(_test())
+
+
+def test_get_user_model_dir_falls_back_when_app_config_import_fails(
+    tmp_path, monkeypatch
+):
+    """get_user_model_dir falls back cleanly when app.config cannot be imported (e.g. --no-project without pydantic)."""
+    import builtins
+
+    from app.core.downloader import get_user_model_dir
+
+    real_import = builtins.__import__
+
+    def _blocking_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "app.config":
+            raise ModuleNotFoundError("No module named 'pydantic'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    custom_app_dir = tmp_path / "offline_app_dir"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(custom_app_dir))
+    monkeypatch.setattr(builtins, "__import__", _blocking_import)
+
+    assert Path(get_user_model_dir()).resolve() == (custom_app_dir / "model").resolve()
+    assert custom_app_dir.is_dir()
+
+    monkeypatch.delenv("AUTOSORTER_APP_DIR", raising=False)
+    assert get_user_model_dir() == os.path.expanduser("~/.autosorter/model")
