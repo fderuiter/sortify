@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "190b827715e4edd7c5e73853cd32bec4aee507f6252572f5808aef88d98cccd9"
+    "checksum": "df017f071c33abd317915416807d6b6f0f82b7fa15b2b4de97fa918167b36071"
   },
   "classes": [
     {
@@ -142,6 +142,34 @@
         }
       ],
       "returns": null
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "compute_extraction_cache_key",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_hash"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "ext"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "ocr_ready"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,

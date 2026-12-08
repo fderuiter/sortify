@@ -3152,7 +3152,7 @@ class IncrementalAnalyzer:
                     "__type__": "file",
                     "routed_by": rule_type,
                     "match": expression,
-                    "status": status,
+                    "extraction_status": status,
                 }
                 f_date = resolved_dates_map.get(f)
                 if f_date:
@@ -3183,7 +3183,7 @@ class IncrementalAnalyzer:
                     "__type__": "file",
                     "routed_by": rule_type,
                     "match": keyword,
-                    "status": status,
+                    "extraction_status": status,
                 }
 
             # Inject Historical Assignments and handle conflicts
@@ -3254,7 +3254,7 @@ class IncrementalAnalyzer:
 
                 info = {
                     "__type__": "file",
-                    "status": status,
+                    "extraction_status": status,
                 }
 
                 matched_pol = matched_policies_map.get(f)
@@ -3355,7 +3355,7 @@ class IncrementalAnalyzer:
                             "__type__": "file",
                             "routed_by": "fallback",
                             "match": "none",
-                            "status": status,
+                            "extraction_status": status,
                         }
 
             clean_plan = {}
@@ -3459,7 +3459,7 @@ class IncrementalAnalyzer:
                                     "__type__": "file",
                                     "routed_by": "historical",
                                     "match": "user assignment",
-                                    "status": None,
+                                    "extraction_status": None,
                                 }
                                 v = leaf_meta
                                 curr_node[k] = v
@@ -3522,7 +3522,7 @@ class IncrementalAnalyzer:
                         "source_root": s_root_u or base_dir,
                         "routed_by": "historical",
                         "match": "user assignment",
-                        "status": None,
+                        "extraction_status": None,
                         "target_filename": dest_key,
                         "rename_source": (
                             "Manual"
@@ -3603,7 +3603,7 @@ class IncrementalAnalyzer:
                             "relative_source": rel_src,
                             "source_root": src_root,
                             "routed_by": "clustering",
-                            "status": None,
+                            "extraction_status": None,
                         }
                         leaf_date = resolved_dates_map.get(k) or resolve_disk_file_date(
                             os.path.join(src_root, raw_k)

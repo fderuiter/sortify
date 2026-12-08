@@ -168,6 +168,36 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
                 )
 
                 yield Heading(
+                    "OCR & Audio Extraction Engines (Local Setup):",
+                    level=2,
+                    classes="field-label",
+                )
+                yield Label(
+                    "EasyOCR Status: Checking...",
+                    id="lbl-ocr-status",
+                    classes="info-label",
+                    markup=False,
+                )
+                yield Label(
+                    "",
+                    id="lbl-ocr-guidance",
+                    classes="guidance-label",
+                    markup=False,
+                )
+                yield Label(
+                    "Whisper Audio Status: Checking...",
+                    id="lbl-whisper-status",
+                    classes="info-label",
+                    markup=False,
+                )
+                yield Label(
+                    "",
+                    id="lbl-whisper-guidance",
+                    classes="guidance-label",
+                    markup=False,
+                )
+
+                yield Heading(
                     "Download Progress & Throughput:", level=2, classes="field-label"
                 )
                 pb = ProgressBar(total=100, show_percentage=True, id="progress-bar")
@@ -309,6 +339,46 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
             if gen_runtime.get("llama_cpp_available")
             else "llama.cpp Runtime: Not installed ('smart-autosorter[ml]')"
         )
+
+        from app.core.model_registry import (
+            inspect_easyocr_runtime_state,
+            inspect_whisper_runtime_state,
+        )
+
+        ocr_state = inspect_easyocr_runtime_state(self.settings)
+        whisper_state = inspect_whisper_runtime_state(self.settings)
+
+        lbl_ocr_status = self.query_one("#lbl-ocr-status", Label)
+        lbl_ocr_guidance = self.query_one("#lbl-ocr-guidance", Label)
+        if ocr_state.get("ready"):
+            lbl_ocr_status.update(
+                f"EasyOCR Status: Ready ({ocr_state.get('display_dir')})"
+            )
+            lbl_ocr_guidance.update("")
+            lbl_ocr_guidance.display = False
+        elif ocr_state.get("status") == "WEIGHTS_MISSING":
+            lbl_ocr_status.update(
+                f"EasyOCR Status: Weights Missing ({ocr_state.get('display_dir')})"
+            )
+            lbl_ocr_guidance.update(str(ocr_state.get("detail") or ""))
+            lbl_ocr_guidance.display = True
+        else:
+            lbl_ocr_status.update("EasyOCR Status: Offline (ML Extra / Weights Absent)")
+            lbl_ocr_guidance.update(str(ocr_state.get("detail") or ""))
+            lbl_ocr_guidance.display = True
+
+        lbl_whisper_status = self.query_one("#lbl-whisper-status", Label)
+        lbl_whisper_guidance = self.query_one("#lbl-whisper-guidance", Label)
+        if whisper_state.get("ready"):
+            lbl_whisper_status.update("Whisper Audio Status: Ready (whisper + ffmpeg)")
+            lbl_whisper_guidance.update("")
+            lbl_whisper_guidance.display = False
+        else:
+            lbl_whisper_status.update(
+                f"Whisper Audio Status: Unavailable ({whisper_state.get('status')})"
+            )
+            lbl_whisper_guidance.update(str(whisper_state.get("detail") or ""))
+            lbl_whisper_guidance.display = True
 
         model_exists = os.path.exists(onnx_file) and os.path.getsize(onnx_file) > 0
         tmp_exists = os.path.exists(tmp_file)

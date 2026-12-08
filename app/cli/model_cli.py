@@ -185,9 +185,15 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
 
     if action == "status":
         from app.core.downloader import inspect_generative_runtime_state
+        from app.core.model_registry import (
+            inspect_easyocr_runtime_state,
+            inspect_whisper_runtime_state,
+        )
 
         runtime = get_ai_runtime_state(settings=settings, model_dir=model_dir)
         gen_runtime = inspect_generative_runtime_state()
+        ocr_runtime = inspect_easyocr_runtime_state(settings=settings)
+        whisper_runtime = inspect_whisper_runtime_state(settings=settings)
         onnx_ready = bool(runtime["onnxruntime_available"])
         onnx_capability_ready = bool(runtime["verified"] and onnx_ready)
         if onnx_capability_ready:
@@ -231,6 +237,24 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 "recovery_action": gen_runtime["recovery_action"],
                 "detail": gen_runtime["detail"],
             },
+            "easyocr": {
+                "ready": bool(ocr_runtime["ready"]),
+                "status": ocr_runtime["status"],
+                "package_available": bool(ocr_runtime["package_available"]),
+                "weights_present": bool(ocr_runtime["weights_present"]),
+                "model_dir": ocr_runtime["display_dir"],
+                "languages": ocr_runtime["languages"],
+                "detail": ocr_runtime["detail"],
+            },
+            "whisper": {
+                "ready": bool(whisper_runtime["ready"]),
+                "status": whisper_runtime["status"],
+                "whisper_available": bool(whisper_runtime["whisper_available"]),
+                "ffmpeg_available": bool(whisper_runtime["ffmpeg_available"]),
+                "whisper_path": whisper_runtime["whisper_path"],
+                "ffmpeg_path": whisper_runtime["ffmpeg_path"],
+                "detail": whisper_runtime["detail"],
+            },
         }
         if is_json:
             print(json.dumps(payload, indent=2))
@@ -269,6 +293,12 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
                 f"GGUF Location:     {gen_runtime['gguf_file'] or gen_runtime['model_path']}"
             )
             print(f"llama.cpp Runtime: {llama_text}")
+            print(
+                f"EasyOCR (OCR):     {ocr_runtime['status']} ({ocr_runtime['detail']})"
+            )
+            print(
+                f"Whisper (Audio):   {whisper_runtime['status']} ({whisper_runtime['detail']})"
+            )
         sys.exit(0)
 
     if action == "download":

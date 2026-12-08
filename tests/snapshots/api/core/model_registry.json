@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "de2650d5631ba6ae132730f6353132d87b0a1857e04618636ed2998b20608961"
+    "checksum": "b729201bc6442cd0ee96b55d53b586173fe65b2fc63e800baa3918d906c3cc97"
   },
   "classes": [
     {
@@ -380,5 +380,39 @@
       ]
     }
   ],
-  "functions": []
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "inspect_easyocr_runtime_state",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "inspect_whisper_runtime_state",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_easyocr_model_dir",
+      "parameters": [],
+      "returns": "str | None"
+    }
+  ]
 }

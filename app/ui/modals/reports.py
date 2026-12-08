@@ -55,14 +55,29 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         color: $text-muted;
         margin-bottom: 1;
     }
+    .diagnostic-banner {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+        padding: 0 1;
+        border: solid $warning;
+        color: $warning;
+    }
+    .diagnostic-banner-error {
+        border: solid $error;
+        color: $error;
+    }
     .field-label {
         margin-top: 1;
         text-style: bold;
     }
+    #pdf-density-section {
+        height: auto;
+    }
     .preview-table {
         height: auto;
-        min-height: 6;
-        max-height: 10;
+        min-height: 4;
+        max-height: 8;
         margin-top: 1;
         margin-bottom: 1;
         border: solid $primary-lighten-2;
@@ -79,7 +94,8 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         width: 100%;
         height: auto;
         min-height: 3;
-        max-height: 10;
+        max-height: 7;
+        overflow-y: auto;
         margin-top: 0;
         padding: 0 1;
         border: solid $accent;
@@ -95,6 +111,11 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         }
         &.compact .file-path-label {
             margin-bottom: 0;
+        }
+        &.compact .diagnostic-banner {
+            margin-bottom: 0;
+            padding: 0;
+            border: none;
         }
         &.compact .field-label {
             margin-top: 0;
@@ -146,6 +167,10 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         self.page_data: list[dict] = []
         self.sanitized_text: str = ""
         self.text_source: str = "missing"
+        self.ocr_ready: bool = True
+        self.ocr_state: dict[str, Any] = {}
+        self.extraction_status: str | None = None
+        self.is_encrypted: bool = False
 
     def compose(self) -> ComposeResult:
         """Compose modal dialog children widgets."""
@@ -166,6 +191,12 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 yield Label(
                     f"File: {os.path.basename(self.file_path)}",
                     classes="file-path-label",
+                )
+                yield Static(
+                    "",
+                    id="preview-diagnostic-banner",
+                    classes="diagnostic-banner hidden",
+                    markup=False,
                 )
 
                 with Vertical(id="pdf-density-section", classes=pdf_section_cls):
@@ -225,11 +256,38 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                     btn_save.tooltip = "Save density threshold to settings and apply"
                     yield btn_save
 
+    def _scrub_preview_string(self, text: str) -> str:
+        """Scrub user home paths and secret patterns from preview text and diagnostics."""
+        from app.core.path_utils import scrub_user_home_paths
+        from app.core.text_utils import sanitize_secret_patterns
+
+        return sanitize_secret_patterns(
+            scrub_user_home_paths(text),
+            replacement="[REDACTED]",
+        ).strip()
+
+    def _set_diagnostic_banner(self, message: str, *, is_error: bool = False) -> None:
+        """Show or hide the diagnostic banner with scrubbed text."""
+        try:
+            banner = self.query_one("#preview-diagnostic-banner", Static)
+        except QueryError:
+            return
+        cleaned = self._scrub_preview_string(message) if message else ""
+        if not cleaned:
+            banner.update("")
+            banner.add_class("hidden")
+            banner.remove_class("diagnostic-banner-error")
+            return
+        banner.update(cleaned)
+        banner.remove_class("hidden")
+        if is_error:
+            banner.add_class("diagnostic-banner-error")
+        else:
+            banner.remove_class("diagnostic-banner-error")
+
     def _load_sanitized_text(self) -> str:
         """Read and scrub extracted document text without network calls."""
         from app.core.extractor import _read_preview_text_offline
-        from app.core.path_utils import scrub_user_home_paths
-        from app.core.text_utils import sanitize_secret_patterns
 
         eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
         eff_base = (
@@ -246,13 +304,22 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         )
         self.text_source = source_kind
 
+        if raw_text and raw_text.startswith("[STATUS:"):
+            tag = raw_text[8:-1] if raw_text.endswith("]") else raw_text[8:]
+            self.extraction_status = tag
+            if tag.upper() == "ENCRYPTED":
+                self.is_encrypted = True
+                return (
+                    "[ENCRYPTED] This document is password-protected. "
+                    "Unlock or remove the password to extract and preview its text."
+                )
+            scrubbed_status = self._scrub_preview_string(tag)
+            return f"[STATUS: {scrubbed_status}]"
+
         if not raw_text or not raw_text.strip():
             return "(No extractable text found in document.)"
 
-        scrubbed = sanitize_secret_patterns(
-            scrub_user_home_paths(raw_text),
-            replacement="[REDACTED]",
-        ).strip()
+        scrubbed = self._scrub_preview_string(raw_text)
         if not scrubbed:
             return "(No extractable text found in document.)"
 
@@ -260,31 +327,143 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             scrubbed = scrubbed[: self.MAX_PREVIEW_CHARS] + "\n... [Preview truncated]"
         return scrubbed
 
+    def _render_pdf_live_preview_text(self) -> str:
+        """Build live per-page scrubbed preview text reflecting the current density threshold."""
+        if not self.page_data:
+            return self.sanitized_text
+
+        blocks: list[str] = []
+        for page in self.page_data:
+            idx = page.get("page_index", 1)
+            char_count = int(page.get("char_count", 0))
+            has_vector = bool(page.get("has_vector", False))
+            raw_embedded = str(page.get("embedded_text") or "")
+            scrubbed_embedded = self._scrub_preview_string(raw_embedded)
+            is_standard = char_count >= self.current_threshold and not has_vector
+            if is_standard:
+                header = f"[Page {idx} - Standard embedded text]"
+            elif self.ocr_ready:
+                reason = (
+                    "vector graphics detected"
+                    if has_vector
+                    else f"{char_count} embedded chars < threshold {self.current_threshold}"
+                )
+                header = f"[Page {idx} - {reason}, flagged for OCR on rescan]"
+            else:
+                header = (
+                    f"[Page {idx} - {char_count} embedded chars, "
+                    "OCR skipped because EasyOCR weights are offline]"
+                )
+            if scrubbed_embedded:
+                blocks.append(f"{header}\n{scrubbed_embedded}")
+            else:
+                blocks.append(f"{header}\n(No embedded text on page {idx}.)")
+
+        rendered = "\n\n".join(blocks)
+        if len(rendered) > self.MAX_PREVIEW_CHARS:
+            rendered = rendered[: self.MAX_PREVIEW_CHARS] + "\n... [Preview truncated]"
+        return rendered
+
+    def _update_preview_text(self) -> None:
+        """Refresh the `#preview-extracted-text` widget for the active file and threshold."""
+        display_text = (
+            self._render_pdf_live_preview_text()
+            if (self.is_pdf and self.page_data and not self.is_encrypted)
+            else self.sanitized_text
+        )
+        self.sanitized_text = display_text
+        try:
+            text_widget = self.query_one("#preview-extracted-text", Static)
+            text_widget.update(display_text)
+        except QueryError:
+            return
+
     def on_mount(self) -> None:
         """Handle modal mount event and populate initial preview data."""
         super().on_mount()
+        from app.core.model_registry import (
+            inspect_easyocr_runtime_state,
+            inspect_whisper_runtime_state,
+        )
+
         table = self.query_one("#preview-table", DataTable)
         table.add_columns("Page", "Embedded Chars", "Vector Paths", "Predicted Status")
 
+        ext = os.path.splitext(self.file_path)[1].lower()
+        self.ocr_state = inspect_easyocr_runtime_state(self.settings)
+        self.ocr_ready = bool(self.ocr_state.get("ready", False))
+
         if self.is_pdf:
+            import pypdf.errors
+
             from app.core.extractor_strategies import PdfExtractor
 
             extractor = PdfExtractor()
-            # Light structural analysis without EasyOCR model passes
-            self.page_data = extractor.preview_pdf_density(
-                self.file_path, density_threshold=self.current_threshold
-            )
+            try:
+                # Light structural analysis without EasyOCR model passes
+                self.page_data = extractor.preview_pdf_density(
+                    self.file_path, density_threshold=self.current_threshold
+                )
+            except pypdf.errors.FileNotDecryptedError:
+                self.is_encrypted = True
+                self.extraction_status = "ENCRYPTED"
+                self.page_data = []
             self._update_table()
 
         self.sanitized_text = self._load_sanitized_text()
-        try:
-            text_widget = self.query_one("#preview-extracted-text", Static)
-            text_widget.update(self.sanitized_text)
-        except Exception:
-            pass
+        if self.is_encrypted or self.extraction_status == "ENCRYPTED":
+            self._set_diagnostic_banner(
+                "ENCRYPTED: This document is password-protected. "
+                "Unlock or remove the password to extract text.",
+                is_error=True,
+            )
+            if self.is_pdf:
+                with contextlib.suppress(QueryError):
+                    self.query_one("#preview-summary-label", Label).update(
+                        "Status: ENCRYPTED (Password-protected PDF — unlock file to inspect pages)"
+                    )
+        elif self.is_pdf and not self.ocr_ready:
+            display_dir = str(self.ocr_state.get("display_dir") or "~/.EasyOCR/model")
+            self._set_diagnostic_banner(
+                f"WARNING: EasyOCR weights not found in {display_dir}. "
+                "Pages below threshold cannot run OCR until provisioned "
+                "(see [Ctrl+G] Model Manager).",
+                is_error=False,
+            )
+        elif (
+            ext in (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp")
+            and not self.ocr_ready
+        ):
+            self._set_diagnostic_banner(
+                f"WARNING: {self.ocr_state.get('detail', 'EasyOCR is offline.')}",
+                is_error=False,
+            )
+        elif ext in (".mp3", ".wav", ".m4a"):
+            whisper_state = inspect_whisper_runtime_state(self.settings)
+            if not whisper_state.get("ready"):
+                self._set_diagnostic_banner(
+                    f"WARNING: {whisper_state.get('detail', 'Whisper audio transcription unavailable.')}",
+                    is_error=False,
+                )
+        elif self.extraction_status and self.extraction_status.upper().startswith(
+            "ERROR"
+        ):
+            self._set_diagnostic_banner(
+                f"WARNING: {self.extraction_status}",
+                is_error=True,
+            )
+        elif "[Truncated:" in self.sanitized_text:
+            self._set_diagnostic_banner(
+                "WARNING: Document exceeded configured extraction budget and was truncated.",
+                is_error=False,
+            )
+
+        self._update_preview_text()
 
         fname = os.path.basename(self.file_path)
-        if self.is_pdf:
+        if self.is_encrypted:
+            self.announce(f"Opened extraction preview for encrypted file '{fname}'.")
+        elif self.is_pdf:
             self.announce(
                 f"Opened PDF extraction preview for '{fname}' ({len(self.page_data)} page(s))."
             )
@@ -305,7 +484,8 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 status_text = Text("STANDARD", style="bold green")
                 std_count += 1
             else:
-                status_text = Text("RASTERIZED", style="bold yellow")
+                badge_label = "RASTERIZED" if self.ocr_ready else "OCR OFFLINE"
+                status_text = Text(badge_label, style="bold yellow")
                 rast_count += 1
 
             vector_str = "Yes" if has_vector else "No"
@@ -317,8 +497,10 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             )
 
         summary_label = self.query_one("#preview-summary-label", Label)
+        ocr_label = "Rasterized (OCR)" if self.ocr_ready else "OCR Offline"
         summary_label.update(
-            f"Total Pages: {len(self.page_data)} | Standard: {std_count} | Rasterized (OCR): {rast_count}"
+            f"Total Pages: {len(self.page_data)} | Standard: {std_count} | "
+            f"{ocr_label}: {rast_count} (Save & Apply rescans workspace)"
         )
 
     def _format_slider_announcement(self, val: int) -> str:
@@ -329,14 +511,15 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             if p.get("char_count", 0) >= val and not p.get("has_vector", False)
         )
         rast_count = len(self.page_data) - std_count
+        offline_suffix = "" if self.ocr_ready else ", OCR offline"
         return (
             f"Density threshold set to {val}: {len(self.page_data)} total pages "
-            f"({std_count} standard, {rast_count} rasterized)"
+            f"({std_count} standard, {rast_count} rasterized{offline_suffix})"
         )
 
     @on(DensitySlider.Changed, "#preview-slider-threshold")
     def _on_slider_changed(self, event: DensitySlider.Changed) -> None:
-        """Handle slider value changes by updating input and re-evaluating preview table."""
+        """Handle slider value changes by updating input, table, and live preview text."""
         if self.current_threshold != event.value:
             self.current_threshold = event.value
             try:
@@ -346,10 +529,11 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             except Exception:
                 pass
             self._update_table()
+            self._update_preview_text()
 
     @on(Input.Changed, "#preview-input-threshold")
     def _on_input_changed(self, event: Input.Changed) -> None:
-        """Handle input text changes by updating slider and re-evaluating preview table."""
+        """Handle input text changes by updating slider, table, and live preview text."""
         try:
             val = int(event.value.strip())
             if val >= 0 and self.current_threshold != val:
@@ -364,6 +548,7 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 except Exception:
                     pass
                 self._update_table()
+                self._update_preview_text()
         except Exception:
             pass
 
@@ -380,7 +565,11 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
     @on(Button.Pressed, "#btn-preview-cancel")
     def action_cancel(self) -> None:
         """Cancel preview dialog and dismiss modal."""
-        self.announce("Cancelled PDF extraction preview.")
+        self.announce(
+            "Cancelled PDF extraction preview."
+            if self.is_pdf
+            else "Closed document extraction preview."
+        )
         self.dismiss(None)
 
 

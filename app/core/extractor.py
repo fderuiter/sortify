@@ -4,7 +4,9 @@ This module provides utilities to read text from various file formats.
 """
 
 import concurrent.futures
+import hashlib
 import inspect
+import json
 import logging
 import os
 import threading
@@ -142,6 +144,66 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+_IMAGE_OCR_EXTENSIONS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp"}
+)
+_TABULAR_EXTENSIONS: frozenset[str] = frozenset({".csv", ".tsv", ".xlsx", ".xls"})
+
+
+def compute_extraction_cache_key(
+    file_hash: str,
+    ext: str,
+    settings: Any = None,
+    *,
+    ocr_ready: bool | None = None,
+) -> str:
+    """Compute a parameter-aware extraction cache key without changing the DB schema.
+
+    For PDFs and OCR-backed image files, combines ``file_hash`` with a SHA-256
+    digest of relevant extraction parameters (such as ``PDF_TEXT_DENSITY_THRESHOLD``,
+    ``VISION_ENGINE``, ``OCR_LANGUAGES``, and offline EasyOCR readiness) so
+    changing thresholds or provisioning OCR weights invalidates stale cache rows.
+    Non-PDF/non-image files return ``file_hash`` unchanged.
+    """
+    norm_ext = str(ext or "").lower()
+    if not file_hash or (norm_ext != ".pdf" and norm_ext not in _IMAGE_OCR_EXTENSIONS):
+        return file_hash
+
+    if ocr_ready is None:
+        from app.core.model_registry import inspect_easyocr_runtime_state
+
+        ocr_ready = bool(inspect_easyocr_runtime_state(settings).get("ready", False))
+
+    vision_engine = (
+        str(getattr(settings, "VISION_ENGINE", "easyocr") or "easyocr")
+        if settings
+        else "easyocr"
+    )
+    ocr_languages = (
+        str(getattr(settings, "OCR_LANGUAGES", "en") or "en") if settings else "en"
+    )
+
+    params: dict[str, Any] = {
+        "ext": norm_ext,
+        "ocr_ready": bool(ocr_ready),
+        "vision_engine": vision_engine,
+        "ocr_languages": ocr_languages,
+    }
+    if norm_ext == ".pdf":
+        params["pdf_text_density_threshold"] = int(
+            getattr(settings, "PDF_TEXT_DENSITY_THRESHOLD", 50) if settings else 50
+        )
+    else:
+        params["image_max_dimension"] = int(
+            getattr(settings, "IMAGE_MAX_DIMENSION", 1000) if settings else 1000
+        )
+
+    digest = hashlib.sha256(
+        json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{file_hash}:ext:{digest}"
+
+
 def get_file_hash(file_path: str) -> str:
     """Calculate the SHA-256 hash of a file.
 
@@ -270,8 +332,18 @@ def extract_file_text(
                 truncated_bounds = raw_text.truncated_bounds or truncated_bounds
 
             if truncated:
+                is_tabular = ext in _TABULAR_EXTENSIONS
+                log_prefix = (
+                    "Tabular extraction truncated"
+                    if is_tabular
+                    else "Text extraction truncated"
+                )
+                notif_caption = (
+                    "Spreadsheet Truncation" if is_tabular else "Document Truncation"
+                )
+                notif_kind = "Tabular" if is_tabular else "Text"
                 logger.warning(
-                    f"Tabular extraction truncated for {file_path}: reason={truncation_reason}, bounds={truncated_bounds}",
+                    f"{log_prefix} for {file_path}: reason={truncation_reason}, bounds={truncated_bounds}",
                     extra={
                         "file_path": file_path,
                         "truncation_reason": truncation_reason,
@@ -282,9 +354,9 @@ def extract_file_text(
                     notif_mgr = _get_notification_manager()
                     if notif_mgr is not None:
                         notif_mgr.notify(
-                            message=f"Tabular extraction reached boundary and truncated {os.path.basename(file_path)} ({truncation_reason})",
+                            message=f"{notif_kind} extraction reached boundary and truncated {os.path.basename(file_path)} ({truncation_reason})",
                             type="warning",
-                            caption="Spreadsheet Truncation",
+                            caption=notif_caption,
                             file_path=file_path,
                             truncation_reason=truncation_reason,
                             truncated_bounds=truncated_bounds,
@@ -390,6 +462,7 @@ def _read_preview_text_offline(
 
     with block_external_network("inline document preview"):
         abs_path = os.path.abspath(file_path)
+        cached_status_marker: str | None = None
 
         # 1. Prefer cached decrypted document text from Database.get_document
         if db is not None and hasattr(db, "get_document"):
@@ -421,9 +494,16 @@ def _read_preview_text_offline(
                     cached_text = str(cached["extracted_text"])
                     if cached_text and not cached_text.startswith("[STATUS:"):
                         return cached_text, "cache"
+                    if (
+                        cached_text.startswith("[STATUS:")
+                        and cached_status_marker is None
+                    ):
+                        cached_status_marker = cached_text
 
         # 2. Local offline extraction fallback without heavy ML model downloads
         if not os.path.isfile(abs_path):
+            if cached_status_marker:
+                return cached_status_marker, "status"
             return "", "missing"
 
         ext = os.path.splitext(abs_path)[1].lower()
@@ -437,6 +517,8 @@ def _read_preview_text_offline(
                     for page in reader.pages:
                         try:
                             page_txt = page.extract_text() or ""
+                        except pypdf.errors.FileNotDecryptedError:
+                            raise
                         except (
                             pypdf.errors.PyPdfError,
                             OSError,
@@ -450,6 +532,8 @@ def _read_preview_text_offline(
                         if page_txt.strip():
                             pages_text.append(page_txt.strip())
                 return sanitize_text("\n\n".join(pages_text)), "local"
+            except pypdf.errors.FileNotDecryptedError:
+                return "[STATUS:ENCRYPTED]", "status"
             except (
                 pypdf.errors.PyPdfError,
                 OSError,
@@ -461,6 +545,8 @@ def _read_preview_text_offline(
                 logger.debug(
                     "Offline PDF text preview failed for %s: %s", abs_path, exc
                 )
+                if cached_status_marker:
+                    return cached_status_marker, "status"
                 return "", "missing"
 
         if ext in (
@@ -474,14 +560,23 @@ def _read_preview_text_offline(
             ".wav",
             ".m4a",
         ):
+            if cached_status_marker:
+                return cached_status_marker, "status"
             return "", "provisional"
 
         if not registry.is_supported(ext):
+            if cached_status_marker:
+                return cached_status_marker, "status"
             return "", "missing"
 
         res = extract_file_text(abs_path, settings=settings, fast_triage=False)
         if isinstance(res, ExtractionResult):
-            return res.text or "", "local"
+            if res.status != ExtractionStatus.SUCCESS:
+                return str(res), "status"
+            body = res.text or ""
+            if res.truncated and res.truncation_reason:
+                body = f"{body}\n\n[Truncated: {res.truncation_reason}]"
+            return body, "local"
         return str(res or ""), "local"
 
 
@@ -496,11 +591,12 @@ def process_item_worker(
         item_path = os.path.join(src_root, rel_p) if src_root else item
         if os.path.isfile(item_path):
             _, ext = os.path.splitext(item_path)
-            file_hash = get_file_hash(item_path)
+            raw_hash = get_file_hash(item_path)
             if not registry.is_supported(ext):
-                return item, "[STATUS:UNSUPPORTED]", file_hash
+                return item, "[STATUS:UNSUPPORTED]", raw_hash
+            cache_key = compute_extraction_cache_key(raw_hash, ext, settings=settings)
             doc = db.get_document(src_root, rel_p) if db else None
-            if doc and doc["file_hash"] == file_hash:
+            if doc and doc["file_hash"] == cache_key:
                 cached_text = doc.get("extracted_text")
                 if cached_text is not None:
                     cached_str = str(cached_text)
@@ -508,15 +604,15 @@ def process_item_worker(
                         "[STATUS:BYPASSED]"
                     ):
                         # Skip extraction if unchanged and cache row is not a legacy bypass sentinel
-                        return item, cached_str, file_hash
+                        return item, cached_str, cache_key
 
             res = extract_file_text(
                 item_path, settings=settings, progress_callback=progress_callback
             )
             text = str(res)
             if db:
-                db.upsert_document(src_root, rel_p, file_hash, text)
-            return item, text, file_hash
+                db.upsert_document(src_root, rel_p, cache_key, text)
+            return item, text, cache_key
         elif os.path.isdir(item_path):
             return item, item, ""
     except Exception as e:

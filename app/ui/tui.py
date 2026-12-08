@@ -1937,7 +1937,11 @@ class AutoSorterTUI(
 
         def on_preview_closed(saved_val: int | None) -> None:
             if saved_val is not None:
-                self.announce(f"Updated extraction density threshold to {saved_val}.")
+                self.announce(
+                    f"Updated extraction density threshold to {saved_val}. Rescanning workspace..."
+                )
+                if hasattr(self, "action_scan_directory"):
+                    self.action_scan_directory()
 
         self.push_screen(
             ExtractionPreviewModal(
