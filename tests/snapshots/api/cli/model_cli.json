@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "b9d9635ce411e865ed4ba76bf2045cd7d4b97a1550d8d8595e63a079679e980e"
+    "checksum": "146fe4d14537645860121cb1840efa7cdb34578e33cbff5ea2a83b28b21179d8"
   },
   "classes": [],
   "cli": [
@@ -13,6 +13,18 @@
         "action": "store_true",
         "default": "default_val",
         "help": "Skip automatic AI model download and use local keyword/TF-IDF fallback"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--prefetch-without-runtime"
+      ],
+      "caller": "parser",
+      "keywords": {
+        "action": "store_true",
+        "default": "default_val",
+        "help": "Allow downloading ONNX model weights even when optional 'onnxruntime' is not installed"
       },
       "method": "add_argument"
     },

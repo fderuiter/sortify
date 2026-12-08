@@ -419,6 +419,30 @@ List of temporary or incomplete file extensions skipped during scanning and daem
 
 User consent state for local AI model downloads and semantic vector indexing: true (granted), false (declined; unloads models and scrubs vectors), or null (not yet prompted).
 
+### `GENERATIVE_MODEL_PATH`
+- **Type**: `str`
+- **Default**: `''`
+
+Optional local filesystem path to a GGUF model file or directory for generative folder naming (checked before the GENERATIVE_NAMING_PATH environment variable; leave empty to use env or managed bundle defaults).
+
+### `EASYOCR_MODEL_DIR`
+- **Type**: `str`
+- **Default**: `''`
+
+Optional local directory containing pre-downloaded EasyOCR .pth weight files (checked before EASYOCR_MODULE_PATH and ~/.EasyOCR/model; EasyOCR always runs strictly offline with download_enabled=False).
+
+### `WHISPER_CMD`
+- **Type**: `str`
+- **Default**: `''`
+
+Optional Whisper CLI executable name or local binary path for audio transcription (defaults to 'whisper' resolved on system PATH when empty).
+
+### `FFMPEG_PATH`
+- **Type**: `str`
+- **Default**: `''`
+
+Optional FFmpeg executable name or local binary path for audio transcoding (defaults to 'ffmpeg' resolved on system PATH when empty).
+
 ### `LOG_FILE`
 - **Type**: `str`
 - **Default**: `'~/.autosorter/autosorter.log'`
@@ -546,8 +570,8 @@ Main command-line interface for Smart AutoSorter AI Pro.
 usage: smart-autosorter [-h] [-q] [--no-color] [--demo] [--smoke-test]
                         [--json] [--daemon] [--tui] [--interactive]
                         [--accept-ai-consent | --decline-ai-consent]
-                        [--defer-model-download] [--skip-wizard]
-                        [--non-interactive]
+                        [--defer-model-download] [--prefetch-without-runtime]
+                        [--skip-wizard] [--non-interactive]
                         [--settings-file SETTINGS_FILE | --profile PROFILE]
                         [--duplicates {off,review,skip,stage,trash}]
                         [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
@@ -595,6 +619,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -653,7 +680,8 @@ usage: smart-autosorter sort [-h]
                              [-q] [--no-color] [--json] [--tui]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download] [--skip-wizard]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
                              [--non-interactive]
                              [--max-depth MAX_DEPTH | --recursive | --no-recursive]
                              [--preserve-hierarchy | --no-preserve-hierarchy]
@@ -692,6 +720,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -744,7 +775,8 @@ usage: smart-autosorter scan [-h]
                              [-q] [--no-color] [--json] [--tui]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download] [--skip-wizard]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
                              [--non-interactive]
                              [--max-depth MAX_DEPTH | --recursive | --no-recursive]
                              [--preserve-hierarchy | --no-preserve-hierarchy]
@@ -782,6 +814,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -829,7 +864,8 @@ usage: smart-autosorter config [-h]
                                [-q] [--no-color] [--json] [--tui]
                                [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download] [--skip-wizard]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
                                [--non-interactive] [--show] [--set KEY VALUE]
 
 options:
@@ -851,6 +887,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -865,7 +904,8 @@ usage: smart-autosorter daemon [-h]
                                [-q] [--no-color] [--json] [--tui]
                                [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download] [--skip-wizard]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
                                [--non-interactive]
                                [--max-depth MAX_DEPTH | --recursive | --no-recursive]
                                [--preserve-hierarchy | --no-preserve-hierarchy]
@@ -905,6 +945,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -953,7 +996,8 @@ usage: smart-autosorter undo [-h]
                              [-q] [--no-color] [--json] [--tui]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download] [--skip-wizard]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
                              [--non-interactive] [--session-id SESSION_ID]
                              [--list] [--latest] [--export PATH] [--force]
                              [--list-moves] [--dry-run] [--step-id STEP_IDS]
@@ -979,6 +1023,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1010,7 +1057,8 @@ usage: smart-autosorter drop [-h]
                              [-q] [--no-color] [--json] [--tui]
                              [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
-                             [--defer-model-download] [--skip-wizard]
+                             [--defer-model-download]
+                             [--prefetch-without-runtime] [--skip-wizard]
                              [--non-interactive]
                              [--max-depth MAX_DEPTH | --recursive | --no-recursive]
                              [--preserve-hierarchy | --no-preserve-hierarchy]
@@ -1048,6 +1096,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1097,7 +1148,8 @@ usage: smart-autosorter ledger [-h]
                                [-q] [--no-color] [--json] [--tui]
                                [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
-                               [--defer-model-download] [--skip-wizard]
+                               [--defer-model-download]
+                               [--prefetch-without-runtime] [--skip-wizard]
                                [--non-interactive]
                                {status,reconcile,purge,export} ...
 
@@ -1131,6 +1183,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1145,8 +1200,9 @@ usage: smart-autosorter ledger status [-h]
                                       [-q] [--no-color] [--json] [--tui]
                                       [--interactive]
                                       [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download] [--skip-wizard]
-                                      [--non-interactive]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
                                       [--ledger-db LEDGER_DB]
                                       [--session-id SESSION_ID] [--failed]
                                       [--aborted]
@@ -1170,6 +1226,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1189,6 +1248,7 @@ usage: smart-autosorter ledger reconcile [-h]
                                          [--interactive]
                                          [--accept-ai-consent | --decline-ai-consent]
                                          [--defer-model-download]
+                                         [--prefetch-without-runtime]
                                          [--skip-wizard] [--non-interactive]
                                          [--ledger-db LEDGER_DB]
 
@@ -1211,6 +1271,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1225,8 +1288,9 @@ usage: smart-autosorter ledger purge [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
                                      [--ledger-db LEDGER_DB]
                                      [--session-id SESSION_ID] [--completed]
                                      [--failed] [--aborted] [--force]
@@ -1250,6 +1314,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1270,8 +1337,9 @@ usage: smart-autosorter ledger export [-h]
                                       [-q] [--no-color] [--json] [--tui]
                                       [--interactive]
                                       [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download] [--skip-wizard]
-                                      [--non-interactive]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
                                       [--ledger-db LEDGER_DB]
                                       [--session-id SESSION_ID] [-o OUTPUT]
                                       [-f {csv,json}] [--csv]
@@ -1295,6 +1363,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1316,7 +1387,8 @@ usage: smart-autosorter model [-h]
                               [-q] [--no-color] [--json] [--tui]
                               [--interactive]
                               [--accept-ai-consent | --decline-ai-consent]
-                              [--defer-model-download] [--skip-wizard]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
                               [--non-interactive]
                               {status,download,verify,remove,delete} ...
 
@@ -1351,6 +1423,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1363,8 +1438,9 @@ usage: smart-autosorter model status [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
                                      [--model-dir MODEL_DIR]
 
 options:
@@ -1386,6 +1462,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1401,6 +1480,7 @@ usage: smart-autosorter model download [-h]
                                        [--interactive]
                                        [--accept-ai-consent | --decline-ai-consent]
                                        [--defer-model-download]
+                                       [--prefetch-without-runtime]
                                        [--skip-wizard] [--non-interactive]
                                        [--model-dir MODEL_DIR] [--url URL]
                                        [--proxy PROXY] [--force]
@@ -1424,6 +1504,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1442,8 +1525,9 @@ usage: smart-autosorter model verify [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
                                      [--model-dir MODEL_DIR]
 
 options:
@@ -1465,6 +1549,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1479,8 +1566,9 @@ usage: smart-autosorter model remove [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
                                      [--model-dir MODEL_DIR]
 
 options:
@@ -1502,6 +1590,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1516,8 +1607,9 @@ usage: smart-autosorter model remove [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
                                      [--model-dir MODEL_DIR]
 
 options:
@@ -1539,6 +1631,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1553,8 +1648,9 @@ usage: smart-autosorter quarantine [-h]
                                    [-q] [--no-color] [--json] [--tui]
                                    [--interactive]
                                    [--accept-ai-consent | --decline-ai-consent]
-                                   [--defer-model-download] [--skip-wizard]
-                                   [--non-interactive]
+                                   [--defer-model-download]
+                                   [--prefetch-without-runtime]
+                                   [--skip-wizard] [--non-interactive]
                                    {list,inspect,process,release,dismiss} ...
 
 positional arguments:
@@ -1588,6 +1684,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1601,6 +1700,7 @@ usage: smart-autosorter quarantine list [-h]
                                         [--interactive]
                                         [--accept-ai-consent | --decline-ai-consent]
                                         [--defer-model-download]
+                                        [--prefetch-without-runtime]
                                         [--skip-wizard] [--non-interactive]
                                         [--db-path DB_PATH] [--status STATUS]
                                         [--base-dir BASE_DIR]
@@ -1624,6 +1724,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1642,6 +1745,7 @@ usage: smart-autosorter quarantine inspect [-h]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
+                                           [--prefetch-without-runtime]
                                            [--skip-wizard] [--non-interactive]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
@@ -1669,6 +1773,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1684,6 +1791,7 @@ usage: smart-autosorter quarantine process [-h]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
+                                           [--prefetch-without-runtime]
                                            [--skip-wizard] [--non-interactive]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
@@ -1713,6 +1821,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1730,6 +1841,7 @@ usage: smart-autosorter quarantine release [-h]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
+                                           [--prefetch-without-runtime]
                                            [--skip-wizard] [--non-interactive]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
@@ -1761,6 +1873,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1785,6 +1900,7 @@ usage: smart-autosorter quarantine dismiss [-h]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
+                                           [--prefetch-without-runtime]
                                            [--skip-wizard] [--non-interactive]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
@@ -1815,6 +1931,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1834,7 +1953,8 @@ usage: smart-autosorter rules [-h]
                               [-q] [--no-color] [--json] [--tui]
                               [--interactive]
                               [--accept-ai-consent | --decline-ai-consent]
-                              [--defer-model-download] [--skip-wizard]
+                              [--defer-model-download]
+                              [--prefetch-without-runtime] [--skip-wizard]
                               [--non-interactive] [--folder FOLDER]
                               {import,export,templates,list,add,remove,enable,disable}
                               ...
@@ -1877,6 +1997,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1891,9 +2014,11 @@ usage: smart-autosorter rules import [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive] [--folder FOLDER]
-                                     [-f FILE_OPT] [--dry-run]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--folder FOLDER] [-f FILE_OPT]
+                                     [--dry-run]
                                      [--conflict-strategy {keep_existing,overwrite,skip_conflicting}]
                                      [--resolve IDENT=STRATEGY]
                                      [--disabled | --enable]
@@ -1922,6 +2047,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1949,9 +2077,10 @@ usage: smart-autosorter rules export [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive] [--folder FOLDER]
-                                     [-o OUTPUT_OPT]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--folder FOLDER] [-o OUTPUT_OPT]
                                      [-f {sortify_json,hazel,dropit_ini,json,hazelrules,ini}]
                                      [--dry-run]
                                      [OUTPUT]
@@ -1978,6 +2107,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -1999,6 +2131,7 @@ usage: smart-autosorter rules templates [-h]
                                         [--interactive]
                                         [--accept-ai-consent | --decline-ai-consent]
                                         [--defer-model-download]
+                                        [--prefetch-without-runtime]
                                         [--skip-wizard] [--non-interactive]
                                         [--folder FOLDER]
                                         {list,apply} ...
@@ -2028,6 +2161,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2042,6 +2178,7 @@ usage: smart-autosorter rules templates list [-h]
                                              [--tui] [--interactive]
                                              [--accept-ai-consent | --decline-ai-consent]
                                              [--defer-model-download]
+                                             [--prefetch-without-runtime]
                                              [--skip-wizard]
                                              [--non-interactive]
                                              [--folder FOLDER]
@@ -2065,6 +2202,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2079,6 +2219,7 @@ usage: smart-autosorter rules templates apply [-h]
                                               [--tui] [--interactive]
                                               [--accept-ai-consent | --decline-ai-consent]
                                               [--defer-model-download]
+                                              [--prefetch-without-runtime]
                                               [--skip-wizard]
                                               [--non-interactive]
                                               [--folder FOLDER] [--dry-run]
@@ -2110,6 +2251,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2134,8 +2278,10 @@ usage: smart-autosorter rules list [-h]
                                    [-q] [--no-color] [--json] [--tui]
                                    [--interactive]
                                    [--accept-ai-consent | --decline-ai-consent]
-                                   [--defer-model-download] [--skip-wizard]
-                                   [--non-interactive] [--folder FOLDER]
+                                   [--defer-model-download]
+                                   [--prefetch-without-runtime]
+                                   [--skip-wizard] [--non-interactive]
+                                   [--folder FOLDER]
                                    [--kind {all,keyword,learned,extension,policy}]
                                    [--status {all,active,disabled}]
 
@@ -2158,6 +2304,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2176,7 +2325,8 @@ usage: smart-autosorter rules add [-h]
                                   [-q] [--no-color] [--json] [--tui]
                                   [--interactive]
                                   [--accept-ai-consent | --decline-ai-consent]
-                                  [--defer-model-download] [--skip-wizard]
+                                  [--defer-model-download]
+                                  [--prefetch-without-runtime] [--skip-wizard]
                                   [--non-interactive] [--folder FOLDER]
                                   [--pattern PATTERN_OPT]
                                   [--target TARGET_OPT]
@@ -2213,6 +2363,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2243,9 +2396,10 @@ usage: smart-autosorter rules remove [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive] [--folder FOLDER]
-                                     [--pattern PATTERN_OPT]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--folder FOLDER] [--pattern PATTERN_OPT]
                                      [--kind {all,keyword,learned,extension,policy}]
                                      [PATTERN]
 
@@ -2272,6 +2426,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2291,9 +2448,11 @@ usage: smart-autosorter rules enable [-h]
                                      [-q] [--no-color] [--json] [--tui]
                                      [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
-                                     [--defer-model-download] [--skip-wizard]
-                                     [--non-interactive] [--folder FOLDER]
-                                     [--pattern PATTERN_OPT] [--all]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--folder FOLDER] [--pattern PATTERN_OPT]
+                                     [--all]
                                      [--kind {all,keyword,learned,extension,policy}]
                                      [PATTERN]
 
@@ -2320,6 +2479,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
@@ -2339,8 +2501,10 @@ usage: smart-autosorter rules disable [-h]
                                       [-q] [--no-color] [--json] [--tui]
                                       [--interactive]
                                       [--accept-ai-consent | --decline-ai-consent]
-                                      [--defer-model-download] [--skip-wizard]
-                                      [--non-interactive] [--folder FOLDER]
+                                      [--defer-model-download]
+                                      [--prefetch-without-runtime]
+                                      [--skip-wizard] [--non-interactive]
+                                      [--folder FOLDER]
                                       [--pattern PATTERN_OPT] [--all]
                                       [--kind {all,keyword,learned,extension,policy}]
                                       [PATTERN]
@@ -2368,6 +2532,9 @@ options:
   --defer-model-download
                         Skip automatic AI model download and use local
                         keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
   --skip-wizard         Bypass onboarding wizard modal during startup
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs

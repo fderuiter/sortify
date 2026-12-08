@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "bffd3f2d0574cdb5d1fbb4b7b3d8002641d51e5f7fef678a22d06929e2de3e7f"
+    "checksum": "6d5496ba8349ca7133313981f457f3ed6abd847d6582aacd726f4d849ddb4dd6"
   },
   "classes": [
     {
@@ -336,6 +336,11 @@
           "annotation": "str | None",
           "default": "None",
           "name": "model_path"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
         }
       ],
       "returns": "dict[str, Any]"

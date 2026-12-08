@@ -17,8 +17,36 @@ from app.core.network_guard import install as apply_global_socket_sandbox
 from app.core.path_utils import scrub_user_home_paths
 
 
-def resolve_easyocr_model_dir() -> str | None:
+def _read_str_setting(settings: Any, attr_name: str) -> str:
+    """Safely read a non-empty string setting value from an AppSettings or mock object."""
+    if settings is None:
+        return ""
+    val = getattr(settings, attr_name, None)
+    if isinstance(val, str):
+        return val.strip()
+    return ""
+
+
+def _resolve_executable_path(executable: str) -> str | None:
+    """Resolve an executable path or command name without spawning subprocesses."""
+    expanded = os.path.expanduser(executable.strip())
+    if not expanded:
+        return None
+    if os.path.sep in expanded or (os.path.altsep and os.path.altsep in expanded):
+        return (
+            expanded
+            if os.path.isfile(expanded) and os.access(expanded, os.X_OK)
+            else None
+        )
+    return shutil.which(expanded)
+
+
+def resolve_easyocr_model_dir(settings: Any = None) -> str | None:
     """Resolve the offline EasyOCR weight directory without triggering downloads."""
+    configured_dir = _read_str_setting(settings, "EASYOCR_MODEL_DIR")
+    if configured_dir:
+        return os.path.abspath(os.path.expanduser(configured_dir))
+
     try:
         from app.core.offline_loader import OfflineModelLoader
 
@@ -77,8 +105,17 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
         raw_langs = "en"
     langs = [lang.strip() for lang in raw_langs.split(",") if lang.strip()] or ["en"]
 
+    configured_dir = _read_str_setting(settings, "EASYOCR_MODEL_DIR")
+    env_easyocr = (os.environ.get("EASYOCR_MODULE_PATH") or "").strip()
+    if configured_dir:
+        source = "settings"
+    elif env_easyocr:
+        source = "custom_env"
+    else:
+        source = "default"
+
     package_available = importlib.util.find_spec("easyocr") is not None
-    model_dir = resolve_easyocr_model_dir()
+    model_dir = resolve_easyocr_model_dir(settings=settings)
     display_dir = scrub_user_home_paths(model_dir) if model_dir else "~/.EasyOCR/model"
     weight_files = _find_easyocr_weight_files(model_dir)
     weights_present = bool(weight_files)
@@ -93,7 +130,7 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
         detail = (
             f"EasyOCR package not installed and no weights found in {display_dir}. "
             "Install 'smart-autosorter[ml]' (uv sync --extra ml) and provision "
-            f"EasyOCR .pth weights into {display_dir} (or set EASYOCR_MODULE_PATH)."
+            f"EasyOCR .pth weights into {display_dir} (or configure EasyOCR directory / EASYOCR_MODULE_PATH)."
         )
     elif not package_available:
         status = "MISSING_ML_EXTRA"
@@ -108,7 +145,7 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
         detail = (
             f"EasyOCR weights not found in {display_dir}. "
             "EasyOCR runs strictly offline (download_enabled=False); place pre-downloaded "
-            f".pth weights in {display_dir} or set EASYOCR_MODULE_PATH."
+            f".pth weights in {display_dir} or configure EasyOCR directory / EASYOCR_MODULE_PATH."
         )
 
     return {
@@ -118,6 +155,8 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
         "weights_present": weights_present,
         "weight_files": weight_files,
         "model_dir": model_dir or "",
+        "configured_dir": configured_dir,
+        "source": source,
         "display_dir": display_dir,
         "languages": langs,
         "detail": detail,
@@ -126,26 +165,27 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
 
 def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
     """Inspect offline Whisper CLI and FFmpeg binary readiness without spawning subprocesses."""
-    whisper_cmd: Any = "whisper"
+    whisper_cmd: Any = ""
+    configured_whisper_cmd = ""
     if settings is not None:
-        settings_dict = getattr(settings, "__dict__", None)
-        if isinstance(settings_dict, dict) and "WHISPER_CMD" in settings_dict:
-            whisper_cmd = settings_dict["WHISPER_CMD"]
+        raw_whisper = getattr(settings, "WHISPER_CMD", None)
+        if isinstance(raw_whisper, list):
+            whisper_cmd = raw_whisper
+            configured_whisper_cmd = str(raw_whisper[0]).strip() if raw_whisper else ""
+        elif isinstance(raw_whisper, str) and raw_whisper.strip():
+            whisper_cmd = raw_whisper.strip()
+            configured_whisper_cmd = whisper_cmd
+
     if isinstance(whisper_cmd, list):
         whisper_exe = str(whisper_cmd[0]) if whisper_cmd else "whisper"
     else:
         whisper_exe = str(whisper_cmd or "whisper")
 
-    if os.path.sep in whisper_exe or (os.path.altsep and os.path.altsep in whisper_exe):
-        whisper_path: str | None = (
-            whisper_exe
-            if os.path.isfile(whisper_exe) and os.access(whisper_exe, os.X_OK)
-            else None
-        )
-    else:
-        whisper_path = shutil.which(whisper_exe)
+    configured_ffmpeg_path = _read_str_setting(settings, "FFMPEG_PATH")
+    ffmpeg_exe = configured_ffmpeg_path or "ffmpeg"
 
-    ffmpeg_path = shutil.which("ffmpeg")
+    whisper_path = _resolve_executable_path(whisper_exe)
+    ffmpeg_path = _resolve_executable_path(ffmpeg_exe)
     whisper_available = whisper_path is not None
     ffmpeg_available = ffmpeg_path is not None
     package_available = importlib.util.find_spec("whisper") is not None
@@ -153,28 +193,28 @@ def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
     if whisper_available and ffmpeg_available:
         status = "READY"
         ready = True
-        detail = "Ready (whisper CLI and ffmpeg available on PATH)."
+        detail = "Ready (whisper CLI and ffmpeg available)."
     elif not whisper_available and not ffmpeg_available:
         status = "MISSING_WHISPER_AND_FFMPEG"
         ready = False
         detail = (
-            f"Whisper CLI ('{whisper_exe}') and 'ffmpeg' not found on PATH. "
+            f"Whisper CLI ('{whisper_exe}') and FFmpeg ('{ffmpeg_exe}') not found. "
             "Run 'uv sync --extra ml' to install openai-whisper and install FFmpeg "
-            "via your OS package manager (e.g. apt/brew/winget install ffmpeg)."
+            "via your OS package manager (e.g. apt/brew/winget install ffmpeg), or configure custom paths."
         )
     elif not whisper_available:
         status = "MISSING_WHISPER"
         ready = False
         detail = (
-            f"Whisper CLI ('{whisper_exe}') not found on PATH. "
-            "Run 'uv sync --extra ml' (installs openai-whisper) and ensure 'whisper' is on PATH."
+            f"Whisper CLI ('{whisper_exe}') not found. "
+            "Run 'uv sync --extra ml' (installs openai-whisper) and ensure 'whisper' is on PATH or configured."
         )
     else:
         status = "MISSING_FFMPEG"
         ready = False
         detail = (
-            "FFmpeg binary not found on PATH (required for audio transcoding). "
-            "Install FFmpeg via your OS package manager (e.g. apt/brew/winget install ffmpeg)."
+            f"FFmpeg binary ('{ffmpeg_exe}') not found (required for audio transcoding). "
+            "Install FFmpeg via your OS package manager (e.g. apt/brew/winget install ffmpeg) or configure FFMPEG_PATH."
         )
 
     return {
@@ -183,8 +223,10 @@ def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
         "whisper_available": whisper_available,
         "whisper_package_available": package_available,
         "whisper_path": scrub_user_home_paths(whisper_path) if whisper_path else None,
+        "configured_whisper_cmd": configured_whisper_cmd,
         "ffmpeg_available": ffmpeg_available,
         "ffmpeg_path": scrub_user_home_paths(ffmpeg_path) if ffmpeg_path else None,
+        "configured_ffmpeg_path": configured_ffmpeg_path,
         "detail": detail,
     }
 
@@ -523,14 +565,14 @@ class SharedModelRegistry:
         """Lazily load and return the EasyOCR Reader from registry."""
         model_id = "easyocr"
 
-        easyocr_dir = resolve_easyocr_model_dir()
-        if easyocr_dir is None:
-            return None
-
         # Get settings
         from app.config import AppSettings
 
         settings = getattr(self, "_cached_settings", None) or AppSettings()
+
+        easyocr_dir = resolve_easyocr_model_dir(settings=settings)
+        if easyocr_dir is None:
+            return None
 
         # Safely retrieve OCR_LANGUAGES and OCR_GPU_ENABLED, handling mocks/missing attributes
         raw_langs = getattr(settings, "OCR_LANGUAGES", "en")

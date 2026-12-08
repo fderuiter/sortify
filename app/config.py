@@ -1673,6 +1673,74 @@ class Settings(BaseSettings):
             "or null (not yet prompted)."
         ),
     )
+    GENERATIVE_MODEL_PATH: str = Field(
+        default="",
+        description=(
+            "Optional local filesystem path to a GGUF model file or directory for "
+            "generative folder naming (checked before the GENERATIVE_NAMING_PATH "
+            "environment variable; leave empty to use env or managed bundle defaults)."
+        ),
+    )
+    EASYOCR_MODEL_DIR: str = Field(
+        default="",
+        description=(
+            "Optional local directory containing pre-downloaded EasyOCR .pth weight "
+            "files (checked before EASYOCR_MODULE_PATH and ~/.EasyOCR/model; EasyOCR "
+            "always runs strictly offline with download_enabled=False)."
+        ),
+    )
+    WHISPER_CMD: str = Field(
+        default="",
+        description=(
+            "Optional Whisper CLI executable name or local binary path for audio "
+            "transcription (defaults to 'whisper' resolved on system PATH when empty)."
+        ),
+    )
+    FFMPEG_PATH: str = Field(
+        default="",
+        description=(
+            "Optional FFmpeg executable name or local binary path for audio "
+            "transcoding (defaults to 'ffmpeg' resolved on system PATH when empty)."
+        ),
+    )
+
+    @field_validator(
+        "GENERATIVE_MODEL_PATH",
+        "EASYOCR_MODEL_DIR",
+        "WHISPER_CMD",
+        "FFMPEG_PATH",
+        mode="before",
+    )
+    @classmethod
+    def validate_model_path_settings(cls, v: Any, info: Any) -> str:
+        """Validate persisted local model and binary path settings."""
+        field_name = getattr(info, "field_name", None) or "Model path"
+        if not isinstance(v, str):
+            raise ValueError(f"{field_name} must be a string.")
+        if "\x00" in v:
+            raise ValueError(f"{field_name} cannot contain null bytes.")
+        if any(ord(ch) < 32 for ch in v):
+            raise ValueError(f"{field_name} cannot contain control characters.")
+        cleaned = v.strip()
+        if not cleaned:
+            return ""
+        if any(ch in cleaned for ch in ("*", "?", "[", "]")):
+            raise ValueError(
+                f"{field_name} cannot contain wildcard or glob characters: '{cleaned}'"
+            )
+        if field_name in ("GENERATIVE_MODEL_PATH", "EASYOCR_MODEL_DIR"):
+            parts = [seg for seg in cleaned.replace("\\", "/").split("/") if seg]
+            if any(seg == ".." for seg in parts):
+                raise ValueError(
+                    f"{field_name} cannot contain '..' traversal segments: '{cleaned}'"
+                )
+        else:
+            if any(ch in cleaned for ch in (";", "|", "&", "`")):
+                raise ValueError(
+                    f"{field_name} cannot contain shell metacharacters: '{cleaned}'"
+                )
+        return cleaned
+
     LOG_FILE: str = Field(
         default_factory=lambda: str(_resolve_app_dir() / "autosorter.log"),
         json_schema_extra={"default": "autosorter.log"},

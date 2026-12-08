@@ -1372,7 +1372,23 @@ class AudioExtractor:
 
         try:
             if not is_compliant_wav(file_path):
-                if not shutil.which("ffmpeg"):
+                raw_ffmpeg = (
+                    getattr(settings, "FFMPEG_PATH", "") if settings is not None else ""
+                )
+                ffmpeg_exe = (
+                    os.path.expanduser(raw_ffmpeg.strip())
+                    if isinstance(raw_ffmpeg, str) and raw_ffmpeg.strip()
+                    else "ffmpeg"
+                )
+                if os.path.sep in ffmpeg_exe or (
+                    os.path.altsep and os.path.altsep in ffmpeg_exe
+                ):
+                    ffmpeg_found = os.path.isfile(ffmpeg_exe) and os.access(
+                        ffmpeg_exe, os.X_OK
+                    )
+                else:
+                    ffmpeg_found = bool(shutil.which(ffmpeg_exe))
+                if not ffmpeg_found:
                     logging.error("FFmpeg binary not found in the environment.")
                     return "[STATUS:ERROR: FFmpeg binary not found in the environment. Please install FFmpeg to enable audio transcoding.]"
 
@@ -1380,7 +1396,7 @@ class AudioExtractor:
                 os.close(fd)
 
                 ffmpeg_cmd = [
-                    "ffmpeg",
+                    ffmpeg_exe,
                     "-y",
                     "-i",
                     file_path,
@@ -1419,9 +1435,13 @@ class AudioExtractor:
             if total_duration <= 0:
                 total_duration = 100.0
 
-            whisper_cmd = "whisper"
-            if settings and hasattr(settings, "WHISPER_CMD"):
-                whisper_cmd = settings.WHISPER_CMD
+            whisper_cmd: Any = "whisper"
+            if settings is not None:
+                raw_whisper = getattr(settings, "WHISPER_CMD", None)
+                if isinstance(raw_whisper, list) and raw_whisper:
+                    whisper_cmd = raw_whisper
+                elif isinstance(raw_whisper, str) and raw_whisper.strip():
+                    whisper_cmd = os.path.expanduser(raw_whisper.strip())
 
             from app.core.env_helper import is_cuda_available, is_mps_available
 

@@ -602,7 +602,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     from app.core.plugin_registry import PluginRegistry
 
                     onnx_state = get_ai_runtime_state(self.settings)
-                    gen_state = inspect_generative_runtime_state()
+                    gen_state = inspect_generative_runtime_state(settings=self.settings)
                     self._generative_state = gen_state
                     self._generative_ready = bool(gen_state.get("ready", False))
 
@@ -1006,7 +1006,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
 
         onnx_state = get_ai_runtime_state(self.settings)
-        gen_state = inspect_generative_runtime_state()
+        gen_state = inspect_generative_runtime_state(settings=self.settings)
         self._generative_state = gen_state
         self._generative_ready = bool(gen_state.get("ready", False))
         onnx_txt, gguf_txt, guidance_txt = self._format_ai_readiness_texts(

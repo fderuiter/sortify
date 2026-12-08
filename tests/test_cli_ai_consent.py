@@ -254,7 +254,13 @@ def test_cli_accept_ai_consent_provisions_model_with_terminal_progress(
     apply_config_overrides(settings, args)
 
     def _fake_provision(
-        model_dir=None, url=None, proxy=None, force=False, quiet=False, stream=None
+        model_dir=None,
+        url=None,
+        proxy=None,
+        force=False,
+        quiet=False,
+        stream=None,
+        settings=None,
     ):
         if stream is not None and not quiet:
             stream.write("Provisioning local AI model bundle into /tmp/model ...\n")
@@ -267,9 +273,12 @@ def test_cli_accept_ai_consent_provisions_model_with_terminal_progress(
             "detail": "Verified local AI model weights ready on disk.",
         }
 
-    with patch(
-        "app.core.downloader.provision_model_cli", side_effect=_fake_provision
-    ) as mock_prov:
+    with (
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
+        patch(
+            "app.core.downloader.provision_model_cli", side_effect=_fake_provision
+        ) as mock_prov,
+    ):
         _maybe_provision_model_for_cli_consent(args, settings)
         mock_prov.assert_called_once()
 
@@ -287,6 +296,7 @@ def test_bare_cli_accept_ai_consent_non_interactive_json(tmp_path, capsys):
     settings_file = str(tmp_path / "settings.json")
 
     with (
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch(
             "app.main.AppSettings",
             side_effect=lambda *a, **kw: AppSettings(filepath=settings_file),
@@ -345,7 +355,10 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
         sub_args = parser.parse_args(argv)
         settings = AppSettings(filepath=settings_file)
         apply_config_overrides(settings, sub_args)
-        with patch("app.core.downloader.provision_model_cli") as mock_prov:
+        with (
+            patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
+            patch("app.core.downloader.provision_model_cli") as mock_prov,
+        ):
             _maybe_provision_model_for_cli_consent(sub_args, settings)
             mock_prov.assert_called_once()
 
@@ -388,6 +401,7 @@ def test_subcommand_accept_ai_consent_provisions_unless_deferred_or_tui(
             "app.main.AppSettings",
             side_effect=lambda *a, **kw: AppSettings(filepath=settings_e2e),
         ),
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
         patch("app.core.downloader.provision_model_cli") as mock_prov_main,
         patch.object(
             sys,

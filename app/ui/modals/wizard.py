@@ -474,6 +474,13 @@ class WizardModal(ResponsiveModalScreen[None]):
         if bundle["disk_bundle_status"] in ("incomplete", "corrupted"):
             reason = bundle["detail"]
             if consent_enabled and not defer_download:
+                if not onnx_available:
+                    return (
+                        f"Model Status: [AI: Fallback] Unverified/incomplete weights ({reason}) — "
+                        "skipping 80 MB download because 'onnxruntime' is absent; "
+                        "install 'smart-autosorter[ml]' (uv sync --extra ml) to enable semantic vectors "
+                        "(local keyword/TF-IDF sorting is active)."
+                    )
                 return (
                     f"Model Status: Unverified/incomplete weights ({reason}) — "
                     "fresh background download will start on Finish."
@@ -485,9 +492,10 @@ class WizardModal(ResponsiveModalScreen[None]):
         if consent_enabled and not defer_download:
             if not onnx_available:
                 return (
-                    "Model Status: [AI: Fallback] Missing local model weights "
-                    "(install 'smart-autosorter[ml]' for ONNX runtime) — background download (~80 MB) "
-                    "will start automatically on Finish."
+                    "Model Status: [AI: Fallback] Missing local model weights — "
+                    "skipping 80 MB download because 'onnxruntime' is not installed. "
+                    "Local keyword/TF-IDF sorting is active; install 'smart-autosorter[ml]' "
+                    "(uv sync --extra ml) to enable semantic vectors."
                 )
             return (
                 "Model Status: Missing local model weights — background download (~80 MB) "
@@ -1084,21 +1092,36 @@ class WizardModal(ResponsiveModalScreen[None]):
                 from app.core.downloader import (
                     DEFAULT_MODEL_URL,
                     DownloadManager,
+                    is_onnxruntime_available,
                     resolve_default_model_dir,
                     verify_downloaded_model,
                 )
 
-                model_dir = resolve_default_model_dir()
-                dm = DownloadManager.get_instance()
-                if proxy_val:
-                    dm.update_proxy(proxy_val)
-                if not dm.state.get(
-                    "is_downloading", False
-                ) and not verify_downloaded_model(model_dir):
-                    dm.start_download(DEFAULT_MODEL_URL, model_dir, proxy=proxy_val)
-                    self.announce(
-                        "Started background AI model download. Using local keyword clustering until verification completes."
+                if not is_onnxruntime_available():
+                    skip_msg = (
+                        "Skipped ONNX model download ([AI: Fallback]): optional 'onnxruntime' "
+                        "is not installed. Local keyword/TF-IDF sorting is active; install "
+                        "'smart-autosorter[ml]' (uv sync --extra ml) for semantic vectors."
                     )
+                    logger.info(skip_msg)
+                    self.announce(skip_msg)
+                else:
+                    model_dir = resolve_default_model_dir()
+                    dm = DownloadManager.get_instance()
+                    if proxy_val:
+                        dm.update_proxy(proxy_val)
+                    if not dm.state.get(
+                        "is_downloading", False
+                    ) and not verify_downloaded_model(model_dir):
+                        dm.start_download(
+                            DEFAULT_MODEL_URL,
+                            model_dir,
+                            proxy=proxy_val,
+                            settings=self.settings,
+                        )
+                        self.announce(
+                            "Started background AI model download. Using local keyword clustering until verification completes."
+                        )
             except Exception as dl_exc:
                 from app.ui.notifications import notify
 

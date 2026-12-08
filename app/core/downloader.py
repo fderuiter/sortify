@@ -1849,31 +1849,45 @@ def validate_gguf_file(file_path: str | None) -> tuple[bool, str]:
     return True, f"Valid GGUF v{version} weights ({os.path.basename(file_path)})."
 
 
-def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str, Any]:
+def inspect_generative_runtime_state(
+    model_path: str | None = None,
+    settings: Any = None,
+) -> dict[str, Any]:
     """Inspect local GGUF generative folder-naming readiness and ``llama_cpp`` availability.
 
-    Custom paths supplied via ``GENERATIVE_NAMING_PATH`` (file or directory) are
-    validated structurally via :func:`validate_gguf_file` without failing against
-    pinned ``HASHES["generative_naming"]`` digests. Managed bundle directories also
+    Custom paths supplied via persisted ``Settings.GENERATIVE_MODEL_PATH`` or
+    ``GENERATIVE_NAMING_PATH`` (file or directory) are validated structurally via
+    :func:`validate_gguf_file` without failing against pinned
+    ``HASHES["generative_naming"]`` digests. Managed bundle directories also
     verify ``SharedModelRegistry.verify_integrity("generative_naming", ...)``.
 
     Parameters
     ----------
     model_path : str | None, optional
         Explicit generative model path override. When omitted, resolves
-        ``GENERATIVE_NAMING_PATH`` followed by local/user ``generative_naming`` directories.
+        ``settings.GENERATIVE_MODEL_PATH`` followed by ``GENERATIVE_NAMING_PATH``
+        and local/user ``generative_naming`` directories.
+    settings : Any, optional
+        Optional active ``AppSettings`` instance providing ``GENERATIVE_MODEL_PATH``.
 
     Returns
     -------
     dict[str, Any]
         Structured readiness report with ``ready``, ``status``, ``gguf_valid``,
         ``llama_cpp_available``, ``is_custom_path``, ``source``, ``model_path``,
-        ``gguf_file``, ``size_bytes``, ``recovery_action``, and ``detail``.
+        ``configured_path``, ``gguf_file``, ``size_bytes``, ``recovery_action``,
+        and ``detail``.
     """
     from app.core.path_utils import get_base_path, get_meipass_dir
     from app.core.shared_registry import SharedModelRegistry
 
     llama_available = is_llama_cpp_available()
+    raw_settings_gen = (
+        getattr(settings, "GENERATIVE_MODEL_PATH", "") if settings is not None else ""
+    )
+    settings_gen_raw = (
+        raw_settings_gen.strip() if isinstance(raw_settings_gen, str) else ""
+    )
     env_gen_raw = (os.environ.get("GENERATIVE_NAMING_PATH") or "").strip()
 
     is_custom = False
@@ -1881,8 +1895,15 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
     resolved_path: str | None = None
 
     if model_path:
-        resolved_path = os.path.abspath(model_path)
-        if env_gen_raw and resolved_path == os.path.abspath(env_gen_raw):
+        resolved_path = os.path.abspath(os.path.expanduser(model_path))
+        if settings_gen_raw and resolved_path == os.path.abspath(
+            os.path.expanduser(settings_gen_raw)
+        ):
+            is_custom = True
+            source = "settings"
+        elif env_gen_raw and resolved_path == os.path.abspath(
+            os.path.expanduser(env_gen_raw)
+        ):
             is_custom = True
             source = "custom_env"
         elif os.path.isfile(resolved_path) and resolved_path.lower().endswith(".gguf"):
@@ -1890,8 +1911,12 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
             source = "custom_file"
         else:
             source = "managed_bundle"
+    elif settings_gen_raw:
+        resolved_path = os.path.abspath(os.path.expanduser(settings_gen_raw))
+        is_custom = True
+        source = "settings"
     elif env_gen_raw:
-        resolved_path = os.path.abspath(env_gen_raw)
+        resolved_path = os.path.abspath(os.path.expanduser(env_gen_raw))
         is_custom = True
         source = "custom_env"
     else:
@@ -1931,16 +1956,20 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
     gguf_valid = False
     status = "NOT_CONFIGURED"
     recovery_action: str | None = "CONFIGURE_GENERATIVE_MODEL"
+    source_label = (
+        "GENERATIVE_MODEL_PATH" if source == "settings" else "GENERATIVE_NAMING_PATH"
+    )
     detail = (
-        "Not configured. Set GENERATIVE_NAMING_PATH=/path/to/model.gguf "
+        "Not configured. Configure a local .gguf path in Model Manager "
+        "(or set GENERATIVE_NAMING_PATH=/path/to/model.gguf) "
         "and install 'smart-autosorter[ml]'."
     )
 
     if not resolved_path or not os.path.exists(resolved_path):
         if is_custom:
             detail = (
-                f"GENERATIVE_NAMING_PATH does not exist: '{resolved_path}'. "
-                "Point GENERATIVE_NAMING_PATH to a valid local .gguf file or directory "
+                f"{source_label} does not exist: '{resolved_path}'. "
+                f"Point {source_label} to a valid local .gguf file or directory "
                 "and install 'smart-autosorter[ml]'."
             )
     else:
@@ -1948,7 +1977,7 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
         if not gguf_file:
             detail = (
                 f"No .gguf weights found in '{resolved_path}'. "
-                "Set GENERATIVE_NAMING_PATH to a valid local .gguf file or directory "
+                f"Set {source_label} (or GENERATIVE_NAMING_PATH) to a valid local .gguf file or directory "
                 "and install 'smart-autosorter[ml]'."
             )
         else:
@@ -1959,7 +1988,7 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
                 status = "INVALID_WEIGHTS"
                 detail = (
                     f"{header_detail} Supply valid .gguf weights via "
-                    "GENERATIVE_NAMING_PATH and install 'smart-autosorter[ml]'."
+                    f"{source_label} (or GENERATIVE_NAMING_PATH) and install 'smart-autosorter[ml]'."
                 )
             elif not is_custom:
                 bundle_dir = (
@@ -1977,7 +2006,7 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
                     status = "INVALID_WEIGHTS"
                     detail = (
                         f"Generative bundle verification failed: {exc}. "
-                        "Supply valid local .gguf weights via GENERATIVE_NAMING_PATH."
+                        "Supply valid local .gguf weights via GENERATIVE_MODEL_PATH or GENERATIVE_NAMING_PATH."
                     )
             else:
                 gguf_valid = True
@@ -2010,6 +2039,7 @@ def inspect_generative_runtime_state(model_path: str | None = None) -> dict[str,
         "is_custom_path": is_custom,
         "source": source,
         "model_path": resolved_path,
+        "configured_path": settings_gen_raw,
         "gguf_file": gguf_file,
         "size_bytes": size_bytes,
         "recovery_action": recovery_action,

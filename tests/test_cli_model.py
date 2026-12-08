@@ -205,16 +205,19 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
         ]
     )
 
-    with patch(
-        "app.cli.model_cli.provision_model_cli",
-        return_value={
-            "status": "verified",
-            "verified": True,
-            "downloaded": True,
-            "model_dir": str(get_app_dir() / "model"),
-            "detail": "Verified local AI model weights ready on disk.",
-        },
-    ) as mock_prov:
+    with (
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
+        patch(
+            "app.cli.model_cli.provision_model_cli",
+            return_value={
+                "status": "verified",
+                "verified": True,
+                "downloaded": True,
+                "model_dir": str(get_app_dir() / "model"),
+                "detail": "Verified local AI model weights ready on disk.",
+            },
+        ) as mock_prov,
+    ):
         assert _invoke_model_cmd(args_dl, settings) == 0
         mock_prov.assert_called_once()
         assert mock_prov.call_args.kwargs["proxy"] == "http://corp-proxy.internal:3128"
@@ -226,9 +229,12 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
     )
 
     # Network failure -> exit code 1
-    with patch(
-        "app.cli.model_cli.provision_model_cli",
-        side_effect=DownloadError("Connection refused"),
+    with (
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
+        patch(
+            "app.cli.model_cli.provision_model_cli",
+            side_effect=DownloadError("Connection refused"),
+        ),
     ):
         assert _invoke_model_cmd(args_dl, settings) == 1
     err_payload = json.loads(capsys.readouterr().out)
@@ -236,9 +242,12 @@ def test_model_download_saves_proxy_and_handles_failures(tmp_path, capsys):
     assert "Connection refused" in err_payload["message"]
 
     # Hash mismatch -> exit code 1
-    with patch(
-        "app.cli.model_cli.provision_model_cli",
-        side_effect=ModelVerificationError("SHA-256 digest mismatch"),
+    with (
+        patch("app.cli.model_cli.is_onnxruntime_available", return_value=True),
+        patch(
+            "app.cli.model_cli.provision_model_cli",
+            side_effect=ModelVerificationError("SHA-256 digest mismatch"),
+        ),
     ):
         assert _invoke_model_cmd(args_dl, settings) == 1
     hash_payload = json.loads(capsys.readouterr().out)
