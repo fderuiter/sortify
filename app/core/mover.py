@@ -378,26 +378,125 @@ def is_subpath_or_equal(child: str, parent: str) -> bool:
     return False
 
 
+def _is_same_existing_file(candidate: str, source_path: str | None) -> bool:
+    """Return True if candidate and source_path refer to the same existing file."""
+    if not (source_path and os.path.lexists(source_path)):
+        return False
+    try:
+        return os.path.samefile(candidate, source_path)
+    except OSError as e:
+        if _is_same_path(candidate, source_path):
+            return True
+        logging.error(
+            f"Failed to verify if paths conflict for {candidate} and {source_path}: {e}",
+            exc_info=True,
+        )
+        return False
+
+
+def _find_safe_path(
+    dest_dir: str,
+    filename: str,
+    source_path: str | None = None,
+    *,
+    reserved_dests: set[str] | None = None,
+    next_counters: dict[tuple[str, str, str], int] | None = None,
+) -> str:
+    """Resolve a collision-free destination path, optionally using reservations and cached suffix counters."""
+    base, extension = os.path.splitext(filename)
+    norm_dest_dir = os.path.normcase(os.path.abspath(dest_dir))
+    counter_key = (
+        norm_dest_dir,
+        os.path.normcase(base),
+        os.path.normcase(extension),
+    )
+
+    cached_counter = (
+        next_counters.get(counter_key) if next_counters is not None else None
+    )
+
+    # When resuming from a cached counter, check whether source_path already
+    # resides in dest_dir at the base name or an earlier {base}_{k}{extension}
+    # slot so in-place moves still return source_path as a no-op.
+    if cached_counter is not None and source_path:
+        src_abs = os.path.abspath(source_path)
+        if os.path.normcase(os.path.dirname(src_abs)) == norm_dest_dir:
+            src_name = os.path.basename(src_abs)
+            if os.path.normcase(src_name) == os.path.normcase(filename):
+                base_candidate = os.path.join(dest_dir, filename)
+                if os.path.lexists(base_candidate) and _is_same_existing_file(
+                    base_candidate, source_path
+                ):
+                    return base_candidate
+            else:
+                src_base, src_ext = os.path.splitext(src_name)
+                norm_src_base = os.path.normcase(src_base)
+                prefix = f"{counter_key[1]}_"
+                if os.path.normcase(src_ext) == counter_key[
+                    2
+                ] and norm_src_base.startswith(prefix):
+                    suffix_str = norm_src_base[len(prefix) :]
+                    if (
+                        suffix_str.isascii()
+                        and suffix_str.isdigit()
+                        and (suffix_str == "0" or not suffix_str.startswith("0"))
+                    ):
+                        k = int(suffix_str)
+                        if 1 <= k < cached_counter:
+                            existing_cand = os.path.join(
+                                dest_dir, f"{base}_{k}{extension}"
+                            )
+                            if os.path.lexists(
+                                existing_cand
+                            ) and _is_same_existing_file(existing_cand, source_path):
+                                return existing_cand
+
+    if cached_counter is None:
+        safe_path = os.path.join(dest_dir, filename)
+        if os.path.lexists(safe_path):
+            if _is_same_existing_file(safe_path, source_path):
+                return safe_path
+        elif reserved_dests is not None and (
+            os.path.normcase(os.path.abspath(safe_path)) in reserved_dests
+        ):
+            if source_path and _is_same_path(safe_path, source_path):
+                return safe_path
+        else:
+            if next_counters is not None:
+                next_counters[counter_key] = 1
+            return safe_path
+        counter = 1
+    else:
+        counter = cached_counter
+
+    while True:
+        safe_path = os.path.join(dest_dir, f"{base}_{counter}{extension}")
+        if os.path.lexists(safe_path):
+            if _is_same_existing_file(safe_path, source_path):
+                return safe_path
+            counter += 1
+            continue
+        if reserved_dests is not None:
+            norm_cand = os.path.normcase(os.path.abspath(safe_path))
+            if norm_cand in reserved_dests:
+                if source_path and _is_same_path(safe_path, source_path):
+                    return safe_path
+                counter += 1
+                continue
+        if next_counters is not None:
+            next_counters[counter_key] = counter + 1
+        return safe_path
+
+
 def get_safe_path(dest_dir: str, filename: str, source_path: str | None = None) -> str:
     """Generate a safe file path to avoid overwriting existing files."""
-    base, extension = os.path.splitext(filename)
-    counter = 1
-    safe_path = os.path.join(dest_dir, filename)
-    while os.path.lexists(safe_path):
-        if source_path and os.path.lexists(source_path):
-            try:
-                if os.path.samefile(safe_path, source_path):
-                    return safe_path
-            except OSError as e:
-                if _is_same_path(safe_path, source_path):
-                    return safe_path
-                logging.error(
-                    f"Failed to verify if paths conflict for {safe_path} and {source_path}: {e}",
-                    exc_info=True,
-                )
-        safe_path = os.path.join(dest_dir, f"{base}_{counter}{extension}")
-        counter += 1
-    return safe_path
+    return _find_safe_path(
+        dest_dir,
+        filename,
+        source_path,
+        reserved_dests=None,
+        next_counters=None,
+    )
 
 
 def _create_junction(target_path: str, junction_path: str):
@@ -859,22 +958,16 @@ def _get_safe_path_with_reservations(
     filename: str,
     source_path: str | None,
     reserved_dests: set[str],
+    next_counters: dict[tuple[str, str, str], int] | None = None,
 ) -> str:
     """Resolve a collision-free destination path accounting for both disk and in-chunk reservations."""
-    candidate = get_safe_path(dest_dir, filename, source_path)
-    norm_cand = os.path.normcase(os.path.abspath(candidate))
-    if norm_cand not in reserved_dests:
-        return candidate
-    if source_path and _is_same_path(candidate, source_path):
-        return candidate
-    base, extension = os.path.splitext(filename)
-    counter = 1
-    while True:
-        cand = os.path.join(dest_dir, f"{base}_{counter}{extension}")
-        norm_c = os.path.normcase(os.path.abspath(cand))
-        if norm_c not in reserved_dests and not os.path.lexists(cand):
-            return cand
-        counter += 1
+    return _find_safe_path(
+        dest_dir,
+        filename,
+        source_path,
+        reserved_dests=reserved_dests,
+        next_counters=next_counters,
+    )
 
 
 def _record_move_state(
@@ -1612,6 +1705,7 @@ def _resolve_prepared_destination(
     db_updates_batch: list,
     pending_links: list | None,
     reserved_dests: set[str] | None = None,
+    next_counters: dict[tuple[str, str, str], int] | None = None,
 ) -> str:
     """Resolve collision policy, boundary safety, quarantine staging, and link tracking for a prepared item.
 
@@ -1662,11 +1756,23 @@ def _resolve_prepared_destination(
     elif reserved_dests is not None:
         dest_path = os.path.normpath(
             _get_safe_path_with_reservations(
-                dest_dir, filename, source_path, reserved_dests
+                dest_dir,
+                filename,
+                source_path,
+                reserved_dests,
+                next_counters=next_counters,
             )
         )
     else:
-        dest_path = os.path.normpath(get_safe_path(dest_dir, filename, source_path))
+        dest_path = os.path.normpath(
+            _find_safe_path(
+                dest_dir,
+                filename,
+                source_path,
+                reserved_dests=None,
+                next_counters=next_counters,
+            )
+        )
     dest_path = unicodedata.normalize("NFC", dest_path)
 
     if not is_subpath_or_equal(dest_path, base_dir):
@@ -2883,6 +2989,7 @@ def _prepare_disposal_item(
     *,
     moves_by_src: dict[str, list[Any]] | None = None,
     reserved_dests: set[str] | None = None,
+    next_counters: dict[tuple[str, str, str], int] | None = None,
 ) -> dict[str, Any] | None:
     """Validate ADR 0005 primary survival and prepare staging target/hash off-lock."""
     from app.core.extractor import get_file_hash
@@ -3016,13 +3123,18 @@ def _prepare_disposal_item(
                 os.path.basename(planned_stage_target),
                 source_path,
                 reserved_dests,
+                next_counters=next_counters,
             )
         )
         reserved_dests.add(os.path.normcase(os.path.abspath(dest_path)))
     else:
         dest_path = os.path.normpath(
-            get_safe_path(
-                stage_dir, os.path.basename(planned_stage_target), source_path
+            _find_safe_path(
+                stage_dir,
+                os.path.basename(planned_stage_target),
+                source_path,
+                reserved_dests=None,
+                next_counters=next_counters,
             )
         )
 
@@ -3062,6 +3174,7 @@ def _stage_disposal_chunk(
     moves_by_src: dict[str, list[Any]] | None = None,
     flush_db: bool = True,
     error_policy: str = "rollback",
+    next_counters: dict[tuple[str, str, str], int] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Stage a chunk of duplicate or policy-trashed items with batched MoveLedger commits."""
     from app.core.extractor import get_file_hash
@@ -3081,6 +3194,7 @@ def _stage_disposal_chunk(
             moves=moves_ledger,
             moves_by_src=moves_by_src,
             reserved_dests=reserved_stage_dests,
+            next_counters=next_counters,
         )
         if prep_d is not None:
             prepared_disposals.append(prep_d)
@@ -3782,6 +3896,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
 
             pool = SharedWorkerPool.get_instance(max_workers=effective_max_workers)
             target_locks: dict[str, threading.Lock] = {}
+            move_next_counters: dict[tuple[str, str, str], int] = {}
             for chunk_idx, chunk in enumerate(chunks):
                 if _is_cancelled(cancel_token):
                     logging.info(
@@ -3939,6 +4054,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 db_updates_batch=db_updates_batch,
                                 pending_links=pending_links,
                                 reserved_dests=reserved_dests,
+                                next_counters=move_next_counters,
                             )
                         except Exception as res_err:
                             if not is_partial_commit:
@@ -4185,6 +4301,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         disposal_items[i : i + effective_chunk_size]
                         for i in range(0, len(disposal_items), effective_chunk_size)
                     ]
+                    disposal_next_counters: dict[tuple[str, str, str], int] = {}
                     for disp_chunk in disposal_chunks:
                         if _is_cancelled(cancel_token):
                             summary.cancelled = True
@@ -4202,6 +4319,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             moves_by_src=moves_by_src,
                             flush_db=True,
                             error_policy=effective_error_policy,
+                            next_counters=disposal_next_counters,
                         )
                         staged_duplicates.extend(chunk_staged)
                         if chunk_flushed:
