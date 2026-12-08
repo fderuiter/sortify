@@ -487,22 +487,22 @@ def test_expensive_test_jobs_gated_behind_fast_checks(job_name: str):
 
 
 def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
-    """Verify required-ci runs on windows-latest, aggregates all upstream jobs, and fails closed."""
+    """Verify required-ci runs on ubuntu-latest, aggregates all upstream jobs, and fails closed."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert "required-ci" in jobs, "Missing 'required-ci' job in ci.yml"
 
     job = jobs["required-ci"]
     assert job.get("name") == "Required CI"
-    assert job.get("runs-on") == "windows-latest"
+    assert job.get("runs-on") == "ubuntu-latest"
     assert job.get("if") == "${{ always() }}"
 
     expected_upstream = FAST_STAGE_JOBS | set(GATED_TEST_JOBS)
     assert _needs_set(job) == expected_upstream
-    assert _ubuntu_latest_allocations(jobs) == 4
+    assert _ubuntu_latest_allocations(jobs) == 5
     assert [
         name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
-    ] == ["static-checks", "heavy-tests", "verify-offline-bundle"]
+    ] == ["static-checks", "heavy-tests", "verify-offline-bundle", "required-ci"]
 
     steps = job.get("steps", [])
     gate_step = next(
