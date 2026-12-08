@@ -648,9 +648,11 @@ def test_tampered_sidecar_weights_never_become_resolvable(
         OfflineModelLoader.resolve_model_path("mymodel")
     sidecar.unlink()
 
-    bundle = isolated_home / ".smart-autosorter" / "offline_bundle"
-    assert not (bundle / "mymodel").exists()
-    assert not any(p.name.startswith(".hydrate-") for p in bundle.parent.iterdir())
+    from app.config import get_app_dir
+
+    app_dir = get_app_dir()
+    assert not (app_dir / "mymodel").exists()
+    assert not any(p.name.startswith(".hydrate-") for p in app_dir.parent.iterdir())
     with pytest.raises(ModelWeightsNotFoundError):
         OfflineModelLoader.resolve_model_path("mymodel")
 

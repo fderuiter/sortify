@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a5aecbbbbafe3d98def135bf6d0c743b8cb9c1a8c73a2b5d4a92cbff53bd4b4a"
+    "checksum": "bffd3f2d0574cdb5d1fbb4b7b3d8002641d51e5f7fef678a22d06929e2de3e7f"
   },
   "classes": [
     {
@@ -163,6 +163,11 @@
               "annotation": "str",
               "default": "''",
               "name": "proxy"
+            },
+            {
+              "annotation": "Any",
+              "default": "None",
+              "name": "settings"
             }
           ],
           "returns": null
@@ -318,6 +323,13 @@
     {
       "async": false,
       "decorators": [],
+      "name": "get_user_model_dir",
+      "parameters": [],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "inspect_generative_runtime_state",
       "parameters": [
         {
@@ -358,6 +370,19 @@
     {
       "async": false,
       "decorators": [],
+      "name": "is_readonly_bundle_dir",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "model_dir"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "provision_model_cli",
       "parameters": [
         {
@@ -389,6 +414,11 @@
           "annotation": "Any",
           "default": "None",
           "name": "stream"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
         }
       ],
       "returns": "dict[str, Any]"
@@ -405,6 +435,13 @@
         }
       ],
       "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_active_model_dir",
+      "parameters": [],
+      "returns": "str | None"
     },
     {
       "async": false,
@@ -472,6 +509,11 @@
           "annotation": "int",
           "default": "3",
           "name": "max_retries"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
         }
       ],
       "returns": null

@@ -189,7 +189,18 @@ def test_prepare_offline_normalizes_app_wheel_and_manifest_timestamps_preserving
 
     mock_run.side_effect = fake_run
 
-    with patch("sys.argv", ["prepare_offline.py", "--cpu", "--frozen"]):
+    def fake_stage_model(target_dir: Path, **_kwargs: object) -> Path:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "config.json").write_text("{}", encoding="utf-8")
+        return target_dir
+
+    with (
+        patch(
+            "scripts.prepare_offline.stage_verified_onnx_model",
+            side_effect=fake_stage_model,
+        ),
+        patch("sys.argv", ["prepare_offline.py", "--cpu", "--frozen"]),
+    ):
         prepare_offline_main()
 
     assert reqs_file.read_text(encoding="utf-8") == initial_reqs
