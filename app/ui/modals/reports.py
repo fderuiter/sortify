@@ -155,12 +155,15 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         settings: Any,
         db: Any = None,
         base_dir: str | None = None,
+        *,
+        read_only: bool = False,
     ) -> None:
         super().__init__()
         self.file_path = file_path
         self.settings = settings
         self.db = db
         self.base_dir = base_dir
+        self.read_only = read_only
         self.is_pdf = str(file_path).lower().endswith(".pdf")
         self.initial_threshold = getattr(settings, "PDF_TEXT_DENSITY_THRESHOLD", 50)
         self.current_threshold = self.initial_threshold
@@ -243,13 +246,15 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 )
 
             with Horizontal(classes="button-row"):
-                cancel_label = "Cancel" if self.is_pdf else "Close"
+                cancel_label = (
+                    "Cancel" if (self.is_pdf and not self.read_only) else "Close"
+                )
                 btn_cancel = Button(
                     cancel_label, id="btn-preview-cancel", variant="default"
                 )
                 btn_cancel.tooltip = "Close preview dialog without saving settings"
                 yield btn_cancel
-                if self.is_pdf:
+                if self.is_pdf and not self.read_only:
                     btn_save = Button(
                         "Save & Apply", id="btn-preview-save", variant="primary"
                     )
@@ -317,11 +322,19 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             return f"[STATUS: {scrubbed_status}]"
 
         if not raw_text or not raw_text.strip():
-            return "(No extractable text found in document.)"
+            if source_kind == "missing" and (
+                not self.file_path or not os.path.isfile(self.file_path)
+            ):
+                return "(File is missing or unreadable on disk.)"
+            return (
+                "(No extractable text found in document — file may be binary or empty.)"
+            )
 
         scrubbed = self._scrub_preview_string(raw_text)
         if not scrubbed:
-            return "(No extractable text found in document.)"
+            return (
+                "(No extractable text found in document — file may be binary or empty.)"
+            )
 
         if len(scrubbed) > self.MAX_PREVIEW_CHARS:
             scrubbed = scrubbed[: self.MAX_PREVIEW_CHARS] + "\n... [Preview truncated]"
@@ -407,6 +420,8 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             except pypdf.errors.FileNotDecryptedError:
                 self.is_encrypted = True
                 self.extraction_status = "ENCRYPTED"
+                self.page_data = []
+            except (OSError, ValueError, RuntimeError):
                 self.page_data = []
             self._update_table()
 
@@ -498,9 +513,14 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
 
         summary_label = self.query_one("#preview-summary-label", Label)
         ocr_label = "Rasterized (OCR)" if self.ocr_ready else "OCR Offline"
+        suffix = (
+            " (Read-only preview)"
+            if self.read_only
+            else " (Save & Apply rescans workspace)"
+        )
         summary_label.update(
             f"Total Pages: {len(self.page_data)} | Standard: {std_count} | "
-            f"{ocr_label}: {rast_count} (Save & Apply rescans workspace)"
+            f"{ocr_label}: {rast_count}{suffix}"
         )
 
     def _format_slider_announcement(self, val: int) -> str:

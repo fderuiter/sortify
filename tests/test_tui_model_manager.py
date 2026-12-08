@@ -18,7 +18,7 @@ from app.ui.tui import (
     inspect_tui_component,
 )
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
 @pytest.fixture(autouse=True)

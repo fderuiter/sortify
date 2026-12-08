@@ -9,15 +9,13 @@ import json
 import re
 import sys
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
-from app.config import AppSettings
-from app.core.policy_engine import (
-    compute_active_rule_masking,
-    is_pre_learned_policy,
-)
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
 
 _NORM_LEARNED_KEY_RE = re.compile(r"[_\-\s.]+")
 
@@ -287,6 +285,11 @@ def _collect_rule_rows(
     status_filter: str = "all",
 ) -> list[dict[str, Any]]:
     """Collect normalized rule rows in runtime evaluation order with disabled rows last."""
+    from app.core.policy_engine import (
+        compute_active_rule_masking,
+        is_pre_learned_policy,
+    )
+
     active_pre_policies: list[tuple[int, int, dict[str, Any]]] = []
     active_learned: list[dict[str, Any]] = []
     active_post_policies: list[tuple[int, int, dict[str, Any]]] = []

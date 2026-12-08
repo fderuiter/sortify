@@ -2,8 +2,12 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
+import pytest
+
 from app.core.path_utils import _sanitize_folder_key_with_base
 from app.core.verifier import VerificationEngine
+
+pytestmark = pytest.mark.cross_platform
 
 
 def test_sanitize_folder_key_illegal_chars_and_null_bytes():

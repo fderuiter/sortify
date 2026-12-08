@@ -1,19 +1,39 @@
 """CLI subcommand handler for transaction ledger status, reconciliation, retry, and purging."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import logging
 import os
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
-from app.config import AppSettings
-from app.core.exceptions import AuditExportError
-from app.core.moves import EXPORTED_TO_TRASH, VERIFIED, MoveLedger
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
+    from app.core.moves import MoveLedger
 
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily expose core ledger symbols for backward-compatible patching."""
+    if name == "MoveLedger":
+        from app.core.moves import MoveLedger
+
+        return MoveLedger
+    if name == "AuditExportError":
+        from app.core.exceptions import AuditExportError
+
+        return AuditExportError
+    if name == "AppSettings":
+        from app.config import AppSettings
+
+        return AppSettings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _norm_path(path: str) -> str:
@@ -52,6 +72,8 @@ def _filter_unresolved_failed_entries(
     """Filter failed ledger entries to unresolved items that lack a newer verified move."""
     if not pending_failed:
         return []
+
+    from app.core.moves import EXPORTED_TO_TRASH, VERIFIED
 
     max_verified_seq: dict[tuple[str, str], int] = {}
     seen_sessions: set[str] = set()
@@ -262,6 +284,8 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             exit_code=2,
         )
 
+    from app.core.exceptions import AuditExportError
+
     quiet = getattr(args, "quiet", False)
 
     db = None
@@ -276,7 +300,11 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             db = lease.db
             ledger = lease.history.moves
         else:
-            ledger = MoveLedger(
+            move_ledger_cls = globals().get("MoveLedger")
+            if move_ledger_cls is None:
+                from app.core.moves import MoveLedger as move_ledger_cls
+
+            ledger = move_ledger_cls(
                 db_path=ledger_db_path, auto_init=(ledger_cmd != "status")
             )
 
@@ -395,7 +423,11 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     ro_db_path = ledger_db_path
 
                 if os.path.exists(ro_db_path):
-                    ro_ledger = MoveLedger(db_path=ro_db_path, auto_init=False)
+                    move_ledger_cls = globals().get("MoveLedger")
+                    if move_ledger_cls is None:
+                        from app.core.moves import MoveLedger as move_ledger_cls
+
+                    ro_ledger = move_ledger_cls(db_path=ro_db_path, auto_init=False)
                     raw_failed = ro_ledger.get_pending_entries(
                         session_id=session_id,
                         failed_only=True,

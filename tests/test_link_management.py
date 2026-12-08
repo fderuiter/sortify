@@ -12,6 +12,8 @@ from app.core.link_manager import LinkManager
 from app.core.mover import execute_moves
 from app.core.scanner import get_files_recursively
 
+pytestmark = pytest.mark.cross_platform
+
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
 

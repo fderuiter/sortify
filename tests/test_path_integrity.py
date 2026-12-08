@@ -3,8 +3,12 @@ import sys
 import tempfile
 import time
 
+import pytest
+
 from app.core.link_manager import LinkManager
 from app.core.verifier import VerificationEngine, VirtualFilesystemTracker, VirtualNode
+
+pytestmark = pytest.mark.cross_platform
 
 
 def test_circular_rename_dependency():

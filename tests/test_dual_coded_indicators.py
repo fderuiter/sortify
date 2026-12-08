@@ -20,7 +20,10 @@ from app.ui.tui import (
     _diff_highlight_paths,
 )
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_snapshots_layout"),
+    pytest.mark.cross_platform,
+]
 
 
 def _get_plain(node: TreeNode[Any]) -> str:

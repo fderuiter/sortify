@@ -39,7 +39,40 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
         (s for s in build_steps if s.get("name") == "Fast Smoke Tests"), None
     )
     assert fast_step is not None
+    assert fast_step.get("if") == "matrix.os == 'ubuntu-latest'"
     assert 'pytest -m "not slow"' in fast_step.get("run", "")
+    assert "--cov=app" in fast_step.get("run", "")
+    assert "--cov-branch" in fast_step.get("run", "")
+
+    cross_os_step = next(
+        (
+            s
+            for s in build_steps
+            if s.get("name") == "Fast Smoke Tests (Cross-Platform)"
+        ),
+        None,
+    )
+    assert cross_os_step is not None
+    assert cross_os_step.get("if") == "matrix.os != 'ubuntu-latest'"
+    assert 'pytest -m "cross_platform and not slow"' in cross_os_step.get("run", "")
+    assert "--cov" not in cross_os_step.get("run", "")
+
+    upload_failures_step = next(
+        (s for s in build_steps if s.get("name") == "Upload Pytest Failure Artifacts"),
+        None,
+    )
+    assert upload_failures_step is not None, (
+        "Missing 'Upload Pytest Failure Artifacts' step in build-and-test"
+    )
+    assert upload_failures_step.get("if") == "failure()"
+    assert (
+        upload_failures_step.get("with", {}).get("name")
+        == "pytest-failures-${{ matrix.os }}"
+    )
+    assert upload_failures_step.get("with", {}).get("path") == "pytest_failures.txt"
+    assert build_steps.index(cross_os_step) < build_steps.index(upload_failures_step), (
+        "'Upload Pytest Failure Artifacts' must run after 'Fast Smoke Tests (Cross-Platform)'"
+    )
 
     upload_mismatch_step = next(
         (
@@ -53,6 +86,10 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
         "Missing 'Upload Snapshot Mismatch Artifacts' step in build-and-test"
     )
     assert upload_mismatch_step.get("if") == "failure()"
+    assert (
+        upload_mismatch_step.get("with", {}).get("name")
+        == "snapshot-mismatches-${{ matrix.os }}"
+    )
     assert build_steps.index(fast_step) < build_steps.index(upload_mismatch_step), (
         "'Upload Snapshot Mismatch Artifacts' must run after 'Fast Smoke Tests'"
     )

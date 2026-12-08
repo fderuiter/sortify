@@ -2193,6 +2193,9 @@ class AppSettings:
 
     def __setattr__(self, name, value):
         """Set attribute dynamically and trigger a save."""
+        if name == "NON_INTERACTIVE":
+            super().__setattr__("_non_interactive", bool(value))
+            return
         if name in (
             "_filepath",
             "_lock",
@@ -2205,6 +2208,8 @@ class AppSettings:
             "_observer_lock",
             "_transient_values",
             "_env_sourced_keys",
+            "_non_interactive",
+            "_skip_wizard",
         ):
             super().__setattr__(name, value)
         else:
@@ -2215,6 +2220,22 @@ class AppSettings:
             self.revalidate()
             new_val = getattr(self._settings_model, canonical_name, value)
             self._notify_observers(canonical_name, new_val)
+
+    def _get_non_interactive(self) -> bool:
+        """Return whether non-interactive execution mode is active."""
+        return bool(
+            getattr(self, "_non_interactive", False)
+            or (
+                os.environ.get("NON_INTERACTIVE", "").strip().lower()
+                in ("1", "true", "yes", "on")
+            )
+        )
+
+    def _set_non_interactive(self, val: Any) -> None:
+        """Set non-interactive execution mode on this settings instance."""
+        object.__setattr__(self, "_non_interactive", bool(val))
+
+    NON_INTERACTIVE = property(_get_non_interactive, _set_non_interactive)
 
 
 def _on_ai_consent_changed_core(key: str, value: Any) -> None:

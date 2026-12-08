@@ -8,6 +8,8 @@ import pytest
 from app.core.analyzer import IncrementalAnalyzer, SortingPlan
 from app.core.policy_engine import PolicyEngine
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_validate_lock_path_safe_valid_and_invalid():
     """Verify PolicyEngine.validate_lock_path_safe behavior."""

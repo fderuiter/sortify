@@ -2,6 +2,8 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.core.cache import CacheManager
 from app.core.db import Database
 from app.core.db_worker import DBWorker
@@ -11,6 +13,8 @@ from app.core.mover import _create_junction, execute_moves, resolve_new_target
 from app.core.path_utils import is_junction_entry, is_junction_path
 from app.core.resilient_file_ops import resilient_remove, resilient_rmtree
 from app.core.scanner import get_files_recursively
+
+pytestmark = pytest.mark.cross_platform
 
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
