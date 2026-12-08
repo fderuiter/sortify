@@ -1,18 +1,71 @@
 """CLI subcommand handler for compliance quarantine staging, inspection, and release."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import logging
 import sys
+from typing import TYPE_CHECKING, Any
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
-from app.config import AppSettings
-from app.core.domain_contracts import VALID_QUARANTINE_STATES
-from app.core.quarantine_interceptor import QuarantineInterceptorService
-from app.core.services import acquire_services
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
 
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily expose quarantine services and config for backward-compatible patching."""
+    if name == "QuarantineInterceptorService":
+        from app.core.quarantine_interceptor import QuarantineInterceptorService
+
+        return QuarantineInterceptorService
+    if name == "acquire_services":
+        from app.core.services import acquire_services
+
+        return acquire_services
+    if name == "VALID_QUARANTINE_STATES":
+        from app.core.domain_contracts import VALID_QUARANTINE_STATES
+
+        return VALID_QUARANTINE_STATES
+    if name == "AppSettings":
+        from app.config import AppSettings
+
+        return AppSettings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _resolve_quarantine_service_cls() -> Any:
+    """Resolve ``QuarantineInterceptorService``, honoring test monkeypatches."""
+    override = globals().get("QuarantineInterceptorService")
+    if override is not None:
+        return override
+    from app.core.quarantine_interceptor import QuarantineInterceptorService
+
+    return QuarantineInterceptorService
+
+
+def _resolve_acquire_services() -> Any:
+    """Resolve ``acquire_services``, honoring test monkeypatches."""
+    override = globals().get("acquire_services")
+    if override is not None:
+        return override
+    from app.core.services import acquire_services
+
+    return acquire_services
+
+
+def _resolve_app_settings_cls() -> Any:
+    """Resolve ``AppSettings``, honoring test monkeypatches."""
+    override = globals().get("AppSettings")
+    if override is not None:
+        return override
+    from app.config import AppSettings
+
+    return AppSettings
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -215,10 +268,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
             exit_code=2,
         )
 
-    lease = acquire_services(db_path=getattr(args, "db_path", None))
+    acquire_services_fn = _resolve_acquire_services()
+    lease = acquire_services_fn(db_path=getattr(args, "db_path", None))
     db = lease.db
 
     from app.cli import json_default
+    from app.core.domain_contracts import VALID_QUARANTINE_STATES
 
     quiet = getattr(args, "quiet", False)
     is_json = getattr(args, "json", False)
@@ -352,9 +407,11 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
         elif quarantine_cmd == "process":
             job_ids = resolve_job_ids(args)
             timeout = getattr(args, "timeout", 300.0)
-            active_settings = settings if settings is not None else AppSettings()
+            active_settings = (
+                settings if settings is not None else _resolve_app_settings_cls()()
+            )
 
-            service = QuarantineInterceptorService(
+            service = _resolve_quarantine_service_cls()(
                 db=db,
                 worker_timeout=timeout,
                 runtime_settings=active_settings,
@@ -416,9 +473,11 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
             dest_dir_override = getattr(args, "dest_dir", None)
             conflict_policy = getattr(args, "conflict_policy", None)
             allow_external = getattr(args, "allow_external_dest", False)
-            active_settings = settings if settings is not None else AppSettings()
+            active_settings = (
+                settings if settings is not None else _resolve_app_settings_cls()()
+            )
 
-            service = QuarantineInterceptorService(
+            service = _resolve_quarantine_service_cls()(
                 db=db,
                 runtime_settings=active_settings,
             )
@@ -507,8 +566,10 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                     print("Quarantine dismiss cancelled.", file=sys.stderr)
                     sys.exit(1)
 
-            active_settings = settings if settings is not None else AppSettings()
-            service = QuarantineInterceptorService(
+            active_settings = (
+                settings if settings is not None else _resolve_app_settings_cls()()
+            )
+            service = _resolve_quarantine_service_cls()(
                 db=db,
                 runtime_settings=active_settings,
             )

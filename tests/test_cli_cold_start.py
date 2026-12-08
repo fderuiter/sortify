@@ -1,0 +1,141 @@
+"""Automated cold-start regression guards for CLI startup and help invocations."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+BLOCKED_HEAVY_MODULES: tuple[str, ...] = (
+    "numpy",
+    "pypdf",
+    "cryptography",
+    "keyring",
+    "pydantic",
+    "pydantic_settings",
+)
+
+
+def _find_blocked_modules(loaded_modules: list[str]) -> list[str]:
+    """Return any loaded module names matching a blocked heavy top-level package."""
+    hits: list[str] = []
+    for mod in loaded_modules:
+        root = mod.split(".", 1)[0]
+        if root in BLOCKED_HEAVY_MODULES:
+            hits.append(mod)
+    return sorted(hits)
+
+
+@pytest.mark.parametrize(
+    "cli_args",
+    [
+        ["--help"],
+        ["sort", "--help"],
+        ["undo", "--help"],
+        ["config", "--help"],
+    ],
+)
+def test_cli_help_does_not_import_heavy_modules(cli_args: list[str]) -> None:
+    """Running CLI --help paths in a fresh subprocess must not load heavy runtime libraries."""
+    probe_script = (
+        "import contextlib, io, json, sys\n"
+        f"sys.argv = ['smart-autosorter', *{cli_args!r}]\n"
+        "import app.main\n"
+        "buf = io.StringIO()\n"
+        "try:\n"
+        "    with contextlib.redirect_stdout(buf):\n"
+        "        app.main.main()\n"
+        "except SystemExit as exc:\n"
+        "    if exc.code != 0:\n"
+        "        raise\n"
+        "print(json.dumps({'help_len': len(buf.getvalue()), 'modules': sorted(sys.modules)}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["help_len"] > 0
+    blocked_hits = _find_blocked_modules(payload["modules"])
+    assert blocked_hits == [], (
+        f"Heavy runtime modules were eagerly imported during {cli_args!r}: {blocked_hits}"
+    )
+
+
+def test_python_m_app_main_help_importtime_excludes_heavy_modules() -> None:
+    """``python -X importtime -m app.main --help`` must exit 0 with zero heavy imports."""
+    proc = subprocess.run(
+        [sys.executable, "-X", "importtime", "-m", "app.main", "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "usage:" in proc.stdout.lower()
+
+    imported_names: list[str] = []
+    for line in proc.stderr.splitlines():
+        if "|" in line:
+            mod_name = line.rsplit("|", 1)[-1].strip()
+            if mod_name:
+                imported_names.append(mod_name)
+
+    blocked_hits = _find_blocked_modules(imported_names)
+    assert blocked_hits == [], (
+        f"Heavy modules appeared in -X importtime for --help: {blocked_hits}"
+    )
+
+
+def test_app_settings_non_interactive_works_without_importing_main() -> None:
+    """AppSettings.NON_INTERACTIVE must live on app.config.AppSettings directly."""
+    probe_script = (
+        "import json, os, sys, tempfile\n"
+        "from pathlib import Path\n"
+        "os.environ.pop('NON_INTERACTIVE', None)\n"
+        "from app.config import AppSettings\n"
+        "assert 'app.main' not in sys.modules\n"
+        "with tempfile.TemporaryDirectory() as tmp:\n"
+        "    s = AppSettings(filepath=str(Path(tmp) / 'settings.json'))\n"
+        "    initial = s.NON_INTERACTIVE\n"
+        "    s.NON_INTERACTIVE = True\n"
+        "    after_set = s.NON_INTERACTIVE\n"
+        "    s.NON_INTERACTIVE = False\n"
+        "    os.environ['NON_INTERACTIVE'] = 'true'\n"
+        "    from_env = s.NON_INTERACTIVE\n"
+        "    print(json.dumps({'initial': initial, 'after_set': after_set, 'from_env': from_env}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    assert data == {"initial": False, "after_set": True, "from_env": True}
+
+
+def test_cli_lazy_exports_remain_accessible() -> None:
+    """Backward-compatible exports on app.cli, app.main, and subcommand modules remain resolvable."""
+    import app.cli as cli_pkg
+    import app.cli.model_cli as model_cli
+    import app.cli.quarantine_cli as quarantine_cli
+    import app.main as main_mod
+
+    assert set(cli_pkg.__all__) == {
+        "register_cli_subcommands",
+        "handle_cli_command",
+        "json_default",
+        "emit_cli_error",
+    }
+    assert callable(main_mod.build_parser)
+    assert callable(main_mod.main)
+    assert callable(main_mod._reroot_plan)
+    assert callable(main_mod.format_plan_tree)
+    assert main_mod.AppSettings.__name__ == "AppSettings"
+    assert quarantine_cli.QuarantineInterceptorService.__name__ == (
+        "QuarantineInterceptorService"
+    )
+    assert callable(model_cli.provision_model_cli)

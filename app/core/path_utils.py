@@ -11,9 +11,17 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
-
 logger = logging.getLogger(__name__)
+
+
+def _is_pydantic_model(obj: Any) -> bool:
+    """Return True when obj is a Pydantic BaseModel without eagerly importing pydantic."""
+    pydantic_mod = sys.modules.get("pydantic")
+    if pydantic_mod is None:
+        return False
+    base_model = getattr(pydantic_mod, "BaseModel", None)
+    return base_model is not None and isinstance(obj, base_model)
+
 
 RESERVED_NAMES = {
     "CON",
@@ -762,7 +770,7 @@ def _sanitize_plan_with_base(
     warnings = []
 
     def _is_file_node(obj):
-        if isinstance(obj, BaseModel):
+        if _is_pydantic_model(obj):
             t = getattr(obj, "node_type", None) or getattr(obj, "__type__", None)
             return t == "file"
         if isinstance(obj, dict):
@@ -776,7 +784,7 @@ def _sanitize_plan_with_base(
         return False
 
     def _is_dir_node(obj):
-        if isinstance(obj, BaseModel):
+        if _is_pydantic_model(obj):
             t = getattr(obj, "node_type", None) or getattr(obj, "__type__", None)
             return t == "directory"
         if isinstance(obj, dict):
@@ -911,7 +919,7 @@ def _sanitize_plan_with_base(
 
             sanitized_plan[safe_key] = dir_content
 
-        elif isinstance(content, (dict, BaseModel)):
+        elif isinstance(content, dict) or _is_pydantic_model(content):
             safe_key, transformed = _sanitize_plan_key(
                 key, is_file=False, base_dir=base_dir
             )
@@ -926,7 +934,8 @@ def _sanitize_plan_with_base(
             if safe_key in sanitized_plan:
                 existing = sanitized_plan[safe_key]
                 if (
-                    isinstance(existing, (dict, BaseModel))
+                    existing is not None
+                    and (isinstance(existing, dict) or _is_pydantic_model(existing))
                     and not _is_file_node(existing)
                     and not _is_dir_node(existing)
                 ):

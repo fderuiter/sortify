@@ -3,6 +3,8 @@
 This script imports and runs the main application GUI or CLI demo.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import logging
@@ -10,7 +12,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import (
@@ -20,48 +22,85 @@ from app.cli.settings_args import (
     should_apply_sort_overrides,
     validate_cross_level_cli_flags,
 )
-from app.config import AppSettings
-from app.core.domain_contracts import _make_json_serializable
-from app.core.path_utils import is_packaged
-from app.core.pipeline import reroot_plan
-from app.core.plan_format import (
-    count_plan_actions,
-    format_plan_tree,
-    simulate_plan_preview,
-    validate_duplicate_mode_for_headless,
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
+    from app.log_filter import LogScrubbingFilter
+
+_LAZY_PLAN_FORMAT_EXPORTS: frozenset[str] = frozenset(
+    {
+        "count_plan_actions",
+        "format_plan_tree",
+        "simulate_plan_preview",
+        "validate_duplicate_mode_for_headless",
+    }
 )
-from app.core.session_catalog import list_sessions
-from app.frozen_runtime import prepare_frozen_windows_runtime
-from app.log_filter import LogScrubbingFilter
 
-if not hasattr(AppSettings, "NON_INTERACTIVE"):
-    _orig_appsettings_setattr = AppSettings.__setattr__
 
-    def _patched_appsettings_setattr(self, name, value):
-        if name == "NON_INTERACTIVE":
-            object.__setattr__(self, "_non_interactive", bool(value))
-            return
-        if name in ("_non_interactive", "_skip_wizard"):
-            object.__setattr__(self, name, value)
-            return
-        _orig_appsettings_setattr(self, name, value)
+def __getattr__(name: str) -> Any:
+    """Lazily expose runtime symbols for backward-compatible imports and test patches."""
+    if name == "AppSettings":
+        from app.config import AppSettings
 
-    AppSettings.__setattr__ = _patched_appsettings_setattr
+        return AppSettings
+    if name == "_make_json_serializable":
+        from app.core.domain_contracts import _make_json_serializable
 
-    setattr(
-        AppSettings,
-        "NON_INTERACTIVE",
-        property(
-            lambda self: bool(
-                getattr(self, "_non_interactive", False)
-                or (
-                    os.environ.get("NON_INTERACTIVE", "").strip().lower()
-                    in ("1", "true", "yes", "on")
-                )
-            ),
-            lambda self, val: object.__setattr__(self, "_non_interactive", bool(val)),
-        ),
-    )
+        return _make_json_serializable
+    if name in ("reroot_plan", "_reroot_plan"):
+        from app.core.pipeline import reroot_plan
+
+        return reroot_plan
+    if name in _LAZY_PLAN_FORMAT_EXPORTS:
+        from app.core import plan_format
+
+        return getattr(plan_format, name)
+    if name == "list_sessions":
+        from app.core.session_catalog import list_sessions
+
+        return list_sessions
+    if name == "is_packaged":
+        from app.core.path_utils import is_packaged
+
+        return is_packaged
+    if name == "prepare_frozen_windows_runtime":
+        from app.frozen_runtime import prepare_frozen_windows_runtime
+
+        return prepare_frozen_windows_runtime
+    if name == "LogScrubbingFilter":
+        from app.log_filter import LogScrubbingFilter
+
+        return LogScrubbingFilter
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_app_settings_cls() -> type[AppSettings]:
+    """Resolve ``AppSettings``, honoring module-level test monkeypatches."""
+    override = globals().get("AppSettings")
+    if override is not None:
+        return override
+    from app.config import AppSettings as _AppSettings
+
+    return _AppSettings
+
+
+def _serialize_json_payload(obj: Any) -> Any:
+    """Lazily delegate JSON serialization normalization to ``app.core.domain_contracts``."""
+    from app.core.domain_contracts import _make_json_serializable
+
+    return _make_json_serializable(obj)
+
+
+def _prepare_frozen_windows_runtime() -> None:
+    """Run frozen Windows runtime preparation only in packaged Windows builds."""
+    if sys.platform == "win32":
+        from app.core.path_utils import is_packaged
+
+        if is_packaged():
+            from app.frozen_runtime import prepare_frozen_windows_runtime
+
+            prepare_frozen_windows_runtime()
+
 
 ANSI_ESCAPE_REGEX = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
@@ -123,6 +162,8 @@ def write_smoke_test_error(message, include_traceback=False):
     # Define primary locations
     primary_paths = []
     primary_paths.append(("current working directory", Path("smoke_test_error.txt")))
+    from app.core.path_utils import is_packaged
+
     if is_packaged():
         exe_dir = os.path.dirname(sys.executable)
         if exe_dir:
@@ -652,6 +693,8 @@ def _print_plan_for_humans(
     simulation: dict[str, Any] | None = None,
 ) -> None:
     """Print the plan tree to stdout and a one-line summary to stderr."""
+    from app.core.plan_format import count_plan_actions, format_plan_tree
+
     plan_counts = count_plan_actions(plan)
     if simulation is not None:
         lines = list(simulation.get("lines") or [])
@@ -692,13 +735,12 @@ def _print_plan_for_humans(
         _emit_simulation_warnings_stderr(simulation.get("warnings"))
 
 
-_reroot_plan = reroot_plan
-
-
 def _validate_headless_duplicate_mode(
     args: argparse.Namespace, settings: AppSettings
 ) -> None:
     """Reject ``--duplicates review`` (or configured ``review``) in headless CLI execution."""
+    from app.core.plan_format import validate_duplicate_mode_for_headless
+
     err_msg = validate_duplicate_mode_for_headless(
         getattr(settings, "DUPLICATE_ACTION", "off"),
         is_tui=False,
@@ -722,6 +764,8 @@ def _maybe_launch_tui(
 ) -> None:
     """Launch the interactive TUI and exit when ``--tui`` or ``--interactive`` is set."""
     if getattr(args, "tui", False) or getattr(args, "interactive", False):
+        from app.core.plan_format import validate_duplicate_mode_for_headless
+
         err_msg = validate_duplicate_mode_for_headless(
             getattr(settings, "DUPLICATE_ACTION", "off"),
             is_tui=True,
@@ -893,10 +937,12 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             session.base_dir = dest_abs
 
         effective_base_dir = dest_abs if (dest_dir and dest_abs) else str(target_path)
-        serializable_plan = _make_json_serializable(plan)
+        serializable_plan = _serialize_json_payload(plan)
         sim_preview: dict[str, Any] | None = None
 
         if dry_run:
+            from app.core.plan_format import simulate_plan_preview
+
             sim_preview = simulate_plan_preview(
                 effective_base_dir,
                 plan,
@@ -918,7 +964,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "destination_directory": effective_base_dir,
                 "conflict_policy": sim_preview["conflict_policy"],
                 "safety_status": sim_preview["safety_status"],
-                "collisions": _make_json_serializable(sim_preview["collisions"]),
+                "collisions": _serialize_json_payload(sim_preview["collisions"]),
                 "warnings": list(sim_preview["warnings"]),
                 "scan_diagnostics": scan_diagnostics,
                 "model_status": plan_health["model_status"],
@@ -996,6 +1042,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                         if outcome.skipped:
                             print(outcome.describe(), file=sys.stderr)
                 else:
+                    from app.core.plan_format import format_plan_tree
+
                     lines, _n_files, n_folders = format_plan_tree(serializable_plan)
                     if lines:
                         if not quiet:
@@ -1107,7 +1155,9 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
         scan_diag_tracker.merge(pipeline.scan_diagnostics)
         scan_diagnostics = scan_diag_tracker.to_dict()
         plan_health = _extract_plan_health_telemetry(plan)
-        serializable_plan = _make_json_serializable(plan)
+        serializable_plan = _serialize_json_payload(plan)
+        from app.core.plan_format import simulate_plan_preview
+
         sim_preview = simulate_plan_preview(
             str(target_path),
             plan,
@@ -1128,7 +1178,7 @@ def handle_scan_command(args: argparse.Namespace, settings: AppSettings):
             "files_scanned": len(files),
             "conflict_policy": sim_preview["conflict_policy"],
             "safety_status": sim_preview["safety_status"],
-            "collisions": _make_json_serializable(sim_preview["collisions"]),
+            "collisions": _serialize_json_payload(sim_preview["collisions"]),
             "warnings": list(sim_preview["warnings"]),
             "scan_diagnostics": scan_diagnostics,
             "model_status": plan_health["model_status"],
@@ -1346,7 +1396,7 @@ def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
     elif action == "stop":
         print(f"Daemon shutdown initiated ({res.get('message')}).")
     else:
-        print(json.dumps(_make_json_serializable(res), indent=2))
+        print(json.dumps(_serialize_json_payload(res), indent=2))
 
 
 def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
@@ -1422,7 +1472,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         if json_output:
             sys.stdout.write(
                 json.dumps(
-                    _make_json_serializable({"daemons": active, "count": len(active)}),
+                    _serialize_json_payload({"daemons": active, "count": len(active)}),
                     indent=2,
                 )
                 + "\n"
@@ -1460,7 +1510,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             if json_output:
                 sys.stdout.write(
                     json.dumps(
-                        _make_json_serializable(
+                        _serialize_json_payload(
                             {
                                 "status": "starting",
                                 "mode": "foreground",
@@ -1503,7 +1553,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 
         if json_output:
             sys.stdout.write(
-                json.dumps(_make_json_serializable(started_info), indent=2) + "\n"
+                json.dumps(_serialize_json_payload(started_info), indent=2) + "\n"
             )
             sys.stdout.flush()
         else:
@@ -1551,7 +1601,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                     res = asyncio.run(client.send_command("status"))
                     if json_output:
                         sys.stdout.write(
-                            json.dumps(_make_json_serializable(res)) + "\n"
+                            json.dumps(_serialize_json_payload(res)) + "\n"
                         )
                         sys.stdout.flush()
                     else:
@@ -1579,7 +1629,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             res = asyncio.run(client.send_command(action))
             if json_output:
                 sys.stdout.write(
-                    json.dumps(_make_json_serializable(res), indent=2) + "\n"
+                    json.dumps(_serialize_json_payload(res), indent=2) + "\n"
                 )
                 sys.stdout.flush()
                 return
@@ -1592,7 +1642,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             if json_output:
                 sys.stdout.write(
                     json.dumps(
-                        _make_json_serializable(
+                        _serialize_json_payload(
                             {"daemons": results, "count": len(results)}
                         ),
                         indent=2,
@@ -1616,12 +1666,15 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 def handle_undo_command(args: argparse.Namespace, settings: AppSettings):
     """Execute undo subcommand for session rollback or listing history records."""
     from app.cli.undo_cli import execute_undo_command
+    from app.core.session_catalog import list_sessions as _list_sessions
+
+    list_sessions_fn = globals().get("list_sessions") or _list_sessions
 
     execute_undo_command(
         args,
         settings,
         apply_overrides_fn=apply_global_cli_flags,
-        list_sessions_fn=list_sessions,
+        list_sessions_fn=list_sessions_fn,
     )
 
 
@@ -1815,7 +1868,7 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
         result["would_move_count"] = batch_result.would_move_count
         result["would_skip_count"] = batch_result.would_skip_count
         result["warnings"] = list(batch_result.warnings)
-        result["collisions"] = _make_json_serializable(batch_result.collisions)
+        result["collisions"] = _serialize_json_payload(batch_result.collisions)
     if batch_result.trash_handoff:
         result["trash_handoff"] = batch_result.trash_handoff
     if drop_trash_errors:
@@ -1865,7 +1918,7 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
                 f"Warning: OS Trash handoff failed for '{staged_p}': {err_msg} (kept in reversible staging).",
                 file=sys.stderr,
             )
-        print(json.dumps(_make_json_serializable(result), indent=2))
+        print(json.dumps(_serialize_json_payload(result), indent=2))
 
     sys.exit(0)
 
@@ -2237,11 +2290,16 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
 
 def _main_impl():
     """Execute the internal application GUI, CLI, or Demo routing logic."""
-    import multiprocessing
     import sys
 
-    prepare_frozen_windows_runtime()
-    multiprocessing.freeze_support()
+    _prepare_frozen_windows_runtime()
+    if sys.platform == "win32":
+        from app.core.path_utils import is_packaged
+
+        if is_packaged():
+            import multiprocessing
+
+            multiprocessing.freeze_support()
 
     parser = build_parser()
 
@@ -2323,6 +2381,8 @@ def _attach_scrubber_filter(
     tracked_filters: list[tuple[logging.Filterer, logging.Filter]] | None = None,
 ) -> None:
     """Attach ``scrubber`` to ``target`` if an equivalent scrubber is not already present."""
+    from app.log_filter import LogScrubbingFilter
+
     if any(
         isinstance(existing, LogScrubbingFilter)
         and getattr(existing, "home_dir", None) == scrubber.home_dir
@@ -2464,6 +2524,8 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
             )
 
     # Verify embedded model integrity upfront if packaged / sandboxed
+    from app.core.path_utils import is_packaged
+
     if is_packaged():
         print("Verifying integrity of embedded model weights...", file=sys.stderr)
         try:
@@ -2552,10 +2614,11 @@ def _configure_settings_and_logging(
     ):
         root_logger.setLevel(logging.INFO)
     try:
+        app_settings_cls = _get_app_settings_cls()
         settings = (
-            AppSettings(filepath=settings_filepath)
+            app_settings_cls(filepath=settings_filepath)
             if settings_filepath
-            else AppSettings()
+            else app_settings_cls()
         )
         if should_apply_sort_overrides(args):
             apply_config_overrides(settings, args)
@@ -2596,6 +2659,8 @@ def _configure_settings_and_logging(
         except OSError:
             pass
 
+    from app.log_filter import LogScrubbingFilter
+
     scrubber = LogScrubbingFilter(str(Path.home()))
     _attach_scrubber_filter(root_logger, scrubber, tracked_filters)
     new_handlers: list[logging.Handler] = []
@@ -2632,8 +2697,12 @@ def main():
 
 
 if __name__ == "__main__":
-    import multiprocessing
+    _prepare_frozen_windows_runtime()
+    if sys.platform == "win32":
+        from app.core.path_utils import is_packaged
 
-    prepare_frozen_windows_runtime()
-    multiprocessing.freeze_support()
+        if is_packaged():
+            import multiprocessing
+
+            multiprocessing.freeze_support()
     main()
