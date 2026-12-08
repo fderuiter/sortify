@@ -452,6 +452,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "metrics": None,
                 "recent_events": [],
                 "error": None,
+                "metrics_error": None,
+                "events_error": None,
             }
 
         pid = pid_info.get("pid")
@@ -466,6 +468,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "metrics": None,
                 "recent_events": [],
                 "error": None,
+                "metrics_error": None,
+                "events_error": None,
             }
 
         client = DaemonIPCClient(folder)
@@ -487,19 +491,37 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "metrics": None,
                 "recent_events": [],
                 "error": str(health_res) or type(health_res).__name__,
+                "metrics_error": None,
+                "events_error": None,
             }
 
         health_dict: dict[str, Any] = health_res if isinstance(health_res, dict) else {}
-        metrics_dict: dict[str, Any] | None = (
-            metrics_res if isinstance(metrics_res, dict) else None
-        )
+
+        metrics_dict: dict[str, Any] | None = None
+        metrics_error: str | None = None
+        if isinstance(metrics_res, BaseException):
+            metrics_error = str(metrics_res).strip() or type(metrics_res).__name__
+        elif isinstance(metrics_res, dict):
+            metrics_dict = metrics_res
+        else:
+            metrics_error = f"Unexpected metrics payload ({type(metrics_res).__name__})"
+
         recent_events: list[dict[str, Any]] = []
-        if isinstance(events_res, dict):
-            raw_events = events_res.get("events", [])
+        events_error: str | None = None
+        if isinstance(events_res, BaseException):
+            events_error = str(events_res).strip() or type(events_res).__name__
+        elif isinstance(events_res, dict):
+            raw_events = events_res.get("events")
             if isinstance(raw_events, list):
                 recent_events = raw_events
+            else:
+                events_error = "Unexpected recent_events payload (missing events list)"
         elif isinstance(events_res, list):
             recent_events = events_res
+        else:
+            events_error = (
+                f"Unexpected recent_events payload ({type(events_res).__name__})"
+            )
 
         raw_status = str(health_dict.get("status", "ok")).lower()
         last_error = health_dict.get("last_error")
@@ -525,6 +547,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "metrics": metrics_dict,
             "recent_events": recent_events,
             "error": last_error,
+            "metrics_error": metrics_error,
+            "events_error": events_error,
         }
 
     def _render_detail_pane(self, folder: str | None = None) -> None:
@@ -568,6 +592,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 enqueued = metrics.get("events_enqueued", "-")
                 processed = metrics.get("events_processed", "-")
                 last_error = health.get("last_error") or state.get("error")
+                metrics_error = state.get("metrics_error")
+                events_error = state.get("events_error")
 
                 summary_lines = [
                     (
@@ -581,10 +607,22 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 ]
                 if last_error:
                     summary_lines.append(f"Last Error: {last_error}")
+                if metrics_error:
+                    clean_metrics_err = " ".join(str(metrics_error).split())
+                    summary_lines.append(
+                        f"Metrics notice: failed to load live metrics ({clean_metrics_err}). "
+                        "Press Refresh to retry."
+                    )
                 summary_text = "\n".join(summary_lines)
 
                 events = state.get("recent_events") or []
-                if not events:
+                if events_error:
+                    clean_events_err = " ".join(str(events_error).split())
+                    activity_text = (
+                        f"Could not load recent file activity ({clean_events_err}). "
+                        "Press Refresh to retry."
+                    )
+                elif not events:
                     activity_text = "No recent file activity recorded yet."
                 else:
                     formatted_events: list[str] = []
