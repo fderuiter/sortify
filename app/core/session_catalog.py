@@ -45,12 +45,61 @@ def list_sessions(store=None) -> list:
     return session_summary_dicts(store_path, history_db_path=store_path)
 
 
+def _session_has_moves_in_states(
+    session_entry: dict[str, Any],
+    states: tuple[str, ...],
+    store: Any = None,
+    *,
+    catch_all_errors: bool = False,
+) -> bool:
+    """Probe SQLite (with legacy fallback) to check if ``session_entry`` has moves in ``states``."""
+    sid = session_entry.get("session_id")
+    if not sid:
+        return False
+    target_db_path = (
+        str(store.path)
+        if store is not None and getattr(store, "path", None)
+        else session_entry.get("history_db_path")
+    )
+    if not (isinstance(target_db_path, str) and os.path.exists(target_db_path)):
+        return True
+
+    from app.core.db_conn import DB_ERRORS, get_db_connection
+    from app.core.moves import _read_legacy_moves_for_session
+
+    placeholders = ", ".join("?" for _ in states)
+    caught: tuple[type[BaseException], ...] = (
+        (Exception,)
+        if catch_all_errors
+        else (*DB_ERRORS, OSError, RuntimeError, ValueError)
+    )
+    try:
+        conn = get_db_connection(target_db_path)
+        row = conn.execute(
+            f"SELECT 1 FROM moves WHERE session_id = ? AND state IN ({placeholders}) LIMIT 1",
+            (str(sid), *states),
+        ).fetchone()
+        if row is not None:
+            return True
+        any_moves_row = conn.execute(
+            "SELECT 1 FROM moves WHERE session_id = ? LIMIT 1",
+            (str(sid),),
+        ).fetchone()
+        if any_moves_row is not None:
+            return False
+        legacy_moves = _read_legacy_moves_for_session(conn, str(sid))
+        if legacy_moves:
+            return any(m.state in states for m in legacy_moves)
+        return False
+    except caught:
+        return True
+
+
 def can_undo_session(session_entry: dict[str, Any] | None, store: Any = None) -> bool:
     """Return True only when ``session_entry`` has an undoable status and recorded moves."""
     if not session_entry or not isinstance(session_entry, dict):
         return False
-    sid = session_entry.get("session_id")
-    if not sid:
+    if not session_entry.get("session_id"):
         return False
     status = str(session_entry.get("status") or "").strip().lower()
     if status not in UNDOABLE_SESSION_STATUSES:
@@ -59,39 +108,12 @@ def can_undo_session(session_entry: dict[str, Any] | None, store: Any = None) ->
         return True
     if int(session_entry.get("step_count") or 0) <= 0:
         return False
-
-    target_db_path = (
-        str(store.path)
-        if store is not None and getattr(store, "path", None)
-        else session_entry.get("history_db_path")
+    return _session_has_moves_in_states(
+        session_entry,
+        ("done", "verified", "intent"),
+        store=store,
+        catch_all_errors=False,
     )
-    if isinstance(target_db_path, str) and os.path.exists(target_db_path):
-        from app.core.db_conn import DB_ERRORS, get_db_connection
-        from app.core.moves import _read_legacy_moves_for_session
-
-        try:
-            conn = get_db_connection(target_db_path)
-            row = conn.execute(
-                "SELECT 1 FROM moves WHERE session_id = ? AND state IN ('done', 'verified', 'intent') LIMIT 1",
-                (str(sid),),
-            ).fetchone()
-            if row is not None:
-                return True
-            any_moves_row = conn.execute(
-                "SELECT 1 FROM moves WHERE session_id = ? LIMIT 1",
-                (str(sid),),
-            ).fetchone()
-            if any_moves_row is not None:
-                return False
-            legacy_moves = _read_legacy_moves_for_session(conn, str(sid))
-            if legacy_moves:
-                return any(
-                    m.state in ("done", "verified", "intent") for m in legacy_moves
-                )
-            return False
-        except (*DB_ERRORS, OSError, RuntimeError, ValueError):
-            return True
-    return True
 
 
 def _has_files(folder: str) -> bool:
@@ -293,39 +315,14 @@ def has_remaining_undo_moves(session_entry: dict[str, Any], store: Any = None) -
         return False
     if int(session_entry.get("step_count") or 0) <= 0:
         return False
-    sid = session_entry.get("session_id")
-    if not sid:
+    if not session_entry.get("session_id"):
         return False
-    target_db_path = (
-        str(store.path)
-        if store is not None and getattr(store, "path", None)
-        else session_entry.get("history_db_path")
+    return _session_has_moves_in_states(
+        session_entry,
+        ("done", "verified"),
+        store=store,
+        catch_all_errors=True,
     )
-    if isinstance(target_db_path, str) and os.path.exists(target_db_path):
-        try:
-            from app.core.db_conn import get_db_connection
-            from app.core.moves import _read_legacy_moves_for_session
-
-            conn = get_db_connection(target_db_path)
-            row = conn.execute(
-                "SELECT 1 FROM moves WHERE session_id = ? AND state IN ('done', 'verified') LIMIT 1",
-                (str(sid),),
-            ).fetchone()
-            if row is not None:
-                return True
-            any_moves_row = conn.execute(
-                "SELECT 1 FROM moves WHERE session_id = ? LIMIT 1",
-                (str(sid),),
-            ).fetchone()
-            if any_moves_row is not None:
-                return False
-            legacy_moves = _read_legacy_moves_for_session(conn, str(sid))
-            if legacy_moves:
-                return any(m.state in ("done", "verified") for m in legacy_moves)
-            return False
-        except Exception:  # noqa: BLE001 - fall back to step_count when legacy or temporary store cannot open
-            return True
-    return True
 
 
 def mark_session_abandoned(session_id: str, store=None) -> None:
@@ -419,7 +416,11 @@ def preview_session_rollback(
     store=None,
 ) -> dict[str, Any]:
     """Simulate a selective or full rollback without modifying files on disk."""
-    from app.core.history import HistoryManager, open_session_history
+    from app.core.history import (
+        HistoryManager,
+        _filter_rollback_steps,
+        open_session_history,
+    )
 
     effective_allow_missing = bool(allow_missing or ignore_missing)
     if session_id:
@@ -440,14 +441,9 @@ def preview_session_rollback(
             if fallback_items is None:
                 raise
 
-    items = list(fallback_items or [])
-    if selected_step_ids is not None:
-        sel_set = {str(x) for x in selected_step_ids}
-        steps_to_analyze = [
-            item for item in items if str(item.get("step_id")) in sel_set
-        ]
-    else:
-        steps_to_analyze = items
+    steps_to_analyze = _filter_rollback_steps(
+        list(fallback_items or []), selected_step_ids
+    )
     return HistoryManager.simulate_rollback_steps(
         steps_to_analyze,
         session_id=session_id,

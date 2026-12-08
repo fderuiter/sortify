@@ -272,20 +272,27 @@ def _collect_parsed_app_files(app_root: str = "app") -> list[tuple[str, ast.Modu
     return parsed_files
 
 
+MIN_MULTI_STMT_CLONE_STATEMENTS = 4
+_MULTI_STMT_HASH_PREFIX = "multi:"
+
+
 def _report_duplicate_function_hashes(
     errors: list,
     function_hashes: dict[str, list[tuple[str, int, str]]],
     target_files: set[str] | None = None,
 ) -> None:
     """Compare normalized function hashes across same-file and cross-file definitions."""
-    for _h, locs in function_hashes.items():
+    for h, locs in function_hashes.items():
         if len(locs) > 1:
+            allow_same_file_renamed = h.startswith(_MULTI_STMT_HASH_PREFIX)
             if target_files is None:
                 for idx, (dup_file, dup_line, dup_name) in enumerate(locs):
                     prior_matches = [
                         loc
                         for loc in locs[:idx]
-                        if loc[0] != dup_file or loc[2] == dup_name
+                        if loc[0] != dup_file
+                        or loc[2] == dup_name
+                        or allow_same_file_renamed
                     ]
                     if prior_matches:
                         primary_file, primary_line, primary_name = prior_matches[0]
@@ -300,7 +307,12 @@ def _report_duplicate_function_hashes(
                         other_locs = [
                             loc
                             for j, loc in enumerate(locs)
-                            if j != idx and (loc[0] != curr_file or loc[2] == curr_name)
+                            if j != idx
+                            and (
+                                loc[0] != curr_file
+                                or loc[2] == curr_name
+                                or allow_same_file_renamed
+                            )
                         ]
                         if other_locs:
                             other_file, other_line, other_name = other_locs[0]
@@ -662,19 +674,28 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
     def _record_function_hash_if_eligible(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> None:
-        if self.function_hashes is None or self.function_depth != 0:
+        if self.function_hashes is None:
             return
         func_name = node.name
         if func_name in EXCLUDED_METHOD_NAMES or _is_overload_decorated(node):
             return
         effective_body = _effective_function_body(node)
-        if len(effective_body) > 1 or (
-            effective_body and not _is_trivial_stub_statement(effective_body[0])
+        stmt_count = len(effective_body)
+        is_multi_stmt = stmt_count >= MIN_MULTI_STMT_CLONE_STATEMENTS
+        if self.function_depth != 0:
+            if not is_multi_stmt:
+                return
+        elif not (
+            stmt_count > 1
+            or (effective_body and not _is_trivial_stub_statement(effective_body[0]))
         ):
-            h = compute_normalized_ast_hash(node)
-            self.function_hashes.setdefault(h, []).append(
-                (self.norm_path, node.lineno, func_name)
-            )
+            return
+        h = compute_normalized_ast_hash(node)
+        if is_multi_stmt:
+            h = f"{_MULTI_STMT_HASH_PREFIX}{h}"
+        self.function_hashes.setdefault(h, []).append(
+            (self.norm_path, node.lineno, func_name)
+        )
 
     def visit_Module(self, node: ast.Module) -> None:
         self.generic_visit(node)
@@ -691,9 +712,8 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if self._hash_index_only:
-            if self.function_depth == 0:
-                for stmt in node.body:
-                    self.visit(stmt)
+            for stmt in node.body:
+                self.visit(stmt)
             return
 
         class_name = node.name
@@ -769,6 +789,12 @@ class ArchitectureASTVisitor(ast.NodeVisitor):
     ) -> None:
         if self._hash_index_only:
             self._record_function_hash_if_eligible(node)
+            self.function_depth += 1
+            try:
+                for stmt in node.body:
+                    self.visit(stmt)
+            finally:
+                self.function_depth -= 1
             return
 
         func_name = node.name
