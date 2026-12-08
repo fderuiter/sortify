@@ -2232,12 +2232,315 @@ def test_main_ruleset_schema_and_live_enforcement_audit():
     assert live_errs and any("bypass_actors" in e for e in live_errs)
 
     # Documentation commands stay documented in AGENTS.md and docs/branch_protection.md
-    assert "scripts/validate_ruleset.py" in Path("AGENTS.md").read_text(
-        encoding="utf-8"
+    agents_text = Path("AGENTS.md").read_text(encoding="utf-8")
+    branch_doc_text = Path("docs/branch_protection.md").read_text(encoding="utf-8")
+    assert "scripts/validate_ruleset.py" in agents_text
+    assert "--apply --dry-run" in agents_text
+    assert "--live" in agents_text
+    assert ".github/workflows/ruleset-sync.yml" in agents_text
+    assert "scripts/validate_ruleset.py" in branch_doc_text
+    assert "--apply --dry-run" in branch_doc_text
+    assert "--live" in branch_doc_text
+    assert ".github/workflows/ruleset-sync.yml" in branch_doc_text
+
+
+def test_validate_ruleset_apply_dry_run_routing_and_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    """Verify --apply, --dry-run, create-vs-update routing, fail-closed validation, and App token minting."""
+    import copy
+    import json
+    from unittest.mock import MagicMock
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from scripts.validate_ruleset import (
+        apply_ruleset,
+        mint_github_app_installation_token,
+        resolve_apply_token,
     )
-    assert "scripts/validate_ruleset.py" in Path("docs/branch_protection.md").read_text(
-        encoding="utf-8"
+    from scripts.validate_ruleset import (
+        main as ruleset_main,
     )
+
+    ruleset_path = Path(".github/rulesets/main.json")
+    canonical = json.loads(ruleset_path.read_text(encoding="utf-8"))
+
+    # 1. Local offline --apply --dry-run exits 0 and prints the validated payload without credentials
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("RULESET_SYNC_APP_ID", raising=False)
+    monkeypatch.delenv("RULESET_SYNC_APP_PRIVATE_KEY", raising=False)
+    assert ruleset_main(["--apply", "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    assert "DRY-RUN (dry-run:plan)" in captured.out
+    assert '"name": "Protect Main Branch"' in captured.out
+    assert '"bypass_actors": []' in captured.out
+
+    # --dry-run without --apply fails closed
+    assert ruleset_main(["--dry-run"]) == 1
+
+    # 2. Authenticated --dry-run previews create vs update via GET without calling POST/PUT
+    dry_create_session = MagicMock()
+    empty_list_resp = MagicMock()
+    empty_list_resp.json.return_value = []
+    dry_create_session.get.return_value = empty_list_resp
+    action, payload, errs = apply_ruleset(
+        "fderuiter/sortify",
+        "tok",
+        ruleset_path=ruleset_path,
+        dry_run=True,
+        session=dry_create_session,
+    )
+    assert action == "dry-run:create"
+    assert payload == canonical
+    assert errs == []
+    dry_create_session.post.assert_not_called()
+    dry_create_session.put.assert_not_called()
+
+    dry_update_session = MagicMock()
+    existing_list_resp = MagicMock()
+    existing_list_resp.json.return_value = [
+        {"id": 77, "name": "Protect Main Branch", "target": "branch"}
+    ]
+    dry_update_session.get.return_value = existing_list_resp
+    action, payload, errs = apply_ruleset(
+        "fderuiter/sortify",
+        "tok",
+        ruleset_path=ruleset_path,
+        dry_run=True,
+        session=dry_update_session,
+    )
+    assert action == "dry-run:update:77"
+    assert payload == canonical
+    assert errs == []
+    dry_update_session.post.assert_not_called()
+    dry_update_session.put.assert_not_called()
+
+    # 3. Create routing: POST /rulesets when no existing ruleset matches, then re-verify with audit_live_rulesets
+    create_session = MagicMock()
+    post_resp = MagicMock()
+    live_list_resp = MagicMock()
+    live_list_resp.json.return_value = [
+        {"id": 88, "name": "Protect Main Branch", "target": "branch"}
+    ]
+    live_detail_resp = MagicMock()
+    live_detail_resp.json.return_value = {**canonical, "id": 88}
+    create_session.get.side_effect = [empty_list_resp, live_list_resp, live_detail_resp]
+    create_session.post.return_value = post_resp
+
+    action, payload, errs = apply_ruleset(
+        "fderuiter/sortify",
+        "tok",
+        ruleset_path=ruleset_path,
+        session=create_session,
+    )
+    assert action == "created"
+    assert payload == canonical
+    assert errs == []
+    create_session.post.assert_called_once()
+    assert (
+        create_session.post.call_args.args[0]
+        == "https://api.github.com/repos/fderuiter/sortify/rulesets"
+    )
+    assert create_session.post.call_args.kwargs["json"] == canonical
+    create_session.put.assert_not_called()
+
+    # 4. Update routing: PUT /rulesets/{id} when Protect Main Branch already exists, then re-verify
+    update_session = MagicMock()
+    put_resp = MagicMock()
+    detail_77_resp = MagicMock()
+    detail_77_resp.json.return_value = {**canonical, "id": 77}
+    update_session.get.side_effect = [
+        existing_list_resp,
+        existing_list_resp,
+        detail_77_resp,
+    ]
+    update_session.put.return_value = put_resp
+
+    action, payload, errs = apply_ruleset(
+        "fderuiter/sortify",
+        "tok",
+        ruleset_path=ruleset_path,
+        session=update_session,
+    )
+    assert action == "updated:77"
+    assert payload == canonical
+    assert errs == []
+    update_session.put.assert_called_once()
+    assert (
+        update_session.put.call_args.args[0]
+        == "https://api.github.com/repos/fderuiter/sortify/rulesets/77"
+    )
+    assert update_session.put.call_args.kwargs["json"] == canonical
+    update_session.post.assert_not_called()
+
+    # 5. Fail-closed validation before any API writes (bypass_actors, enforcement, do_not_enforce_on_create)
+    for mutation_name, mutate_fn in (
+        (
+            "bypass_actors",
+            lambda p: p.update(
+                {"bypass_actors": [{"actor_id": 1, "actor_type": "RepositoryRole"}]}
+            ),
+        ),
+        ("enforcement", lambda p: p.update({"enforcement": "disabled"})),
+        (
+            "do_not_enforce_on_create",
+            lambda p: next(
+                r for r in p["rules"] if r["type"] == "required_status_checks"
+            )["parameters"].update({"do_not_enforce_on_create": True}),
+        ),
+    ):
+        bad_payload = copy.deepcopy(canonical)
+        mutate_fn(bad_payload)
+        bad_file = tmp_path / f"bad_{mutation_name}.json"
+        bad_file.write_text(json.dumps(bad_payload), encoding="utf-8")
+
+        blocked_session = MagicMock()
+        action, payload, errs = apply_ruleset(
+            "fderuiter/sortify",
+            "tok",
+            ruleset_path=bad_file,
+            session=blocked_session,
+        )
+        assert action == "error"
+        assert payload is None
+        assert errs and any(mutation_name in e for e in errs)
+        blocked_session.get.assert_not_called()
+        blocked_session.post.assert_not_called()
+        blocked_session.put.assert_not_called()
+
+    # 6. Simulated live drift after write fails closed
+    drift_session = MagicMock()
+    drifted_detail = copy.deepcopy(canonical)
+    drifted_detail["rules"] = [
+        r for r in drifted_detail["rules"] if r["type"] != "linear_history"
+    ]
+    drift_detail_resp = MagicMock()
+    drift_detail_resp.json.return_value = {**drifted_detail, "id": 77}
+    drift_session.get.side_effect = [
+        existing_list_resp,
+        existing_list_resp,
+        drift_detail_resp,
+    ]
+    drift_session.put.return_value = put_resp
+
+    action, _, errs = apply_ruleset(
+        "fderuiter/sortify",
+        "tok",
+        ruleset_path=ruleset_path,
+        session=drift_session,
+    )
+    assert action == "error"
+    assert errs and any("linear_history" in e for e in errs)
+
+    # 7. GitHub App token minting scopes to administration: write and --require-app-token fails closed
+    test_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem_str = test_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+    app_session = MagicMock()
+    install_resp = MagicMock(status_code=200)
+    install_resp.json.return_value = {"id": 4242}
+    token_resp = MagicMock(status_code=201)
+    token_resp.json.return_value = {"token": "ghs_scoped_admin_token"}
+    app_session.get.return_value = install_resp
+    app_session.post.return_value = token_resp
+
+    minted = mint_github_app_installation_token(
+        "123456", pem_str, "fderuiter/sortify", session=app_session
+    )
+    assert minted == "ghs_scoped_admin_token"
+    assert app_session.post.call_args.kwargs["json"] == {
+        "repositories": ["sortify"],
+        "permissions": {"administration": "write"},
+    }
+
+    with pytest.raises(ValueError, match="RULESET_SYNC_APP_ID"):
+        resolve_apply_token(
+            "fderuiter/sortify",
+            token="fallback_tok",
+            require_app_token=True,
+        )
+    with pytest.raises(ValueError, match="provided together"):
+        resolve_apply_token(
+            "fderuiter/sortify",
+            app_id="123456",
+            app_private_key="",
+        )
+
+
+def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
+    """Verify .github/workflows/ruleset-sync.yml enforces least privilege, secret isolation, and SHA pinning."""
+    workflow_path = Path(".github/workflows/ruleset-sync.yml")
+    assert workflow_path.exists(), f"Workflow file missing: {workflow_path}"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    ci_workflow = _load_ci_workflow()
+
+    # Triggers: push to main on .github/rulesets/main.json, daily schedule, workflow_dispatch with apply boolean; never PR events
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert "pull_request" not in triggers
+    assert "pull_request_target" not in triggers
+    assert "schedule" in triggers and triggers["schedule"]
+    push_cfg = triggers.get("push") or {}
+    assert push_cfg.get("branches") == ["main"]
+    assert ".github/rulesets/main.json" in (push_cfg.get("paths") or [])
+    dispatch_inputs = (triggers.get("workflow_dispatch") or {}).get("inputs") or {}
+    assert "apply" in dispatch_inputs
+    assert dispatch_inputs["apply"].get("type") == "boolean"
+    assert dispatch_inputs["apply"].get("default") is False
+
+    # Top-level permissions default to contents: read
+    assert workflow.get("permissions") == {"contents": "read"}
+
+    jobs = workflow.get("jobs") or {}
+    assert set(jobs) == {"audit-live-ruleset", "sync-main-ruleset"}
+
+    # 1. audit-live-ruleset: read-only + issues: write for triage alerting, zero App secrets
+    audit_job = jobs["audit-live-ruleset"]
+    assert audit_job.get("permissions") == {"contents": "read", "issues": "write"}
+    audit_dump = yaml.safe_dump(audit_job)
+    assert "RULESET_SYNC_APP_ID" not in audit_dump
+    assert "RULESET_SYNC_APP_PRIVATE_KEY" not in audit_dump
+    assert "scripts/validate_ruleset.py --live" in audit_dump
+    assert "core.setFailed" in audit_dump
+
+    # 2. sync-main-ruleset: main-only guard, contents: read, App secrets + --apply --require-app-token
+    sync_job = jobs["sync-main-ruleset"]
+    assert sync_job.get("permissions") == {"contents": "read"}
+    sync_if = str(sync_job.get("if") or "")
+    assert "refs/heads/main" in sync_if
+    assert "inputs.apply == true" in sync_if
+    sync_dump = yaml.safe_dump(sync_job)
+    assert "RULESET_SYNC_APP_ID" in sync_dump
+    assert "RULESET_SYNC_APP_PRIVATE_KEY" in sync_dump
+    assert "scripts/validate_ruleset.py --apply --require-app-token" in sync_dump
+
+    # 3. Every GitHub Action SHA in ruleset-sync.yml matches ci.yml
+    ci_action_pins: dict[str, str] = {}
+    for job in (ci_workflow.get("jobs") or {}).values():
+        for step in job.get("steps") or []:
+            uses = step.get("uses", "")
+            if "@" in uses:
+                action_name, ref = uses.split("@", 1)
+                ci_action_pins[action_name] = ref
+
+    for job_name, job in jobs.items():
+        for step in job.get("steps") or []:
+            uses = step.get("uses", "")
+            if "@" in uses:
+                action_name, ref = uses.split("@", 1)
+                assert action_name in ci_action_pins, (
+                    f"{job_name}: action {action_name!r} is not pinned in ci.yml"
+                )
+                assert ref == ci_action_pins[action_name], (
+                    f"{job_name}: {action_name} pinned to {ref!r}, expected {ci_action_pins[action_name]!r} from ci.yml"
+                )
 
 
 def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
