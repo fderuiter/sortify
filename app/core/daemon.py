@@ -26,7 +26,9 @@ from app.core.mover import is_subpath_or_equal
 from app.core.path_utils import safe_relpath
 from app.core.pipeline import (
     DropBatchCoordinator,
+    PipelineLifecycleState,
     SortPipeline,
+    SortResult,
     validate_drop_destination,
 )
 from app.core.policy_engine import PolicyEngine
@@ -560,6 +562,47 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             "active_workers": active_workers,
             "uptime_seconds": round(uptime, 2),
         }
+
+    @staticmethod
+    def _format_sort_activity(stage: str, result: SortResult) -> tuple[str, str]:
+        """Format a SortResult into an activity outcome label and plain-language reason."""
+        failed = list(getattr(result, "failed", None) or [])
+        cancelled = bool(getattr(result, "cancelled", False))
+        state = getattr(result, "state", PipelineLifecycleState.COMPLETED)
+        moved = list(getattr(result, "moved", None) or [])
+        staged = list(getattr(result, "staged", None) or [])
+        trashed = list(getattr(result, "trashed", None) or [])
+        quarantined = list(getattr(result, "quarantined", None) or [])
+        skipped = list(getattr(result, "skipped", None) or [])
+
+        has_primary_action = bool(moved or staged or trashed)
+        if failed or state == PipelineLifecycleState.FAILED:
+            outcome_label = "failed"
+        elif cancelled or state == PipelineLifecycleState.CANCELLED:
+            outcome_label = "cancelled"
+        elif quarantined and not has_primary_action and not skipped:
+            outcome_label = "quarantined"
+        elif skipped and not has_primary_action and not quarantined:
+            outcome_label = "skipped"
+        else:
+            outcome_label = "triaged"
+
+        description = " ".join(str(result.describe()).split())
+        first_failure_detail = ""
+        if failed:
+            first_failure = failed[0]
+            if isinstance(first_failure, (tuple, list)) and len(first_failure) >= 2:
+                first_failure_detail = " ".join(str(first_failure[1]).split())
+            else:
+                first_failure_detail = " ".join(str(first_failure).split())
+
+        if first_failure_detail:
+            base_desc = description.rstrip(".")
+            reason = f"{stage}: {base_desc} ({first_failure_detail})."
+        else:
+            reason = f"{stage}: {description}"
+
+        return outcome_label, reason
 
     def _record_activity(
         self, outcome: str, file_path: str, reason: str = ""
@@ -1854,13 +1897,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             )
             if fast_outcome is not None:
                 await self._enqueue_unarchived_children(fast_outcome, rel_path)
-                self._record_activity(
-                    "triaged",
-                    abs_path,
-                    f"Fast-path: {fast_outcome.summary}",
+                outcome_label, reason = self._format_sort_activity(
+                    "Fast-path", fast_outcome
                 )
+                self._record_activity(outcome_label, abs_path, reason)
                 logger.info(
-                    f"Targeted Fast-Path triage completed for {rel_path}: {fast_outcome.summary}"
+                    f"Targeted Fast-Path triage completed for {rel_path}: {reason}"
                 )
                 return
 
@@ -1898,13 +1940,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     )
                     if jev_outcome is not None:
                         await self._enqueue_unarchived_children(jev_outcome, rel_path)
-                        self._record_activity(
-                            "triaged",
-                            abs_path,
-                            f"Jev fast-path: {jev_outcome.summary}",
+                        outcome_label, reason = self._format_sort_activity(
+                            "Jev fast-path", jev_outcome
                         )
+                        self._record_activity(outcome_label, abs_path, reason)
                         logger.info(
-                            f"Targeted Jev Fast-Path triage completed for {rel_path}: {jev_outcome.summary}"
+                            f"Targeted Jev Fast-Path triage completed for {rel_path}: {reason}"
                         )
                         return
         except Exception as e:
@@ -1946,13 +1987,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         )
         if slow_outcome is not None:
             await self._enqueue_unarchived_children(slow_outcome, rel_path)
-            self._record_activity(
-                "triaged",
-                abs_path,
-                f"Slow-path: {slow_outcome.summary}",
+            outcome_label, reason = self._format_sort_activity(
+                "Slow-path", slow_outcome
             )
+            self._record_activity(outcome_label, abs_path, reason)
             logger.info(
-                f"Targeted Slow-Path AI triage completed for {rel_path}: {slow_outcome.summary}"
+                f"Targeted Slow-Path AI triage completed for {rel_path}: {reason}"
             )
 
     async def _reconciliation_worker(self, cancel_token: threading.Event | None = None):
