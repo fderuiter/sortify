@@ -30,6 +30,9 @@ from app.core.pipeline import SortPipeline
 from app.core.policy_engine import (
     PolicyEngine,
     PolicyEvaluationResult,
+    evaluate_age_expression,
+    evaluate_date_expression,
+    evaluate_size_expression,
     validate_metadata_expression,
 )
 from app.core.rule_importers import (
@@ -264,6 +267,103 @@ def test_policy_engine_evaluates_age_dates_exif_and_size(tmp_path):
     assert isinstance(res_old, PolicyEvaluationResult)
     assert res_old.target_path == "Archive/{year}/{month}"
     assert res_old.resolved_date == "2025-01-10"
+
+
+def test_metadata_expression_boundaries_and_edge_cases():
+    """Verify size, age, and date expression boundaries, range ordering, bucketed equality, and error messages."""
+    # Size boundaries: ranges (.. and between, including inverted bounds), natural prefixes, symbolic ops
+    assert evaluate_size_expression("1KB..2KB", 1024) is True
+    assert evaluate_size_expression("1KB..2KB", 2048) is True
+    assert evaluate_size_expression("1KB..2KB", 2049) is False
+    assert evaluate_size_expression("2KB..1KB", 1536) is True
+    assert evaluate_size_expression("between 2KB and 1KB", 1536) is True
+    assert evaluate_size_expression("over 1KB", 1024) is False
+    assert evaluate_size_expression("at least 1KB", 1024) is True
+    assert evaluate_size_expression("under 1KB", 1023) is True
+    assert evaluate_size_expression("at most 1KB", 1024) is True
+    assert evaluate_size_expression("= 1KB", 1024) is True
+    assert evaluate_size_expression("!= 1KB", 1024) is False
+    assert evaluate_size_expression("!= 1KB", 1025) is True
+
+    with pytest.raises(ValueError, match="Size expression cannot be empty."):
+        validate_metadata_expression("size", "   ")
+    with pytest.raises(ValueError, match="Invalid size literal: 'abc'"):
+        validate_metadata_expression("size", "abc")
+    with pytest.raises(
+        ValueError, match="Unsupported size unit 'parsec' in '10parsec'"
+    ):
+        validate_metadata_expression("size", "10parsec")
+
+    # Age boundaries: .. range (including inverted), bucketed day equality vs sub-day tolerance, no between
+    now = datetime.datetime(2026, 6, 15, 12, 0, 0)
+    two_days_plus_5h = now - datetime.timedelta(days=2, hours=5)
+    three_days = now - datetime.timedelta(days=3)
+    twelve_hours = now - datetime.timedelta(hours=12)
+    twelve_hours_plus_half_sec = now - datetime.timedelta(hours=12, milliseconds=500)
+    twelve_hours_plus_two_sec = now - datetime.timedelta(hours=12, seconds=2)
+
+    assert evaluate_age_expression("1d..3d", two_days_plus_5h, now=now) is True
+    assert evaluate_age_expression("3d..1d", two_days_plus_5h, now=now) is True
+    assert evaluate_age_expression("older than 2d", two_days_plus_5h, now=now) is True
+    assert evaluate_age_expression("within 3d", three_days, now=now) is True
+    assert evaluate_age_expression("== 2d", two_days_plus_5h, now=now) is True
+    assert evaluate_age_expression("!= 2d", two_days_plus_5h, now=now) is False
+    assert evaluate_age_expression("!= 2d", three_days, now=now) is True
+    assert evaluate_age_expression("== 12h", twelve_hours, now=now) is True
+    assert (
+        evaluate_age_expression("== 12h", twelve_hours_plus_half_sec, now=now) is True
+    )
+    assert (
+        evaluate_age_expression("== 12h", twelve_hours_plus_two_sec, now=now) is False
+    )
+    assert evaluate_age_expression("!= 12h", twelve_hours_plus_two_sec, now=now) is True
+
+    with pytest.raises(ValueError, match="Age expression cannot be empty."):
+        validate_metadata_expression("age", "")
+    with pytest.raises(
+        ValueError, match="Invalid age/duration literal: 'between 1d and 3d'"
+    ):
+        validate_metadata_expression("age", "between 1d and 3d")
+    with pytest.raises(ValueError, match="Unsupported age unit 'fortnight'"):
+        validate_metadata_expression("age", "> 2fortnight")
+
+    # Date boundaries: .. swaps inverted bounds while between preserves unswapped bounds
+    mid_2025 = datetime.datetime(2025, 6, 15, 12, 0, 0)
+    assert evaluate_date_expression("2025-01-01..2025-12-31", mid_2025, now=now) is True
+    assert evaluate_date_expression("2025-12-31..2025-01-01", mid_2025, now=now) is True
+    assert (
+        evaluate_date_expression("between 2025-01-01 and 2025-12-31", mid_2025, now=now)
+        is True
+    )
+    assert (
+        evaluate_date_expression("between 2025-12-31 and 2025-01-01", mid_2025, now=now)
+        is False
+    )
+    assert (
+        evaluate_date_expression(
+            "in the last 30d", now - datetime.timedelta(days=10), now=now
+        )
+        is True
+    )
+    assert (
+        evaluate_date_expression(
+            "older than 30d", now - datetime.timedelta(days=45), now=now
+        )
+        is True
+    )
+    assert (
+        evaluate_date_expression("< 30d", now - datetime.timedelta(days=10), now=now)
+        is True
+    )
+    assert (
+        evaluate_date_expression("> 30d", now - datetime.timedelta(days=45), now=now)
+        is True
+    )
+    assert evaluate_date_expression("on 2025-06-15", mid_2025, now=now) is True
+    assert evaluate_date_expression("since 2025-06-15", mid_2025, now=now) is True
+    assert evaluate_date_expression("until 2025-06-15", mid_2025, now=now) is True
+    with pytest.raises(ValueError, match="Date expression cannot be empty."):
+        validate_metadata_expression("modified_date", "")
 
 
 def test_metadata_pass_routes_before_text_extraction(tmp_path, monkeypatch):

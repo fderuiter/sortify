@@ -19,6 +19,8 @@ from app.core.policy_engine import (
     MAX_CONDITION_CLAUSES,
     MAX_POLICY_REGEX_LENGTH,
     PolicyEngine,
+    canonicalize_condition_node,
+    compute_active_rule_masking,
     is_masked_by,
     match_pattern_expression,
     validate_policy_conditions,
@@ -272,6 +274,206 @@ def test_is_masked_by_compound_and_flags():
     }
     assert is_masked_by(ci_rule, cs_rule) is True
     assert is_masked_by(cs_rule, ci_rule) is False
+
+
+def test_policy_engine_duplicate_unarchive_keyword_and_override_matchers():
+    """Verify duplicate, unarchive, keyword/action/compliance, and override matchers preserve glob, text, and case semantics."""
+    # duplicate requires is_duplicate=True, supports wildcard/extension globs and content fallback
+    dup_glob = {"type": "duplicate", "expression": "*.pdf", "target_path": "Dupes"}
+    assert (
+        PolicyEngine.match_policy(dup_glob, "copy.pdf", "", None, is_duplicate=False)
+        is False
+    )
+    assert (
+        PolicyEngine.match_policy(dup_glob, "copy.pdf", "", None, is_duplicate=True)
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(dup_glob, "copy.txt", "", None, is_duplicate=True)
+        is False
+    )
+    assert (
+        PolicyEngine.match_policy(
+            {"type": "duplicate", "expression": "*", "target_path": "Dupes"},
+            "anything.bin",
+            "",
+            None,
+            is_duplicate=True,
+        )
+        is True
+    )
+    dup_text = {
+        "type": "duplicate",
+        "expression": "Invoice",
+        "target_path": "Dupes",
+        "case_sensitive": True,
+    }
+    assert (
+        PolicyEngine.match_policy(
+            dup_text, "doc.txt", "Invoice #1", None, is_duplicate=True
+        )
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(
+            dup_text, "doc.txt", "invoice #1", None, is_duplicate=True
+        )
+        is False
+    )
+    assert (
+        PolicyEngine.match_policy(
+            dup_text, "doc.txt", "Invoice #1", "[STATUS:STATIC]", is_duplicate=True
+        )
+        is False
+    )
+
+    # unarchive supports filename glob/extension masks, while keyword/action/compliance skip glob matching
+    unarchive_glob = {"type": "unarchive", "expression": "*.zip", "action": "unarchive"}
+    assert PolicyEngine.match_policy(unarchive_glob, "bundle.zip", "", None) is True
+    assert PolicyEngine.match_policy(unarchive_glob, "bundle.tar", "", None) is False
+    assert (
+        PolicyEngine.match_policy(
+            {"type": "unarchive", "expression": "", "action": "unarchive"},
+            "bundle.zip",
+            "",
+            None,
+        )
+        is True
+    )
+
+    for non_glob_type in ("keyword", "action", "compliance"):
+        rule = {"type": non_glob_type, "expression": "*.pdf", "target_path": "Out"}
+        assert PolicyEngine.match_policy(rule, "invoice.pdf", "", None) is False
+        assert (
+            PolicyEngine.match_policy(rule, "notes.txt", "literal *.pdf marker", None)
+            is True
+        )
+
+    # override path matching honors case_sensitive flag across basename, raw path, and normalized path
+    cs_override = {
+        "type": "override",
+        "expression": "Clients/Acme",
+        "target_path": "Locked/Acme",
+        "case_sensitive": True,
+    }
+    ci_override = {**cs_override, "case_sensitive": False}
+    assert (
+        PolicyEngine.match_policy(cs_override, r"Clients\Acme\contract.pdf", "", None)
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(cs_override, r"clients\acme\contract.pdf", "", None)
+        is False
+    )
+    assert (
+        PolicyEngine.match_policy(ci_override, r"clients\acme\contract.pdf", "", None)
+        is True
+    )
+
+
+def test_condition_list_short_circuit_and_active_rule_masking_tiers(monkeypatch):
+    """Verify lazy short-circuit evaluation in _evaluate_condition_list and 4-tier precedence in compute_active_rule_masking."""
+    calls: list[str] = []
+    orig_eval = PolicyEngine._evaluate_condition_node
+
+    def _spy_eval(node, **kwargs):
+        calls.append(str(node.get("value", "")))
+        return orig_eval(node, **kwargs)
+
+    monkeypatch.setattr(
+        PolicyEngine,
+        "_evaluate_condition_node",
+        classmethod(lambda cls, node, **kw: _spy_eval(node, **kw)),
+    )
+
+    clauses = [
+        {"field": "name", "operator": "contains", "value": "first"},
+        {"field": "name", "operator": "contains", "value": "second"},
+    ]
+    base_kwargs = {
+        "basename_raw": "second_doc.txt",
+        "ext_bare": "txt",
+        "path_norm": "second_doc.txt",
+        "full_path_norm": "second_doc.txt",
+        "doc_text_str": "",
+        "has_extracted_text": True,
+        "default_case_sensitive": False,
+    }
+
+    calls.clear()
+    assert (
+        PolicyEngine._evaluate_condition_list(clauses, match_mode="all", **base_kwargs)
+        is False
+    )
+    assert calls == ["first"]
+
+    calls.clear()
+    assert (
+        PolicyEngine._evaluate_condition_list(
+            list(reversed(clauses)), match_mode="any", **base_kwargs
+        )
+        is True
+    )
+    assert calls == ["second"]
+
+    calls.clear()
+    assert (
+        PolicyEngine._evaluate_condition_list(
+            list(reversed(clauses)), match_mode="none", **base_kwargs
+        )
+        is False
+    )
+    assert calls == ["second"]
+
+    # canonicalize_condition_node normalizes extension dots and sorts nested children
+    grp_a = {
+        "match_mode": "all",
+        "conditions": [
+            {"field": "extension", "operator": "equals", "value": ".PDF"},
+            {"field": "name", "operator": "contains", "value": "Invoice"},
+        ],
+    }
+    grp_b = {
+        "match_mode": "all",
+        "conditions": [
+            {"field": "name", "operator": "contains", "value": "invoice"},
+            {"field": "extension", "operator": "equals", "value": "pdf"},
+        ],
+    }
+    assert canonicalize_condition_node(grp_a) == canonicalize_condition_node(grp_b)
+
+    # compute_active_rule_masking preserves 4-tier order:
+    # 1. pre-learned policies (>=90 / compliance / halting) -> 2. LEARNED_RULES (90)
+    # -> 3. post-learned policies (<90) -> 4. KEYWORD_RULES (80)
+    class _DummyView:
+        POLICIES = [
+            {
+                "type": "keyword",
+                "expression": "invoice",
+                "priority": 95,
+                "enabled": True,
+            },
+            {
+                "type": "keyword",
+                "expression": "receipt",
+                "priority": 85,
+                "enabled": True,
+            },
+            {
+                "type": "keyword",
+                "expression": "disabled",
+                "priority": 99,
+                "enabled": False,
+            },
+        ]
+        LEARNED_RULES = {"invoice_q1": "Finance/Q1", "receipt_2026": "Finance/Receipts"}
+        KEYWORD_RULES = {"receipt_copy": "Finance/Copies", "misc": "Misc"}
+
+    masked = compute_active_rule_masking(_DummyView())
+    assert masked[("learned", "invoice_q1")] == "invoice"
+    assert ("learned", "receipt_2026") not in masked
+    assert masked[("keyword", "receipt_copy")] == "receipt"
+    assert ("keyword", "misc") not in masked
 
 
 # ---------------------------------------------------------------------------
