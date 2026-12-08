@@ -602,6 +602,33 @@ class FileRenamerEngine:
         base_dir: str | None = None,
     ) -> tuple[str, str | None]:
         """Generate ``(proposed_filename, rename_source)`` honoring literal stems and consent."""
+        proposed_fn, rename_source, _ = self._generate_rename_proposal_with_keywords(
+            original_filename=original_filename,
+            text=text,
+            stop_words=stop_words,
+            file_date=file_date,
+            category=category,
+            seq=seq,
+            file_path=file_path,
+            allow_lazy_read=allow_lazy_read,
+            base_dir=base_dir,
+        )
+        return proposed_fn, rename_source
+
+    def _generate_rename_proposal_with_keywords(
+        self,
+        original_filename: str,
+        text: str,
+        stop_words: set[str] | None = None,
+        file_date: str | None = None,
+        category: str = "",
+        seq: int = 1,
+        file_path: str | None = None,
+        *,
+        allow_lazy_read: bool = False,
+        base_dir: str | None = None,
+    ) -> tuple[str, str | None, str]:
+        """Generate ``(proposed_filename, rename_source, extracted_keywords)`` honoring literal stems and consent."""
         from app.core.pattern_formatter import (
             PatternTokenFormatter,
             resolve_disk_file_date,
@@ -637,7 +664,7 @@ class FileRenamerEngine:
 
         if not need_keywords:
             if not configured_template:
-                return safe_orig_full, None
+                return safe_orig_full, None, ""
             in_memory_date = (
                 ContextExtractor.extract_document_date(text)
                 if (contextual_enabled and text and not text.startswith("[STATUS:"))
@@ -664,8 +691,8 @@ class FileRenamerEngine:
                 file_path=file_path,
             )
             if formatted_name and formatted_name != orig_basename:
-                return formatted_name, "Template"
-            return safe_orig_full, None
+                return formatted_name, "Template", ""
+            return safe_orig_full, None, ""
 
         effective_text = ""
         if text and not text.startswith("[STATUS:"):
@@ -709,8 +736,8 @@ class FileRenamerEngine:
                 file_path=file_path,
             )
             if formatted_name and formatted_name != orig_basename:
-                return formatted_name, kw_source
-            return safe_orig_full, None
+                return formatted_name, kw_source, safe_kw
+            return safe_orig_full, None, safe_kw
 
         # replace_stem_with_keywords is True (CONTEXTUAL_RENAMING=True, no {keywords}, poorly_named=True)
         if not safe_kw:
@@ -731,8 +758,8 @@ class FileRenamerEngine:
                     file_path=file_path,
                 )
                 if formatted_fallback and formatted_fallback != orig_basename:
-                    return formatted_fallback, "Template"
-            return safe_orig_full, None
+                    return formatted_fallback, "Template", ""
+            return safe_orig_full, None, ""
 
         active_template = configured_template
         if not active_template and used_semantic and effective_date:
@@ -758,12 +785,12 @@ class FileRenamerEngine:
                 formatted_name
                 and os.path.splitext(formatted_name)[0].lower() != orig_stem.lower()
             ):
-                return formatted_name, kw_source
+                return formatted_name, kw_source, safe_kw
 
         if safe_kw.lower() == orig_stem.lower():
-            return safe_orig_full, None
+            return safe_orig_full, None, safe_kw
 
-        return f"{safe_kw}{ext}", kw_source
+        return f"{safe_kw}{ext}", kw_source, safe_kw
 
     @staticmethod
     def _is_same_disk_path(path_a: str, path_b: str | None) -> bool:
@@ -915,7 +942,7 @@ class FileRenamerEngine:
                 )
 
             occupied_lower: set[str] = set()
-            pending_proposals: list[tuple[str, object, str, str, str | None]] = []
+            pending_proposals: list[tuple[str, object, str, str, str | None, str]] = []
             folder_seq = 0
 
             for k, v in list(curr_node.items()):
@@ -963,6 +990,16 @@ class FileRenamerEngine:
                     or (bool(existing_target) and str(existing_target) != orig_basename)
                 )
                 if is_ineligible:
+                    if isinstance(v, dict) and not v.get("keywords"):
+                        in_mem_txt = _lookup_doc_text(
+                            k, src_rel, src_root, abs_candidate
+                        )
+                        if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
+                            in_mem_kw, _ = self._extract_contextual_keywords(
+                                in_mem_txt, stop_words=stop_words
+                            )
+                            if in_mem_kw:
+                                v["keywords"] = in_mem_kw
                     eff_existing = str(existing_target or os.path.basename(k))
                     occupied_lower.add(eff_existing.lower())
                     continue
@@ -974,6 +1011,16 @@ class FileRenamerEngine:
                         and HeuristicEvaluator.is_poorly_named(orig_basename)
                     )
                 ):
+                    if isinstance(v, dict) and not v.get("keywords"):
+                        in_mem_txt = _lookup_doc_text(
+                            k, src_rel, src_root, abs_candidate
+                        )
+                        if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
+                            in_mem_kw, _ = self._extract_contextual_keywords(
+                                in_mem_txt, stop_words=stop_words
+                            )
+                            if in_mem_kw:
+                                v["keywords"] = in_mem_kw
                     eff_existing = str(existing_target or os.path.basename(k))
                     occupied_lower.add(eff_existing.lower())
                     continue
@@ -985,25 +1032,51 @@ class FileRenamerEngine:
                     if v_dict.get("file_date")
                     else resolve_disk_file_date(abs_candidate, base_dir=src_root)
                 )
-                proposed_fn, rename_source = self._generate_rename_proposal(
-                    original_filename=orig_basename,
-                    text=doc_text,
-                    stop_words=stop_words,
-                    file_date=f_date,
-                    category=leaf_cat,
-                    seq=folder_seq,
-                    file_path=abs_candidate,
-                    allow_lazy_read=True,
-                    base_dir=src_root or base_dir,
+                proposed_fn, rename_source, extracted_kw = (
+                    self._generate_rename_proposal_with_keywords(
+                        original_filename=orig_basename,
+                        text=doc_text,
+                        stop_words=stop_words,
+                        file_date=f_date,
+                        category=leaf_cat,
+                        seq=folder_seq,
+                        file_path=abs_candidate,
+                        allow_lazy_read=True,
+                        base_dir=src_root or base_dir,
+                    )
                 )
+                if (
+                    not extracted_kw
+                    and doc_text
+                    and not doc_text.startswith("[STATUS:")
+                ):
+                    extracted_kw, _ = self._extract_contextual_keywords(
+                        doc_text, stop_words=stop_words
+                    )
+                if extracted_kw and isinstance(v, dict):
+                    v["keywords"] = extracted_kw
                 if proposed_fn and proposed_fn != orig_basename:
                     pending_proposals.append(
-                        (k, v, abs_candidate, proposed_fn, rename_source)
+                        (
+                            k,
+                            v,
+                            abs_candidate,
+                            proposed_fn,
+                            rename_source,
+                            extracted_kw,
+                        )
                     )
                 else:
                     occupied_lower.add(os.path.basename(k).lower())
 
-            for k, v, abs_candidate, proposed_fn, rename_source in pending_proposals:
+            for (
+                k,
+                v,
+                abs_candidate,
+                proposed_fn,
+                rename_source,
+                extracted_kw,
+            ) in pending_proposals:
                 final_fn = self._disambiguate_folder_target(
                     proposed_fn=proposed_fn,
                     occupied_lower=occupied_lower,
@@ -1019,11 +1092,15 @@ class FileRenamerEngine:
                     }
                     if rename_source:
                         node_payload["rename_source"] = rename_source
+                    if extracted_kw:
+                        node_payload["keywords"] = extracted_kw
                     curr_node[k] = node_payload
                 elif isinstance(v, dict):
                     v["target_filename"] = final_fn
                     if rename_source:
                         v["rename_source"] = rename_source
+                    if extracted_kw:
+                        v["keywords"] = extracted_kw
 
         try:
             _process_folder(plan)
