@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "43db410ba267db96fad8705be23813420ec1b95b5f2786ec88ce629944a50176"
+    "checksum": "82a32187620931b186b912b0848dcdf28764057292ad1525db789fde1d488bec"
   },
   "classes": [],
   "functions": [
@@ -39,6 +39,13 @@
         }
       ],
       "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_app_dir",
+      "parameters": [],
+      "returns": "Path"
     },
     {
       "async": false,
