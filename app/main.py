@@ -1024,6 +1024,9 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
         serializable_plan = _make_json_serializable(plan)
         sim_preview: dict[str, Any] | None = None
 
+        exit_code = 0
+        recovery_hint: str | None = None
+
         if dry_run:
             sim_preview = simulate_plan_preview(
                 effective_base_dir,
@@ -1067,10 +1070,39 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
             quarantined_count = len(outcome.quarantined)
             staged_count = len(outcome.staged)
             trashed_count = len(outcome.trashed)
+            succeeded_count = (
+                moved_count + quarantined_count + staged_count + trashed_count
+            )
+            failed_entries = [
+                {"source": source, "reason": reason}
+                for source, reason in outcome.failed
+            ]
+            session_id = getattr(outcome, "session_id", None) or (
+                (outcome.summary or {}).get("session_id")
+                if isinstance(outcome.summary, dict)
+                else None
+            )
+            if failed_entries:
+                if succeeded_count > 0:
+                    sort_status = "partial_success"
+                    exit_code = 3
+                else:
+                    sort_status = "failed"
+                    exit_code = 1
+                retry_cmd = (
+                    f"smart-autosorter ledger retry --session-id {session_id}"
+                    if session_id
+                    else "smart-autosorter ledger retry --latest"
+                )
+                recovery_hint = f"Run '{retry_cmd}' to retry failed moves."
+            else:
+                sort_status = "success"
+                exit_code = 0
+
             trash_handoff = (outcome.summary or {}).get("trash_handoff") or {}
             trash_errors = dict(trash_handoff.get("errors") or {})
             result = {
-                "status": "success",
+                "status": sort_status,
                 "dry_run": False,
                 "target_directory": str(target_path),
                 "destination_directory": (
@@ -1090,6 +1122,11 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "plan": serializable_plan,
                 "summary": outcome.summary,
             }
+            if failed_entries:
+                result["failed_count"] = len(failed_entries)
+                result["failed"] = failed_entries
+                result["session_id"] = session_id
+                result["recovery_hint"] = recovery_hint
             if trash_errors:
                 result["trash_errors"] = trash_errors
 
@@ -1163,6 +1200,8 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                             _emit_quarantine_hint_stderr(scan_diagnostics)
                         for source, reason in outcome.failed:
                             print(f"  Failed: {source}: {reason}", file=sys.stderr)
+                        if outcome.failed and recovery_hint:
+                            print(f"Hint: {recovery_hint}", file=sys.stderr)
                     for staged_p, err_msg in trash_errors.items():
                         print(
                             f"Warning: OS Trash handoff failed for '{staged_p}': {err_msg} (kept in reversible staging).",
@@ -1174,7 +1213,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                             file=sys.stderr,
                         )
 
-        sys.exit(0)
+        sys.exit(exit_code)
     except Exception as e:
         emit_cli_error(
             f"Error during sorting operation: {e}",
@@ -2768,9 +2807,35 @@ def main():
         has_json = (active_args is not None and "--json" in active_args) or (
             "--json" in sys.argv
         )
-        if has_json:
-            emit_cli_error(str(exc) or type(exc).__name__, json_mode=True, exit_code=1)
-        raise
+        logging.getLogger(__name__).exception(
+            "Unhandled exception in CLI entrypoint: %s", exc
+        )
+        debug_enabled = os.environ.get("SORTIFY_DEBUG", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        if debug_enabled and not has_json:
+            raise
+        log_file = None
+        for handler in logging.getLogger().handlers:
+            if isinstance(handler, logging.FileHandler):
+                log_file = getattr(handler, "baseFilename", None)
+                if log_file:
+                    break
+        log_ref = f"log file '{log_file}'" if log_file else "the application log file"
+        hint = (
+            f"Inspect {log_ref} for the full traceback, or run "
+            "'smart-autosorter ledger status --failed' to review failed moves."
+        )
+        emit_cli_error(
+            str(exc) or type(exc).__name__,
+            error_code="UNEXPECTED_ERROR",
+            hint=hint,
+            json_mode=has_json,
+            exit_code=1,
+        )
 
 
 if __name__ == "__main__":
