@@ -192,6 +192,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.core.offline_loader
 
+## `app.core.os_launcher`
+
+::: app.core.os_launcher
+
 ## `app.core.path_utils`
 
 ::: app.core.path_utils

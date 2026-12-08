@@ -297,6 +297,16 @@ class AutoSorterTUI(
         Binding("ctrl+z", "undo_last_sort", "Undo Sort", show=True),
         Binding("ctrl+a", "open_audit_report", "Audit Report", show=False),
         Binding("ctrl+x", "open_extraction_preview", "Extraction Preview", show=False),
+        Binding("o", "open_selected_file(True)", "Open File", show=False),
+        Binding(
+            "O", "reveal_selected_file(True)", "Reveal in File Manager", show=False
+        ),
+        Binding(
+            "shift+o",
+            "reveal_selected_file(True)",
+            "Reveal in File Manager",
+            show=False,
+        ),
         Binding("ctrl+b", "select_dir", "Browse Dir", show=True),
         Binding("ctrl+f", "focus_search", "Search Tree", show=True),
         Binding("g", "generate_sample_corpus(True)", "Sample Dataset", show=False),
@@ -1520,9 +1530,12 @@ class AutoSorterTUI(
             "rate_negative",
             "generate_sample_corpus",
         }
-        if action in {"toggle_daemon", "scan_subfolders"} and (
-            parameters and parameters[0] is True
-        ):
+        if action in {
+            "toggle_daemon",
+            "scan_subfolders",
+            "open_selected_file",
+            "reveal_selected_file",
+        } and (parameters and parameters[0] is True):
             is_char_action = True
 
         if is_char_action:
@@ -2072,6 +2085,111 @@ class AutoSorterTUI(
                 base_dir=self.base_dir,
             ),
             on_preview_closed,
+        )
+
+    def _resolve_external_launch_path(self) -> str | None:
+        """Resolve a single file or folder path from the active node or first selected item."""
+
+        def _normalize_path(raw_fp: Any, src_root: str | None = None) -> str | None:
+            if not raw_fp:
+                return None
+            fp_str = str(raw_fp).strip()
+            if not fp_str:
+                return None
+            if "::" in fp_str and not os.path.exists(fp_str):
+                s_root, rel_part = fp_str.split("::", 1)
+                fp_str = os.path.join(s_root, rel_part)
+            if not os.path.isabs(fp_str):
+                eff_root = src_root or self.base_dir
+                if eff_root:
+                    fp_str = os.path.join(eff_root, fp_str)
+            return os.path.abspath(fp_str)
+
+        active_node = self._get_active_node()
+        if active_node and isinstance(active_node.data, dict):
+            data = active_node.data
+            if data.get("is_file"):
+                info_dict = (
+                    data.get("info") if isinstance(data.get("info"), dict) else {}
+                )
+                fp = (
+                    data.get("filepath")
+                    or info_dict.get("src_path")
+                    or info_dict.get("path")
+                    or info_dict.get("source_path")
+                    or data.get("key")
+                )
+                resolved = _normalize_path(fp, src_root=info_dict.get("source_root"))
+                if resolved:
+                    return resolved
+            elif not data.get("is_empty_state"):
+                folder_fp = (
+                    data.get("filepath") or data.get("folder") or data.get("key")
+                )
+                resolved = _normalize_path(folder_fp)
+                if resolved:
+                    return resolved
+
+        target_files = self._get_target_file_infos()
+        for tf in target_files:
+            fp = (
+                tf.get("src_path")
+                or tf.get("path")
+                or tf.get("filepath")
+                or tf.get("source_path")
+            )
+            resolved = _normalize_path(fp, src_root=tf.get("source_root"))
+            if resolved:
+                return resolved
+
+        if active_node is not None and not active_node.data and self.base_dir:
+            return os.path.abspath(self.base_dir)
+
+        return None
+
+    def action_open_selected_file(self, from_character: bool = False) -> None:
+        """Open the focused or first selected file/folder in its default OS application [o]."""
+        if from_character:
+            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+                return
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        target_path = self._resolve_external_launch_path()
+        if not target_path:
+            self.announce("No file or folder selected to open.", priority="assertive")
+            return
+
+        from app.core.os_launcher import open_path_externally
+
+        result = open_path_externally(target_path)
+        self.announce(
+            result.message,
+            priority="polite" if result.ok else "assertive",
+        )
+
+    def action_reveal_selected_file(self, from_character: bool = False) -> None:
+        """Reveal the focused or first selected file/folder in the system file manager [O]."""
+        if from_character:
+            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+                return
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        target_path = self._resolve_external_launch_path()
+        if not target_path:
+            self.announce(
+                "No file or folder selected to reveal in file manager.",
+                priority="assertive",
+            )
+            return
+
+        from app.core.os_launcher import reveal_path_in_file_manager
+
+        result = reveal_path_in_file_manager(target_path)
+        self.announce(
+            result.message,
+            priority="polite" if result.ok else "assertive",
         )
 
     def action_open_command_palette(self) -> None:
