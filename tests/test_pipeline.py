@@ -337,6 +337,7 @@ async def test_ipc_drop_validates_paths_once_and_daemon_emits_pipeline_telemetry
     import threading
     from unittest import mock
 
+    import app.core.daemon as daemon_mod
     import app.core.pipeline as pipeline_mod
     from app.core.daemon import ContinuousWatchdogDaemon
     from app.core.db_conn import clear_connection_cache
@@ -354,15 +355,43 @@ async def test_ipc_drop_validates_paths_once_and_daemon_emits_pipeline_telemetry
     ipc_server = DaemonIPCServer(daemon)
 
     try:
-        with mock.patch.object(
-            pipeline_mod,
-            "validate_drop_paths",
-            wraps=pipeline_mod.validate_drop_paths,
-        ) as spy_validate:
+        orig_coord_init = pipeline_mod.DropBatchCoordinator.__init__
+        coord_init_calls = 0
+
+        def _spy_coord_init(self_coord, *args, **kwargs):
+            nonlocal coord_init_calls
+            coord_init_calls += 1
+            return orig_coord_init(self_coord, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "validate_drop_paths",
+                wraps=pipeline_mod.validate_drop_paths,
+            ) as spy_validate,
+            mock.patch.object(
+                pipeline_mod,
+                "validate_drop_destination",
+                wraps=pipeline_mod.validate_drop_destination,
+            ) as spy_dest_pipeline,
+            mock.patch.object(
+                daemon_mod,
+                "validate_drop_destination",
+                wraps=daemon_mod.validate_drop_destination,
+            ) as spy_dest_daemon,
+            mock.patch.object(
+                pipeline_mod.DropBatchCoordinator,
+                "__init__",
+                _spy_coord_init,
+            ),
+        ):
             res = await ipc_server._handle_drop_rpc(
                 {"paths": [str(dropped)], "dry_run": True}
             )
             assert spy_validate.call_count == 1
+            assert spy_dest_pipeline.call_count == 1
+            assert spy_dest_daemon.call_count == 0
+            assert coord_init_calls == 1
             assert res["status"] == "success"
             assert res["processed_count"] == 1
             assert res["validated_paths"] == [str(dropped.resolve())]
@@ -441,6 +470,8 @@ def test_daemon_process_dropped_items_and_reload_settings(tmp_path, monkeypatch)
     """ContinuousWatchdogDaemon.process_dropped_items and _reload_settings cover shared validation and timer flushing."""
     from unittest import mock
 
+    import app.core.daemon as daemon_mod
+    import app.core.pipeline as pipeline_mod
     from app.core.daemon import ContinuousWatchdogDaemon
     from app.core.db_conn import clear_connection_cache
 
@@ -453,6 +484,8 @@ def test_daemon_process_dropped_items_and_reload_settings(tmp_path, monkeypatch)
     valid_doc.write_text("Invoice banking financial report")
     ignored_doc = drop_dir / "sortify.db"
     ignored_doc.write_text("db")
+    crdownload_doc = drop_dir / "partial_download.crdownload"
+    crdownload_doc.write_text("downloading")
     prot_dir = tmp_path / "protected"
     prot_dir.mkdir()
     prot_doc = prot_dir / "secret.txt"
@@ -480,15 +513,57 @@ def test_daemon_process_dropped_items_and_reload_settings(tmp_path, monkeypatch)
             daemon._reload_settings(log_error=False)
             daemon._reload_settings(log_error=True)
 
-        result = daemon.process_dropped_items(
-            [
-                str(valid_doc),
-                str(tmp_path / "missing_doc.txt"),
-                str(ignored_doc),
-                str(prot_doc),
-            ],
-            dry_run=False,
+        ignored_only_res = daemon.process_dropped_items(
+            [str(crdownload_doc)],
+            dry_run=True,
         )
+        assert ignored_only_res["status"] == "no_op"
+        assert ignored_only_res["processed_count"] == 0
+        assert ignored_only_res["errors"] == []
+
+        orig_coord_init = pipeline_mod.DropBatchCoordinator.__init__
+        coord_init_calls = 0
+
+        def _spy_coord_init(self_coord, *args, **kwargs):
+            nonlocal coord_init_calls
+            coord_init_calls += 1
+            return orig_coord_init(self_coord, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "validate_drop_paths",
+                wraps=pipeline_mod.validate_drop_paths,
+            ) as spy_validate,
+            mock.patch.object(
+                pipeline_mod,
+                "validate_drop_destination",
+                wraps=pipeline_mod.validate_drop_destination,
+            ) as spy_dest_pipeline,
+            mock.patch.object(
+                daemon_mod,
+                "validate_drop_destination",
+                wraps=daemon_mod.validate_drop_destination,
+            ) as spy_dest_daemon,
+            mock.patch.object(
+                pipeline_mod.DropBatchCoordinator,
+                "__init__",
+                _spy_coord_init,
+            ),
+        ):
+            result = daemon.process_dropped_items(
+                [
+                    str(valid_doc),
+                    str(tmp_path / "missing_doc.txt"),
+                    str(ignored_doc),
+                    str(prot_doc),
+                ],
+                dry_run=False,
+            )
+            assert spy_validate.call_count == 1
+            assert spy_dest_pipeline.call_count == 1
+            assert spy_dest_daemon.call_count == 0
+            assert coord_init_calls == 1
         assert result["status"] == "success"
         assert result["processed_count"] == 1
         assert len(result["errors"]) == 2

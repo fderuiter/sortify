@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
@@ -449,6 +449,20 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         with self._lock:
             self._last_worker_error = msg
 
+    @staticmethod
+    def _extract_worker_task_error(
+        task: asyncio.Task[Any], *, unexpected_exit: bool
+    ) -> BaseException | str | None:
+        if not task.done() or task.cancelled():
+            return None
+        try:
+            exc = task.exception()
+        except asyncio.InvalidStateError:
+            return None
+        if exc is not None:
+            return exc
+        return "Background worker task exited unexpectedly" if unexpected_exit else None
+
     def _inspect_worker_failure_locked(self) -> str | None:
         """Return the latest worker failure message, inspecting background tasks under ``self._lock``."""
         if self._last_worker_error:
@@ -457,19 +471,16 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         if self._reconciliation_task is not None:
             tasks_to_check.append(self._reconciliation_task)
         for task in tasks_to_check:
-            if task.done() and not task.cancelled():
-                try:
-                    exc = task.exception()
-                except asyncio.InvalidStateError:
-                    exc = None
-                if exc is not None:
-                    self._last_worker_error = f"{type(exc).__name__}: {exc}"
-                    return self._last_worker_error
-                if self._state != DaemonState.STOPPED:
-                    self._last_worker_error = (
-                        "Background worker task exited unexpectedly"
-                    )
-                    return self._last_worker_error
+            err = self._extract_worker_task_error(
+                task, unexpected_exit=self._state != DaemonState.STOPPED
+            )
+            if err is not None:
+                self._last_worker_error = (
+                    f"{type(err).__name__}: {err}"
+                    if isinstance(err, BaseException)
+                    else err
+                )
+                return self._last_worker_error
         return None
 
     def _is_proc_alive_locked(self, proc: Any) -> bool:
@@ -789,6 +800,49 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         return False
 
+    @staticmethod
+    def _load_jev_classifier() -> Any:
+        from app.core.shared_registry import SharedModelRegistry
+
+        return SharedModelRegistry.get_instance().get_jev_classifier()
+
+    def _should_skip_event_locked(
+        self,
+        norm_p: str,
+        change_event: FileChangeEvent,
+        now: float,
+        *,
+        reset_stale_queue: bool = False,
+    ) -> bool:
+        if not self._is_running:
+            return True
+        if (
+            reset_stale_queue
+            and self._event_queue is not None
+            and self._event_queue.empty()
+            and (self._event_loop is None or not self._event_loop.is_running())
+        ):
+            self._queued_triage_paths.clear()
+        file_path = change_event.file_path
+        if norm_p in self._active_triage_paths:
+            self._pending_retriage_paths.add(norm_p)
+            logger.debug(
+                f"Path is actively being triaged, scheduling follow-up check: {file_path}"
+            )
+            return True
+        last_time = self._recent_events.get(norm_p)
+        if (
+            change_event.event_type != "moved"
+            and last_time is not None
+            and (now - last_time) < self.dedup_window
+        ):
+            logger.debug(f"Deduplicating rapid event for path: {file_path}")
+            return True
+        if norm_p in self._queued_triage_paths:
+            logger.debug(f"Path is already queued, deduplicating event: {file_path}")
+            return True
+        return False
+
     def enqueue_event(self, change_event: FileChangeEvent) -> bool:
         """Publish a FileChangeEvent directly to the asynchronous PriorityQueue with deduplication."""
         if not change_event or not change_event.file_path:
@@ -803,43 +857,14 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         now = time.time()
 
         with self._lock:
-            if not self._is_running:
-                return False
-
-            if (
-                self._event_queue is not None
-                and self._event_queue.empty()
-                and (self._event_loop is None or not self._event_loop.is_running())
+            if self._should_skip_event_locked(
+                norm_p, change_event, now, reset_stale_queue=True
             ):
-                self._queued_triage_paths.clear()
-
-            if norm_p in self._active_triage_paths:
-                self._pending_retriage_paths.add(norm_p)
-                logger.debug(
-                    f"Path is actively being triaged, scheduling follow-up check: {file_path}"
-                )
-                return False
-
-            last_time = self._recent_events.get(norm_p)
-            if (
-                change_event.event_type != "moved"
-                and last_time is not None
-                and (now - last_time) < self.dedup_window
-            ):
-                logger.debug(f"Deduplicating rapid event for path: {file_path}")
-                return False
-
-            if norm_p in self._queued_triage_paths:
-                logger.debug(
-                    f"Path is already queued, deduplicating event: {file_path}"
-                )
                 return False
 
         if change_event.priority_key is None:
             try:
-                from app.core.shared_registry import SharedModelRegistry
-
-                jev_engine = SharedModelRegistry.get_instance().get_jev_classifier()
+                jev_engine = self._load_jev_classifier()
                 jev_res = jev_engine.classify(file_path)
                 if jev_res:
                     change_event.archival_priority = getattr(
@@ -862,29 +887,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             )
 
         with self._lock:
-            if not self._is_running:
-                return False
-
-            if norm_p in self._active_triage_paths:
-                self._pending_retriage_paths.add(norm_p)
-                logger.debug(
-                    f"Path is currently being triaged, scheduling follow-up check: {file_path}"
-                )
-                return False
-
-            last_time = self._recent_events.get(norm_p)
-            if (
-                change_event.event_type != "moved"
-                and last_time is not None
-                and (now - last_time) < self.dedup_window
-            ):
-                logger.debug(f"Deduplicating rapid event for path: {file_path}")
-                return False
-
-            if norm_p in self._queued_triage_paths:
-                logger.debug(
-                    f"Path is already queued, deduplicating event: {file_path}"
-                )
+            if self._should_skip_event_locked(norm_p, change_event, now):
                 return False
 
             pending_timer = self._deferred_requeue_handles.pop(norm_p, None)
@@ -975,18 +978,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 logger.error(f"Failed to start daemon IPC server: {e}", exc_info=True)
 
             def _on_worker_task_done(done_task: asyncio.Task) -> None:
-                if done_task.cancelled():
-                    return
-                try:
-                    exc = done_task.exception()
-                except asyncio.InvalidStateError:
-                    return
-                if exc is not None:
-                    self._record_worker_error(exc)
-                elif self.is_running:
-                    self._record_worker_error(
-                        "Background worker task exited unexpectedly"
-                    )
+                err = self._extract_worker_task_error(
+                    done_task, unexpected_exit=self.is_running
+                )
+                if err is not None:
+                    self._record_worker_error(err)
 
             self._worker_tasks = [
                 loop.create_task(self._triage_worker(i))
@@ -1325,15 +1321,20 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             return False
         return True
 
-    async def _in_sort_thread(self, fn, /, *args, **kwargs):
-        """Run blocking sort work on the daemon's sort thread and await it."""
+    def _ensure_sort_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Lazily initialize and return the single-worker daemon sort executor."""
         if self._sort_executor is None:
             self._sort_executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="daemon-sort"
             )
+        return self._sort_executor
+
+    async def _in_sort_thread(self, fn, /, *args, **kwargs):
+        """Run blocking sort work on the daemon's sort thread and await it."""
+        executor = self._ensure_sort_executor()
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            self._sort_executor, functools.partial(fn, *args, **kwargs)
+            executor, functools.partial(fn, *args, **kwargs)
         )
 
     def _settings_file_stat(self) -> tuple[int, int] | None:
@@ -1526,11 +1527,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         )
         shared_jev_classifier = None
         try:
-            from app.core.shared_registry import SharedModelRegistry
-
-            shared_jev_classifier = (
-                SharedModelRegistry.get_instance().get_jev_classifier()
-            )
+            shared_jev_classifier = self._load_jev_classifier()
         except (ImportError, RuntimeError, OSError, ValueError):
             shared_jev_classifier = None
 
@@ -1657,9 +1654,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         # Phase 1.5: Inline Non-Generative Jev Triage Phase
         deferred_jev_results: dict[str, Any] | None = None
         try:
-            from app.core.shared_registry import SharedModelRegistry
-
-            jev_engine = SharedModelRegistry.get_instance().get_jev_classifier()
+            jev_engine = (
+                shared_jev_classifier
+                if shared_jev_classifier is not None
+                else self._load_jev_classifier()
+            )
             jev_res = await asyncio.to_thread(jev_engine.classify, abs_path)
             if (
                 jev_res
@@ -1753,6 +1752,20 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                         exc_info=True,
                     )
 
+    def _scan_filtered_workspace(
+        self, *, scan_filter: Any = None, resolve_paths: bool = False
+    ) -> list[str]:
+        from app.core.scanner import ScanFilter, active_scan_filter
+
+        sf = scan_filter or ScanFilter.from_settings(
+            self.settings, base_dir=self.base_dir
+        )
+        with active_scan_filter(sf):
+            files = get_files_recursively(self.base_dir)
+        if resolve_paths:
+            files = [p for f in files if (p := self._resolve_event_path(f))]
+        return [f for f in files if not self.should_ignore_path(f)]
+
     async def _run_reconciliation_audit(
         self, cancel_token: threading.Event | None = None
     ):
@@ -1762,16 +1775,9 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         token = cancel_token or self._cancel_event
 
-        def _scan():
-            from app.core.scanner import ScanFilter, active_scan_filter
-
-            sf = ScanFilter.from_settings(self.settings, base_dir=self.base_dir)
-            with active_scan_filter(sf):
-                files = get_files_recursively(self.base_dir)
-            resolved = [self._resolve_event_path(f) for f in files]
-            return [f for f in resolved if f and not self.should_ignore_path(f)]
-
-        scanned_files = await asyncio.to_thread(_scan)
+        scanned_files = await asyncio.to_thread(
+            self._scan_filtered_workspace, resolve_paths=True
+        )
         now = time.time()
         enqueued_count = 0
 
@@ -1802,6 +1808,83 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 f"Reconciliation audit enqueued {enqueued_count} untracked files."
             )
 
+    @staticmethod
+    def _build_drop_response(
+        status: str,
+        *,
+        destination_dir: str | None = None,
+        errors: list[str] | None = None,
+        processed_items: list[dict[str, Any]] | None = None,
+        batch_result: Any = None,
+    ) -> dict[str, Any]:
+        items = processed_items or []
+        has_batch = batch_result is not None
+        return {
+            "status": status,
+            "processed_count": len(items),
+            "processed_items": items,
+            "destination_dir": batch_result.resolved_dest
+            if has_batch
+            else destination_dir,
+            "moved_count": batch_result.moved_count if has_batch else 0,
+            "staged_count": batch_result.staged_count if has_batch else 0,
+            "trashed_count": batch_result.trashed_count if has_batch else 0,
+            "session_id": batch_result.session_id if has_batch else None,
+            "results": batch_result.target_results if has_batch else [],
+            "errors": errors if errors is not None else [],
+        }
+
+    def _validate_drop_batch(
+        self,
+        paths: list[str],
+        *,
+        dest_dir: str | None = None,
+        caller_mode: Literal["daemon", "ipc"] = "daemon",
+    ) -> tuple[
+        list[str], str | None, list[str], DropBatchCoordinator, dict[str, Any] | None
+    ]:
+        coordinator = DropBatchCoordinator(getattr(self, "settings", None))
+        validated_paths, issues, resolved_dest, dest_err = coordinator.validate(
+            paths,
+            dest_dir=dest_dir,
+            ignore_predicate=getattr(self, "should_ignore_path", None),
+        )
+        errors: list[str] = []
+        for issue in issues:
+            if issue.reason == "missing":
+                errors.append(f"Path does not exist: {issue.clean_path}")
+            elif issue.reason == "ignored":
+                if caller_mode == "ipc":
+                    errors.append(f"Ignored path pattern: {issue.clean_path}")
+                else:
+                    logger.info(f"Skipping ignored dropped path: {issue.abs_path}")
+            elif issue.reason == "protected":
+                label = issue.clean_path if caller_mode == "ipc" else issue.abs_path
+                errors.append(f"Protected path blocked: {label}")
+
+        if caller_mode == "ipc":
+            if not validated_paths:
+                reasons = "; ".join(errors) or "No valid file paths supplied."
+                raise ValueError(f"Path validation failed: {reasons}")
+            if dest_err == "protected":
+                raise ValueError(f"Destination path blocked (protected): {dest_dir}")
+            if dest_err == "not_directory":
+                raise ValueError(f"Destination path is not a directory: {dest_dir}")
+            return validated_paths, resolved_dest, errors, coordinator, None
+
+        if dest_err in ("protected", "not_directory"):
+            msg = (
+                f"Protected destination path blocked: {dest_dir}"
+                if dest_err == "protected"
+                else f"Destination path is not a directory: {dest_dir}"
+            )
+            errors.append(msg)
+            err_resp = ContinuousWatchdogDaemon._build_drop_response(
+                "error", errors=errors
+            )
+            return validated_paths, resolved_dest, errors, coordinator, err_resp
+        return validated_paths, resolved_dest, errors, coordinator, None
+
     def _execute_dropped_items(
         self,
         validated_paths: list[str],
@@ -1809,42 +1892,27 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         dry_run: bool = False,
         dest_dir: str | None = None,
         errors: list[str] | None = None,
+        _resolved_dest: str | None = None,
+        _dest_validated: bool = False,
+        _coordinator: DropBatchCoordinator | None = None,
     ) -> dict[str, Any]:
         """Plan and execute pre-validated drop target paths through DropBatchCoordinator."""
         error_list = list(errors) if errors is not None else []
-        coordinator = DropBatchCoordinator(self.settings)
-        resolved_dest, dest_err = validate_drop_destination(
-            dest_dir,
-            settings=self.settings,
-        )
-        if dest_err == "protected":
-            error_list.append(f"Protected destination path blocked: {dest_dir}")
-            return {
-                "status": "error",
-                "processed_count": 0,
-                "processed_items": [],
-                "destination_dir": None,
-                "moved_count": 0,
-                "staged_count": 0,
-                "trashed_count": 0,
-                "session_id": None,
-                "results": [],
-                "errors": error_list,
-            }
-        if dest_err == "not_directory":
-            error_list.append(f"Destination path is not a directory: {dest_dir}")
-            return {
-                "status": "error",
-                "processed_count": 0,
-                "processed_items": [],
-                "destination_dir": None,
-                "moved_count": 0,
-                "staged_count": 0,
-                "trashed_count": 0,
-                "session_id": None,
-                "results": [],
-                "errors": error_list,
-            }
+        coordinator = _coordinator or DropBatchCoordinator(self.settings)
+        if _dest_validated:
+            resolved_dest = _resolved_dest if _resolved_dest is not None else dest_dir
+        else:
+            resolved_dest, dest_err = validate_drop_destination(
+                dest_dir, settings=self.settings
+            )
+            if dest_err in ("protected", "not_directory"):
+                msg = (
+                    f"Protected destination path blocked: {dest_dir}"
+                    if dest_err == "protected"
+                    else f"Destination path is not a directory: {dest_dir}"
+                )
+                error_list.append(msg)
+                return self._build_drop_response("error", errors=error_list)
 
         existing_paths = [
             abs_path
@@ -1853,18 +1921,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         ]
         dir_targets = {p for p in existing_paths if os.path.isdir(p)}
         if not existing_paths:
-            return {
-                "status": "error" if error_list else "no_op",
-                "processed_count": 0,
-                "processed_items": [],
-                "destination_dir": resolved_dest,
-                "moved_count": 0,
-                "staged_count": 0,
-                "trashed_count": 0,
-                "session_id": None,
-                "results": [],
-                "errors": error_list,
-            }
+            return self._build_drop_response(
+                "error" if error_list else "no_op",
+                destination_dir=resolved_dest,
+                errors=error_list,
+            )
 
         try:
             batch_plan = coordinator._plan_validated_batch(
@@ -1893,18 +1954,9 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         except Exception as e:
             logger.error(f"Error processing dropped items: {e}", exc_info=True)
             error_list.append(f"Processing error: {e}")
-            return {
-                "status": "error",
-                "processed_count": 0,
-                "processed_items": [],
-                "destination_dir": resolved_dest,
-                "moved_count": 0,
-                "staged_count": 0,
-                "trashed_count": 0,
-                "session_id": None,
-                "results": [],
-                "errors": error_list,
-            }
+            return self._build_drop_response(
+                "error", destination_dir=resolved_dest, errors=error_list
+            )
 
         processed_items = [
             {
@@ -1918,18 +1970,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         status_res = (
             "success" if processed_items else ("error" if error_list else "no_op")
         )
-        return {
-            "status": status_res,
-            "processed_count": len(processed_items),
-            "processed_items": processed_items,
-            "destination_dir": batch_result.resolved_dest,
-            "moved_count": batch_result.moved_count,
-            "staged_count": batch_result.staged_count,
-            "trashed_count": batch_result.trashed_count,
-            "session_id": batch_result.session_id,
-            "results": batch_result.target_results,
-            "errors": error_list,
-        }
+        return self._build_drop_response(
+            status_res,
+            processed_items=processed_items,
+            batch_result=batch_result,
+            errors=error_list,
+        )
 
     def process_dropped_items(
         self,
@@ -1938,69 +1984,26 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         dest_dir: str | None = None,
     ) -> dict[str, Any]:
         """Process dropped file or directory path payloads through active triage pipeline."""
-        coordinator = DropBatchCoordinator(self.settings)
-        validated_paths, issues, resolved_dest, dest_err = coordinator.validate(
-            paths,
-            dest_dir=dest_dir,
-            ignore_predicate=self.should_ignore_path,
+        validated_paths, resolved_dest, errors, coordinator, error_response = (
+            self._validate_drop_batch(paths, dest_dir=dest_dir, caller_mode="daemon")
         )
-        errors: list[str] = []
-        for issue in issues:
-            if issue.reason == "missing":
-                errors.append(f"Path does not exist: {issue.clean_path}")
-            elif issue.reason == "ignored":
-                logger.info(f"Skipping ignored dropped path: {issue.abs_path}")
-            elif issue.reason == "protected":
-                errors.append(f"Protected path blocked: {issue.abs_path}")
+        if error_response is not None:
+            return error_response
 
-        if dest_err == "protected":
-            errors.append(f"Protected destination path blocked: {dest_dir}")
-            return {
-                "status": "error",
-                "processed_count": 0,
-                "processed_items": [],
-                "destination_dir": None,
-                "moved_count": 0,
-                "staged_count": 0,
-                "trashed_count": 0,
-                "session_id": None,
-                "results": [],
-                "errors": errors,
-            }
-        if dest_err == "not_directory":
-            errors.append(f"Destination path is not a directory: {dest_dir}")
-            return {
-                "status": "error",
-                "processed_count": 0,
-                "processed_items": [],
-                "destination_dir": None,
-                "moved_count": 0,
-                "staged_count": 0,
-                "trashed_count": 0,
-                "session_id": None,
-                "results": [],
-                "errors": errors,
-            }
-
-        if self._sort_executor is None:
-            self._sort_executor = concurrent.futures.ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="daemon-sort"
-            )
-        if threading.current_thread().name.startswith("daemon-sort"):
-            return self._execute_dropped_items(
-                validated_paths,
-                dry_run=dry_run,
-                dest_dir=resolved_dest,
-                errors=errors,
-            )
-        future = self._sort_executor.submit(
+        run_drop = functools.partial(
             self._execute_dropped_items,
             validated_paths,
             dry_run=dry_run,
             dest_dir=resolved_dest,
             errors=errors,
+            _resolved_dest=resolved_dest,
+            _dest_validated=True,
+            _coordinator=coordinator,
         )
-        return future.result()
+        executor = self._ensure_sort_executor()
+        if threading.current_thread().name.startswith("daemon-sort"):
+            return run_drop()
+        return executor.submit(run_drop).result()
 
     def start(self):
         """Start the continuous watchdog daemon, workers, event loop, and file system observer."""
@@ -2214,6 +2217,43 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._debounce_timer.daemon = True
             self._debounce_timer.start()
 
+    def _finish_recalculation_run(
+        self,
+        *,
+        clear_recalc_flag: bool = False,
+        completed_proc: Any = None,
+        rerun_log_message: str,
+    ) -> None:
+        """Finalize a recalculation run under ``self._lock`` and trigger any queued rerun."""
+        should_rerun = False
+        with self._lock:
+            if clear_recalc_flag:
+                self._recalc_in_progress = False
+            if completed_proc is not None:
+                exitcode = None
+                if id(completed_proc) not in self._closed_proc_ids:
+                    with contextlib.suppress(ValueError, OSError):
+                        exitcode = getattr(completed_proc, "exitcode", None)
+                was_stopped = id(completed_proc) in self._stopped_proc_ids
+                if exitcode is not None and exitcode != 0 and not was_stopped:
+                    self._last_worker_error = (
+                        f"Sorting worker process exited with code {exitcode}"
+                    )
+                self._close_proc_locked(completed_proc)
+                if self._sorting_process is completed_proc:
+                    self._sorting_process = None
+                    self._proc_cancel_event = None
+
+            if self.is_running and self._rerun_pending:
+                self._rerun_pending = False
+                should_rerun = True
+            elif self._state == DaemonState.RECALCULATING:
+                self._transition_to(DaemonState.RUNNING)
+
+        if should_rerun:
+            logger.info(rerun_log_message)
+            self.trigger_recalculation()
+
     async def _run_recalculation_on_executor(
         self, cancel_event: threading.Event | None
     ) -> None:
@@ -2222,19 +2262,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         try:
             await self._in_sort_thread(self._run_sorting_sync, event_to_pass)
         finally:
-            should_rerun = False
-            with self._lock:
-                self._recalc_in_progress = False
-                if self.is_running and self._rerun_pending:
-                    self._rerun_pending = False
-                    should_rerun = True
-                elif self._state == DaemonState.RECALCULATING:
-                    self._transition_to(DaemonState.RUNNING)
-            if should_rerun:
-                logger.info(
+            self._finish_recalculation_run(
+                clear_recalc_flag=True,
+                rerun_log_message=(
                     "Active executor sorting run completed. Executing queued sorting run."
-                )
-                self.trigger_recalculation()
+                ),
+            )
 
     def _schedule_run(self, cancel_event):
         """Timer callback that routes sorting onto ``_sort_executor`` when active, or spawns a subprocess."""
@@ -2320,33 +2353,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             with contextlib.suppress(ValueError, OSError, RuntimeError):
                 proc.join()
 
-        should_rerun = False
-        with self._lock:
-            exitcode = None
-            if id(proc) not in self._closed_proc_ids:
-                with contextlib.suppress(ValueError, OSError):
-                    exitcode = getattr(proc, "exitcode", None)
-            was_stopped = id(proc) in self._stopped_proc_ids
-            if exitcode is not None and exitcode != 0 and not was_stopped:
-                self._last_worker_error = (
-                    f"Sorting worker process exited with code {exitcode}"
-                )
-            self._close_proc_locked(proc)
-            if self._sorting_process is proc:
-                self._sorting_process = None
-                self._proc_cancel_event = None
-
-            if self.is_running and self._rerun_pending:
-                self._rerun_pending = False
-                should_rerun = True
-            elif self._state == DaemonState.RECALCULATING:
-                self._transition_to(DaemonState.RUNNING)
-
-        if should_rerun:
-            logger.info(
+        self._finish_recalculation_run(
+            completed_proc=proc,
+            rerun_log_message=(
                 "Active sorting process completed. Executing queued sorting run."
-            )
-            self.trigger_recalculation()
+            ),
+        )
 
     def _run_sorting_sync(
         self,
@@ -2380,7 +2392,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             app_session = AppSession(self.settings, self.base_dir)
             pipeline = self._build_pipeline(app_session)
 
-            from app.core.scanner import ScanFilter, active_scan_filter
+            from app.core.scanner import ScanFilter
 
             daemon_scan_filter = ScanFilter.from_settings(
                 self.settings, base_dir=self.base_dir
@@ -2389,9 +2401,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             # PHASE 1: Fast-Path (Deterministic Rules)
             if cancel_check():
                 return
-            with active_scan_filter(daemon_scan_filter):
-                files = get_files_recursively(self.base_dir)
-            files = [f for f in files if not self.should_ignore_path(f)]
+            files = self._scan_filtered_workspace(scan_filter=daemon_scan_filter)
 
             if not files:
                 logger.info("No files found to organize.")
@@ -2418,9 +2428,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
             # REFRESH STATE: Refresh scanned directory state & update file paths in memory to prevent path corruption
             app_session.db.invalidate_cache()
-            with active_scan_filter(daemon_scan_filter):
-                files = get_files_recursively(self.base_dir)
-            files = [f for f in files if not self.should_ignore_path(f)]
+            files = self._scan_filtered_workspace(scan_filter=daemon_scan_filter)
 
             if not files:
                 logger.info("No remaining files to organize.")

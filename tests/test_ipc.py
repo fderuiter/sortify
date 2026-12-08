@@ -256,6 +256,33 @@ async def test_ipc_drop_endpoint(tmp_path):
         with pytest.raises(RuntimeError, match="Protected path blocked"):
             await client.send_command("drop", {"paths": [str(prot_file)]})
 
+        # Test drop endpoint with empty paths list
+        with pytest.raises(RuntimeError, match="Missing required 'paths'"):
+            await client.send_command("drop", {"paths": []})
+
+        # Test drop endpoint with ignored-only .crdownload path
+        crdownload_file = tmp_path / "partial.crdownload"
+        crdownload_file.write_text("downloading")
+        with pytest.raises(RuntimeError, match="Ignored path pattern"):
+            await client.send_command("drop", {"paths": [str(crdownload_file)]})
+
+        # Test mixed IPC drop keeps errors=[] and returns validated_paths
+        mixed_res = await client.send_command(
+            "drop",
+            {
+                "paths": [
+                    str(drop_file),
+                    str(tmp_path / "missing.txt"),
+                    str(crdownload_file),
+                    str(prot_file),
+                ],
+                "dry_run": True,
+            },
+        )
+        assert mixed_res["status"] == "success"
+        assert mixed_res["errors"] == []
+        assert mixed_res["validated_paths"] == [str(drop_file.resolve())]
+
     finally:
         server.stop()
 
