@@ -1821,6 +1821,235 @@ def _canonical_condition_set(
     }
 
 
+_GLOB_STAR = ("star",)
+_GLOB_ANY = ("any",)
+_GLOB_SUBSUME_MAX_STATES = 2048
+
+
+def _parse_glob_tokens(pattern: str) -> list[tuple[Any, ...]]:
+    """Parse an ``fnmatch`` glob expression into normalized match tokens.
+
+    Each token is one of:
+    - ``("star",)`` for ``*`` (consecutive ``*`` tokens are collapsed)
+    - ``("any",)`` for ``?``
+    - ``("lit", ch)`` for a literal character
+    - ``("cls", negated, singles, ranges)`` for a ``[...]`` / ``[!...]`` character class
+    """
+    tokens: list[tuple[Any, ...]] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if not tokens or tokens[-1] != _GLOB_STAR:
+                tokens.append(_GLOB_STAR)
+            i += 1
+        elif ch == "?":
+            tokens.append(_GLOB_ANY)
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            negated = False
+            if j < n and pattern[j] == "!":
+                negated = True
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                tokens.append(("lit", "["))
+                i += 1
+            else:
+                body = pattern[i + 1 + (1 if negated else 0) : j]
+                singles: set[str] = set()
+                ranges: list[tuple[str, str]] = []
+                k = 0
+                blen = len(body)
+                while k < blen:
+                    if k + 2 < blen and body[k + 1] == "-":
+                        lo_c, hi_c = body[k], body[k + 2]
+                        if lo_c <= hi_c:
+                            ranges.append((lo_c, hi_c))
+                        k += 3
+                    else:
+                        singles.add(body[k])
+                        k += 1
+                tokens.append(
+                    (
+                        "cls",
+                        negated,
+                        frozenset(singles),
+                        tuple(sorted(set(ranges))),
+                    )
+                )
+                i = j + 1
+        else:
+            tokens.append(("lit", ch))
+            i += 1
+    return tokens
+
+
+def _literal_glob_tokens(text: str) -> list[tuple[Any, ...]]:
+    """Convert raw text into a sequence of literal character tokens."""
+    return [("lit", ch) for ch in text]
+
+
+def _token_matches_char(token: tuple[Any, ...], ch: str | None) -> bool:
+    """Return True if a single-character glob token matches ``ch`` (``None`` = unmentioned char)."""
+    kind = token[0]
+    if kind == "any":
+        return True
+    if kind == "lit":
+        return ch is not None and ch == token[1]
+    if kind == "cls":
+        negated, singles, ranges = token[1], token[2], token[3]
+        if ch is None:
+            return bool(negated)
+        in_set = ch in singles or any(lo <= ch <= hi for lo, hi in ranges)
+        return (not in_set) if negated else in_set
+    return False
+
+
+def _collect_glob_probe_chars(
+    tokens_a: list[tuple[Any, ...]], tokens_b: list[tuple[Any, ...]]
+) -> list[str | None]:
+    """Build representative character probes partitioning the alphabet for two glob token lists.
+
+    Includes one representative per distinct character-equivalence interval plus ``None``
+    representing any character outside all explicitly mentioned literals and ranges.
+    """
+    points: set[int] = set()
+    for tok in (*tokens_a, *tokens_b):
+        if tok[0] == "lit":
+            cp = ord(tok[1])
+            points.add(cp)
+            points.add(cp + 1)
+        elif tok[0] == "cls":
+            for ch in tok[2]:
+                cp = ord(ch)
+                points.add(cp)
+                points.add(cp + 1)
+            for lo_c, hi_c in tok[3]:
+                points.add(ord(lo_c))
+                points.add(ord(hi_c) + 1)
+
+    sorted_pts = sorted(points)
+    probes: list[str | None] = [None]
+    for idx in range(len(sorted_pts) - 1):
+        start = sorted_pts[idx]
+        if 0 <= start <= 0x10FFFF:
+            probes.append(chr(start))
+    return probes
+
+
+def _glob_subsumes(
+    higher_tokens: list[tuple[Any, ...]], lower_tokens: list[tuple[Any, ...]]
+) -> bool:
+    """Return True iff every string matched by ``lower_tokens`` is also matched by ``higher_tokens``.
+
+    Uses bounded subset-BFS over ``(lower_pos, higher_nfa_states)`` on alphabet equivalence
+    classes so wildcard containment for ``*``, ``?``, and ``[...]`` is exact and fast.
+    """
+    m = len(higher_tokens)
+    n = len(lower_tokens)
+
+    def _eps_closure_h(states: set[int]) -> frozenset[int]:
+        out = set(states)
+        stack = list(states)
+        while stack:
+            s = stack.pop()
+            if s < m and higher_tokens[s] == _GLOB_STAR and (s + 1) not in out:
+                out.add(s + 1)
+                stack.append(s + 1)
+        return frozenset(out)
+
+    def _step_h(states: frozenset[int], ch: str | None) -> frozenset[int]:
+        nxt: set[int] = set()
+        for s in states:
+            if s >= m:
+                continue
+            tok = higher_tokens[s]
+            if tok == _GLOB_STAR:
+                nxt.add(s)
+            elif _token_matches_char(tok, ch):
+                nxt.add(s + 1)
+        return _eps_closure_h(nxt)
+
+    probes = _collect_glob_probe_chars(higher_tokens, lower_tokens)
+
+    def _is_l_accepting(pos: int) -> bool:
+        return all(lower_tokens[k] == _GLOB_STAR for k in range(pos, n))
+
+    start = (0, _eps_closure_h({0}))
+    visited: set[tuple[int, frozenset[int]]] = {start}
+    queue: list[tuple[int, frozenset[int]]] = [start]
+    head = 0
+
+    while head < len(queue):
+        l_pos, h_states = queue[head]
+        head += 1
+
+        if _is_l_accepting(l_pos) and m not in h_states:
+            return False
+
+        if l_pos >= n:
+            continue
+
+        l_tok = lower_tokens[l_pos]
+        if l_tok == _GLOB_STAR:
+            # Epsilon transition: match 0 characters for lower '*'
+            eps_state = (l_pos + 1, h_states)
+            if eps_state not in visited:
+                if len(visited) >= _GLOB_SUBSUME_MAX_STATES:
+                    return False
+                visited.add(eps_state)
+                queue.append(eps_state)
+            # Consume 1 arbitrary character while staying on lower '*'
+            for ch in probes:
+                nxt_h = _step_h(h_states, ch)
+                nxt_state = (l_pos, nxt_h)
+                if nxt_state not in visited:
+                    if len(visited) >= _GLOB_SUBSUME_MAX_STATES:
+                        return False
+                    visited.add(nxt_state)
+                    queue.append(nxt_state)
+        else:
+            for ch in probes:
+                if not _token_matches_char(l_tok, ch):
+                    continue
+                nxt_h = _step_h(h_states, ch)
+                nxt_state = (l_pos + 1, nxt_h)
+                if nxt_state not in visited:
+                    if len(visited) >= _GLOB_SUBSUME_MAX_STATES:
+                        return False
+                    visited.add(nxt_state)
+                    queue.append(nxt_state)
+
+    return True
+
+
+def _higher_pattern_to_glob_tokens(expr: str) -> list[tuple[Any, ...]]:
+    """Compile a higher-priority pattern expression into glob tokens matching runtime semantics."""
+    if _has_glob_wildcard(expr):
+        return _parse_glob_tokens(expr)
+    if _is_extension_mask(expr):
+        return [_GLOB_STAR, *_literal_glob_tokens(expr)]
+    return [_GLOB_STAR, *_literal_glob_tokens(expr), _GLOB_STAR]
+
+
+def _lower_pattern_to_glob_tokens(
+    expr: str, *, allow_glob: bool
+) -> list[tuple[Any, ...]]:
+    """Compile a lower-priority pattern or override expression into glob tokens."""
+    if allow_glob:
+        if _has_glob_wildcard(expr):
+            return _parse_glob_tokens(expr)
+        if _is_extension_mask(expr):
+            return [_GLOB_STAR, *_literal_glob_tokens(expr)]
+    return _literal_glob_tokens(expr)
+
+
 def is_masked_by(higher_rule: Any, lower_rule: Any) -> bool:
     """Check if a lower priority policy or rule is masked by a higher priority rule."""
     ha_type = str(_rule_attr(higher_rule, "type", "") or "").lower()
@@ -1916,6 +2145,18 @@ def is_masked_by(higher_rule: Any, lower_rule: Any) -> bool:
         if len(ha_tokens) >= 2 and all(tok in lo_norm for tok in ha_tokens):
             return True
         return False
+
+    if ha_type == "pattern" and lo_type in ("pattern", "override"):
+        ha_tokens = _higher_pattern_to_glob_tokens(ha_cmp)
+        lo_tokens = _lower_pattern_to_glob_tokens(
+            lo_cmp, allow_glob=(lo_type == "pattern")
+        )
+        return _glob_subsumes(ha_tokens, lo_tokens)
+
+    if ha_type == "keyword" and lo_type == "pattern":
+        ha_tokens = [_GLOB_STAR, *_literal_glob_tokens(ha_cmp), _GLOB_STAR]
+        lo_tokens = _lower_pattern_to_glob_tokens(lo_cmp, allow_glob=True)
+        return _glob_subsumes(ha_tokens, lo_tokens)
 
     return ha_cmp in lo_cmp
 
