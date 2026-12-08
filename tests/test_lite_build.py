@@ -812,6 +812,27 @@ def test_spec_collects_torchvision_and_wires_sqlite3_runtime_hook(
     assert mock_analysis.call_args.kwargs["runtime_hooks"] == [
         "scripts/pyinstaller_rthook_sqlite3.py"
     ]
+    spec_excludes = mock_analysis.call_args.kwargs["excludes"]
+    assert "numba" in spec_excludes
+    assert "llvmlite" in spec_excludes
+    is_excluded_metadata = mock_globals["is_excluded_metadata"]
+    assert callable(is_excluded_metadata)
+    assert (
+        is_excluded_metadata(
+            "/venv/lib/site-packages/numba-0.68.1.dist-info/METADATA",
+            "numba-0.68.1.dist-info",
+            spec_excludes,
+        )
+        is True
+    )
+    assert (
+        is_excluded_metadata(
+            "/venv/lib/site-packages/llvmlite-0.46.0.dist-info/METADATA",
+            "llvmlite-0.46.0.dist-info",
+            spec_excludes,
+        )
+        is True
+    )
     is_web_asset = mock_globals["is_web_asset"]
     assert callable(is_web_asset)
     assert is_web_asset("sklearn/utils/_repr_html/estimator.css") is False

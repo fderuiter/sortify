@@ -64,8 +64,8 @@ def test_settings_modal_exposes_toggle_switch_and_saves(temp_workspace):
         async with app.run_test(size=(120, 60)) as pilot:
             results = []
             modal = SettingsModal(settings)
-            app.push_screen(modal, results.append)
-            await pilot.pause(0.1)
+            await app.push_screen(modal, results.append)
+            await pilot.pause()
 
             # Query switch control via either selector
             switch = modal.query_one("#switch-character-key-shortcuts", Switch)
@@ -80,7 +80,7 @@ def test_settings_modal_exposes_toggle_switch_and_saves(temp_workspace):
 
             # Toggle switch off
             switch.value = False
-            await pilot.pause(0.05)
+            await pilot.pause()
 
             # Check announcement on switch change (Requirement 5)
             assert any(
@@ -90,7 +90,7 @@ def test_settings_modal_exposes_toggle_switch_and_saves(temp_workspace):
 
             # Save settings dialog
             modal.action_save()
-            await pilot.pause(0.1)
+            await pilot.pause()
 
             assert len(results) == 1
             assert results[0]["ENABLE_CHARACTER_KEY_SHORTCUTS"] is False

@@ -751,6 +751,14 @@ def test_all_modals_button_labels_tables_and_sticky_footers(
                     )
                     action_sel = modal.query_one(sel_id, Select)
                     button_row = modal.query_one(".button-row")
+                    if isinstance(box, ModalBox):
+                        body_target = box._body_scroll_target(action_sel)
+                        if body_target is not None:
+                            assert body_target.region.bottom <= button_row.region.y, (
+                                f"{viewport} {name} .modal-body ({body_target.region}) overlaps .button-row ({button_row.region})"
+                            )
+                        box.scroll_to_widget(action_sel, animate=False)
+                        await pilot.pause()
                     assert action_sel.region.bottom <= button_row.region.y, (
                         f"{viewport} {name} {sel_id} ({action_sel.region}) overlaps .button-row ({button_row.region})"
                     )

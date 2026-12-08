@@ -22,7 +22,8 @@ hiddenimports = list(collect_submodules("textual.widgets"))
 excludes = [
     'tkinter', 'tcl', 'tk', '_tkinter', 'sqlite3', '_sqlite3',
     'nicegui', 'fastapi', 'uvicorn', 'starlette', 'socketio', 'engineio',
-    'vbuild', 'httpx', 'websockets', 'watchfiles'
+    'vbuild', 'httpx', 'websockets', 'watchfiles',
+    'numba', 'llvmlite',
 ]
 if is_lite:
     excludes.extend([
