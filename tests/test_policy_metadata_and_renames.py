@@ -603,7 +603,11 @@ def test_semantic_keyphrase_naming_differs_from_tfidf_and_applies_date_template(
         RENAME_PATTERN="{date}_{stem}{extension}",
     )
     engine = FileRenamerEngine(runtime_settings=settings, embedding_manager=emb_mgr)
-    generated = engine.generate_contextual_name("scan_0001.pdf", doc_text)
+    plan = {"Taxes": {"scan_0001.pdf": None}}
+    updated = engine.process_sorting_plan(
+        plan, {"scan_0001.pdf": doc_text}, base_dir=""
+    )
+    generated = updated["Taxes"]["scan_0001.pdf"]["target_filename"]
     assert generated.startswith("2024-03-28_quarterly_tax")
     assert generated.endswith(".pdf")
     assert isinstance(np.asarray(emb_mgr.generate_embedding(doc_text)), np.ndarray)
@@ -618,7 +622,11 @@ def test_semantic_keyphrase_naming_differs_from_tfidf_and_applies_date_template(
     fallback_engine = FileRenamerEngine(
         runtime_settings=no_consent_settings, embedding_manager=emb_mgr
     )
-    fallback_name = fallback_engine.generate_contextual_name("scan_0001.pdf", doc_text)
+    fallback_plan = {"Taxes": {"scan_0001.pdf": None}}
+    updated_fallback = fallback_engine.process_sorting_plan(
+        fallback_plan, {"scan_0001.pdf": doc_text}, base_dir=""
+    )
+    fallback_name = updated_fallback["Taxes"]["scan_0001.pdf"]["target_filename"]
     assert fallback_name.startswith("2024-03-28_item")
 
 

@@ -16,7 +16,7 @@ from app.config import AppSettings, Settings
 from app.core import extractor as extractor_mod
 from app.core.file_renamer import FileRenamerEngine
 from app.core.mover import execute_moves
-from app.core.pattern_formatter import SUPPORTED_TOKENS, PatternTokenFormatter
+from app.core.pattern_formatter import DEFAULT_TOKEN_FALLBACKS, PatternTokenFormatter
 from app.core.pipeline import SortPipeline
 from app.core.session import AppSession
 from app.core.verifier import VerificationEngine
@@ -44,7 +44,7 @@ def _set_mtime(path: Path, year: int, month: int, day: int) -> None:
 
 def test_pattern_formatter_separates_stem_original_and_keywords() -> None:
     """Requirement 2: {stem} and {original} stay bound to source stem while {keywords} holds extracted terms."""
-    assert "keywords" in SUPPORTED_TOKENS
+    assert "keywords" in DEFAULT_TOKEN_FALLBACKS
 
     formatted = PatternTokenFormatter.format_pattern(
         "{date}_{keywords}_{stem}{extension}",

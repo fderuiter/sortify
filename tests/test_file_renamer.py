@@ -28,8 +28,6 @@ def test_heuristic_evaluator_flagging():
     ]
     for name in poor_names:
         assert HeuristicEvaluator.is_poorly_named(name) is True, f"Failed for {name}"
-        report = HeuristicEvaluator.evaluate_filename(name)
-        assert report["is_poorly_named"] is True
 
     # Descriptive / good filenames
     good_names = [
@@ -40,8 +38,6 @@ def test_heuristic_evaluator_flagging():
     ]
     for name in good_names:
         assert HeuristicEvaluator.is_poorly_named(name) is False, f"Failed for {name}"
-        report = HeuristicEvaluator.evaluate_filename(name)
-        assert report["is_poorly_named"] is False
 
 
 def test_tfidf_keyword_extraction():
@@ -73,7 +69,9 @@ def test_contextual_renaming_fallback_offline():
     doc_text = (
         "Quarterly Financial Statement and Audit Report for Globex International."
     )
-    new_fn = engine.generate_contextual_name("scan_001.pdf", doc_text)
+    plan = {"Finance": {"scan_001.pdf": None}}
+    updated = engine.process_sorting_plan(plan, {"scan_001.pdf": doc_text}, base_dir="")
+    new_fn = updated["Finance"]["scan_001.pdf"]["target_filename"]
 
     assert new_fn != "scan_001.pdf"
     assert new_fn.endswith(".pdf")
@@ -168,7 +166,11 @@ def test_ai_consent_verification():
         runtime_settings=settings_consent, embedding_manager=mock_manager_online
     )
     text = "Comprehensive Legal Settlement Agreement and Confidentiality Contract."
-    new_fn = engine_consent.generate_contextual_name("doc_001.pdf", text)
+    plan_consent = {"Legal": {"doc_001.pdf": None}}
+    updated_consent = engine_consent.process_sorting_plan(
+        plan_consent, {"doc_001.pdf": text}, base_dir=""
+    )
+    new_fn = updated_consent["Legal"]["doc_001.pdf"]["target_filename"]
     assert new_fn.endswith(".pdf")
     assert new_fn != "doc_001.pdf"
 
@@ -181,7 +183,11 @@ def test_ai_consent_verification():
     engine_no_consent = FileRenamerEngine(
         runtime_settings=settings_no_consent, embedding_manager=mock_manager_online
     )
-    new_fn_fallback = engine_no_consent.generate_contextual_name("doc_001.pdf", text)
+    plan_no_consent = {"Legal": {"doc_001.pdf": None}}
+    updated_no_consent = engine_no_consent.process_sorting_plan(
+        plan_no_consent, {"doc_001.pdf": text}, base_dir=""
+    )
+    new_fn_fallback = updated_no_consent["Legal"]["doc_001.pdf"]["target_filename"]
     assert new_fn_fallback.endswith(".pdf")
     # Falls back to TF-IDF extraction cleanly without using ML
 

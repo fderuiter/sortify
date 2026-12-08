@@ -16,21 +16,6 @@ from app.core.path_utils import sanitize_name, validate_target_path
 
 logger = logging.getLogger(__name__)
 
-# Standard recognized tokens
-SUPPORTED_TOKENS = {
-    "date",
-    "year",
-    "month",
-    "day",
-    "category",
-    "original",
-    "stem",
-    "keywords",
-    "extension",
-    "seq",
-    "sequence",
-}
-
 DEFAULT_TOKEN_FALLBACKS: dict[str, Any] = {
     "date": lambda: datetime.now().strftime("%Y-%m-%d"),
     "year": lambda: datetime.now().strftime("%Y"),
@@ -404,20 +389,3 @@ class PatternTokenFormatter:
         expanded = "/".join(expanded_segments)
         validate_target_path(expanded)
         return expanded
-
-
-def format_pattern(
-    pattern: str,
-    metadata: dict[str, Any] | None = None,
-    seq: int = 1,
-    fallback_original: str = "",
-    file_path: str | None = None,
-) -> str:
-    """Format pattern string using PatternTokenFormatter."""
-    return PatternTokenFormatter.format_pattern(
-        pattern=pattern,
-        metadata=metadata,
-        seq=seq,
-        fallback_original=fallback_original,
-        file_path=file_path,
-    )

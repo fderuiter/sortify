@@ -108,6 +108,7 @@ def test_disabling_consent_prevents_ai_predictions_in_renamer(tmp_path):
     """Verify disabling consent prevents file renamer tasks from executing AI predictions."""
     settings_file = str(tmp_path / "settings.json")
     settings = AppSettings(filepath=settings_file)
+    settings.CONTEXTUAL_RENAMING = True
     settings.AI_CONSENT_GRANTED = False
     settings.AI_ASSISTED_NAMING = True
 
@@ -120,12 +121,17 @@ def test_disabling_consent_prevents_ai_predictions_in_renamer(tmp_path):
     )
 
     doc_text = "Detailed quarterly financial budget report analysis summary document."
-    filename = "report.docx"
+    filename = "doc_001.docx"
+    plan = {"Reports": {filename: None}}
 
-    # Generate contextual filename with consent = False
-    result_name = renamer.generate_contextual_name(
-        filename, doc_text, stop_words={"report", "docx", "document"}
+    # Process sorting plan with consent = False
+    updated = renamer.process_sorting_plan(
+        plan,
+        {filename: doc_text},
+        base_dir=str(tmp_path),
+        stop_words={"report", "docx", "document"},
     )
+    result_name = updated["Reports"][filename]["target_filename"]
 
     # Embedding manager shouldn't receive batch prediction requests
     mock_embedding_mgr.get_vectors_batch.assert_not_called()
