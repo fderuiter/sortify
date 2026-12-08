@@ -8,6 +8,11 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
+from app.cli.batch_outcome import (
+    EXIT_SUCCESS,
+    build_ledger_retry_hint,
+    resolve_batch_outcome,
+)
 from app.cli.error_emitter import emit_cli_error
 from app.config import AppSettings
 from app.core.domain_contracts import _make_json_serializable
@@ -115,16 +120,30 @@ def run_demo(
                     print("\n".join(lines))
                 elif not quiet:
                     print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
-            sys.exit(0)
+            sys.exit(EXIT_SUCCESS)
 
         outcome = pipeline.execute(plan)
         moved_count = len(outcome.moved) + len(outcome.quarantined)
         staged_count = len(outcome.staged)
         trashed_count = len(outcome.trashed)
         reversible_count = moved_count + staged_count
+        succeeded_count = moved_count + staged_count + trashed_count
+        failed_entries = [
+            {"source": source, "reason": reason} for source, reason in outcome.failed
+        ]
+        session_id = getattr(outcome, "session_id", None) or (
+            (outcome.summary or {}).get("session_id")
+            if isinstance(outcome.summary, dict)
+            else None
+        )
+        batch_outcome = resolve_batch_outcome(
+            succeeded_count=succeeded_count,
+            failed_count=len(failed_entries),
+        )
+        recovery_hint = build_ledger_retry_hint(session_id) if failed_entries else None
 
         result = {
-            "status": "success",
+            "status": batch_outcome.status,
             "dry_run": False,
             "target_directory": str(target_path),
             "destination_directory": str(target_path),
@@ -136,6 +155,10 @@ def run_demo(
             "plan": serializable_plan,
             "summary": outcome.summary,
         }
+        if failed_entries:
+            result["failed_count"] = len(failed_entries)
+            result["failed"] = failed_entries
+            result["recovery_hint"] = recovery_hint
 
         if json_output:
             sys.stdout.write(json.dumps(result, indent=2) + "\n")
@@ -149,18 +172,26 @@ def run_demo(
                         file=sys.stderr,
                     )
                 print("\n".join(lines))
-            elif moved_count == 0 and staged_count == 0 and trashed_count == 0:
+            elif (
+                moved_count == 0
+                and staged_count == 0
+                and trashed_count == 0
+                and not failed_entries
+            ):
                 print(f"Nothing to sort in '{target_path}'.", file=sys.stderr)
             if not quiet:
                 print(outcome.describe(), file=sys.stderr)
-                for source, reason in outcome.failed:
-                    print(f"  Failed: {source}: {reason}", file=sys.stderr)
+            for source, reason in outcome.failed:
+                print(f"  Failed: {source}: {reason}", file=sys.stderr)
+            if not quiet:
+                if failed_entries and recovery_hint:
+                    print(f"Hint: {recovery_hint}", file=sys.stderr)
                 if reversible_count > 0 and outcome.session_id:
                     print(
                         "To undo this sort, run: smart-autosorter undo --latest",
                         file=sys.stderr,
                     )
-        sys.exit(0)
+        sys.exit(batch_outcome.exit_code)
     except (OSError, RuntimeError, ValueError) as exc:
         emit_cli_error(
             f"Error during demo execution: {exc}",

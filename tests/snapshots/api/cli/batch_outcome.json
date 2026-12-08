@@ -1,0 +1,48 @@
+{
+  "_metadata": {
+    "checksum": "9e35e7364aacf385f5ab9d79554b64ca5598b8526ab1c95be8d4eafc8de283a4"
+  },
+  "classes": [
+    {
+      "class_name": "BatchOutcome",
+      "decorators": [
+        "@dataclass(frozen=True)"
+      ],
+      "methods": []
+    }
+  ],
+  "cli": [],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_ledger_retry_hint",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "session_id"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_batch_outcome",
+      "parameters": [
+        {
+          "annotation": "int",
+          "default": null,
+          "name": "succeeded_count"
+        },
+        {
+          "annotation": "int",
+          "default": null,
+          "name": "failed_count"
+        }
+      ],
+      "returns": "BatchOutcome"
+    }
+  ]
+}

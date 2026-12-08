@@ -14,6 +14,12 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from app.cli.batch_outcome import (
+    EXIT_SUCCESS,
+    STATUS_SUCCESS,
+    build_ledger_retry_hint,
+    resolve_batch_outcome,
+)
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import (
     add_settings_source_args,
@@ -1128,22 +1134,15 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 if isinstance(outcome.summary, dict)
                 else None
             )
-            if failed_entries:
-                if succeeded_count > 0:
-                    sort_status = "partial_success"
-                    exit_code = 3
-                else:
-                    sort_status = "failed"
-                    exit_code = 1
-                retry_cmd = (
-                    f"smart-autosorter ledger retry --session-id {session_id}"
-                    if session_id
-                    else "smart-autosorter ledger retry --latest"
-                )
-                recovery_hint = f"Run '{retry_cmd}' to retry failed moves."
-            else:
-                sort_status = "success"
-                exit_code = 0
+            batch_outcome = resolve_batch_outcome(
+                succeeded_count=succeeded_count,
+                failed_count=len(failed_entries),
+            )
+            sort_status = batch_outcome.status
+            exit_code = batch_outcome.exit_code
+            recovery_hint = (
+                build_ledger_retry_hint(session_id) if failed_entries else None
+            )
 
             trash_handoff = (outcome.summary or {}).get("trash_handoff") or {}
             trash_errors = dict(trash_handoff.get("errors") or {})
@@ -1246,10 +1245,10 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                             )
                         else:
                             _emit_quarantine_hint_stderr(scan_diagnostics)
-                        for source, reason in outcome.failed:
-                            print(f"  Failed: {source}: {reason}", file=sys.stderr)
-                        if outcome.failed and recovery_hint:
-                            print(f"Hint: {recovery_hint}", file=sys.stderr)
+                    for source, reason in outcome.failed:
+                        print(f"  Failed: {source}: {reason}", file=sys.stderr)
+                    if not quiet and outcome.failed and recovery_hint:
+                        print(f"Hint: {recovery_hint}", file=sys.stderr)
                     for staged_p, err_msg in trash_errors.items():
                         print(
                             f"Warning: OS Trash handoff failed for '{staged_p}': {err_msg} (kept in reversible staging).",
@@ -2043,9 +2042,34 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
     )
     processed_results = batch_result.target_results
     drop_trash_errors = dict((batch_result.trash_handoff or {}).get("errors") or {})
+    failed_entries = list(batch_result.failed)
+    failed_count = (
+        0 if dry_run else max(int(batch_result.failed_count or 0), len(failed_entries))
+    )
+    if dry_run:
+        drop_status = STATUS_SUCCESS
+        exit_code = EXIT_SUCCESS
+        recovery_hint: str | None = None
+    else:
+        succeeded_count = (
+            batch_result.moved_count
+            + batch_result.staged_count
+            + batch_result.trashed_count
+        )
+        batch_outcome = resolve_batch_outcome(
+            succeeded_count=succeeded_count,
+            failed_count=failed_count,
+        )
+        drop_status = batch_outcome.status
+        exit_code = batch_outcome.exit_code
+        recovery_hint = (
+            build_ledger_retry_hint(batch_result.session_id)
+            if failed_count > 0
+            else None
+        )
 
     result: dict[str, Any] = {
-        "status": "success",
+        "status": drop_status,
         "command": "drop",
         "dry_run": dry_run,
         "session_id": batch_result.session_id,
@@ -2062,6 +2086,10 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
         result["would_skip_count"] = batch_result.would_skip_count
         result["warnings"] = list(batch_result.warnings)
         result["collisions"] = _serialize_json_payload(batch_result.collisions)
+    elif failed_count > 0:
+        result["failed_count"] = failed_count
+        result["failed"] = failed_entries
+        result["recovery_hint"] = recovery_hint
     if batch_result.trash_handoff:
         result["trash_handoff"] = batch_result.trash_handoff
     if drop_trash_errors:
@@ -2096,24 +2124,54 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
                 file=sys.stderr,
             )
     else:
-        if not quiet:
+        reversible_count = batch_result.moved_count + batch_result.staged_count
+        total_handled = (
+            batch_result.moved_count
+            + batch_result.staged_count
+            + batch_result.trashed_count
+        )
+        if total_handled == 0 and failed_count == 0:
+            print("Nothing to sort for dropped target(s).", file=sys.stderr)
+        else:
             count_parts = [f"{batch_result.moved_count} moved"]
             if batch_result.staged_count > 0:
                 count_parts.append(f"{batch_result.staged_count} staged")
             if batch_result.trashed_count > 0:
                 count_parts.append(f"{batch_result.trashed_count} trashed")
-            print(
-                f"Drop triage completed successfully for {len(processed_results)} target item(s) ({', '.join(count_parts)}).",
-                file=sys.stderr,
-            )
+            if failed_count > 0:
+                count_parts.append(f"{failed_count} failed")
+            if batch_result.plan_lines:
+                if not quiet:
+                    print(
+                        f"Drop triage finished ({drop_status}) for {len(processed_results)} target item(s) ({', '.join(count_parts)}):",
+                        file=sys.stderr,
+                    )
+                print("\n".join(batch_result.plan_lines))
+            elif not quiet:
+                print(
+                    f"Drop triage finished ({drop_status}) for {len(processed_results)} target item(s) ({', '.join(count_parts)}).",
+                    file=sys.stderr,
+                )
+            for entry in failed_entries:
+                print(
+                    f"  Failed: {entry.get('source', '')}: {entry.get('reason', '')}",
+                    file=sys.stderr,
+                )
         for staged_p, err_msg in drop_trash_errors.items():
             print(
                 f"Warning: OS Trash handoff failed for '{staged_p}': {err_msg} (kept in reversible staging).",
                 file=sys.stderr,
             )
-        print(json.dumps(_serialize_json_payload(result), indent=2))
+        if not quiet:
+            if failed_count > 0 and recovery_hint:
+                print(f"Hint: {recovery_hint}", file=sys.stderr)
+            if reversible_count > 0 and batch_result.session_id:
+                print(
+                    "To undo this sort, run: smart-autosorter undo --latest",
+                    file=sys.stderr,
+                )
 
-    sys.exit(0)
+    sys.exit(exit_code)
 
 
 _CLI_EXAMPLES = """\
