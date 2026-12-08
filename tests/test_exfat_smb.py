@@ -2,6 +2,10 @@ import os
 import shutil
 from unittest.mock import patch
 
+import pytest
+
+pytestmark = pytest.mark.cross_platform
+
 
 def test_rollback_zero_inode(test_history_env):
     base_dir, db, cache, history_manager, db_worker = test_history_env

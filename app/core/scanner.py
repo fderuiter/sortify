@@ -102,6 +102,7 @@ class ScanDiagnostics:
         self.effective_max_depth: int | None = effective_max_depth
         self._counts: dict[str, int] = dict.fromkeys(SCAN_EXCLUSION_REASONS, 0)
         self._samples: dict[str, list[str]] = {k: [] for k in SCAN_EXCLUSION_REASONS}
+        self._quarantine_files: int = 0
 
     def reset(self, effective_max_depth: int | None = None) -> None:
         """Clear recorded exclusion counts and samples for a new scan pass."""
@@ -109,6 +110,17 @@ class ScanDiagnostics:
         for key in SCAN_EXCLUSION_REASONS:
             self._counts[key] = 0
             self._samples[key].clear()
+        self._quarantine_files = 0
+
+    def record_quarantine_files(self, count: int) -> None:
+        """Add the number of held files discovered inside a skipped quarantine folder."""
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            self._quarantine_files += count
+
+    @property
+    def quarantine_files(self) -> int:
+        """Return total count of held files inside skipped quarantine folders."""
+        return self._quarantine_files
 
     def record(self, reason: str, sample: str | None = None) -> None:
         """Increment exclusion count for reason and retain up to three sample names."""
@@ -132,6 +144,7 @@ class ScanDiagnostics:
         if isinstance(other, ScanDiagnostics):
             if self.effective_max_depth is None:
                 self.effective_max_depth = other.effective_max_depth
+            self._quarantine_files += other._quarantine_files
             for key in SCAN_EXCLUSION_REASONS:
                 self._counts[key] += other._counts[key]
                 for item in other._samples[key]:
@@ -147,6 +160,9 @@ class ScanDiagnostics:
                 and other.get("effective_max_depth") is not None
             ):
                 self.effective_max_depth = other.get("effective_max_depth")
+            raw_q_files = other.get("quarantine_files", 0)
+            if isinstance(raw_q_files, int) and not isinstance(raw_q_files, bool):
+                self._quarantine_files += max(0, raw_q_files)
             other_samples = other.get("samples")
             for key in SCAN_EXCLUSION_REASONS:
                 raw_val = other.get(key, 0)
@@ -182,6 +198,7 @@ class ScanDiagnostics:
             "ignored_dir": self._counts["ignored_dir"],
             "sortifyignore": self._counts["sortifyignore"],
             "quarantine": self._counts["quarantine"],
+            "quarantine_files": self._quarantine_files,
             "total_excluded": self.total_excluded,
             "effective_max_depth": self.effective_max_depth,
             "samples": {k: list(v) for k, v in self._samples.items()},
@@ -220,12 +237,21 @@ def format_scan_diagnostics_items(diag: dict[str, Any] | None) -> list[str]:
         else:
             parts.append(f"{depth_count} {noun} ({depth_note})")
 
+    quarantine_files = int(diag.get("quarantine_files") or 0)
     for key, singular, plural in _DIAGNOSTIC_SUMMARY_LABELS:
         count = int(diag.get(key) or 0)
         if count > 0:
             noun = singular if count == 1 else plural
             s_list = (samples_map or {}).get(key) or []
-            detail = f" ({', '.join(s_list)})" if s_list else ""
+            if key == "quarantine" and quarantine_files > 0:
+                held_word = "held file" if quarantine_files == 1 else "held files"
+                held_part = f"{quarantine_files} {held_word}"
+                if s_list:
+                    detail = f" ({', '.join(s_list)}; {held_part})"
+                else:
+                    detail = f" ({held_part})"
+            else:
+                detail = f" ({', '.join(s_list)})" if s_list else ""
             parts.append(f"{count} {noun}{detail}")
 
     return parts
@@ -1550,6 +1576,40 @@ def discover_existing_folders(
     return sorted(discovered_by_key.values(), key=lambda s: (s.lower(), s))
 
 
+def _count_quarantine_held_files(entry_path: str) -> int:
+    """Count regular files held inside a skipped quarantine folder without following symlinks."""
+    if not entry_path:
+        return 0
+    try:
+        st = os.lstat(entry_path)
+    except OSError:
+        return 0
+    if stat.S_ISLNK(st.st_mode):
+        return 0
+    if not stat.S_ISDIR(st.st_mode):
+        return 1 if stat.S_ISREG(st.st_mode) else 0
+
+    count = 0
+    stack = [entry_path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for child in entries:
+                    if is_junction_entry(child) or child.is_symlink():
+                        continue
+                    try:
+                        if child.is_dir(follow_symlinks=False):
+                            stack.append(child.path)
+                        elif child.is_file(follow_symlinks=False):
+                            count += 1
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return count
+
+
 def _scan_dir_recursive(
     base: str,
     rel_path: str,
@@ -1571,6 +1631,10 @@ def _scan_dir_recursive(
             )
             if target_exclusion is not None:
                 scan_filter.diagnostics.record(*target_exclusion)
+                if target_exclusion[0] == "quarantine":
+                    scan_filter.diagnostics.record_quarantine_files(
+                        _count_quarantine_held_files(scan_target)
+                    )
                 return files
 
         with os.scandir(scan_target) as entries:
@@ -1588,6 +1652,9 @@ def _scan_dir_recursive(
                     entry.name, scan_filter.quarantine_prefixes
                 ):
                     scan_filter.diagnostics.record("quarantine", entry.name)
+                    scan_filter.diagnostics.record_quarantine_files(
+                        _count_quarantine_held_files(entry.path)
+                    )
                     continue
                 entry_rel_path = (
                     os.path.join(rel_path, entry.name) if rel_path else entry.name

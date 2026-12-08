@@ -18,7 +18,7 @@ from app.ui.tui import (
 )
 from tests.svg_snapshot_harness import sanitize_svg, verify_svg_snapshot
 
-pytestmark = [pytest.mark.xdist_group(name="tui")]
+pytestmark = [pytest.mark.xdist_group(name="tui_snapshots_layout")]
 
 SNAPSHOT_DIR = os.path.join(os.path.dirname(__file__), "snapshots", "tui_svg")
 # The Quit binding, which the footer shows in every snapshot.
@@ -158,7 +158,7 @@ def test_wizard_modal_snapshot():
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings)
         async with app.run_test(size=(100, 30)) as pilot:
-            app.push_screen(WizardModal(app.settings))
+            await app.push_screen(WizardModal(app.settings))
             svg = await settled_screenshot(app, pilot)
             assert_svg_snapshot("wizard_modal", svg)
 
@@ -174,7 +174,7 @@ def test_settings_modal_snapshot():
         app = AutoSorterTUI(settings=settings)
         async with app.run_test(size=(100, 35)) as pilot:
             modal = SettingsModal(app.settings)
-            app.push_screen(modal)
+            await app.push_screen(modal)
             for _ in range(2):
                 await pilot.pause()
             modal.query_one(".modal-box").scroll_home(animate=False)
@@ -197,7 +197,7 @@ def test_rename_modal_snapshot():
                 current_name="quarterly_report",
                 extension=".pdf",
             )
-            app.push_screen(modal)
+            await app.push_screen(modal)
             svg = await settled_screenshot(app, pilot)
             assert_svg_snapshot("rename_modal", svg)
 
@@ -213,7 +213,7 @@ def test_cro_forensic_modal_snapshot():
         app = AutoSorterTUI(settings=settings, base_dir="/dummy/study_root")
         async with app.run_test(size=(100, 35)) as pilot:
             modal = CROForensicModal(app.settings, base_dir=app.base_dir)
-            app.push_screen(modal)
+            await app.push_screen(modal)
             for _ in range(2):
                 await pilot.pause()
             modal.query_one(".modal-box").scroll_home(animate=False)
@@ -231,7 +231,7 @@ def test_new_folder_modal_snapshot():
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings)
         async with app.run_test(size=(100, 30)) as pilot:
-            app.push_screen(NewFolderModal())
+            await app.push_screen(NewFolderModal())
             svg = await settled_screenshot(app, pilot)
             assert_svg_snapshot("new_folder_modal", svg)
 
@@ -246,7 +246,7 @@ def test_directory_select_modal_snapshot():
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings, base_dir="/dummy/projects")
         async with app.run_test(size=(100, 30)) as pilot:
-            app.push_screen(DirectorySelectModal(current_dir=app.base_dir))
+            await app.push_screen(DirectorySelectModal(current_dir=app.base_dir))
             svg = await settled_screenshot(app, pilot)
             assert_svg_snapshot("directory_select_modal", svg)
 
@@ -264,7 +264,7 @@ def test_extraction_preview_modal_snapshot(tmp_path):
         settings._settings_model.AI_CONSENT_GRANTED = True
         app = AutoSorterTUI(settings=settings)
         async with app.run_test(size=(100, 35)) as pilot:
-            app.push_screen(ExtractionPreviewModal(pdf_path, app.settings))
+            await app.push_screen(ExtractionPreviewModal(pdf_path, app.settings))
             svg = await settled_screenshot(app, pilot)
             assert_svg_snapshot("extraction_preview_modal", svg)
 

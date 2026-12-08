@@ -9,12 +9,13 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# A new push or workflow_dispatch supersedes any in-progress run in the same
-# branch concurrency group, including on main (documentation deployment runs
-# independently in .github/workflows/docs.yml).
+# A new push or workflow_dispatch cancels superseded in-progress runs on pull
+# requests and feature branches. On main (refs/heads/main), active runs finish
+# intact while only the newest pending run stays queued in ci-main (documentation
+# deployment runs independently in .github/workflows/docs.yml).
 concurrency:
   group: ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege: jobs that need more ask for it themselves.
 permissions:
@@ -226,6 +227,10 @@ jobs:
         GITHUB_EVENT_NAME: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') && 'push' || github.event_name }}
         GITHUB_EVENT_PATH: ${{ steps.scope-gitleaks.outputs.event_path || github.event_path }}
 
+    - name: Offline Secret Scanning Parity
+      run: |
+        uv run python scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml
+
     - name: Workflow Linting
       uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
 
@@ -257,6 +262,21 @@ jobs:
     - name: Format with Ruff
       run: |
         uv run ruff format --check .
+
+    - name: Run Pre-Commit Hygiene Hooks
+      run: |
+        set -euo pipefail
+        for hook in \
+          check-added-large-files \
+          check-case-conflict \
+          check-json \
+          check-toml \
+          check-yaml \
+          check-merge-conflict \
+          debug-statements \
+          forbid-cache-files; do
+          uv run pre-commit run "$hook" --all-files
+        done
 
     - name: Validate External Links
       run: |
@@ -374,17 +394,16 @@ jobs:
         uv run python scripts/test_cli.py
 
     - name: Fast Smoke Tests
+      if: matrix.os == 'ubuntu-latest'
       env:
         SMOKE_TEST: "0"
       shell: bash
       run: |
-        # Fast-suite coverage was 76% on Linux when this gate was set (#738); the
-        # margin leaves room for platform-specific skips on Windows and macOS.
-        # Linux also measures branches (72.9% on 2026-10-19) for the per-module
-        # floors checked in the next step.
-        BRANCH_FLAG=""
-        if [ "$RUNNER_OS" = "Linux" ]; then BRANCH_FLAG="--cov-branch"; fi
-        if ! uv run pytest -m "not slow" -n auto --cov=app $BRANCH_FLAG --cov-report=xml --cov-report=html --cov-report=json --cov-report=term --cov-fail-under=70 tests/; then
+        # Full non-slow suite with branch coverage runs on ubuntu-latest only.
+        # Fast-suite coverage was 76% on Linux when this gate was set (#738);
+        # branch coverage (72.9% on 2026-10-19) feeds the per-module floors
+        # checked in the next step.
+        if ! uv run pytest -m "not slow" -n auto --cov=app --cov-branch --cov-report=xml --cov-report=html --cov-report=json --cov-report=term --cov-fail-under=70 tests/; then
           if [ -f pytest_failures.txt ]; then
             echo "=== PYTEST FAILURES ==="
             cat pytest_failures.txt
@@ -393,6 +412,34 @@ jobs:
           fi
           exit 1
         fi
+
+    - name: Fast Smoke Tests (Cross-Platform)
+      if: matrix.os != 'ubuntu-latest'
+      env:
+        SMOKE_TEST: "0"
+      shell: bash
+      run: |
+        # Windows and macOS PR runs execute the uninstrumented OS-sensitive
+        # cross_platform subset; the full non-slow suite runs nightly in
+        # scheduled-cross-os-tests.yml.
+        if ! uv run pytest -m "cross_platform and not slow" -n auto tests/; then
+          if [ -f pytest_failures.txt ]; then
+            echo "=== PYTEST FAILURES ==="
+            cat pytest_failures.txt
+          else
+            echo "No pytest_failures.txt found."
+          fi
+          exit 1
+        fi
+
+    - name: Upload Pytest Failure Artifacts
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: pytest-failures-${{ matrix.os }}
+        path: pytest_failures.txt
+        if-no-files-found: ignore
+        retention-days: 7
 
     - name: Upload Snapshot Mismatch Artifacts
       if: failure()
@@ -594,7 +641,7 @@ jobs:
 
   required-ci:
     name: Required CI
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [static-checks, build-and-test, heavy-tests, verify-offline-bundle]
     if: ${{ always() }}

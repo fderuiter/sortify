@@ -7,6 +7,8 @@ import pytest
 from app.core.extractor_strategies import ImageExtractor, XlsxExtractor
 from app.core.verifier import is_ml_available
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_is_ml_available_true():
     with patch("builtins.__import__", return_value=MagicMock()):
@@ -465,9 +467,7 @@ def test_destination_path_normalization_and_assertion():
 
 
 def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypatch):
-    """Verify smart-autosorter.spec collects recursive runtime metadata, skips excluded packages, and tolerates missing ML packages."""
-    import importlib.metadata
-
+    """Verify smart-autosorter.spec collects recursive runtime metadata, skips excluded packages, and fails closed on missing required metadata."""
     spec_path = os.path.join(
         os.path.dirname(os.path.dirname(__file__)), "smart-autosorter.spec"
     )
@@ -476,7 +476,7 @@ def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypa
 
     monkeypatch.chdir(tmp_path)
 
-    def _run_spec(lite_flag, copy_metadata_side_effect):
+    def _run_spec(lite_flag, copy_metadata_side_effect, extra_env=None):
         mock_globals = {
             "Analysis": MagicMock(),
             "PYZ": MagicMock(),
@@ -490,8 +490,12 @@ def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypa
         mock_hooks.collect_data_files.return_value = []
         mock_hooks.copy_metadata.side_effect = copy_metadata_side_effect
 
+        env = {"LITE_BUILD": lite_flag, "CPU_BUILD": "0"}
+        if extra_env:
+            env.update(extra_env)
+
         with (
-            patch.dict("os.environ", {"LITE_BUILD": lite_flag}),
+            patch.dict("os.environ", env),
             patch.dict(
                 sys.modules,
                 {
@@ -504,8 +508,8 @@ def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypa
             exec(spec_content, mock_globals)
         return mock_globals, mock_hooks
 
-    # 1. Full build (LITE_BUILD=0): queries smart-autosorter + ML packages recursively,
-    # skips base excludes (e.g. httpx), and tolerates missing ML packages.
+    # 1. Full build (LITE_BUILD=0): queries smart-autosorter + ML packages recursively
+    # and skips base excludes (e.g. httpx).
     def full_copy_metadata(pkg, recursive=False):
         if pkg == "smart-autosorter":
             return [
@@ -516,14 +520,12 @@ def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypa
                 ("/sp/scikit_learn-1.9.1.dist-info", "scikit_learn-1.9.1.dist-info"),
                 ("/sp/httpx-0.28.1.dist-info", "httpx-0.28.1.dist-info"),
             ]
-        if pkg == "llama-cpp-python":
-            return [
-                (
-                    "/sp/llama_cpp_python-0.3.34.dist-info",
-                    "llama_cpp_python-0.3.34.dist-info",
-                )
-            ]
-        raise importlib.metadata.PackageNotFoundError(pkg)
+        return [
+            (
+                f"/sp/{pkg.replace('-', '_')}-1.0.0.dist-info",
+                f"{pkg.replace('-', '_')}-1.0.0.dist-info",
+            )
+        ]
 
     full_globals, full_hooks = _run_spec("0", full_copy_metadata)
     called_recursive = [
@@ -544,7 +546,7 @@ def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypa
     }
     assert "smart_autosorter-0.1.0.dist-info" in full_dests
     assert "scikit_learn-1.9.1.dist-info" in full_dests
-    assert "llama_cpp_python-0.3.34.dist-info" in full_dests
+    assert "llama_cpp_python-1.0.0.dist-info" in full_dests
     assert "httpx-0.28.1.dist-info" not in full_dests
 
     # 2. Lite build (LITE_BUILD=1): skips ML packages and filters out lite-excluded packages
@@ -590,3 +592,131 @@ def test_spec_file_recursive_metadata_collection_and_excludes(tmp_path, monkeypa
         "lxml-6.1.3.dist-info",
     ):
         assert excluded_dist not in lite_dests
+
+    # 3. CPU build (LITE_BUILD=0, CPU_BUILD=1): stages CPU_BUILD marker alongside ML packages.
+    cpu_globals, _ = _run_spec("0", full_copy_metadata, extra_env={"CPU_BUILD": "1"})
+    cpu_datas = cpu_globals["Analysis"].call_args.kwargs["datas"]
+    staged_cpu_marker = tmp_path / "build" / "CPU_BUILD"
+    assert staged_cpu_marker.is_file()
+    assert (str(staged_cpu_marker), ".") in cpu_datas
+    assert (str(staged_cpu_marker), "_internal") in cpu_datas
+
+
+def test_spec_file_fails_closed_on_missing_required_packages_and_sqlcipher(
+    tmp_path, monkeypatch
+):
+    """Verify smart-autosorter.spec raises RuntimeError when collect_all, copy_metadata, required collect_data_files, or sqlcipher3 fail."""
+    import importlib.metadata
+    import importlib.util
+
+    spec_path = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "smart-autosorter.spec"
+    )
+    with open(spec_path, encoding="utf-8") as f:
+        spec_content = f.read()
+
+    monkeypatch.chdir(tmp_path)
+
+    def _exec_spec(
+        *,
+        collect_all_side_effect=None,
+        copy_metadata_side_effect=None,
+        collect_data_files_side_effect=None,
+        find_spec_side_effect=None,
+    ):
+        mock_globals = {
+            "Analysis": MagicMock(),
+            "PYZ": MagicMock(),
+            "EXE": MagicMock(),
+            "COLLECT": MagicMock(),
+            "SPEC": os.path.join(str(tmp_path), "smart-autosorter.spec"),
+            "__file__": spec_path,
+        }
+        mock_hooks = MagicMock()
+        mock_hooks.collect_all.return_value = ([], [], [])
+        if collect_all_side_effect is not None:
+            mock_hooks.collect_all.side_effect = collect_all_side_effect
+        mock_hooks.copy_metadata.return_value = []
+        if copy_metadata_side_effect is not None:
+            mock_hooks.copy_metadata.side_effect = copy_metadata_side_effect
+        mock_hooks.collect_data_files.return_value = []
+        if collect_data_files_side_effect is not None:
+            mock_hooks.collect_data_files.side_effect = collect_data_files_side_effect
+
+        patches = [
+            patch.dict("os.environ", {"LITE_BUILD": "0", "CPU_BUILD": "0"}),
+            patch.dict(
+                sys.modules,
+                {
+                    "PyInstaller": MagicMock(),
+                    "PyInstaller.utils": MagicMock(),
+                    "PyInstaller.utils.hooks": mock_hooks,
+                },
+            ),
+        ]
+        if find_spec_side_effect is not None:
+            patches.append(
+                patch("importlib.util.find_spec", side_effect=find_spec_side_effect)
+            )
+
+        with patches[0], patches[1]:
+            if len(patches) == 3:
+                with patches[2]:
+                    exec(spec_content, mock_globals)
+            else:
+                exec(spec_content, mock_globals)
+
+    # 1. Missing ML package in collect_all fails closed
+    def fail_torch_collect(pkg):
+        if pkg == "torch":
+            raise ModuleNotFoundError("No module named 'torch'")
+        return ([], [], [])
+
+    with pytest.raises(
+        RuntimeError, match="Could not collect required package 'torch'"
+    ):
+        _exec_spec(collect_all_side_effect=fail_torch_collect)
+
+    # 2. Missing ML package metadata in copy_metadata fails closed
+    def fail_easyocr_metadata(pkg, recursive=False):
+        if pkg == "easyocr":
+            raise importlib.metadata.PackageNotFoundError("easyocr")
+        return []
+
+    with pytest.raises(
+        RuntimeError, match="Could not collect metadata for required package 'easyocr'"
+    ):
+        _exec_spec(copy_metadata_side_effect=fail_easyocr_metadata)
+
+    # 3. Missing required schema package in collect_data_files fails closed
+    def fail_jsonschema_data(pkg):
+        if pkg == "jsonschema":
+            raise FileNotFoundError("jsonschema data missing")
+        return []
+
+    with pytest.raises(
+        RuntimeError,
+        match="Could not collect data files for required schema package 'jsonschema'",
+    ):
+        _exec_spec(collect_data_files_side_effect=fail_jsonschema_data)
+
+    # 4. Missing sqlcipher3 fails closed
+    real_find_spec = importlib.util.find_spec
+
+    def hide_sqlcipher(name, *args, **kwargs):
+        if name == "sqlcipher3":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    with pytest.raises(
+        RuntimeError, match="sqlcipher3 not found in active environment"
+    ):
+        _exec_spec(find_spec_side_effect=hide_sqlcipher)
+
+    # 5. Absent optional legacy rfc3987 aliases do NOT fail the build
+    def hide_optional_aliases(name, *args, **kwargs):
+        if name in ("rfc3987_syntax", "rfc3987"):
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    _exec_spec(find_spec_side_effect=hide_optional_aliases)

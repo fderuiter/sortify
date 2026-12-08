@@ -258,6 +258,7 @@ timeout = 360
 addopts = "-n auto --dist=loadgroup"
 markers = [
     "slow: marks tests as slow / heavy ML, full-repository gate, or integration tests (deselect with '-m \"not slow\"')",
+    "cross_platform: marks OS-sensitive tests covering filesystem locking, path sanitization, junctions, archive extraction, IPC, keyring isolation, native dialogs, packaging, and representative TUI smoke tests",
     "integration: marks integration tests",
     "ml: marks machine learning model tests",
     "real_db_worker: run against the real asynchronous DBWorker write queue instead of the synchronous test stand-in",

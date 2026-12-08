@@ -3,10 +3,14 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from scripts.verify_pe_dependencies import (
     is_system_dll,
     verify_pe_dependencies,
 )
+
+pytestmark = pytest.mark.cross_platform
 
 
 def test_is_system_dll_whitelist():
@@ -162,3 +166,30 @@ def test_build_script_runs_pe_verification_only_on_windows_strict(
         mock_pe_check.assert_called_once_with(
             Path("dist") / "smart-autosorter", allow_empty=False
         )
+
+
+def test_verify_pe_dependencies_fails_closed_on_corrupt_or_non_mz_binaries(
+    tmp_path: Path, monkeypatch
+):
+    """Verify truncated, non-MZ, and corrupt .exe, .dll, and .pyd files fail closed with exit code 1."""
+    from scripts.verify_pe_dependencies import main as pe_main
+
+    # 1. Non-MZ text stub (.exe), truncated empty file (.dll), and corrupt MZ payload (.pyd)
+    bundle_dir = tmp_path / "corrupt_bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "bad_header.exe").write_bytes(b"NOT_A_PE_BINARY")
+    (bundle_dir / "truncated.dll").write_bytes(b"")
+    (bundle_dir / "corrupt_payload.pyd").write_bytes(b"MZ\x00\x00corrupt_pe_body")
+
+    success, failures = verify_pe_dependencies(bundle_dir)
+    assert success is False
+    failed_files = {rel_path for rel_path, _ in failures}
+    assert failed_files == {"bad_header.exe", "truncated.dll", "corrupt_payload.pyd"}
+    assert all(reason.startswith("CORRUPT_PE: ") for _, reason in failures)
+
+    # 2. CLI entrypoint exits with code 1 on corrupt bundle
+    monkeypatch.setattr(
+        "sys.argv",
+        ["verify_pe_dependencies.py", "--bundle-dir", str(bundle_dir)],
+    )
+    assert pe_main() == 1

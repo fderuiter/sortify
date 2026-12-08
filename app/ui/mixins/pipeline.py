@@ -393,6 +393,12 @@ class SortPipelineMixin:
                     else f"{num_invalid} bad lock paths were skipped"
                 )
                 msg += f" ({lock_str})."
+
+            scan_diag = self._get_active_scan_diagnostics()
+            q_held = int((scan_diag or {}).get("quarantine_files") or 0)
+            if q_held > 0:
+                q_word = "file" if q_held == 1 else "files"
+                msg += f" {q_held} quarantined {q_word} held (Ctrl+U to review)."
             self.call_from_thread(self.announce, msg)
         except Exception as e:
             if hasattr(self, "pipeline") and self.pipeline:

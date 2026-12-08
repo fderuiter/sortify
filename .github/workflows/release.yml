@@ -136,6 +136,7 @@ jobs:
         shell: python
         env:
           PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+          CPU_BUILD: "1"
         run: |
           import subprocess, sys, os
           exe_ext = ".exe" if sys.platform == "win32" else ""
@@ -161,6 +162,12 @@ jobs:
               if not found_log:
                   print("No smoke_test_error.txt found.")
               sys.exit(res.returncode)
+          help_res = subprocess.run([cli_exe, "--help"], capture_output=True, text=True)
+          if help_res.returncode != 0 or not help_res.stdout.strip():
+              print(f"CLI --help check failed with exit code {help_res.returncode}")
+              if help_res.stderr:
+                  print(help_res.stderr)
+              sys.exit(help_res.returncode or 1)
 
       - name: Package as Archive (Windows)
         if: runner.os == 'Windows'

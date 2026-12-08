@@ -363,9 +363,7 @@ class OfflineModelLoader:
                     # Validate original path against traversal before any remapping
                     safe_extract_path(target_path, zip_info.filename)
 
-                    rel_name = raw_name.lstrip("/")
-                    if rel_name.startswith("offline_bundle/"):
-                        rel_name = rel_name[len("offline_bundle/") :]
+                    rel_name = raw_name.lstrip("/").removeprefix("offline_bundle/")
                     if not rel_name:
                         continue
 

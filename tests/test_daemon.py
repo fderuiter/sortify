@@ -10,6 +10,8 @@ from app.core.daemon import (
     InvalidStateError,
 )
 
+pytestmark = pytest.mark.cross_platform
+
 
 class DummySettings:
     def __init__(self):

@@ -10,6 +10,8 @@ from app.core.history import HistoryManager
 from app.core.mover import _update_path_map_entry, execute_moves, resolve_new_target
 from app.core.verifier import VerificationEngine, VirtualFilesystemTracker
 
+pytestmark = pytest.mark.cross_platform
+
 HistoryEnv = tuple[str, Database, CacheManager, HistoryManager, DBWorker]
 
 

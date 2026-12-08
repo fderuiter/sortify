@@ -1628,9 +1628,10 @@ options:
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
   --db-path DB_PATH     Path to database file
-  --status STATUS       Filter items by quarantine status (e.g. STAGED,
-                        QUARANTINED, IN_INSPECTION, RELEASED,
-                        DEAD_LETTER_QUEUE)
+  --status STATUS       Filter items by quarantine status (ACTIVE, ALL,
+                        STAGED, QUARANTINED, MANUAL_REVIEW_REQUIRED,
+                        IN_INSPECTION, REDACTED, ARCHIVED, UNARCHIVED,
+                        RELEASED, DISMISSED)
   --base-dir BASE_DIR   Filter items by base directory
 ```
 

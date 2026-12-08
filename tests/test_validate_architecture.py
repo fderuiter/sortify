@@ -1000,3 +1000,102 @@ def test_writer_construction_catches_alias_imported_after_call():
     ArchitectureASTVisitor("app/ui/example.py", errors).visit(ast.parse(source))
     assert len(errors) == 1
     assert "DBWorker" in errors[0]
+
+
+def test_validate_architecture_ast_cache_detects_duplicate_against_cached_file(
+    monkeypatch, tmp_path
+):
+    """Verify warm AST cache skips reparsing unchanged app/ files while still catching cross-file duplicates and failing closed on corruption."""
+    import ast
+
+    import scripts.validate_architecture as va
+
+    monkeypatch.chdir(tmp_path)
+    core_dir = tmp_path / "app" / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "app" / "config.py").write_text(
+        "class Settings:\n    DEBUG: bool = False\n", encoding="utf-8"
+    )
+    (core_dir / "original.py").write_text(
+        "def compute_score(items):\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        total += len(item) * 3\n"
+        "    return total\n",
+        encoding="utf-8",
+    )
+    (core_dir / "staged.py").write_text(
+        "def helper_only(x):\n    return x + 1\n",
+        encoding="utf-8",
+    )
+
+    cache_path = tmp_path / va.ARCHITECTURE_AST_CACHE_REL_PATH
+
+    # 1. Warm the AST cache with a clean full pass
+    warm_errors: list[str] = []
+    va._run_ast_validation(
+        warm_errors, target_files=None, use_cache=True, cache_path=cache_path
+    )
+    assert warm_errors == []
+    assert cache_path.is_file()
+
+    # 2. Introduce a duplicate function in staged.py while original.py stays unchanged
+    (core_dir / "staged.py").write_text(
+        "def compute_score_copy(values):\n"
+        "    acc = 0\n"
+        "    for value in values:\n"
+        "        acc += len(value) * 3\n"
+        "    return acc\n",
+        encoding="utf-8",
+    )
+
+    parsed_filenames: list[str] = []
+    orig_parse = ast.parse
+
+    def _recording_parse(source, filename="<unknown>", *args, **kwargs):
+        parsed_filenames.append(str(filename))
+        return orig_parse(source, filename=filename, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", _recording_parse)
+
+    scoped_errors: list[str] = []
+    va._run_ast_validation(
+        scoped_errors,
+        target_files={"app/core/staged.py"},
+        use_cache=True,
+        cache_path=cache_path,
+    )
+    assert any(
+        "Duplicate function body found for 'compute_score_copy'" in err
+        and "app/core/original.py" in err
+        for err in scoped_errors
+    )
+    assert "app/core/staged.py" in parsed_filenames
+    assert "app/core/original.py" not in parsed_filenames, (
+        "Unchanged cached app/ files should reuse cached function hashes without ast.parse"
+    )
+
+    # 3. Corrupt cache fails closed and reparses original.py
+    cache_path.write_text("{corrupt", encoding="utf-8")
+    parsed_filenames.clear()
+    corrupt_errors: list[str] = []
+    va._run_ast_validation(
+        corrupt_errors,
+        target_files={"app/core/staged.py"},
+        use_cache=True,
+        cache_path=cache_path,
+    )
+    assert "app/core/original.py" in parsed_filenames
+    assert any("compute_score_copy" in err for err in corrupt_errors)
+
+    # 4. use_cache=False (--no-cache) reparses original.py
+    parsed_filenames.clear()
+    nocache_errors: list[str] = []
+    va._run_ast_validation(
+        nocache_errors,
+        target_files={"app/core/staged.py"},
+        use_cache=False,
+        cache_path=cache_path,
+    )
+    assert "app/core/original.py" in parsed_filenames
+    assert any("compute_score_copy" in err for err in nocache_errors)

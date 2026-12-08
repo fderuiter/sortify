@@ -131,9 +131,9 @@ class SimulationExporter:
         for col in list(self.simulation_results.get("collisions", [])) + list(
             self.simulation_results.get("recoverable_collisions", [])
         ):
-            if "path" in col and col["path"]:
+            if col.get("path"):
                 collision_paths.add(os.path.normpath(str(col["path"])))
-            if "source" in col and col["source"]:
+            if col.get("source"):
                 collision_paths.add(os.path.normpath(str(col["source"])))
             for extra_src in col.get("sources") or []:
                 if extra_src:

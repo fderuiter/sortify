@@ -25,7 +25,7 @@ from app.ui.tui import (
     WizardModal,
 )
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_core")
 
 
 @pytest.fixture(autouse=True)
@@ -843,7 +843,8 @@ def test_tui_jev_tree_node_tags_and_inspector(temp_workspace):
 
             # Verify tree label formatting
             label_str = str(file_node.label)
-            assert "[JEV]" in label_str
+            assert "[CLASSIFIER]" in label_str
+            assert "[JEV]" not in label_str
             assert "[SENS: HIGH]" in label_str
             assert "[ARCH: P1]" in label_str
 
@@ -852,7 +853,8 @@ def test_tui_jev_tree_node_tags_and_inspector(temp_workspace):
             inspector_text = app._update_inspector(file_node)
 
             assert "Routing Source:" in inspector_text
-            assert "jev_classifier" in inspector_text
+            assert "Compliance Classifier" in inspector_text
+            assert "jev_classifier" not in inspector_text
             assert "Category:" in inspector_text
             assert "Financial" in inspector_text
             assert "Sensitivity Rating:" in inspector_text
@@ -1054,11 +1056,13 @@ def test_tui_jev_partial_metadata(temp_workspace):
             file_node = tree.root.children[0].children[0]
 
             label_str = str(file_node.label)
-            assert "[JEV]" in label_str
+            assert "[CLASSIFIER]" in label_str
+            assert "[JEV]" not in label_str
 
             inspector_text = app._update_inspector(file_node)
             assert "Routing Source:" in inspector_text
-            assert "jev_classifier" in inspector_text
+            assert "Compliance Classifier" in inspector_text
+            assert "jev_classifier" not in inspector_text
 
     asyncio.run(_test())
 
@@ -2556,11 +2560,12 @@ def test_footer_shows_core_workflow_shortcuts_only():
     assert {
         "open_command_palette",
         "scan_directory",
+        "open_quarantine_vault",
         "execute_sort",
         "select_dir",
         "quit",
     } <= shown
-    assert len(shown) <= 9
+    assert len(shown) <= 10
 
 
 def test_footer_renders_ctrl_k_palette_and_ignores_ctrl_p(temp_workspace):

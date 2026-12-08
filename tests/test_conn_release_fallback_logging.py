@@ -306,3 +306,213 @@ def test_null_writer_and_reader_stream_properties():
 
     wrapper.write("\x1b[31mRed Text\x1b[0m")
     mock_stream.write.assert_called_once_with("Red Text")
+
+
+def _make_mock_smoke_conn() -> MagicMock:
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_cursor.fetchone.side_effect = [
+        ("SuperSecretData",),
+        ("4.5.1",),
+    ]
+    mock_conn.cursor.return_value = mock_cursor
+    return mock_conn
+
+
+def test_run_smoke_test_packaged_cpu_verifies_ml_and_cpu_torch(monkeypatch):
+    """Verify packaged --cpu smoke test checks all core ML imports, is_ml_available(), CPU-only torch, and CLI/TUI readiness."""
+    import importlib
+    import sys
+    import types
+
+    real_import_module = importlib.import_module
+    mock_conn = _make_mock_smoke_conn()
+    fake_torch = types.SimpleNamespace(
+        __version__="2.6.0+cpu",
+        cuda=types.SimpleNamespace(is_available=lambda: False),
+    )
+    imported_modules: list[str] = []
+    ml_names = {
+        "torch",
+        "easyocr",
+        "transformers",
+        "onnxruntime",
+        "llama_cpp",
+        "scipy",
+        "sklearn",
+        "numpy",
+        "pandas",
+        "PIL",
+    }
+
+    def fake_import_module(name: str, package=None):
+        imported_modules.append(name)
+        if name == "torch":
+            return fake_torch
+        if name == "app.ui.tui":
+            return types.SimpleNamespace(run_tui=lambda *a, **kw: None)
+        if name in ml_names:
+            return types.SimpleNamespace()
+        return real_import_module(name, package)
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setenv("CPU_BUILD", "1")
+    monkeypatch.delenv("LITE_BUILD", raising=False)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/cpu"),
+        patch("app.core.db_conn.get_db_connection", return_value=mock_conn),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("sys.platform", "linux"),
+        patch("importlib.import_module", side_effect=fake_import_module),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 0
+    for required_mod in (
+        "torch",
+        "easyocr",
+        "transformers",
+        "onnxruntime",
+        "llama_cpp",
+        "scipy",
+        "sklearn",
+        "numpy",
+        "pandas",
+        "PIL",
+        "app.ui.tui",
+    ):
+        assert required_mod in imported_modules
+
+
+def test_run_smoke_test_packaged_fails_on_missing_ml_or_cuda_torch(monkeypatch):
+    """Verify packaged non-lite smoke test exits non-zero and writes diagnostic log on missing ML import, is_ml_available() == False, or CUDA torch."""
+    import importlib
+    import sys
+    import types
+
+    real_import_module = importlib.import_module
+    monkeypatch.setenv("CPU_BUILD", "1")
+    monkeypatch.delenv("LITE_BUILD", raising=False)
+
+    # 1. Missing ML module fails and calls write_smoke_test_error
+    def fail_easyocr_import(name: str, package=None):
+        if name == "easyocr":
+            raise ModuleNotFoundError("No module named 'easyocr'")
+        if name in {"torch", "transformers", "onnxruntime", "llama_cpp"}:
+            return types.SimpleNamespace()
+        return real_import_module(name, package)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/ml_fail"),
+        patch(
+            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+        ),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("importlib.import_module", side_effect=fail_easyocr_import),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 1
+    assert mock_write_err.called
+    assert "easyocr" in mock_write_err.call_args.args[0]
+
+    # 2. is_ml_available() == False fails and calls write_smoke_test_error
+    ml_names = {
+        "torch",
+        "easyocr",
+        "transformers",
+        "onnxruntime",
+        "llama_cpp",
+        "scipy",
+        "sklearn",
+        "numpy",
+        "pandas",
+        "PIL",
+    }
+
+    def stub_ml_imports(name: str, package=None):
+        if name in ml_names:
+            return types.SimpleNamespace()
+        return real_import_module(name, package)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/ml_avail_fail"),
+        patch(
+            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+        ),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("app.core.verifier.is_ml_available", return_value=False),
+        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("importlib.import_module", side_effect=stub_ml_imports),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 1
+    assert mock_write_err.called
+    assert "is_ml_available()" in mock_write_err.call_args.args[0]
+
+    # 3. Non-CPU PyTorch (+cu124) fails on Linux when CPU_BUILD=1
+    cuda_torch = types.SimpleNamespace(
+        __version__="2.6.0+cu124",
+        cuda=types.SimpleNamespace(is_available=lambda: False),
+    )
+    monkeypatch.setitem(sys.modules, "torch", cuda_torch)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/cuda_fail"),
+        patch(
+            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+        ),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("app.core.verifier.is_ml_available", return_value=True),
+        patch("sys.platform", "linux"),
+        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("importlib.import_module", side_effect=stub_ml_imports),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 1
+    assert mock_write_err.called
+    assert "+cpu" in mock_write_err.call_args.args[0]
+
+
+def test_run_smoke_test_packaged_lite_marker_skips_ml(tmp_path, monkeypatch):
+    """Verify packaged --lite executable with LITE_BUILD marker skips ML assertions while running SQLCipher and CLI/TUI checks."""
+    internal_dir = tmp_path / "_internal"
+    internal_dir.mkdir()
+    (internal_dir / "LITE_BUILD").write_text("1\n", encoding="utf-8")
+
+    monkeypatch.delenv("LITE_BUILD", raising=False)
+    monkeypatch.delenv("CPU_BUILD", raising=False)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/lite"),
+        patch(
+            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+        ),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=True),
+        patch("app.core.path_utils.get_meipass_dir", return_value=str(tmp_path)),
+        patch("app.main._verify_smoke_test_ml") as mock_verify_ml,
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 0
+    mock_verify_ml.assert_not_called()

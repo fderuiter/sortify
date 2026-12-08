@@ -9,7 +9,7 @@ from textual.widgets import Tree
 from app.ui.modals.edit import RenameModal, RenameResult
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
 class MockSettings:
