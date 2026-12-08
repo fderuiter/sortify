@@ -59,7 +59,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     #watch-dirs-table {
         height: 6;
-        min-height: 4;
+        min-height: 6;
         width: 100%;
         margin-bottom: 1;
         border: solid $primary;
@@ -165,8 +165,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             margin-top: 0;
         }
         &.compact #watch-dirs-table {
-            height: 4;
-            min-height: 3;
+            height: 6;
+            min-height: 6;
             margin-bottom: 0;
         }
         &.compact #watcher-detail-pane {

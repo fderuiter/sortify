@@ -597,11 +597,19 @@ def _resolve_rules_target_settings(
     raw_prof = getattr(args, "profile", None)
     root_settings = default_settings
     if raw_sf is not None or raw_prof is not None:
+        from app.core.rule_scopes import validate_cli_profile_exists
+
         try:
             resolved_fp = resolve_cli_settings_filepath(
                 settings_file=raw_sf,
                 profile=raw_prof,
             )
+            if raw_prof is not None and str(raw_prof).strip() and resolved_fp:
+                validate_cli_profile_exists(
+                    str(raw_prof),
+                    resolved_fp,
+                    create_profile=bool(getattr(args, "create_profile", False)),
+                )
         except ValueError as err:
             emit_cli_error(f"Error: {err}", json_mode=json_mode, exit_code=2)
         if resolved_fp:
@@ -609,6 +617,8 @@ def _resolve_rules_target_settings(
             want_fp = os.path.normcase(os.path.abspath(resolved_fp))
             if curr_fp != want_fp:
                 root_settings = AppSettings(filepath=resolved_fp)
+                if getattr(default_settings, "_non_interactive", False):
+                    object.__setattr__(root_settings, "_non_interactive", True)
 
     raw_folder = getattr(args, "folder", None)
     if raw_folder is not None and str(raw_folder).strip():

@@ -10,6 +10,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from app.cli.batch_outcome import resolve_batch_outcome
+from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -231,10 +232,15 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Purge all aborted transaction records",
     )
+    add_confirmation_args(
+        p_purge,
+        yes_help="Confirm purging matching ledger records without prompting",
+        dry_run_help="Preview matching ledger record count without deleting records",
+    )
     p_purge.add_argument(
         "--force",
         action="store_true",
-        help="Bypass confirmation prompt when purging records",
+        help="Alias for --yes; bypass confirmation prompt when purging records",
     )
 
     p_export = ledger_subparsers.add_parser(
@@ -613,44 +619,105 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             completed_only = getattr(args, "completed", False)
             failed_only = getattr(args, "failed", False)
             aborted_only = getattr(args, "aborted", False)
-            force = getattr(args, "force", False)
-
-            has_explicit_filter = (
-                completed_only or failed_only or aborted_only or session_id is not None
-            )
-
-            if not has_explicit_filter and not force:
-                if not sys.stdin.isatty():
-                    emit_cli_error(
-                        "Error: Purging transaction ledger records requires explicit flags or confirmation. Use --completed, --failed, --aborted, or --force.",
-                        json_mode=is_json,
-                        exit_code=1,
-                    )
-                response = input(
-                    "Are you sure you want to purge transaction ledger records? [y/N]: "
-                )
-                if response.strip().lower() not in ("y", "yes"):
-                    emit_cli_error(
-                        "Purge operation cancelled.",
-                        json_mode=is_json,
-                        exit_code=1,
-                    )
+            force = bool(getattr(args, "force", False))
+            assume_yes = bool(getattr(args, "yes", False))
+            dry_run = bool(getattr(args, "dry_run", False))
 
             if failed_only:
-                ledger.purge_failed(session_id=session_id)
+                scope_desc = (
+                    f"failed ledger records for session '{session_id}'"
+                    if session_id
+                    else "all failed ledger records"
+                )
+                matching_count = ledger.count_purge_failed(session_id=session_id)
             elif aborted_only:
-                ledger.purge_failed(session_id=session_id, status_filter="ABORTED")
+                scope_desc = (
+                    f"aborted ledger records for session '{session_id}'"
+                    if session_id
+                    else "all aborted ledger records"
+                )
+                matching_count = ledger.count_purge_failed(
+                    session_id=session_id, status_filter="ABORTED"
+                )
             elif completed_only:
-                ledger.purge_completed(session_id=session_id)
+                scope_desc = (
+                    f"completed ledger records for session '{session_id}'"
+                    if session_id
+                    else "all completed ledger records"
+                )
+                matching_count = ledger.count_purge_completed(session_id=session_id)
             elif session_id:
-                ledger.purge_session(session_id)
+                scope_desc = f"all ledger records for session '{session_id}'"
+                matching_count = ledger.count_purge_session(session_id)
             else:
-                ledger.purge_completed()
-                ledger.purge_failed()
+                scope_desc = "all completed and failed ledger records"
+                matching_count = ledger.count_purge_all()
+
+            if dry_run:
+                res = {
+                    "status": "success",
+                    "dry_run": True,
+                    "message": (
+                        f"Dry-run: would purge {matching_count} record(s) ({scope_desc})."
+                    ),
+                    "matching_count": matching_count,
+                    "session_id": session_id,
+                    "completed_only": completed_only,
+                    "failed_only": failed_only,
+                    "aborted_only": aborted_only,
+                }
+                if is_json:
+                    sys.stdout.write(json.dumps(res, indent=2) + "\n")
+                    sys.stdout.flush()
+                elif not quiet:
+                    print(
+                        f"Dry-run: would purge {matching_count} transaction ledger record(s) ({scope_desc}).",
+                        file=sys.stderr,
+                    )
+                sys.exit(0)
+
+            require_confirmation(
+                f"Purge {matching_count} transaction ledger record(s) ({scope_desc})? [y/N]: ",
+                args=args,
+                settings=settings,
+                confirmed=assume_yes or force,
+                is_json=is_json,
+                non_interactive_message=(
+                    f"Purging {matching_count} transaction ledger record(s) ({scope_desc}) "
+                    "requires confirmation in non-interactive mode."
+                ),
+                hint="Re-run with --yes (-y) or --force to confirm, or --dry-run to preview.",
+                cancel_message="Purge operation cancelled.",
+                preview_lines=[
+                    f"Purge scope: {scope_desc} ({matching_count} matching record(s))."
+                ],
+                quiet=quiet,
+                extra={
+                    "matching_count": matching_count,
+                    "session_id": session_id,
+                    "completed_only": completed_only,
+                    "failed_only": failed_only,
+                    "aborted_only": aborted_only,
+                },
+            )
+
+            if failed_only:
+                purged_count = ledger.purge_failed(session_id=session_id)
+            elif aborted_only:
+                purged_count = ledger.purge_failed(
+                    session_id=session_id, status_filter="ABORTED"
+                )
+            elif completed_only:
+                purged_count = ledger.purge_completed(session_id=session_id)
+            elif session_id:
+                purged_count = ledger.purge_session(session_id)
+            else:
+                purged_count = ledger.purge_completed() + ledger.purge_failed()
 
             res = {
                 "status": "success",
                 "message": "Transaction ledger records purged successfully.",
+                "purged_count": purged_count,
                 "session_id": session_id,
                 "completed_only": completed_only,
                 "failed_only": failed_only,

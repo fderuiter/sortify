@@ -179,6 +179,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             height: 1;
             min-height: 1;
             border: none;
+            padding: 0;
         }
     }
     """

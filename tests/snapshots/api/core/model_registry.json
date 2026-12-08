@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "84f17a4ada17e8f19cec145b9e192cb0f04769aa74633ca4d32d28c11477de42"
+    "checksum": "1aca1f36c5b69e26d90d536a76ebe5000faa79d1a0d0012daedee2242b0b828b"
   },
   "classes": [
     {
@@ -325,6 +325,24 @@
             }
           ],
           "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "rebind_settings",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "new_settings"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,

@@ -10,7 +10,7 @@ from tests.test_cli_subcommands import create_sample_corpus, run_cli
 
 @pytest.mark.xdist_group(name="cli_undo_presets")
 def test_undo_default_to_latest(tmp_path, monkeypatch):
-    """Verify executing 'app/main.py undo' without flags defaults to rolling back --latest."""
+    """Verify executing bare 'app/main.py undo' without action flags exits with code 2 and a hint."""
     app_dir = tmp_path / "app_dir"
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
 
@@ -21,11 +21,13 @@ def test_undo_default_to_latest(tmp_path, monkeypatch):
     code_sort, stdout_sort, stderr_sort = run_cli(["sort", str(src_dir), "--json"])
     assert code_sort == 0, f"Sort failed: {stderr_sort}"
 
-    # Execute undo with no subcommand flags (should default to --latest)
+    # Execute bare undo with no action flags (must exit with code 2 and hint)
     code_undo, stdout_undo, stderr_undo = run_cli(["undo", "--json"])
-    assert code_undo == 0, f"Undo default failed: {stderr_undo}"
+    assert code_undo == 2, f"Bare undo should exit 2: {stderr_undo}"
     data = json.loads(stdout_undo)
-    assert data["status"] == "success"
+    assert data["status"] == "error"
+    assert "--latest" in data["message"]
+    assert "--dry-run" in data["message"]
 
 
 @pytest.mark.xdist_group(name="cli_undo_presets")
@@ -41,8 +43,10 @@ def test_undo_latest_explicit_flag(tmp_path, monkeypatch):
     code_sort, stdout_sort, stderr_sort = run_cli(["sort", str(src_dir), "--json"])
     assert code_sort == 0, f"Sort failed: {stderr_sort}"
 
-    # Execute undo --latest --json
-    code_undo, stdout_undo, stderr_undo = run_cli(["undo", "--latest", "--json"])
+    # Execute undo --latest --yes --json
+    code_undo, stdout_undo, stderr_undo = run_cli(
+        ["undo", "--latest", "--yes", "--json"]
+    )
     assert code_undo == 0, f"Undo latest failed: {stderr_undo}"
     data = json.loads(stdout_undo)
     assert data["status"] == "success"
@@ -89,7 +93,7 @@ def test_undo_latest_twice_reaches_the_previous_sort(tmp_path, monkeypatch):
         assert code == 0, f"Sort of {name} failed: {err}"
 
     for _ in range(2):
-        code, out, err = run_cli(["undo", "--latest", "--json"])
+        code, out, err = run_cli(["undo", "--latest", "--yes", "--json"])
         assert code == 0, f"Undo failed: {err}"
         undone.append(json.loads(out)["session_id"])
 
@@ -156,6 +160,6 @@ def test_undo_list_prints_move_and_file_counts_and_guards_non_undoable_sessions(
         assert payload["status"] == "error"
 
     # Despite zero_move_id and legacy_snap_id having newer timestamps, `undo --latest` skips them and undoes the real sort!
-    c_latest, o_latest, e_latest = run_cli(["undo", "--latest", "--json"])
+    c_latest, o_latest, e_latest = run_cli(["undo", "--latest", "--yes", "--json"])
     assert c_latest == 0, f"undo --latest failed: {e_latest}"
     assert json.loads(o_latest)["session_id"] == sorted_entry["session_id"]

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "913ba0da916da5778431d6435a23128944c60af7bd343b5617666c69c7960960"
+    "checksum": "8e435d65c8aba013ad0fff15a0d30339201ed12b87ee29467c4793747e8c3f16"
   },
   "classes": [],
   "cli": [
@@ -25,6 +25,18 @@
         "default": "default_val",
         "help": "Named configuration profile under ~/.autosorter/profiles/<name>.json",
         "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--create-profile"
+      ],
+      "caller": "parser",
+      "keywords": {
+        "action": "store_true",
+        "default": "argparse.SUPPRESS if suppress_default else False",
+        "help": "Allow creating a new named profile file if --profile does not exist yet"
       },
       "method": "add_argument"
     },

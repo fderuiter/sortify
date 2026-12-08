@@ -8,6 +8,7 @@ import logging
 import sys
 from typing import TYPE_CHECKING, Any
 
+from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -223,6 +224,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Unload in-memory AI models and delete local cached model files",
     )
     add_model_common(p_remove)
+    add_confirmation_args(
+        p_remove,
+        yes_help="Confirm deleting cached model files without prompting",
+        dry_run_help="Preview local model bundle path and size without deleting files",
+    )
 
 
 def _persist_setting_immediately(settings: AppSettings) -> None:
@@ -477,6 +483,58 @@ def handle_model_command(args: argparse.Namespace, settings: AppSettings) -> boo
 
     if action in ("remove", "delete"):
         from app.core.exceptions import DownloaderError
+
+        dry_run = bool(getattr(args, "dry_run", False))
+        assume_yes = bool(getattr(args, "yes", False))
+
+        inspect_local_model_bundle = _resolve_downloader_attr(
+            "inspect_local_model_bundle"
+        )
+        bundle = inspect_local_model_bundle(model_dir=model_dir)
+        bundle_dir = str(bundle.get("model_dir") or model_dir or "")
+        size_bytes = int(bundle.get("size_bytes") or 0)
+        size_mb = size_bytes / (1024 * 1024)
+        bundle_status = bundle.get("disk_bundle_status") or bundle.get("bundle_status")
+
+        if dry_run:
+            payload = {
+                "status": "removed",
+                "dry_run": True,
+                "removed": False,
+                "model_dir": bundle_dir,
+                "size_bytes": size_bytes,
+                "freed_bytes": size_bytes,
+                "bundle_status": bundle_status,
+                "files": bundle.get("files", {}),
+            }
+            if is_json:
+                print(json.dumps(payload, indent=2))
+            elif not quiet:
+                print(
+                    f"Dry-run: would remove local model files at '{bundle_dir}' "
+                    f"({size_mb:.2f} MB, {size_bytes} bytes)."
+                )
+            sys.exit(0)
+
+        require_confirmation(
+            f"Remove local model files at '{bundle_dir}' ({size_mb:.2f} MB)? [y/N]: ",
+            args=args,
+            settings=settings,
+            confirmed=assume_yes,
+            is_json=is_json,
+            non_interactive_message=(
+                f"Removing local model bundle at '{bundle_dir}' ({size_mb:.2f} MB) "
+                "requires confirmation in non-interactive mode."
+            ),
+            hint="Re-run with --yes (-y) to confirm, or --dry-run to preview.",
+            cancel_message="Model removal cancelled.",
+            preview_lines=[
+                f"Model bundle directory: {bundle_dir}",
+                f"Estimated size: {size_mb:.2f} MB ({size_bytes} bytes)",
+            ],
+            quiet=quiet,
+            extra={"model_dir": bundle_dir, "size_bytes": size_bytes},
+        )
 
         remove_local_model_bundle = _resolve_downloader_attr(
             "remove_local_model_bundle"

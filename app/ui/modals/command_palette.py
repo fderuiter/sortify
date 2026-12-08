@@ -1,7 +1,5 @@
 """Command palette overlay modal screen."""
 
-from dataclasses import dataclass
-
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -9,257 +7,16 @@ from textual.containers import Vertical
 from textual.widgets import Input, Label, OptionList
 from textual.widgets.option_list import Option
 
+from app.ui.command_registry import (
+    PaletteCommand,
+    build_default_palette_catalog,
+    build_palette_commands,
+)
 from app.ui.heading import Heading
 from app.ui.layout import ResponsiveModalScreen
 from app.ui.markup_utils import literal_content
 
-
-@dataclass
-class PaletteCommand:
-    """Descriptor for a searchable command palette action."""
-
-    id: str
-    title: str
-    category: str
-    shortcut: str = ""
-    description: str = ""
-    action_name: str = ""
-
-
-DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = [
-    PaletteCommand(
-        id="scan_dir",
-        title="Scan Active Directory",
-        category="Workspace",
-        shortcut="Ctrl+S",
-        description="Scan current directory and generate sorting plan",
-        action_name="action_scan_directory",
-    ),
-    PaletteCommand(
-        id="select_dir",
-        title="Choose Working Folder",
-        category="Workspace",
-        shortcut="Ctrl+B",
-        description="Browse and choose directory to sort",
-        action_name="action_select_dir",
-    ),
-    PaletteCommand(
-        id="execute_sort",
-        title="Execute Sorting Plan",
-        category="Workspace",
-        shortcut="Ctrl+E",
-        description="Execute pending document organization plan",
-        action_name="action_execute_sort",
-    ),
-    PaletteCommand(
-        id="sample_corpus",
-        title="Generate Sample Dataset",
-        category="Workspace",
-        shortcut="G",
-        description="Generate sample document dataset for testing",
-        action_name="action_generate_sample_corpus",
-    ),
-    PaletteCommand(
-        id="open_dropzone",
-        title="Open DropZone Overlay",
-        category="Workspace",
-        shortcut="Ctrl+D",
-        description="Batch drag-and-drop triage overlay",
-        action_name="action_open_dropzone",
-    ),
-    PaletteCommand(
-        id="open_settings",
-        title="Open Settings",
-        category="Settings",
-        shortcut="Ctrl+O",
-        description="Configure application settings and rules",
-        action_name="action_open_settings",
-    ),
-    PaletteCommand(
-        id="switch_profile",
-        title="Switch Configuration Profile",
-        category="Settings",
-        shortcut="Ctrl+Alt+P",
-        description="Switch or create a named configuration profile without restarting",
-        action_name="action_switch_profile",
-    ),
-    PaletteCommand(
-        id="open_active_rules",
-        title="Open Active Rule Manager",
-        category="Settings",
-        shortcut="Ctrl+R",
-        description="Inspect, add, edit, toggle, and delete sorting rules and policies",
-        action_name="action_open_active_rules",
-    ),
-    PaletteCommand(
-        id="open_template_gallery",
-        title="Browse Starter Rule Templates",
-        category="Rules",
-        shortcut="",
-        description="Browse starter rule template gallery and apply template packs",
-        action_name="action_open_template_gallery",
-    ),
-    PaletteCommand(
-        id="export_rules",
-        title="Export Active Rules",
-        category="Rules",
-        shortcut="",
-        description="Export active keyword rules and policies to disk",
-        action_name="action_export_rules",
-    ),
-    PaletteCommand(
-        id="import_rules",
-        title="Import External Rules",
-        category="Rules",
-        shortcut="",
-        description="Import external Hazel, DropIt, or TagSpaces rules",
-        action_name="action_import_rules",
-    ),
-    PaletteCommand(
-        id="open_model_manager",
-        title="Open Model Manager",
-        category="Models",
-        shortcut="Ctrl+G",
-        description="Manage ONNX model downloads and local embeddings",
-        action_name="action_open_model_manager",
-    ),
-    PaletteCommand(
-        id="open_wizard",
-        title="Open Onboarding Wizard",
-        category="Onboarding",
-        shortcut="Ctrl+W",
-        description="Run initial setup and AI model consent wizard",
-        action_name="action_open_wizard",
-    ),
-    PaletteCommand(
-        id="open_cro_forensic",
-        title="Open CRO Forensic Ingestion",
-        category="Compliance",
-        shortcut="",
-        description="Multi-study clinical compliance ingestion workflow",
-        action_name="action_open_cro_forensic",
-    ),
-    PaletteCommand(
-        id="open_quarantine_vault",
-        title="Open Quarantine Vault",
-        category="Compliance",
-        shortcut="Ctrl+U",
-        description="Inspect and release quarantined files",
-        action_name="action_open_quarantine_vault",
-    ),
-    PaletteCommand(
-        id="open_audit_report",
-        title="Open Audit Report",
-        category="Reports",
-        shortcut="Ctrl+A",
-        description="View SHA-256 post-sort verification report",
-        action_name="action_open_audit_report",
-    ),
-    PaletteCommand(
-        id="export_simulation_report",
-        title="Export Simulation Report",
-        category="Reports",
-        shortcut="",
-        description="Export dry-run simulation report to HTML or JSON",
-        action_name="action_export_simulation_report",
-    ),
-    PaletteCommand(
-        id="open_history",
-        title="Open Session History",
-        category="History",
-        shortcut="Ctrl+Y",
-        description="View past sessions, undo sorts, and export audit records",
-        action_name="action_open_history",
-    ),
-    PaletteCommand(
-        id="undo_last_sort",
-        title="Undo Last Sort",
-        category="History",
-        shortcut="Ctrl+Z",
-        description="Revert the last completed sorting session",
-        action_name="action_undo_last_sort",
-    ),
-    PaletteCommand(
-        id="open_extraction_preview",
-        title="Preview PDF Extraction",
-        category="Tools",
-        shortcut="Ctrl+X",
-        description="Preview PDF visual text extraction strategy",
-        action_name="action_open_extraction_preview",
-    ),
-    PaletteCommand(
-        id="open_selected_file",
-        title="Open File Externally",
-        category="Tools",
-        shortcut="o",
-        description="Open focused file or folder in default OS application",
-        action_name="action_open_selected_file",
-    ),
-    PaletteCommand(
-        id="reveal_selected_file",
-        title="Reveal in File Manager",
-        category="Tools",
-        shortcut="O",
-        description="Reveal focused file or folder in the system file manager",
-        action_name="action_reveal_selected_file",
-    ),
-    PaletteCommand(
-        id="focus_search",
-        title="Search Plan Tree",
-        category="Tools",
-        shortcut="Ctrl+F",
-        description="Focus interactive plan tree search filter",
-        action_name="action_focus_search",
-    ),
-    PaletteCommand(
-        id="invert_selection",
-        title="Invert Selection",
-        category="Selection",
-        shortcut="",
-        description="Invert edit selection across visible plan files",
-        action_name="action_invert_selection",
-    ),
-    PaletteCommand(
-        id="collapse_all",
-        title="Collapse All",
-        category="Tree",
-        shortcut="",
-        description="Collapse all destination folders in the plan tree",
-        action_name="action_collapse_all",
-    ),
-    PaletteCommand(
-        id="expand_all",
-        title="Expand All",
-        category="Tree",
-        shortcut="",
-        description="Expand all destination folders in the plan tree",
-        action_name="action_expand_all",
-    ),
-    PaletteCommand(
-        id="open_cheat_sheet",
-        title="Open Shortcut Cheat Sheet",
-        category="Help",
-        shortcut="? / F1",
-        description="View keyboard shortcuts cheat sheet",
-        action_name="action_open_cheat_sheet",
-    ),
-    PaletteCommand(
-        id="toggle_daemon",
-        title="Toggle Background Daemon",
-        category="System",
-        shortcut="Ctrl+T / p",
-        description="Toggle background watchdog daemon monitoring pause or resume",
-        action_name="action_toggle_daemon",
-    ),
-    PaletteCommand(
-        id="quit",
-        title="Quit Application",
-        category="System",
-        shortcut="Ctrl+Q",
-        description="Exit Smart AutoSorter AI Pro",
-        action_name="action_quit",
-    ),
-]
+DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = build_default_palette_catalog()
 
 
 class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
@@ -289,6 +46,14 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         border: solid $secondary;
         background: $surface;
     }
+    .palette-preview {
+        margin-top: 1;
+        padding: 0 1;
+        width: 100%;
+        color: $text;
+        background: $surface-darken-1;
+        border-top: solid $primary-darken-2;
+    }
     .palette-status {
         margin-top: 1;
         color: $text-muted;
@@ -304,6 +69,9 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         &.compact .palette-input {
             margin-bottom: 0;
         }
+        &.compact .palette-preview {
+            margin-top: 0;
+        }
         &.compact .palette-status {
             margin-top: 0;
         }
@@ -318,7 +86,9 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         classes: str | None = None,
     ) -> None:
         super().__init__(name=name, id=id, classes=classes)
-        self.commands: list[PaletteCommand] = catalog or list(DEFAULT_COMMAND_CATALOG)
+        self.commands: list[PaletteCommand] = (
+            list(catalog) if catalog is not None else build_palette_commands()
+        )
         self._filtered_commands: list[PaletteCommand] = list(self.commands)
         self._last_applied_filter_state: tuple[str, int] | None = None
 
@@ -329,6 +99,27 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         if cmd.shortcut:
             label += f" ({cmd.shortcut})"
         return Option(literal_content(label), id=cmd.id)
+
+    @staticmethod
+    def _format_preview_text(cmd: PaletteCommand | None) -> str:
+        """Format the inline description preview footer for a command."""
+        if cmd is None:
+            return "No command selected"
+        if cmd.shortcut:
+            return f"{cmd.description}  [{cmd.shortcut}]"
+        return cmd.description
+
+    def _update_preview_for_index(self, index: int | None) -> None:
+        """Update #palette-preview label for the currently highlighted option index."""
+        preview_matches = self.query("#palette-preview")
+        if not preview_matches:
+            return
+        preview_lbl = preview_matches.first(Label)
+        if index is not None and 0 <= index < len(self._filtered_commands):
+            cmd: PaletteCommand | None = self._filtered_commands[index]
+        else:
+            cmd = None
+        preview_lbl.update(literal_content(self._format_preview_text(cmd)))
 
     def compose(self) -> ComposeResult:
         """Compose modal layout widgets."""
@@ -356,8 +147,16 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
             if self._filtered_commands:
                 option_list.highlighted = 0
             yield option_list
+            initial_cmd = (
+                self._filtered_commands[0] if self._filtered_commands else None
+            )
             yield Label(
-                f"{len(self._filtered_commands)} commands available",
+                literal_content(self._format_preview_text(initial_cmd)),
+                id="palette-preview",
+                classes="palette-preview",
+            )
+            yield Label(
+                f"{len(self._filtered_commands)} commands available · Enter to run · Esc to close",
                 id="palette-status",
                 classes="palette-status",
             )
@@ -383,9 +182,13 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         status_lbl = self.query_one("#palette-status", Label)
         if self._filtered_commands:
             option_list.highlighted = 0
-            status_lbl.update(f"{len(self._filtered_commands)} command(s) available")
+            status_lbl.update(
+                f"{len(self._filtered_commands)} command(s) available · Enter to run · Esc to close"
+            )
+            self._update_preview_for_index(0)
         else:
             status_lbl.update("No matching commands found")
+            self._update_preview_for_index(None)
 
     def _apply_filter_query(
         self,
@@ -427,6 +230,11 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
         """Filter command list in real time as query text changes."""
         self._apply_filter_query(event.value, announce=True)
 
+    @on(OptionList.OptionHighlighted, "#palette-list")
+    def _on_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        """Update inline description preview when highlight changes."""
+        self._update_preview_for_index(event.option_index)
+
     def action_cursor_up(self) -> None:
         """Move list selection up."""
         option_list = self.query_one("#palette-list", OptionList)
@@ -435,6 +243,7 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
                 option_list.highlighted = option_list.option_count - 1
             else:
                 option_list.highlighted = max(0, option_list.highlighted - 1)
+            self._update_preview_for_index(option_list.highlighted)
 
     def action_cursor_down(self) -> None:
         """Move list selection down."""
@@ -446,6 +255,7 @@ class CommandPaletteModal(ResponsiveModalScreen[PaletteCommand | None]):
                 option_list.highlighted = min(
                     option_list.option_count - 1, option_list.highlighted + 1
                 )
+            self._update_preview_for_index(option_list.highlighted)
 
     @on(Input.Submitted, "#palette-input")
     def _on_input_submitted(self, event: Input.Submitted) -> None:

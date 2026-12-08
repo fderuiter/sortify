@@ -108,7 +108,15 @@ def test_ledger_status_and_reconcile():
 
             # 5. Purge failed entries
             code_purge, stdout_purge, stderr_purge = run_cli(
-                ["ledger", "purge", "--ledger-db", ledger_db, "--failed", "--json"]
+                [
+                    "ledger",
+                    "purge",
+                    "--ledger-db",
+                    ledger_db,
+                    "--failed",
+                    "--yes",
+                    "--json",
+                ]
             )
             assert code_purge == 0, (
                 f"Expected 0 exit code, got {code_purge}. Stderr: {stderr_purge}"
@@ -136,7 +144,15 @@ def test_ledger_purge():
         try:
             # Purge with --completed
             code, stdout, stderr = run_cli(
-                ["ledger", "purge", "--ledger-db", ledger_db, "--completed", "--json"]
+                [
+                    "ledger",
+                    "purge",
+                    "--ledger-db",
+                    ledger_db,
+                    "--completed",
+                    "--yes",
+                    "--json",
+                ]
             )
             assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
             data = json.loads(stdout)

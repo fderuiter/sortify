@@ -1103,7 +1103,7 @@ def test_cli_sort_and_undo_separate_counts_surface_trash_errors_and_omit_zero_re
 
         # Undo restores both moved primary and kept-staged duplicate
         out_u1, err_u1 = _run_main(
-            ["sortify", "--decline-ai-consent", "undo", "--latest"]
+            ["sortify", "--decline-ai-consent", "undo", "--latest", "--yes"]
         )
         assert "Undo completed successfully" in (out_u1 + err_u1)
         assert orig.exists() and dup.exists()
@@ -1130,7 +1130,7 @@ def test_cli_sort_and_undo_separate_counts_surface_trash_errors_and_omit_zero_re
         assert "undo --latest" in err2
 
         _out_u2, err_u2 = _run_main(
-            ["sortify", "--decline-ai-consent", "undo", "--latest"]
+            ["sortify", "--decline-ai-consent", "undo", "--latest", "--yes"]
         )
         assert "OS Trash" in err_u2
         assert orig.exists() and not dup.exists()

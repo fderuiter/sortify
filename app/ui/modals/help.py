@@ -8,11 +8,13 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Label, Markdown
+from textual.widgets import Button, Input, Label, Markdown
 
 from app.core.path_utils import get_base_path
+from app.ui.command_registry import CheatSheetEntry, build_cheat_sheet_sections
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.markup_utils import literal_content
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\([^)]+\)\s*$")
@@ -116,15 +118,20 @@ def extract_troubleshooting_section(
 class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
     """Modal dialog displaying categorized TUI keyboard shortcuts cheat sheet."""
 
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset({"focus_filter"})
     CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset({"close"})
 
     BINDINGS = [
         Binding("escape", "close(False)", "Close dialog", show=True),
         Binding("question_mark", "close(True)", "Close dialog", show=False),
         Binding("f1", "close(False)", "Close dialog", show=False),
+        Binding("slash", "focus_filter", "Filter shortcuts", show=False),
     ]
 
     MODAL_CSS = """
+    .cheat-sheet-filter {
+        margin-bottom: 1;
+    }
     .section-title {
         text-style: bold;
         color: $primary-lighten-2;
@@ -134,6 +141,14 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
     .shortcut-row {
         margin-bottom: 0;
     }
+    .cheat-sheet-empty {
+        color: $text-muted;
+        text-style: italic;
+        margin-top: 1;
+    }
+    .hidden {
+        display: none;
+    }
     .button-row {
         min-height: 3;
     }
@@ -142,214 +157,70 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
         text-style: bold;
     }
     ShortcutCheatSheetModal {
+        &.compact .cheat-sheet-filter {
+            margin-bottom: 0;
+        }
         &.compact .section-title {
             margin-top: 0;
         }
     }
     """
 
+    def __init__(
+        self,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+    ) -> None:
+        super().__init__(name=name, id=id, classes=classes)
+        self._sections: list[tuple[str, list[CheatSheetEntry]]] = (
+            build_cheat_sheet_sections()
+        )
+        self._section_nodes: list[
+            tuple[Heading, str, list[tuple[Label, CheatSheetEntry]]]
+        ] = []
+        self._last_filter_query: str | None = None
+
     def compose(self) -> ComposeResult:
-        """Compose shortcut cheat sheet modal children."""
+        """Compose shortcut cheat sheet modal children from the shared command registry."""
+        self._section_nodes = []
         with ModalBox(classes="modal-box"):
+            yield Heading(
+                "Keyboard Shortcuts Cheat Sheet [? / F1]",
+                level=1,
+                classes="modal-title",
+                id="modal-title",
+            )
+            filter_input = Input(
+                placeholder="Filter shortcuts by key, action, or section...",
+                id="cheat-sheet-filter",
+                classes="cheat-sheet-filter",
+            )
+            filter_input.tooltip = (
+                "Filter keyboard shortcuts by key, description, or section"
+            )
+            self.watch(filter_input, "value", self._on_watched_filter_value, init=False)
+            yield filter_input
+
             with Vertical(classes="modal-body"):
-                yield Heading(
-                    "Keyboard Shortcuts Cheat Sheet [? / F1]",
-                    level=1,
-                    classes="modal-title",
-                    id="modal-title",
-                )
+                for section_title, entries in self._sections:
+                    heading = Heading(
+                        f"{section_title}:", level=2, classes="section-title"
+                    )
+                    yield heading
+                    row_nodes: list[tuple[Label, CheatSheetEntry]] = []
+                    for entry in entries:
+                        row_text = f"  {entry.shortcut:<12} - {entry.description}"
+                        lbl = Label(literal_content(row_text), classes="shortcut-row")
+                        yield lbl
+                        row_nodes.append((lbl, entry))
+                    self._section_nodes.append((heading, section_title, row_nodes))
 
-                yield Heading(
-                    "Navigation & Tree Controls:", level=2, classes="section-title"
-                )
                 yield Label(
-                    "  j / k       - Move selection down / up (Vim motions)",
-                    classes="shortcut-row",
+                    "No matching shortcuts found",
+                    id="cheat-sheet-empty",
+                    classes="cheat-sheet-empty hidden",
                 )
-                yield Label(
-                    "  h / l       - Collapse / expand folder or go to parent/child",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+L      - Lock / unlock focused, folder, or selected files",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+R      - Open active rule manager", classes="shortcut-row"
-                )
-                yield Label(
-                    "  F2          - Rename focused node or batch-rename selected files",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+N      - Create new target folder", classes="shortcut-row"
-                )
-                yield Label(
-                    "  + / -       - Rate classification quality (+ / -) on file or folder",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  o           - Open focused file or folder in default OS app",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  O / Shift+O - Reveal focused file or folder in system file manager",
-                    classes="shortcut-row",
-                )
-
-                yield Heading(
-                    "Selection & Plan Inclusion:", level=2, classes="section-title"
-                )
-                yield Label(
-                    "  Space       - Select / deselect file, folder, or visual range",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Shift+↑ / ↓ - Extend selection across adjacent tree rows",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  a           - Select or deselect all visible files",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  v           - Toggle visual range selection (j / k / ↑ / ↓)",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  x / i       - Exclude / include selected or focused files",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  r           - Reassign selected or focused files to a folder",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+F      - Search plan tree (badges, status:, route:, ext:, !, |)",
-                    classes="shortcut-row",
-                )
-
-                yield Heading(
-                    "Application Operations:", level=2, classes="section-title"
-                )
-                yield Label(
-                    "  Ctrl+S      - Scan directory and generate plan",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  d / Shift+D - Scan nested subfolders (Max Scan Depth 5)",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+Y      - Session history & audit log export",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+U      - Open Quarantine Vault dialog",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+E      - Execute sorting plan", classes="shortcut-row"
-                )
-                yield Label(
-                    "  Ctrl+Z      - Undo last sorting session", classes="shortcut-row"
-                )
-                yield Label(
-                    "  Ctrl+B      - Choose the folder to sort",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+O      - Open application settings", classes="shortcut-row"
-                )
-                yield Label(
-                    "  Ctrl+Alt+P  - Switch or create a configuration profile",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+G      - Open AI Model Manager dialog",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+W      - Open model onboarding wizard",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+X      - Extraction Preview (documents, spreadsheets, images, audio)",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+D      - Open DropZone to sort dropped files",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+T / p  - Toggle background daemon pause / resume",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+A      - Open the audit report of the last run",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+K      - Open command palette overlay",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  g / Shift+G - Create a sample dataset to try sorting on",
-                    classes="shortcut-row",
-                )
-
-                yield Heading("Help & System:", level=2, classes="section-title")
-                yield Label(
-                    "  ? / F1      - Open contextual help or shortcut cheat sheet",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+Alt+K  - Toggle single-character keyboard shortcuts",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Escape      - Close modal dialog", classes="shortcut-row"
-                )
-                yield Label("  Ctrl+Q      - Quit application", classes="shortcut-row")
-
-                yield Heading("Active Rule Manager:", level=2, classes="section-title")
-                yield Label("  Space       - Toggle Rule", classes="shortcut-row")
-                yield Label("  Enter       - Edit Rule", classes="shortcut-row")
-                yield Label("  Delete      - Delete Rule", classes="shortcut-row")
-                yield Label("  Ctrl+I / i  - Import Rules", classes="shortcut-row")
-                yield Label("  Ctrl+E / e  - Export Rules", classes="shortcut-row")
-                yield Label("  Ctrl+B / b  - Browse Templates", classes="shortcut-row")
-
-                yield Heading("Audit Report:", level=2, classes="section-title")
-                yield Label(
-                    "  Ctrl+R      - Retry Selected Failed Item",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+T      - Retry All Failed Items",
-                    classes="shortcut-row",
-                )
-                yield Label(
-                    "  Ctrl+J      - Export JSON Report", classes="shortcut-row"
-                )
-
-                yield Heading("Command Palette:", level=2, classes="section-title")
-                yield Label("  UP          - Move selection up", classes="shortcut-row")
-                yield Label(
-                    "  Down        - Move selection down", classes="shortcut-row"
-                )
-
-                yield Heading("Quarantine Vault:", level=2, classes="section-title")
-                yield Label("  r           - Release file", classes="shortcut-row")
-                yield Label("  d           - Dismiss item", classes="shortcut-row")
-                yield Label("  i           - Re-inspect item", classes="shortcut-row")
-                yield Label("  Ctrl+R      - Refresh vault", classes="shortcut-row")
-
-                yield Heading("Rename:", level=2, classes="section-title")
-                yield Label("  Alt+R       - Reset to Original", classes="shortcut-row")
-
-                yield Heading("Rollback Confirm:", level=2, classes="section-title")
-                yield Label("  Space       - Toggle selection", classes="shortcut-row")
 
             with Horizontal(classes="button-row"):
                 btn_close = Button("Close", id="btn-close", variant="primary")
@@ -361,6 +232,65 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
         super().on_mount()
         self.query_one("#btn-close", Button).focus()
         self.announce("Opened keyboard shortcut cheat sheet dialog.")
+
+    def _apply_filter_query(self, raw_query: str, *, announce: bool = False) -> None:
+        """Filter rendered cheat sheet sections and shortcut rows live."""
+        query = raw_query.strip().lower()
+        if self._last_filter_query == query:
+            return
+        self._last_filter_query = query
+
+        visible_rows = 0
+        for heading, section_title, row_nodes in self._section_nodes:
+            section_matches = bool(query) and query in section_title.lower()
+            section_has_visible = False
+            for lbl, entry in row_nodes:
+                row_matches = (
+                    not query
+                    or section_matches
+                    or query in entry.shortcut.lower()
+                    or query in entry.description.lower()
+                )
+                if row_matches:
+                    lbl.remove_class("hidden")
+                    section_has_visible = True
+                    visible_rows += 1
+                else:
+                    lbl.add_class("hidden")
+            if section_has_visible:
+                heading.remove_class("hidden")
+            else:
+                heading.add_class("hidden")
+
+        empty_matches = self.query("#cheat-sheet-empty")
+        if empty_matches:
+            empty_lbl = empty_matches.first(Label)
+            if visible_rows == 0:
+                empty_lbl.remove_class("hidden")
+            else:
+                empty_lbl.add_class("hidden")
+
+        if announce:
+            self.announce(
+                f"{visible_rows} matching shortcut(s) found.",
+                priority="polite",
+            )
+
+    def _on_watched_filter_value(self, value: str) -> None:
+        """Update visible shortcut rows synchronously when filter input value changes."""
+        if self._section_nodes:
+            self._apply_filter_query(value, announce=False)
+
+    @on(Input.Changed, "#cheat-sheet-filter")
+    def _on_filter_changed(self, event: Input.Changed) -> None:
+        """Filter cheat sheet rows live as the user types."""
+        self._apply_filter_query(event.value, announce=True)
+
+    def action_focus_filter(self) -> None:
+        """Focus the shortcut filter input when / is pressed outside a text input."""
+        if self._is_character_input_focused():
+            return
+        self.query_one("#cheat-sheet-filter", Input).focus()
 
     @on(Button.Pressed, "#btn-close")
     def action_close(self, from_character: object = False) -> None:

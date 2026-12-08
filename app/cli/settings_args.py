@@ -102,6 +102,12 @@ def add_settings_source_args(
         default=default_val,
         help="Named configuration profile under ~/.autosorter/profiles/<name>.json",
     )
+    parser.add_argument(
+        "--create-profile",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress_default else False,
+        help="Allow creating a new named profile file if --profile does not exist yet",
+    )
 
 
 def build_global_subparser_parent(

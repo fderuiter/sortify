@@ -320,7 +320,7 @@ def test_sort_then_zero_move_sort_then_undo_latest_restores_first_sort(
     assert completed_sessions[0]["step_count"] == 2
 
     # undo --latest restores ws1's files cleanly.
-    code_undo, out_undo, err_undo = run_cli(["undo", "--latest", "--json"])
+    code_undo, out_undo, err_undo = run_cli(["undo", "--latest", "--yes", "--json"])
     assert code_undo == 0, err_undo
     assert json.loads(out_undo)["session_id"] == completed_sessions[0]["session_id"]
     assert (ws1 / "invoice_a.txt").exists()
@@ -357,7 +357,7 @@ def test_sort_undo_sort_clears_verified_target_and_avoids_unnamed_safe(
     assert not (ws / "Unnamed_safe").exists()
 
     # 2. Undo --latest clears user_verified_target_path to NULL rather than ""
-    code_u, _out_u, err_u = run_cli(["undo", "--latest"])
+    code_u, _out_u, err_u = run_cli(["undo", "--latest", "--yes"])
     assert code_u == 0, err_u
     assert (ws / "invoice_001.txt").exists()
     assert (ws / "bundle.zip").exists()
@@ -475,7 +475,7 @@ def test_preexisting_blank_targets_zero_step_sessions_and_reconciliation_safety(
     assert (ws / "Invoices" / "invoice_legacy.txt").exists()
 
     # undo --latest must ignore 'polluted-empty-session' (step_count == 0) and restore ws_legacy!
-    code_undo, out_undo, err_undo = run_cli(["undo", "--latest", "--json"])
+    code_undo, out_undo, err_undo = run_cli(["undo", "--latest", "--yes", "--json"])
     assert code_undo == 0, err_undo
     undo_payload = json.loads(out_undo)
     assert undo_payload["session_id"] != "polluted-empty-session"

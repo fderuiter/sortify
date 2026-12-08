@@ -3620,7 +3620,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     #rules-table {
         height: auto;
         max-height: 10;
-        min-height: 5;
+        min-height: 6;
         margin-top: 0;
         margin-bottom: 0;
     }
@@ -3698,7 +3698,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         }
         &.compact #rules-table {
             max-height: 7;
-            min-height: 4;
+            min-height: 6;
             margin-top: 0;
             margin-bottom: 0;
         }
@@ -4530,6 +4530,19 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._refresh_table(preserve_focus=True)
         self.announce(f"Switched rule scope to folder: {scope_value}.")
 
+    def _resolve_preview_workspace(self) -> tuple[str | None, list[str] | None]:
+        """Return ``(base_dir, source_dirs)`` for rule match previews matching the active Target Scope."""
+        scope_val = getattr(self, "_current_scope_value", _GLOBAL_RULE_SCOPE_VALUE)
+        if (
+            isinstance(scope_val, str)
+            and scope_val.strip()
+            and scope_val != _GLOBAL_RULE_SCOPE_VALUE
+        ):
+            return scope_val, [scope_val]
+        return getattr(self.app, "base_dir", None), getattr(
+            self.app, "source_dirs", None
+        )
+
     @on(Button.Pressed, "#btn-filter-all")
     def action_filter_all(self) -> None:
         """Show all rules."""
@@ -4864,12 +4877,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             if hasattr(self.app, "notify"):
                 self.app.notify(msg)
 
+        preview_base_dir, preview_source_dirs = self._resolve_preview_workspace()
         self.app.push_screen(
             RuleEditModal(
                 title="Add Rule",
                 settings=self.settings,
-                base_dir=getattr(self.app, "base_dir", None),
-                source_dirs=getattr(self.app, "source_dirs", None),
+                base_dir=preview_base_dir,
+                source_dirs=preview_source_dirs,
                 db=getattr(self.app, "db", None),
             ),
             on_rule_added,
@@ -5081,6 +5095,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         orig_pol: dict[str, Any] = (
             copy.deepcopy(orig_raw) if isinstance(orig_raw, dict) else {}
         )
+        preview_base_dir, preview_source_dirs = self._resolve_preview_workspace()
         self.app.push_screen(
             RuleEditModal(
                 title=f"Edit Rule: {rule['pattern']}",
@@ -5094,8 +5109,8 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 action=str(orig_pol.get("action") or ""),
                 enabled=bool(rule.get("enabled", True)),
                 settings=self.settings,
-                base_dir=getattr(self.app, "base_dir", None),
-                source_dirs=getattr(self.app, "source_dirs", None),
+                base_dir=preview_base_dir,
+                source_dirs=preview_source_dirs,
                 db=getattr(self.app, "db", None),
                 rename_pattern=str(
                     orig_pol.get("rename_pattern") or rule.get("rename_pattern") or ""

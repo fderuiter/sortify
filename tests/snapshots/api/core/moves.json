@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "db01bcc2dc51fb61ee040416f132ccae3a5c88eeb159030b64a081178e168c33"
+    "checksum": "363e9a35b5a7907e6ddb3874c458fe6fe30990c39f3307bf571c4393af4710d8"
   },
   "classes": [
     {
@@ -64,6 +64,78 @@
             }
           ],
           "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "count_purge_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "count_purge_completed",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "session_id"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "count_purge_failed",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "session_id"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "status_filter"
+            }
+          ],
+          "returns": "int"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "count_purge_session",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "session_id"
+            }
+          ],
+          "returns": "int"
         },
         {
           "async": false,

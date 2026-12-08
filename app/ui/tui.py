@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events, on, work
 from textual.app import App, ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.dom import NoScreen
 from textual.screen import ModalScreen, Screen
@@ -32,6 +31,7 @@ from textual.widgets.tree import TreeNode
 from app.ui.a11y import A11yMixin
 from app.ui.a11y import A11yViolation as A11yViolation
 from app.ui.a11y import inspect_tui_component as inspect_tui_component
+from app.ui.command_registry import build_palette_commands, build_tui_bindings
 from app.ui.heading import Heading
 from app.ui.layout import ResponsiveLayoutMixin
 from app.ui.mixins.pipeline import EXECUTE_NEEDS_SCAN_TOOLTIP, SortPipelineMixin
@@ -287,69 +287,7 @@ class AutoSorterTUI(
         }
     )
 
-    BINDINGS = [
-        Binding("space", "toggle_selection", "Toggle Selection", show=True),
-        Binding("x", "exclude_selected", "Exclude", show=False),
-        Binding("i", "include_selected", "Include", show=False),
-        Binding("r", "reassign_selected", "Reassign", show=False),
-        Binding("v", "visual_range_select", "Range Select", show=False),
-        Binding("a", "toggle_select_all", "Select/Deselect All", show=False),
-        Binding("ctrl+l", "toggle_lock", "Lock/Unlock", show=False),
-        Binding("ctrl+r", "open_active_rules", "Rule Manager", show=False),
-        Binding("f2", "rename_node", "Rename Node", show=False),
-        Binding("ctrl+n", "new_folder", "New Folder", show=False),
-        Binding("plus", "rate_positive", "Rating (+)", show=False),
-        Binding("minus", "rate_negative", "Rating (-)", show=False),
-        Binding("ctrl+o", "open_settings", "Settings", show=False),
-        Binding("ctrl+alt+p", "switch_profile", "Switch Profile", show=False),
-        Binding("ctrl+g", "open_model_manager", "Model Manager", show=False),
-        Binding(
-            "ctrl+k",
-            "open_command_palette",
-            "Command Palette",
-            show=True,
-            priority=True,
-        ),
-        Binding("ctrl+w", "open_wizard", "Wizard", show=False),
-        Binding("ctrl+d", "open_dropzone", "DropZone", show=False),
-        Binding("ctrl+t", "open_daemon_manager", "Daemon Manager", show=False),
-        Binding("p", "toggle_daemon(True)", "Toggle Daemon", show=False),
-        Binding("ctrl+s", "scan_directory", "Scan", show=True),
-        Binding("ctrl+y", "open_history", "History View", show=False),
-        Binding("ctrl+u", "open_quarantine_vault", "Vault", show=True),
-        Binding("ctrl+e", "execute_sort", "Execute Plan", show=True),
-        Binding("ctrl+z", "undo_last_sort", "Undo Sort", show=True),
-        Binding("ctrl+a", "open_audit_report", "Audit Report", show=False),
-        Binding("ctrl+x", "open_extraction_preview", "Extraction Preview", show=False),
-        Binding("o", "open_selected_file(True)", "Open File", show=False),
-        Binding(
-            "O", "reveal_selected_file(True)", "Reveal in File Manager", show=False
-        ),
-        Binding(
-            "shift+o",
-            "reveal_selected_file(True)",
-            "Reveal in File Manager",
-            show=False,
-        ),
-        Binding("ctrl+b", "select_dir", "Browse Dir", show=True),
-        Binding("ctrl+f", "focus_search", "Search Tree", show=True),
-        Binding("g", "generate_sample_corpus(True)", "Sample Dataset", show=False),
-        Binding("G", "generate_sample_corpus(True)", "Sample Dataset", show=False),
-        Binding(
-            "shift+g", "generate_sample_corpus(True)", "Sample Dataset", show=False
-        ),
-        Binding("d", "scan_subfolders(True)", "Scan Subfolders", show=False),
-        Binding("D", "scan_subfolders(True)", "Scan Subfolders", show=False),
-        Binding("question_mark", "open_cheat_sheet(True)", "Help", show=True),
-        Binding("f1", "open_cheat_sheet(False)", "Help (F1)", show=False),
-        Binding(
-            "ctrl+alt+k",
-            "toggle_character_shortcuts",
-            "Toggle Shortcuts",
-            show=False,
-        ),
-        Binding("ctrl+q", "quit", "Quit", show=True),
-    ]
+    BINDINGS = build_tui_bindings()
 
     CSS = """
     Screen {
@@ -1695,12 +1633,36 @@ class AutoSorterTUI(
             on_selected,
         )
 
+    def _collect_active_daemons(self) -> list[str]:
+        """Return candidate watched directories that currently have a live daemon process."""
+        candidate_dirs = self._collect_watched_poll_dirs()
+        if not candidate_dirs:
+            return []
+        active: list[str] = []
+        try:
+            from app.core.ipc import is_process_alive, read_pid_file
+
+            for folder in candidate_dirs:
+                pid_info = read_pid_file(folder)
+                if pid_info and is_process_alive(pid_info.get("pid", 0)):
+                    active.append(folder)
+        except Exception:
+            logging.debug(
+                "Could not inspect active daemons during profile switch",
+                exc_info=True,
+            )
+        return active
+
     def _apply_switched_profile(self, target_filepath: str) -> None:
-        """Flush outgoing settings, load target profile settings, refresh status, and rescan."""
+        """Flush outgoing settings, load target profile settings, rebind singletons, refresh status, and rescan."""
         from app.config import AppSettings
+        from app.core.downloader import DownloadManager
+        from app.core.model_registry import SharedModelRegistry
         from app.core.rule_scopes import resolve_profile_display_label
 
         old_settings = getattr(self, "settings", None)
+        outgoing_label = resolve_profile_display_label(old_settings)
+        active_daemons = self._collect_active_daemons()
         old_root = getattr(old_settings, "root_settings", old_settings)
         if old_root is not None and hasattr(old_root, "flush"):
             old_root.flush()
@@ -1724,6 +1686,21 @@ class AutoSorterTUI(
         self._active_folder_settings = None
         self._last_ai_poll_token = None
 
+        try:
+            SharedModelRegistry.get_instance().rebind_settings(new_settings)
+        except Exception:
+            logging.debug(
+                "Could not rebind SharedModelRegistry on profile switch",
+                exc_info=True,
+            )
+        try:
+            DownloadManager.get_instance().rebind_settings(new_settings)
+        except Exception:
+            logging.debug(
+                "Could not rebind DownloadManager on profile switch",
+                exc_info=True,
+            )
+
         self.update_status()
         self._poll_ai_provisioning_status()
         self.run_worker(
@@ -1733,9 +1710,19 @@ class AutoSorterTUI(
             self.refresh_bindings()
 
         label = resolve_profile_display_label(self.settings)
-        self.announce(
-            f"Switched configuration profile to '{label}'.", priority="assertive"
-        )
+        if active_daemons:
+            daemon_warning = (
+                f"Switched configuration profile to '{label}'. "
+                f"Warning: {len(active_daemons)} active daemon(s) still use "
+                f"'{outgoing_label}' until restarted in Daemon Manager."
+            )
+            self.announce(daemon_warning, priority="assertive")
+            if hasattr(self, "notify"):
+                self.notify(daemon_warning, severity="warning")
+        else:
+            self.announce(
+                f"Switched configuration profile to '{label}'.", priority="assertive"
+            )
         if getattr(self, "base_dir", None):
             self.action_scan_directory()
 
@@ -1745,9 +1732,15 @@ class AutoSorterTUI(
             return
 
         from app.core.rule_scopes import resolve_profile_display_label
+        from app.ui.modals.profile import OPEN_DAEMON_MANAGER_SENTINEL
+
+        active_daemons = self._collect_active_daemons()
 
         def on_profile_selected(target_path: str | None) -> None:
             if not target_path:
+                return
+            if target_path == OPEN_DAEMON_MANAGER_SENTINEL:
+                self.action_open_daemon_manager()
                 return
             target_abs = os.path.abspath(os.path.expanduser(str(target_path)))
             curr_root = getattr(self.settings, "root_settings", self.settings)
@@ -1786,7 +1779,10 @@ class AutoSorterTUI(
             self._apply_switched_profile(target_abs)
 
         self.push_screen(
-            ProfileSwitcherModal(current_settings=self.settings),
+            ProfileSwitcherModal(
+                current_settings=self.settings,
+                active_daemons=active_daemons,
+            ),
             on_profile_selected,
         )
 
@@ -1830,7 +1826,10 @@ class AutoSorterTUI(
         if not pid_info or not is_process_alive(pid_info.get("pid", 0)):
             self._daemon_state = "idle"
             self.update_status()
-            msg = "No background watchdog daemon is running for this workspace."
+            msg = (
+                "No background watchdog daemon is running for this workspace. "
+                "Press Ctrl+T to open the Daemon Manager."
+            )
             self.announce(msg, priority="assertive")
             if hasattr(self, "notify"):
                 self.notify(msg, severity="warning")
@@ -2364,10 +2363,12 @@ class AutoSorterTUI(
                 return
             handler = getattr(self, cmd.action_name, None)
             if callable(handler):
+                args = cmd.action_args
+                kwargs = cmd.action_kwargs
                 if inspect.iscoroutinefunction(handler):
-                    self.run_worker(handler())
+                    self.run_worker(handler(*args, **kwargs))
                 else:
-                    res = handler()
+                    res = handler(*args, **kwargs)
                     if inspect.iscoroutine(res):
                         self.run_worker(res)
             else:
@@ -2376,7 +2377,10 @@ class AutoSorterTUI(
                     priority="assertive",
                 )
 
-        self.push_screen(CommandPaletteModal(), on_command_selected)
+        self.push_screen(
+            CommandPaletteModal(catalog=build_palette_commands(app=self)),
+            on_command_selected,
+        )
 
     def action_open_active_rules(self) -> None:
         """Open active rule manager modal screen [Ctrl+R]."""

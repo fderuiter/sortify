@@ -1473,6 +1473,36 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
     apply_global_cli_flags(settings, args)
     json_output = bool(getattr(args, "json", False))
 
+    if getattr(args, "list_profiles", False):
+        from app.core.rule_scopes import (
+            list_profile_names,
+            resolve_profile_display_label,
+        )
+
+        profiles = list_profile_names()
+        active_label = resolve_profile_display_label(settings)
+        if json_output:
+            payload = {
+                "active_profile": active_label,
+                "profiles": profiles,
+            }
+            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+            sys.stdout.flush()
+        else:
+            quiet = getattr(args, "quiet", False)
+            if not quiet:
+                print(
+                    f"Active Profile: {active_label}",
+                    file=sys.stderr,
+                )
+            if profiles:
+                for name in profiles:
+                    marker = " (active)" if name.lower() == active_label.lower() else ""
+                    print(f"{name}{marker}")
+            elif not quiet:
+                print("No named configuration profiles found.")
+        sys.exit(0)
+
     if getattr(args, "set", None):
         for key, value in args.set:
             key_upper = key.upper()
@@ -2451,6 +2481,12 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         metavar=("KEY", "VALUE"),
         help="Set configuration KEY to VALUE",
     )
+    parser_config.add_argument(
+        "--list-profiles",
+        action="store_true",
+        default=False,
+        help="List available named configuration profiles under ~/.autosorter/profiles/",
+    )
 
     # Subcommand: daemon
     parser_daemon = subparsers.add_parser(
@@ -2845,12 +2881,19 @@ def _configure_settings_and_logging(
     settings_filepath: str | None = None
     if raw_sf is not None or raw_prof is not None:
         from app.config import resolve_cli_settings_filepath
+        from app.core.rule_scopes import validate_cli_profile_exists
 
         try:
             settings_filepath = resolve_cli_settings_filepath(
                 settings_file=raw_sf,
                 profile=raw_prof,
             )
+            if raw_prof is not None and str(raw_prof).strip() and settings_filepath:
+                validate_cli_profile_exists(
+                    str(raw_prof),
+                    settings_filepath,
+                    create_profile=bool(getattr(args, "create_profile", False)),
+                )
         except ValueError as err:
             is_json = bool(getattr(args, "json", False) or "--json" in sys.argv)
             emit_cli_error(f"Error: {err}", json_mode=is_json, exit_code=2)
@@ -2866,11 +2909,16 @@ def _configure_settings_and_logging(
         root_logger.setLevel(logging.INFO)
     try:
         app_settings_cls = _get_app_settings_cls()
+        existed_before_load = (
+            os.path.exists(settings_filepath) if settings_filepath else True
+        )
         settings = (
             app_settings_cls(filepath=settings_filepath)
             if settings_filepath
             else app_settings_cls()
         )
+        if settings_filepath and not existed_before_load and hasattr(settings, "flush"):
+            settings.flush()
         if should_apply_sort_overrides(args):
             apply_config_overrides(settings, args)
         else:
