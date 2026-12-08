@@ -192,6 +192,245 @@ def test_cli_daemon_detached_lifecycle_from_other_shell(tmp_path: Path) -> None:
                         pass
 
 
+def test_cli_daemon_detached_start_with_saved_settings_file(tmp_path: Path) -> None:
+    """Detached daemon start must succeed when a saved settings.json exists on disk."""
+    app_dir = tmp_path / "app_state"
+    app_dir.mkdir()
+    settings_file = app_dir / "settings.json"
+    settings_file.write_text(
+        json.dumps({"AI_CONSENT_GRANTED": False}), encoding="utf-8"
+    )
+
+    watch_dir = tmp_path / "downloads"
+    other_cwd = tmp_path / "other_shell"
+    watch_dir.mkdir()
+    other_cwd.mkdir()
+
+    start_proc = _run_cli(
+        ["daemon", "start", str(watch_dir)],
+        cwd=other_cwd,
+        app_dir=app_dir,
+    )
+    assert start_proc.returncode == 0, start_proc.stderr
+    assert "PID:" in start_proc.stdout
+    assert str(watch_dir.resolve()) in start_proc.stdout
+
+    pid_info = None
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+            pid_info = read_pid_file(str(watch_dir))
+            assert pid_info is not None
+            daemon_pid = int(pid_info["pid"])
+            assert is_process_alive(daemon_pid)
+
+        stop_proc = _run_cli(
+            ["daemon", "stop", "--target", str(watch_dir)],
+            cwd=other_cwd,
+            app_dir=app_dir,
+        )
+        assert stop_proc.returncode == 0, stop_proc.stderr
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and is_process_alive(daemon_pid):
+            time.sleep(0.1)
+        assert not is_process_alive(daemon_pid)
+    finally:
+        if pid_info and isinstance(pid_info.get("pid"), int):
+            pid = int(pid_info["pid"])
+            if is_process_alive(pid):
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+                    try:
+                        asyncio.run(
+                            DaemonIPCClient(str(watch_dir)).send_command(
+                                "stop", timeout=2.0
+                            )
+                        )
+                    except Exception:
+                        pass
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expect_default_settings_flag"),
+    [
+        (None, True),
+        (["--max-workers", "2"], True),
+        (["--settings-file", "/tmp/override.json"], False),
+        (["--settings-file=/tmp/override.json"], False),
+        (["--profile", "work"], False),
+        (["--profile=work"], False),
+    ],
+)
+def test_spawn_detached_daemon_settings_file_arg_and_deduplication(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str] | None,
+    expect_default_settings_flag: bool,
+) -> None:
+    """spawn_detached_daemon passes --settings-file (never --config) unless extra_args sets a source."""
+    from types import SimpleNamespace
+
+    from app.core.daemon import spawn_detached_daemon
+
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text("{}", encoding="utf-8")
+    fake_settings = SimpleNamespace(filepath=str(settings_path), PROTECTED_PATHS=[])
+
+    captured_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        def poll(self) -> None:
+            return None
+
+    def _fake_popen(cmd: list[str], **kwargs: object) -> _FakeProc:
+        captured_cmds.append(list(cmd))
+        return _FakeProc()
+
+    pid_calls = 0
+
+    def _fake_read_pid_file(_dir: str) -> dict[str, object] | None:
+        nonlocal pid_calls
+        pid_calls += 1
+        if pid_calls == 1:
+            return None
+        return {"pid": 43210, "socket_path": "/tmp/fake.sock"}
+
+    monkeypatch.setattr("subprocess.Popen", _fake_popen)
+    monkeypatch.setattr("app.core.ipc.read_pid_file", _fake_read_pid_file)
+    monkeypatch.setattr("app.core.ipc.is_process_alive", lambda _pid: True)
+
+    result = spawn_detached_daemon(
+        str(watch_dir),
+        fake_settings,
+        extra_args=extra_args,
+        startup_timeout=2.0,
+    )
+
+    assert result["status"] == "started"
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--config" not in cmd
+    if expect_default_settings_flag:
+        idx = cmd.index("--settings-file")
+        assert cmd[idx + 1] == str(settings_path)
+    else:
+        assert str(settings_path) not in cmd
+
+
+def test_spawn_detached_daemon_skips_missing_settings_filepath(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """spawn_detached_daemon omits --settings-file when settings.filepath is empty or missing."""
+    from types import SimpleNamespace
+
+    from app.core.daemon import spawn_detached_daemon
+
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+
+    for missing_fp in (None, "", str(tmp_path / "nonexistent.json")):
+        fake_settings = SimpleNamespace(filepath=missing_fp, PROTECTED_PATHS=[])
+        captured_cmds: list[list[str]] = []
+        pid_calls = 0
+
+        class _FakeProc:
+            def poll(self) -> None:
+                return None
+
+        def _fake_popen(
+            cmd: list[str], _captured: list[list[str]] = captured_cmds, **kwargs: object
+        ) -> _FakeProc:
+            _captured.append(list(cmd))
+            return _FakeProc()
+
+        def _fake_read_pid_file(_dir: str) -> dict[str, object] | None:
+            nonlocal pid_calls
+            pid_calls += 1
+            return None if pid_calls == 1 else {"pid": 43211, "socket_path": None}
+
+        monkeypatch.setattr("subprocess.Popen", _fake_popen)
+        monkeypatch.setattr("app.core.ipc.read_pid_file", _fake_read_pid_file)
+        monkeypatch.setattr("app.core.ipc.is_process_alive", lambda _pid: True)
+
+        spawn_detached_daemon(str(watch_dir), fake_settings, startup_timeout=2.0)
+        assert len(captured_cmds) == 1
+        assert "--settings-file" not in captured_cmds[0]
+        assert "--config" not in captured_cmds[0]
+
+
+def test_spawn_detached_daemon_surfaces_bounded_stderr_on_premature_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Premature child exit includes bounded stderr output in RuntimeError and cleans up temp file."""
+    from typing import Any
+
+    from app.core.daemon import _MAX_STARTUP_STDERR_BYTES, spawn_detached_daemon
+
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    stderr_paths: list[str] = []
+
+    class _FailingProc:
+        def poll(self) -> int:
+            return 2
+
+    def _fake_popen(cmd: list[str], **kwargs: Any) -> _FailingProc:
+        stderr_handle = kwargs["stderr"]
+        assert stderr_handle is not None
+        assert hasattr(stderr_handle, "write")
+        assert hasattr(stderr_handle, "name")
+        stderr_paths.append(str(stderr_handle.name))
+        prefix = b"x" * (_MAX_STARTUP_STDERR_BYTES + 256)
+        stderr_handle.write(prefix + b"\nerror: unrecognized arguments: --bogus\n")
+        stderr_handle.flush()
+        return _FailingProc()
+
+    monkeypatch.setattr("subprocess.Popen", _fake_popen)
+    monkeypatch.setattr("app.core.ipc.read_pid_file", lambda _dir: None)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        spawn_detached_daemon(str(watch_dir), None, startup_timeout=2.0)
+
+    msg = str(exc_info.value)
+    assert "exited prematurely (exit code 2)" in msg
+    assert "error: unrecognized arguments: --bogus" in msg
+    assert "..." in msg
+    assert len(msg) < _MAX_STARTUP_STDERR_BYTES + 512
+    assert len(stderr_paths) == 1
+    assert not os.path.exists(stderr_paths[0])
+
+
+def test_spawn_detached_daemon_real_child_premature_exit_surfaces_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real detached child failing argument parsing surfaces argparse stderr in RuntimeError."""
+    from app.core.daemon import spawn_detached_daemon
+
+    app_dir = tmp_path / "app_state"
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        spawn_detached_daemon(
+            str(watch_dir),
+            None,
+            extra_args=["--definitely-unknown-daemon-flag"],
+            startup_timeout=10.0,
+        )
+
+    msg = str(exc_info.value)
+    assert "exited prematurely (exit code 2)" in msg
+    assert "--definitely-unknown-daemon-flag" in msg
+
+
 def test_cli_daemon_rejects_implicit_cwd_and_unknown_actions(tmp_path: Path) -> None:
     """Acceptance criterion: bare daemon, daemon start without dir, and unknown actions fail safely without touching cwd."""
     app_dir = tmp_path / "app_state"
