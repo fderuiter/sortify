@@ -164,6 +164,115 @@ def test_validate_architecture_allows_docstring_stubs_and_overloads(
     assert errors == []
 
 
+def test_validate_architecture_flags_duplicate_multi_stmt_nested_closures(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    core_dir = tmp_path / "app" / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+
+    closure_body = (
+        "        total = 0\n"
+        "        for item in items:\n"
+        "            total += item * 2\n"
+        "        scaled = total + 1\n"
+        "        return scaled\n"
+    )
+    (core_dir / "closure_a.py").write_text(
+        f"def outer_a(items):\n    def _flush_a():\n{closure_body}    return _flush_a()\n",
+        encoding="utf-8",
+    )
+    (core_dir / "closure_b.py").write_text(
+        f"def outer_b(items):\n    def _flush_b():\n{closure_body}    return _flush_b()\n",
+        encoding="utf-8",
+    )
+
+    full_errors: list[str] = []
+    _run_duplication_check(full_errors)
+    assert any(
+        "Duplicate function body found for '_flush_b'" in err
+        or "Duplicate function body found for '_flush_a'" in err
+        for err in full_errors
+    )
+
+    inc_errors: list[str] = []
+    _run_duplication_check(inc_errors, target_files={"app/core/closure_b.py"})
+    assert any(
+        "Duplicate function body found for '_flush_b'" in err
+        and "app/core/closure_a.py" in err
+        for err in inc_errors
+    )
+
+
+def test_validate_architecture_ignores_short_nested_closures(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    core_dir = tmp_path / "app" / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+
+    (core_dir / "short_a.py").write_text(
+        "def outer_a(x):\n"
+        "    def _step():\n"
+        "        y = x + 1\n"
+        "        return y\n"
+        "    return _step() + 10\n",
+        encoding="utf-8",
+    )
+    (core_dir / "short_b.py").write_text(
+        "def outer_b(z):\n"
+        "    def _step():\n"
+        "        w = z + 1\n"
+        "        return w\n"
+        "    return _step() * 3\n",
+        encoding="utf-8",
+    )
+
+    errors: list[str] = []
+    _run_duplication_check(errors)
+    assert errors == []
+
+
+def test_validate_architecture_flags_renamed_same_file_multi_stmt_clones(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    core_dir = tmp_path / "app" / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+
+    target = core_dir / "renamed_clones.py"
+    target.write_text(
+        "def _purge_alpha(base_dir: str, sid: str) -> int:\n"
+        "    if not base_dir:\n"
+        "        return 0\n"
+        "    val = len(base_dir) + len(sid)\n"
+        "    res = val * 2\n"
+        "    return res\n\n"
+        "def _purge_beta(root_dir: str, session_id: str) -> int:\n"
+        "    if not root_dir:\n"
+        "        return 0\n"
+        "    out = len(root_dir) + len(session_id)\n"
+        "    ans = out * 2\n"
+        "    return ans\n",
+        encoding="utf-8",
+    )
+    rel_path = "app/core/renamed_clones.py"
+
+    full_errors: list[str] = []
+    _run_duplication_check(full_errors)
+    assert any(
+        "Duplicate function body found for '_purge_beta'" in err
+        and "'_purge_alpha'" in err
+        and rel_path in err
+        for err in full_errors
+    )
+
+    inc_errors: list[str] = []
+    _run_duplication_check(inc_errors, target_files={rel_path})
+    assert any(
+        "Duplicate function body found for '_purge_beta'" in err and rel_path in err
+        for err in inc_errors
+    )
+
+
 def test_modal_shell_conventions_flag_direct_modal_screen_and_inlined_css():
     import ast
 

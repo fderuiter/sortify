@@ -24,6 +24,7 @@ from app.core.moves import (
     INTENT,
     Move,
     MoveLedger,
+    _flush_db_batch_updates,
     _migrate_session_summary_meta,
     _read_legacy_moves_for_session,
     migrate_add_moves,
@@ -307,42 +308,63 @@ def _remove_staging_leftovers(base_dir: str) -> None:
                     logging.warning(f"Could not remove staging file {name}: {exc}")
 
 
+def _purge_session_dir(
+    base_dir: str,
+    target_dir: str,
+    parent_dirname: str,
+    label: str,
+) -> None:
+    """Delete a per-session recovery/staging directory and prune its parent if empty."""
+    from app.core.resilient_file_ops import resilient_rmtree
+
+    if not os.path.isdir(target_dir) or os.path.islink(target_dir):
+        return
+    try:
+        resilient_rmtree(target_dir)
+        root = os.path.join(base_dir, parent_dirname)
+        if os.path.isdir(root) and not os.listdir(root):
+            os.rmdir(root)
+    except OSError as err:
+        logging.warning(f"Could not purge {label} in {target_dir}: {err}")
+
+
 def _purge_overwrite_backups(base_dir: str, session_id: str) -> None:
     """Delete the files a pruned session's overwrites displaced (ADR 0005 point 3)."""
     from app.core.mover import OVERWRITE_BACKUP_DIR, overwrite_backup_dir
-    from app.core.resilient_file_ops import resilient_rmtree
 
     if not base_dir:
         return
-    backup_dir = overwrite_backup_dir(base_dir, session_id)
-    if not os.path.isdir(backup_dir) or os.path.islink(backup_dir):
-        return
-    try:
-        resilient_rmtree(backup_dir)
-        root = os.path.join(base_dir, OVERWRITE_BACKUP_DIR)
-        if not os.listdir(root):
-            os.rmdir(root)
-    except OSError as err:
-        logging.warning(f"Could not purge overwrite backups in {backup_dir}: {err}")
+    _purge_session_dir(
+        base_dir,
+        overwrite_backup_dir(base_dir, session_id),
+        OVERWRITE_BACKUP_DIR,
+        "overwrite backups",
+    )
 
 
 def _purge_duplicate_staging(base_dir: str, session_id: str) -> None:
     """Delete staged duplicate files belonging to a pruned session."""
     from app.core.mover import DUPLICATE_STAGING_DIR, duplicate_staging_dir
-    from app.core.resilient_file_ops import resilient_rmtree
 
     if not base_dir:
         return
-    stage_dir = duplicate_staging_dir(base_dir, session_id)
-    if not os.path.isdir(stage_dir) or os.path.islink(stage_dir):
-        return
-    try:
-        resilient_rmtree(stage_dir)
-        root = os.path.join(base_dir, DUPLICATE_STAGING_DIR)
-        if os.path.isdir(root) and not os.listdir(root):
-            os.rmdir(root)
-    except OSError as err:
-        logging.warning(f"Could not purge duplicate staging in {stage_dir}: {err}")
+    _purge_session_dir(
+        base_dir,
+        duplicate_staging_dir(base_dir, session_id),
+        DUPLICATE_STAGING_DIR,
+        "duplicate staging",
+    )
+
+
+def _filter_rollback_steps(
+    steps: Sequence[dict[str, Any]],
+    selected_step_ids: Collection[int | str] | None,
+) -> list[dict[str, Any]]:
+    """Filter rollback step dicts to ``selected_step_ids`` when provided."""
+    if selected_step_ids is None:
+        return list(steps)
+    sel_set = {str(x) for x in selected_step_ids}
+    return [item for item in steps if str(item.get("step_id")) in sel_set]
 
 
 def _move_aside_blocking_parents(
@@ -1328,45 +1350,23 @@ class HistoryManager:
             if not batch and extra_conn_ops is None:
                 return
 
-            shares_store = (
-                db is not None
-                and hasattr(db, "execute_batch_updates")
-                and "execute_batch_updates" not in getattr(db, "__dict__", {})
-                and "update_document_path" not in getattr(db, "__dict__", {})
-                and hasattr(db, "db_path")
-                and bool(self.db_path)
-                and os.path.abspath(str(db.db_path))
-                == os.path.abspath(str(self.db_path))
+            coalesced, handled_deletes = _flush_db_batch_updates(
+                db,
+                self.db_path,
+                batch,
+                extra_conn_ops=extra_conn_ops,
+                require_extra_for_coalesce=True,
+                disallowed_db_overrides=(
+                    "execute_batch_updates",
+                    "update_document_path",
+                ),
+                catch_coalesce_error=False,
+                batch_error_msg="Could not batch-update document paths during undo: %s",
+                include_verified_target=False,
+                log=logging.getLogger(),
             )
-            if extra_conn_ops is not None and shares_store:
-                db.execute_batch_updates(batch, extra_conn_ops=extra_conn_ops)
+            if coalesced:
                 return
-
-            handled_deletes = False
-            if batch and db is not None:
-                try:
-                    if hasattr(
-                        db, "execute_batch_updates"
-                    ) and "update_document_path" not in getattr(db, "__dict__", {}):
-                        db.execute_batch_updates(batch)
-                        handled_deletes = True
-                    elif hasattr(db, "update_document_path"):
-                        for upd in batch:
-                            if upd.get("type") != "document_path":
-                                continue
-                            if upd.get("clear_verified_target"):
-                                try:
-                                    db.update_document_path(
-                                        *upd["args"], clear_verified_target=True
-                                    )
-                                except TypeError:
-                                    db.update_document_path(*upd["args"])
-                            else:
-                                db.update_document_path(*upd["args"])
-                except Exception as err:
-                    logging.warning(
-                        f"Could not batch-update document paths during undo: {err}"
-                    )
 
             pending_deletes = (
                 []
@@ -1964,13 +1964,7 @@ class HistoryManager:
     ) -> dict[str, Any]:
         """Simulate pre-flight session rollback without making any disk modifications."""
         all_moves = self.get_session_moves(session_id)
-        if selected_step_ids is not None:
-            sel_set = {str(x) for x in selected_step_ids}
-            steps_to_analyze = [
-                m for m in all_moves if str(m.get("step_id")) in sel_set
-            ]
-        else:
-            steps_to_analyze = list(all_moves)
+        steps_to_analyze = _filter_rollback_steps(all_moves, selected_step_ids)
 
         effective_allow_missing = bool(allow_missing or ignore_missing)
         return self.simulate_rollback_steps(

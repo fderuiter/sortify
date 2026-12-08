@@ -9,6 +9,7 @@ import threading
 from typing import Any
 
 from app.core.audit_reporter import generate_audit_report
+from app.core.moves import _build_post_move_db_updates
 from app.core.path_utils import safe_relpath
 
 
@@ -304,19 +305,15 @@ def execute_journaled_retry(
                 if base_dir:
                     src_rel = safe_relpath(src, base_dir).replace("\\", "/")
                     dst_rel = safe_relpath(dst, base_dir).replace("\\", "/")
-                    dst_folder = os.path.dirname(dst_rel).replace("\\", "/")
-                    if post_hash and dst_folder != quarantine_dir_name:
-                        db_updates_batch.append(
-                            {
-                                "type": "verified_target",
-                                "args": (base_dir, post_hash, dst_folder),
-                            }
+                    db_updates_batch.extend(
+                        _build_post_move_db_updates(
+                            base_dir,
+                            src_rel,
+                            dst_rel,
+                            file_hash=post_hash,
+                            root_folder_as_none=False,
+                            exclude_verified_folder=quarantine_dir_name,
                         )
-                    db_updates_batch.append(
-                        {
-                            "type": "document_path",
-                            "args": (base_dir, src_rel, dst_rel),
-                        }
                     )
             else:
                 if move_seq is not None:

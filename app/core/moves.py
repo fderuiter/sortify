@@ -13,7 +13,8 @@ import hashlib
 import logging
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
@@ -51,6 +52,8 @@ _STRUCTURED_FAILURE_PREFIXES = (
     STATUS_FAILED_CONFLICT,
     STATUS_FAILED_MISSING,
 )
+
+_LEGACY_DONE_STATUSES = ("MOVED_PHYSICAL", "COMPLETED", "RECONCILED_SUCCESS")
 
 # The states each state may follow. An intent row stays an intent while its
 # displacement is recorded.
@@ -145,18 +148,158 @@ def create_moves_table(conn) -> None:
     conn.execute("CREATE INDEX idx_moves_session ON moves(session_id, state, src)")
 
 
+def _table_columns(conn: Any, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+
+
+def _map_legacy_status(
+    status_raw: Any, *, accept_intent_alias: bool = True
+) -> tuple[str, str | None]:
+    status_upper = str(status_raw or "").upper()
+    if status_upper == STATUS_PENDING or (
+        accept_intent_alias and status_upper == "INTENT"
+    ):
+        return INTENT, None
+    if status_upper in _LEGACY_DONE_STATUSES:
+        return DONE, None
+    if status_upper in _STRUCTURED_FAILURE_PREFIXES:
+        return FAILED, format_move_failure(status_upper)
+    return FAILED, str(status_raw) if status_raw else None
+
+
+def _legacy_move(
+    sid: str,
+    seq: int,
+    src: str,
+    dst: str,
+    fhash: Any,
+    state: str,
+    error: str | None,
+    c_at: Any,
+    u_at: Any,
+) -> Move:
+    return Move(
+        session_id=sid,
+        seq=seq,
+        src=src,
+        dst=dst,
+        src_sha256=fhash or None,
+        size=None,
+        displaced=None,
+        state=state,
+        error=error,
+        created_at=float(c_at) if c_at is not None else None,
+        updated_at=float(u_at) if u_at is not None else None,
+    )
+
+
+def _query_legacy_sidecar_rows(
+    conn: Any,
+    tx_cols: set[str],
+    *,
+    session_id: str | None = None,
+    default_status: str = "'COMPLETED'",
+    require_non_null_paths: bool = True,
+    order_by: str = "rowid ASC",
+    allow_destination_path_fallback: bool = False,
+    default_base_dir_sql: str = "NULL",
+) -> list[tuple[Any, ...]]:
+    has_dest = "dest_path" in tx_cols
+    if "current_dest" in tx_cols and (has_dest or not allow_destination_path_fallback):
+        dst_expr = "COALESCE(current_dest, dest_path)"
+    elif has_dest or not allow_destination_path_fallback:
+        dst_expr = "dest_path"
+    else:
+        dst_expr = "destination_path"
+    bdir_expr = (
+        (
+            f"COALESCE(base_dir, {default_base_dir_sql})"
+            if default_base_dir_sql != "NULL"
+            else "base_dir"
+        )
+        if "base_dir" in tx_cols
+        else default_base_dir_sql
+    )
+    where_clauses: list[str] = []
+    params: list[Any] = []
+    if session_id is not None:
+        where_clauses.append("session_id = ?")
+        params.append(str(session_id))
+    elif require_non_null_paths:
+        where_clauses.append("session_id IS NOT NULL")
+    if require_non_null_paths:
+        where_clauses.extend(["source_path IS NOT NULL", "dest_path IS NOT NULL"])
+    where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    return conn.execute(
+        f"SELECT session_id, rowid, {bdir_expr}, source_path, {dst_expr}, "
+        f"{'file_hash' if 'file_hash' in tx_cols else 'NULL'}, "
+        f"{'status' if 'status' in tx_cols else default_status}, "
+        f"{'created_at' if 'created_at' in tx_cols else 'NULL'}, "
+        f"{'updated_at' if 'updated_at' in tx_cols else 'NULL'} "
+        f"FROM transaction_ledger{where_sql} ORDER BY {order_by}",
+        params,
+    ).fetchall()
+
+
+def _query_legacy_main_tx_rows(
+    conn: Any,
+    tx_cols: set[str],
+    *,
+    session_id: str | None = None,
+    filter_file_item_type: bool = False,
+    order_by: str,
+) -> list[tuple[Any, ...]]:
+    where_clauses = ["source_path IS NOT NULL", "destination_path IS NOT NULL"]
+    params: list[Any] = []
+    if session_id is not None:
+        where_clauses.insert(0, "session_id = ?")
+        params.append(str(session_id))
+    else:
+        where_clauses.insert(0, "session_id IS NOT NULL")
+    if filter_file_item_type and "item_type" in tx_cols:
+        where_clauses.append("COALESCE(item_type, 'file') = 'file'")
+    return conn.execute(
+        f"SELECT session_id, {'base_dir' if 'base_dir' in tx_cols else 'NULL'}, "
+        f"source_path, destination_path, "
+        f"{'file_hash' if 'file_hash' in tx_cols else 'NULL'}, "
+        f"{'timestamp' if 'timestamp' in tx_cols else 'NULL'} "
+        f"FROM transaction_ledger WHERE {' AND '.join(where_clauses)} ORDER BY {order_by}",
+        params,
+    ).fetchall()
+
+
+def _insert_legacy_moves_and_sessions(
+    conn: Any,
+    to_insert: list[tuple[Any, ...]],
+    session_rows: Sequence[tuple[str, float, str, str]],
+) -> int:
+    if not to_insert:
+        return 0
+    conn.executemany(
+        "INSERT INTO moves ("
+        "session_id, seq, src, dst, src_sha256, size, displaced, state, "
+        "error, created_at, updated_at"
+        ") VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)",
+        to_insert,
+    )
+    if session_rows and _table_columns(conn, "sessions"):
+        conn.executemany(
+            "INSERT OR IGNORE INTO sessions (session_id, timestamp, base_dir, status) "
+            "VALUES (?, ?, ?, ?)",
+            session_rows,
+        )
+    return len(to_insert)
+
+
 def import_step_ledger(conn) -> int:
     """Copy ``step_ledger`` rows into ``moves`` as ``done``, for sessions with no moves yet.
 
     Each session's steps keep their order. Returns the number of rows copied.
     Runs inside the caller's transaction.
     """
-    columns = {row[1] for row in conn.execute('PRAGMA table_info("step_ledger")')}
-    if not columns:
+    if not _table_columns(conn, "step_ledger"):
         return 0
-    has_sessions = bool(
-        {row[1] for row in conn.execute('PRAGMA table_info("sessions")')}
-    )
+    has_sessions = bool(_table_columns(conn, "sessions"))
     snapshot_filter = (
         "AND session_id NOT IN ("
         "SELECT session_id FROM sessions "
@@ -201,38 +344,24 @@ def import_sidecar_ledger(src_conn, dst_conn) -> int:
     Only sessions that do not already have rows in ``dst_conn.moves`` are imported.
     Returns the number of rows inserted.
     """
-    src_columns = {
-        row[1] for row in src_conn.execute('PRAGMA table_info("transaction_ledger")')
-    }
+    src_columns = _table_columns(src_conn, "transaction_ledger")
     if not {"session_id", "source_path", "dest_path", "status"} <= src_columns:
         return 0
-    dst_moves_cols = {row[1] for row in dst_conn.execute('PRAGMA table_info("moves")')}
-    if not dst_moves_cols:
+    if not _table_columns(dst_conn, "moves"):
         return 0
 
     existing_sessions = {
         row[0] for row in dst_conn.execute("SELECT DISTINCT session_id FROM moves")
     }
-    has_base_dir = "base_dir" in src_columns
-    has_current_dest = "current_dest" in src_columns
-    has_hash = "file_hash" in src_columns
-    has_created = "created_at" in src_columns
-    has_updated = "updated_at" in src_columns
-
-    dst_expr = "COALESCE(current_dest, dest_path)" if has_current_dest else "dest_path"
-    select_sql = (
-        "SELECT session_id, "
-        f"{'base_dir' if has_base_dir else 'NULL'}, "
-        f"source_path, {dst_expr}, "
-        f"{'file_hash' if has_hash else 'NULL'}, "
-        "status, "
-        f"{'created_at' if has_created else 'NULL'}, "
-        f"{'updated_at' if has_updated else 'NULL'} "
-        "FROM transaction_ledger "
-        "WHERE session_id IS NOT NULL AND source_path IS NOT NULL AND dest_path IS NOT NULL "
-        f"ORDER BY session_id, {'created_at, ' if has_created else ''}rowid"
+    order_by = (
+        f"session_id, {'created_at, ' if 'created_at' in src_columns else ''}rowid"
     )
-    rows = src_conn.execute(select_sql).fetchall()
+    rows = _query_legacy_sidecar_rows(
+        src_conn,
+        src_columns,
+        require_non_null_paths=True,
+        order_by=order_by,
+    )
     if not rows:
         return 0
 
@@ -240,27 +369,24 @@ def import_sidecar_ledger(src_conn, dst_conn) -> int:
     session_meta: dict[str, tuple[float, str, list[str]]] = {}
     to_insert: list[tuple[Any, ...]] = []
 
-    for sid_raw, base_dir, src, dst, fhash, status_raw, created_at, updated_at in rows:
+    for (
+        sid_raw,
+        _rid,
+        base_dir,
+        src,
+        dst,
+        fhash,
+        status_raw,
+        created_at,
+        updated_at,
+    ) in rows:
         sid = str(sid_raw)
         if sid in existing_sessions:
             continue
         seq = seq_by_session.get(sid, 0) + 1
         seq_by_session[sid] = seq
 
-        status_upper = str(status_raw or "").upper()
-        if status_upper == STATUS_PENDING:
-            state = INTENT
-            error = None
-        elif status_upper in ("MOVED_PHYSICAL", "COMPLETED", "RECONCILED_SUCCESS"):
-            state = DONE
-            error = None
-        elif status_upper in _STRUCTURED_FAILURE_PREFIXES:
-            state = FAILED
-            error = format_move_failure(status_upper)
-        else:
-            state = FAILED
-            error = str(status_raw) if status_raw else None
-
+        state, error = _map_legacy_status(status_raw, accept_intent_alias=False)
         ts = float(created_at if created_at is not None else time.time())
         uts = float(updated_at if updated_at is not None else ts)
         resolved_src = _resolve_legacy_path(base_dir, str(src))
@@ -275,34 +401,18 @@ def import_sidecar_ledger(src_conn, dst_conn) -> int:
 
     if not to_insert:
         return 0
-
-    dst_conn.executemany(
-        """
-        INSERT INTO moves (
-            session_id, seq, src, dst, src_sha256, size, displaced, state,
-            error, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
-        """,
-        to_insert,
-    )
-
-    has_sessions = bool(
-        {row[1] for row in dst_conn.execute('PRAGMA table_info("sessions")')}
-    )
-    if has_sessions:
-        for sid, (ts, bdir, states) in session_meta.items():
-            if INTENT in states:
-                sess_status = "active"
-            elif all(st == FAILED for st in states):
-                sess_status = "failed"
-            else:
-                sess_status = "completed"
-            dst_conn.execute(
-                "INSERT OR IGNORE INTO sessions (session_id, timestamp, base_dir, status) "
-                "VALUES (?, ?, ?, ?)",
-                (sid, ts, bdir, sess_status),
-            )
-    return len(to_insert)
+    session_rows = [
+        (
+            sid,
+            ts,
+            bdir,
+            "active"
+            if INTENT in states
+            else ("failed" if all(st == FAILED for st in states) else "completed"),
+        )
+        for sid, (ts, bdir, states) in session_meta.items()
+    ]
+    return _insert_legacy_moves_and_sessions(dst_conn, to_insert, session_rows)
 
 
 def import_transaction_ledger(conn) -> int:
@@ -313,9 +423,7 @@ def import_transaction_ledger(conn) -> int:
     ``dest_path`` and ``status``), importing only sessions that have no rows in
     ``moves`` yet.
     """
-    columns = {
-        row[1] for row in conn.execute('PRAGMA table_info("transaction_ledger")')
-    }
+    columns = _table_columns(conn, "transaction_ledger")
     if not columns:
         return 0
 
@@ -328,35 +436,17 @@ def import_transaction_ledger(conn) -> int:
     existing_sessions = {
         row[0] for row in conn.execute("SELECT DISTINCT session_id FROM moves")
     }
-    has_step = "step_number" in columns
-    has_id = "id" in columns
-    has_base_dir = "base_dir" in columns
-    has_hash = "file_hash" in columns
-    has_ts = "timestamp" in columns
-    has_item_type = "item_type" in columns
-
     order_parts = ["session_id"]
-    if has_step:
+    if "step_number" in columns:
         order_parts.append("step_number")
-    if has_id:
-        order_parts.append("id")
-    else:
-        order_parts.append("rowid")
+    order_parts.append("id" if "id" in columns else "rowid")
 
-    where_type = "AND COALESCE(item_type, 'file') = 'file' " if has_item_type else ""
-    rows = conn.execute(
-        f"SELECT session_id, "
-        f"{'base_dir' if has_base_dir else 'NULL'}, "
-        f"source_path, destination_path, "
-        f"{'file_hash' if has_hash else 'NULL'}, "
-        f"{'timestamp' if has_ts else 'NULL'} "
-        f"FROM transaction_ledger "
-        f"WHERE session_id IS NOT NULL "
-        f"  AND source_path IS NOT NULL "
-        f"  AND destination_path IS NOT NULL "
-        f"  {where_type}"
-        f"ORDER BY {', '.join(order_parts)}"
-    ).fetchall()
+    rows = _query_legacy_main_tx_rows(
+        conn,
+        columns,
+        filter_file_item_type=True,
+        order_by=", ".join(order_parts),
+    )
     if not rows:
         return 0
 
@@ -373,34 +463,17 @@ def import_transaction_ledger(conn) -> int:
         ts = float(ts_raw if ts_raw is not None else time.time())
         resolved_src = _resolve_legacy_path(base_dir, str(src_rel))
         resolved_dst = _resolve_legacy_path(base_dir, str(dst_rel))
-        to_insert.append((sid, seq, resolved_src, resolved_dst, fhash or None, ts, ts))
+        to_insert.append(
+            (sid, seq, resolved_src, resolved_dst, fhash or None, DONE, None, ts, ts)
+        )
         if sid not in session_meta:
             session_meta[sid] = (ts, str(base_dir or ""))
 
-    if not to_insert:
-        return 0
-
-    conn.executemany(
-        """
-        INSERT INTO moves (
-            session_id, seq, src, dst, src_sha256, size, displaced, state,
-            error, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'done', NULL, ?, ?)
-        """,
+    return _insert_legacy_moves_and_sessions(
+        conn,
         to_insert,
+        [(sid, ts, bdir, "completed") for sid, (ts, bdir) in session_meta.items()],
     )
-
-    has_sessions = bool(
-        {row[1] for row in conn.execute('PRAGMA table_info("sessions")')}
-    )
-    if has_sessions:
-        for sid, (ts, bdir) in session_meta.items():
-            conn.execute(
-                "INSERT OR IGNORE INTO sessions (session_id, timestamp, base_dir, status) "
-                "VALUES (?, ?, ?, 'completed')",
-                (sid, ts, bdir),
-            )
-    return len(to_insert)
 
 
 def migrate_add_moves(conn) -> None:
@@ -658,25 +731,23 @@ def _load_session_summary_entry(
     return summary_rows, dict_map
 
 
-def _build_summary_dict_prototypes(
-    summary_rows: tuple[SessionSummaryRow, ...], history_db_path: str | None
-) -> tuple[dict[str, Any], ...]:
-    if not summary_rows:
-        return ()
-    if history_db_path is None:
-        return tuple(
-            {
-                "session_id": sid,
-                "timestamp": ts,
-                "base_dir": bdir,
-                "status": st,
-                "step_count": sc,
-                "file_count": fc,
-                "trashed_count": tc,
-            }
-            for sid, ts, bdir, st, sc, fc, tc in summary_rows
-        )
-    return tuple(
+@contextmanager
+def _gc_disabled() -> Generator[None]:
+    gc_enabled = gc.isenabled()
+    if gc_enabled:
+        gc.disable()
+    try:
+        yield
+    finally:
+        if gc_enabled:
+            gc.enable()
+
+
+def _build_summary_dicts(
+    rows: Iterable[tuple[Any, ...]], history_db_path: str | None
+) -> list[dict[str, Any]]:
+    extra = {"history_db_path": history_db_path} if history_db_path is not None else {}
+    return [
         {
             "session_id": sid,
             "timestamp": ts,
@@ -685,206 +756,257 @@ def _build_summary_dict_prototypes(
             "step_count": sc,
             "file_count": fc,
             "trashed_count": tc,
-            "history_db_path": history_db_path,
+            **extra,
         }
-        for sid, ts, bdir, st, sc, fc, tc in summary_rows
-    )
+        for sid, ts, bdir, st, sc, fc, tc in rows
+    ]
 
 
 def query_session_summaries(db_path: str) -> list[SessionSummaryRow]:
     """Return ``SessionSummaryRow`` items newest first, counting reversible moves separately from OS Trash exports."""
-    gc_enabled = gc.isenabled()
-    if gc_enabled:
-        gc.disable()
-    try:
+    with _gc_disabled():
         entry = _load_session_summary_entry(db_path)
         if entry is not None:
             return list(entry[0])
         return list(
             map(SessionSummaryRow._make, _execute_session_summary_cursor(db_path))
         )
-    finally:
-        if gc_enabled:
-            gc.enable()
 
 
 def session_summary_dicts(
     db_path: str, *, history_db_path: str | None = None
 ) -> list[dict[str, Any]]:
     """Build standard session summary dicts from ``query_session_summaries``."""
-    gc_enabled = gc.isenabled()
-    if gc_enabled:
-        gc.disable()
-    try:
+    with _gc_disabled():
         entry = _load_session_summary_entry(db_path)
         if entry is not None:
             summary_rows, dict_map = entry
             proto = dict_map.get(history_db_path)
             if proto is None:
-                proto = _build_summary_dict_prototypes(summary_rows, history_db_path)
+                proto = tuple(_build_summary_dicts(summary_rows, history_db_path))
                 if len(dict_map) < 4:
                     dict_map[history_db_path] = proto
             return list(map(dict.copy, proto))
 
-        cur = _execute_session_summary_cursor(db_path)
-        if history_db_path is None:
-            return [
-                {
-                    "session_id": sid,
-                    "timestamp": ts,
-                    "base_dir": bdir,
-                    "status": st,
-                    "step_count": sc,
-                    "file_count": fc,
-                    "trashed_count": tc,
-                }
-                for sid, ts, bdir, st, sc, fc, tc in cur
-            ]
-        return [
-            {
-                "session_id": sid,
-                "timestamp": ts,
-                "base_dir": bdir,
-                "status": st,
-                "step_count": sc,
-                "file_count": fc,
-                "trashed_count": tc,
-                "history_db_path": history_db_path,
-            }
-            for sid, ts, bdir, st, sc, fc, tc in cur
-        ]
-    finally:
-        if gc_enabled:
-            gc.enable()
+        return _build_summary_dicts(
+            _execute_session_summary_cursor(db_path), history_db_path
+        )
 
 
 def _read_legacy_moves_for_session(conn: Any, session_id: str) -> list[Move]:
     """Read legacy ``step_ledger`` or ``transaction_ledger`` rows without mutating ``conn``."""
     sid = str(session_id)
-    step_cols = {row[1] for row in conn.execute('PRAGMA table_info("step_ledger")')}
+    step_cols = _table_columns(conn, "step_ledger")
     if step_cols and "session_id" in step_cols and "target_path" in step_cols:
         src_expr = (
             "COALESCE(source_path, original_path)"
             if "original_path" in step_cols
             else "source_path"
         )
-        hash_expr = "file_hash" if "file_hash" in step_cols else "NULL"
-        ts_expr = "timestamp" if "timestamp" in step_cols else "NULL"
-        order_col = "step_id" if "step_id" in step_cols else "rowid"
-        rows = conn.execute(
-            f"SELECT {src_expr}, target_path, {hash_expr}, {ts_expr} "
+        step_rows = conn.execute(
+            f"SELECT {src_expr}, target_path, "
+            f"{'file_hash' if 'file_hash' in step_cols else 'NULL'}, "
+            f"{'timestamp' if 'timestamp' in step_cols else 'NULL'} "
             f"FROM step_ledger WHERE session_id = ? "
             f"AND {src_expr} IS NOT NULL AND target_path IS NOT NULL "
-            f"ORDER BY {order_col} ASC",
+            f"ORDER BY {'step_id' if 'step_id' in step_cols else 'rowid'} ASC",
             (sid,),
         ).fetchall()
-        if rows:
+        if step_rows:
             return [
-                Move(
-                    session_id=sid,
-                    seq=idx,
-                    src=str(src),
-                    dst=str(dst),
-                    src_sha256=fhash or None,
-                    size=None,
-                    displaced=None,
-                    state=DONE,
-                    error=None,
-                    created_at=float(ts) if ts is not None else None,
-                    updated_at=float(ts) if ts is not None else None,
-                )
-                for idx, (src, dst, fhash, ts) in enumerate(rows, start=1)
+                _legacy_move(sid, idx, str(src), str(dst), fhash, DONE, None, ts, ts)
+                for idx, (src, dst, fhash, ts) in enumerate(step_rows, start=1)
             ]
 
-    tx_cols = {
-        row[1] for row in conn.execute('PRAGMA table_info("transaction_ledger")')
-    }
+    tx_cols = _table_columns(conn, "transaction_ledger")
     if not tx_cols or "session_id" not in tx_cols or "source_path" not in tx_cols:
         return []
 
     if "dest_path" in tx_cols:
-        dst_expr = (
-            "COALESCE(current_dest, dest_path)"
-            if "current_dest" in tx_cols
-            else "dest_path"
-        )
-        bdir_expr = "base_dir" if "base_dir" in tx_cols else "NULL"
-        hash_expr = "file_hash" if "file_hash" in tx_cols else "NULL"
-        status_expr = "status" if "status" in tx_cols else "'COMPLETED'"
-        created_expr = "created_at" if "created_at" in tx_cols else "NULL"
-        updated_expr = "updated_at" if "updated_at" in tx_cols else "NULL"
-        rows = conn.execute(
-            f"SELECT {bdir_expr}, source_path, {dst_expr}, {hash_expr}, "
-            f"{status_expr}, {created_expr}, {updated_expr} "
-            f"FROM transaction_ledger WHERE session_id = ? "
-            f"AND source_path IS NOT NULL AND dest_path IS NOT NULL "
-            f"ORDER BY rowid ASC",
-            (sid,),
-        ).fetchall()
-        legacy_moves: list[Move] = []
-        for idx, (bdir, src, dst, fhash, status_raw, c_at, u_at) in enumerate(
-            rows, start=1
-        ):
-            st_upper = str(status_raw or "").upper()
-            if st_upper in (STATUS_PENDING, "INTENT"):
-                st = INTENT
-                err = None
-            elif st_upper in ("MOVED_PHYSICAL", "COMPLETED", "RECONCILED_SUCCESS"):
-                st = DONE
-                err = None
-            elif st_upper in _STRUCTURED_FAILURE_PREFIXES:
-                st = FAILED
-                err = format_move_failure(st_upper)
-            else:
-                st = FAILED
-                err = str(status_raw) if status_raw else None
-            legacy_moves.append(
-                Move(
-                    session_id=sid,
-                    seq=idx,
-                    src=_resolve_legacy_path(bdir, str(src)),
-                    dst=_resolve_legacy_path(bdir, str(dst)),
-                    src_sha256=fhash or None,
-                    size=None,
-                    displaced=None,
-                    state=st,
-                    error=err,
-                    created_at=float(c_at) if c_at is not None else None,
-                    updated_at=float(u_at) if u_at is not None else None,
-                )
+        rows = _query_legacy_sidecar_rows(conn, tx_cols, session_id=sid)
+        return [
+            _legacy_move(
+                sid,
+                idx,
+                _resolve_legacy_path(bdir, str(src)),
+                _resolve_legacy_path(bdir, str(dst)),
+                fhash,
+                *_map_legacy_status(status_raw, accept_intent_alias=True),
+                c_at,
+                u_at,
             )
-        return legacy_moves
+            for idx, (
+                _s,
+                _r,
+                bdir,
+                src,
+                dst,
+                fhash,
+                status_raw,
+                c_at,
+                u_at,
+            ) in enumerate(rows, start=1)
+        ]
 
     if "destination_path" in tx_cols:
-        bdir_expr = "base_dir" if "base_dir" in tx_cols else "NULL"
-        hash_expr = "file_hash" if "file_hash" in tx_cols else "NULL"
-        ts_expr = "timestamp" if "timestamp" in tx_cols else "NULL"
         order_col = "step_number" if "step_number" in tx_cols else "rowid"
-        rows = conn.execute(
-            f"SELECT {bdir_expr}, source_path, destination_path, {hash_expr}, {ts_expr} "
-            f"FROM transaction_ledger WHERE session_id = ? "
-            f"AND source_path IS NOT NULL AND destination_path IS NOT NULL "
-            f"ORDER BY {order_col} ASC, rowid ASC",
-            (sid,),
-        ).fetchall()
+        rows = _query_legacy_main_tx_rows(
+            conn, tx_cols, session_id=sid, order_by=f"{order_col} ASC, rowid ASC"
+        )
         return [
-            Move(
-                session_id=sid,
-                seq=idx,
-                src=_resolve_legacy_path(bdir, str(src)),
-                dst=_resolve_legacy_path(bdir, str(dst)),
-                src_sha256=fhash or None,
-                size=None,
-                displaced=None,
-                state=DONE,
-                error=None,
-                created_at=float(ts) if ts is not None else None,
-                updated_at=float(ts) if ts is not None else None,
+            _legacy_move(
+                sid,
+                idx,
+                _resolve_legacy_path(bdir, str(src)),
+                _resolve_legacy_path(bdir, str(dst)),
+                fhash,
+                DONE,
+                None,
+                ts,
+                ts,
             )
-            for idx, (bdir, src, dst, fhash, ts) in enumerate(rows, start=1)
+            for idx, (_s, bdir, src, dst, fhash, ts) in enumerate(rows, start=1)
         ]
 
     return []
+
+
+def _build_post_move_db_updates(
+    base_dir: str,
+    src_rel: str,
+    dst_rel: str,
+    *,
+    file_hash: str | None = None,
+    root_folder_as_none: bool = False,
+    exclude_verified_folder: str | None = None,
+) -> list[dict[str, Any]]:
+    raw_folder = os.path.dirname(dst_rel).replace("\\", "/")
+    if root_folder_as_none:
+        stripped = raw_folder.strip("/")
+        target_folder: str | None = stripped if stripped and stripped != "." else None
+    else:
+        target_folder = raw_folder
+    updates: list[dict[str, Any]] = []
+    if file_hash and (
+        exclude_verified_folder is None or target_folder != exclude_verified_folder
+    ):
+        updates.append(
+            {"type": "verified_target", "args": (base_dir, file_hash, target_folder)}
+        )
+    updates.append({"type": "document_path", "args": (base_dir, src_rel, dst_rel)})
+    return updates
+
+
+def _apply_document_path_update(db: Any, upd: dict[str, Any]) -> None:
+    if upd.get("clear_verified_target"):
+        try:
+            db.update_document_path(*upd["args"], clear_verified_target=True)
+        except TypeError:
+            db.update_document_path(*upd["args"])
+    else:
+        db.update_document_path(*upd["args"])
+
+
+def _flush_db_batch_updates(
+    db: Any,
+    db_path: str | None,
+    batch: list[dict[str, Any]],
+    *,
+    extra_conn_ops: Callable[[Any], None] | None = None,
+    require_extra_for_coalesce: bool = False,
+    disallowed_db_overrides: Sequence[str] = ("execute_batch_updates",),
+    owner: Any = None,
+    disallowed_owner_overrides: Sequence[str] = (),
+    catch_coalesce_error: bool = False,
+    coalesce_error_msg: str | None = None,
+    batch_error_msg: str | None = None,
+    include_verified_target: bool = False,
+    per_item_error_msg: str | None = None,
+    log: logging.Logger = logger,
+) -> tuple[bool, bool]:
+    db_dict = getattr(db, "__dict__", {}) if db is not None else {}
+    owner_dict = getattr(owner, "__dict__", {}) if owner is not None else {}
+    shares_store = (
+        db is not None
+        and bool(db_path)
+        and hasattr(db, "execute_batch_updates")
+        and not any(a in db_dict for a in disallowed_db_overrides)
+        and hasattr(db, "db_path")
+        and os.path.abspath(str(db.db_path)) == os.path.abspath(str(db_path))
+        and not any(a in owner_dict for a in disallowed_owner_overrides)
+    )
+    if shares_store and (extra_conn_ops is not None or not require_extra_for_coalesce):
+        if not catch_coalesce_error:
+            db.execute_batch_updates(batch, extra_conn_ops=extra_conn_ops)
+            return True, True
+        try:
+            db.execute_batch_updates(batch, extra_conn_ops=extra_conn_ops)
+            return True, True
+        except Exception as exc:  # noqa: BLE001 - fall back to independent commits if DB sync fails
+            if coalesce_error_msg:
+                log.warning(coalesce_error_msg, exc)
+
+    handled_batch_directly = False
+    if db is not None and batch:
+        can_use_batch = hasattr(db, "execute_batch_updates") and (
+            "update_document_path" not in disallowed_db_overrides
+            or "update_document_path" not in db_dict
+        )
+        if can_use_batch:
+            try:
+                db.execute_batch_updates(batch)
+                handled_batch_directly = True
+            except Exception as exc:  # noqa: BLE001 - best-effort DB sync on recovery/undo
+                if batch_error_msg:
+                    log.warning(batch_error_msg, exc)
+        else:
+            for upd in batch:
+                try:
+                    utype = upd.get("type")
+                    if (
+                        include_verified_target
+                        and utype == "verified_target"
+                        and hasattr(db, "set_user_verified_target")
+                    ):
+                        db.set_user_verified_target(*upd["args"])
+                    elif utype == "document_path" and hasattr(
+                        db, "update_document_path"
+                    ):
+                        _apply_document_path_update(db, upd)
+                except Exception as exc:  # noqa: BLE001 - best-effort DB sync on recovery/undo
+                    if per_item_error_msg:
+                        log.debug(per_item_error_msg, exc)
+                    elif batch_error_msg:
+                        log.warning(batch_error_msg, exc)
+                        break
+
+    return False, handled_batch_directly
+
+
+def _update_move_state_on_conn(
+    conn: Any,
+    session_id: str,
+    seq: int,
+    state: str,
+    allowed: tuple[str, ...],
+    *,
+    dst: str | None = None,
+    displaced: str | None = None,
+    error: str | None = None,
+    updated_at: float,
+) -> int:
+    cursor = conn.execute(
+        f"""
+        UPDATE moves
+        SET state = ?, dst = COALESCE(?, dst),
+            displaced = COALESCE(?, displaced),
+            error = COALESCE(?, error), updated_at = ?
+        WHERE session_id = ? AND seq = ?
+          AND state IN ({", ".join("?" for _ in allowed)})
+        """,
+        (state, dst, displaced, error, updated_at, session_id, seq, *allowed),
+    )
+    return cursor.rowcount
 
 
 class _InlineWriter:
@@ -1089,47 +1211,24 @@ class MoveLedger(LifecycleTelemetryMixin):
             ).fetchall()
 
         if not rows:
-            tx_cols = {
-                r[1] for r in conn.execute('PRAGMA table_info("transaction_ledger")')
-            }
+            tx_cols = _table_columns(conn, "transaction_ledger")
             if tx_cols and "session_id" in tx_cols and "source_path" in tx_cols:
-                dst_col = (
-                    "COALESCE(current_dest, dest_path)"
-                    if "current_dest" in tx_cols and "dest_path" in tx_cols
-                    else ("dest_path" if "dest_path" in tx_cols else "destination_path")
+                tx_rows = _query_legacy_sidecar_rows(
+                    conn,
+                    tx_cols,
+                    session_id=session_id,
+                    default_status="'PENDING'",
+                    require_non_null_paths=False,
+                    order_by="rowid ASC",
+                    allow_destination_path_fallback=True,
+                    default_base_dir_sql="''",
                 )
-                bdir_expr = "COALESCE(base_dir, '')" if "base_dir" in tx_cols else "''"
-                hash_expr = "file_hash" if "file_hash" in tx_cols else "NULL"
-                status_expr = "status" if "status" in tx_cols else "'PENDING'"
-                created_expr = "created_at" if "created_at" in tx_cols else "NULL"
-                updated_expr = "updated_at" if "updated_at" in tx_cols else "NULL"
-                tx_params: list[Any] = []
-                tx_where = ""
-                if session_id is not None:
-                    tx_where = " WHERE session_id = ?"
-                    tx_params.append(str(session_id))
-                tx_rows = conn.execute(
-                    f"""
-                    SELECT session_id, rowid, source_path, {dst_col}, {hash_expr},
-                           {status_expr}, {created_expr}, {updated_expr}, {bdir_expr}
-                    FROM transaction_ledger{tx_where}
-                    ORDER BY rowid ASC
-                    """,
-                    tx_params,
-                ).fetchall()
-                for sid, rid, src, dst, fhash, st_raw, c_at, u_at, bdir in tx_rows:
-                    st_up = str(st_raw or "").upper()
-                    if st_up in (STATUS_PENDING, "INTENT"):
-                        mapped_state = INTENT
-                        mapped_err = None
-                    elif st_up in ("MOVED_PHYSICAL", "COMPLETED", "RECONCILED_SUCCESS"):
+                for sid, rid, bdir, src, dst, fhash, st_raw, c_at, u_at in tx_rows:
+                    mapped_state, mapped_err = _map_legacy_status(
+                        st_raw, accept_intent_alias=True
+                    )
+                    if mapped_state == DONE:
                         continue
-                    elif st_up in _STRUCTURED_FAILURE_PREFIXES:
-                        mapped_state = FAILED
-                        mapped_err = format_move_failure(st_up)
-                    else:
-                        mapped_state = FAILED
-                        mapped_err = str(st_raw) if st_raw else None
                     if (aborted_only or failed_only) and mapped_state != FAILED:
                         continue
                     if not include_failed and mapped_state != INTENT:
@@ -1286,63 +1385,50 @@ class MoveLedger(LifecycleTelemetryMixin):
             pending_completions.clear()
             pending_db_updates.clear()
 
-            can_coalesce = (
-                db is not None
-                and hasattr(db, "execute_batch_updates")
-                and "execute_batch_updates" not in getattr(db, "__dict__", {})
-                and hasattr(db, "db_path")
-                and os.path.abspath(str(db.db_path)) == os.path.abspath(self.db_path)
-                and "mark_done" not in self.__dict__
-                and "mark_verified" not in self.__dict__
-                and "mark_failed" not in self.__dict__
+            coalesced, _ = _flush_db_batch_updates(
+                db,
+                self.db_path,
+                db_updates_to_commit,
+                extra_conn_ops=lambda conn: self._apply_completions_on_conn(
+                    conn, "", completions_to_commit
+                ),
+                owner=self,
+                disallowed_owner_overrides=(
+                    "mark_done",
+                    "mark_verified",
+                    "mark_failed",
+                ),
+                catch_coalesce_error=True,
+                coalesce_error_msg="Coalesced reconciliation batch failed (%s); retrying ledger update separately.",
+                batch_error_msg="Reconciliation batch DB roll-forward failed: %s",
+                include_verified_target=True,
+                per_item_error_msg="Reconciliation DB update skipped: %s",
+                log=logger,
             )
-            if can_coalesce:
-                try:
-                    db.execute_batch_updates(
-                        db_updates_to_commit,
-                        extra_conn_ops=lambda conn: self._apply_completions_on_conn(
-                            conn, "", completions_to_commit
-                        ),
-                    )
-                    return
-                except Exception as exc:  # noqa: BLE001 - fall back to independent commits if DB sync fails
-                    logger.warning(
-                        "Coalesced reconciliation batch failed (%s); retrying ledger update separately.",
-                        exc,
-                    )
-
-            if db and db_updates_to_commit:
-                if hasattr(db, "execute_batch_updates"):
-                    try:
-                        db.execute_batch_updates(db_updates_to_commit)
-                    except Exception as exc:  # noqa: BLE001 - best-effort DB sync on crash recovery
-                        logger.warning(
-                            "Reconciliation batch DB roll-forward failed: %s", exc
-                        )
-                else:
-                    for upd in db_updates_to_commit:
-                        try:
-                            if upd["type"] == "verified_target" and hasattr(
-                                db, "set_user_verified_target"
-                            ):
-                                db.set_user_verified_target(*upd["args"])
-                            elif upd["type"] == "document_path" and hasattr(
-                                db, "update_document_path"
-                            ):
-                                if upd.get("clear_verified_target"):
-                                    try:
-                                        db.update_document_path(
-                                            *upd["args"], clear_verified_target=True
-                                        )
-                                    except TypeError:
-                                        db.update_document_path(*upd["args"])
-                                else:
-                                    db.update_document_path(*upd["args"])
-                        except Exception as exc:  # noqa: BLE001
-                            logger.debug("Reconciliation DB update skipped: %s", exc)
-
-            if completions_to_commit:
+            if not coalesced and completions_to_commit:
                 self.complete_moves("", completions_to_commit)
+
+        def _queue_failed(
+            sid_val: str, seq_val: int, code: str, reason: str | None = None
+        ) -> None:
+            pending_completions.append(
+                {
+                    "session_id": sid_val,
+                    "seq": seq_val,
+                    "state": FAILED,
+                    "error": format_move_failure(code, reason),
+                }
+            )
+
+        def _queue_reset_doc_path(bdir: str, s_rel: str) -> None:
+            if db and bdir:
+                pending_db_updates.append(
+                    {
+                        "type": "document_path",
+                        "args": (bdir, s_rel, s_rel),
+                        "clear_verified_target": True,
+                    }
+                )
 
         for entry in incomplete:
             entry_id = entry["entry_id"]
@@ -1380,37 +1466,22 @@ class MoveLedger(LifecycleTelemetryMixin):
                         hash_ok = False
 
                 if not hash_ok:
-                    pending_completions.append(
-                        {
-                            "session_id": sid,
-                            "seq": seq,
-                            "state": FAILED,
-                            "error": format_move_failure(
-                                STATUS_FAILED_CONFLICT,
-                                "Destination file content does not match recorded source hash; file preserved.",
-                            ),
-                        }
+                    _queue_failed(
+                        sid,
+                        seq,
+                        STATUS_FAILED_CONFLICT,
+                        "Destination file content does not match recorded source hash; file preserved.",
                     )
                 else:
                     if db and base_dir:
-                        raw_folder = (
-                            os.path.dirname(dst_rel).replace("\\", "/").strip("/")
-                        )
-                        target_folder = (
-                            raw_folder if raw_folder and raw_folder != "." else None
-                        )
-                        if expected_hash:
-                            pending_db_updates.append(
-                                {
-                                    "type": "verified_target",
-                                    "args": (base_dir, expected_hash, target_folder),
-                                }
+                        pending_db_updates.extend(
+                            _build_post_move_db_updates(
+                                base_dir,
+                                src_rel,
+                                dst_rel,
+                                file_hash=expected_hash,
+                                root_folder_as_none=True,
                             )
-                        pending_db_updates.append(
-                            {
-                                "type": "document_path",
-                                "args": (base_dir, src_rel, dst_rel),
-                            }
                         )
                     pending_completions.append(
                         {
@@ -1436,22 +1507,8 @@ class MoveLedger(LifecycleTelemetryMixin):
                             dst,
                             exc,
                         )
-                if db and base_dir:
-                    pending_db_updates.append(
-                        {
-                            "type": "document_path",
-                            "args": (base_dir, src_rel, src_rel),
-                            "clear_verified_target": True,
-                        }
-                    )
-                pending_completions.append(
-                    {
-                        "session_id": sid,
-                        "seq": seq,
-                        "state": FAILED,
-                        "error": format_move_failure(STATUS_ABORTED),
-                    }
-                )
+                _queue_reset_doc_path(base_dir, src_rel)
+                _queue_failed(sid, seq, STATUS_ABORTED)
                 reconciled_count += 1
 
             elif src_exists and dst_exists:
@@ -1461,40 +1518,23 @@ class MoveLedger(LifecycleTelemetryMixin):
                             os.unlink(dst)
                         else:
                             resilient_remove(dst)
-                        if db and base_dir:
-                            pending_db_updates.append(
-                                {
-                                    "type": "document_path",
-                                    "args": (base_dir, src_rel, src_rel),
-                                    "clear_verified_target": True,
-                                }
-                            )
-                        pending_completions.append(
-                            {
-                                "session_id": sid,
-                                "seq": seq,
-                                "state": FAILED,
-                                "error": format_move_failure(
-                                    STATUS_ABORTED,
-                                    "Incomplete move left duplicate destination; duplicate removed and source preserved.",
-                                ),
-                            }
+                        _queue_reset_doc_path(base_dir, src_rel)
+                        _queue_failed(
+                            sid,
+                            seq,
+                            STATUS_ABORTED,
+                            "Incomplete move left duplicate destination; duplicate removed and source preserved.",
                         )
                     except OSError as exc:
                         logger.warning(
                             "Could not remove duplicate destination during reconciliation: %s",
                             exc,
                         )
-                        pending_completions.append(
-                            {
-                                "session_id": sid,
-                                "seq": seq,
-                                "state": FAILED,
-                                "error": format_move_failure(
-                                    STATUS_FAILED_CONFLICT,
-                                    f"Reconciliation conflict for {entry_id}: duplicate destination could not be removed: {exc}",
-                                ),
-                            }
+                        _queue_failed(
+                            sid,
+                            seq,
+                            STATUS_FAILED_CONFLICT,
+                            f"Reconciliation conflict for {entry_id}: duplicate destination could not be removed: {exc}",
                         )
                 else:
                     logger.warning(
@@ -1503,33 +1543,12 @@ class MoveLedger(LifecycleTelemetryMixin):
                         dst,
                         src,
                     )
-                    if db and base_dir:
-                        pending_db_updates.append(
-                            {
-                                "type": "document_path",
-                                "args": (base_dir, src_rel, src_rel),
-                                "clear_verified_target": True,
-                            }
-                        )
-                    pending_completions.append(
-                        {
-                            "session_id": sid,
-                            "seq": seq,
-                            "state": FAILED,
-                            "error": format_move_failure(STATUS_FAILED_CONFLICT),
-                        }
-                    )
+                    _queue_reset_doc_path(base_dir, src_rel)
+                    _queue_failed(sid, seq, STATUS_FAILED_CONFLICT)
                 reconciled_count += 1
 
             else:
-                pending_completions.append(
-                    {
-                        "session_id": sid,
-                        "seq": seq,
-                        "state": FAILED,
-                        "error": format_move_failure(STATUS_FAILED_MISSING),
-                    }
-                )
+                _queue_failed(sid, seq, STATUS_FAILED_MISSING)
                 reconciled_count += 1
 
             if len(pending_completions) >= batch_size:
@@ -1568,17 +1587,12 @@ class MoveLedger(LifecycleTelemetryMixin):
 
     def purge_completed(self, session_id: str | None = None) -> int:
         """Delete completed (``done``, ``verified``, and ``exported_to_trash``) move records."""
+        where = "state IN ('done', 'verified', 'exported_to_trash')"
+        params: tuple[Any, ...] = ()
         if session_id is not None:
-            return self._writer.execute_write(
-                self._delete_where,
-                "state IN ('done', 'verified', 'exported_to_trash') AND session_id = ?",
-                (str(session_id),),
-            )
-        return self._writer.execute_write(
-            self._delete_where,
-            "state IN ('done', 'verified', 'exported_to_trash')",
-            (),
-        )
+            where += " AND session_id = ?"
+            params = (str(session_id),)
+        return self._writer.execute_write(self._delete_where, where, params)
 
     def purge_failed(
         self, session_id: str | None = None, status_filter: str | None = None
@@ -1589,10 +1603,7 @@ class MoveLedger(LifecycleTelemetryMixin):
         if session_id is not None:
             clauses.append("session_id = ?")
             params.append(str(session_id))
-        if status_filter == STATUS_ABORTED:
-            clauses.append("(error = ? OR error LIKE ?)")
-            params.extend([STATUS_ABORTED, f"{STATUS_ABORTED}:%"])
-        elif status_filter:
+        if status_filter:
             clauses.append("(error = ? OR error LIKE ?)")
             params.extend([status_filter, f"{status_filter}:%"])
         return self._writer.execute_write(
@@ -1675,22 +1686,19 @@ class MoveLedger(LifecycleTelemetryMixin):
             sid = str(item.get("session_id") or session_id)
             seq = int(item["seq"])
             state = str(item["state"])
-            dst = item.get("dst")
-            displaced = item.get("displaced")
-            error = item.get("error")
             allowed = _BATCH_ALLOWED_FROM[state]
-            cursor = conn.execute(
-                f"""
-                UPDATE moves
-                SET state = ?, dst = COALESCE(?, dst),
-                    displaced = COALESCE(?, displaced),
-                    error = COALESCE(?, error), updated_at = ?
-                WHERE session_id = ? AND seq = ?
-                  AND state IN ({", ".join("?" for _ in allowed)})
-                """,
-                (state, dst, displaced, error, now, sid, seq, *allowed),
+            rowcount = _update_move_state_on_conn(
+                conn,
+                sid,
+                seq,
+                state,
+                allowed,
+                dst=item.get("dst"),
+                displaced=item.get("displaced"),
+                error=item.get("error"),
+                updated_at=now,
             )
-            if cursor.rowcount != 1 and item.get("required", True):
+            if rowcount != 1 and item.get("required", True):
                 raise ValueError(
                     f"Move {sid}#{seq} cannot become {state!r}: "
                     f"it is missing or not in {allowed}."
@@ -1710,18 +1718,17 @@ class MoveLedger(LifecycleTelemetryMixin):
     def _transition(
         self, session_id, seq, state, dst=None, displaced=None, error=None
     ) -> bool:
-        allowed = _ALLOWED_FROM[state]
         conn = get_db_connection(self.db_path)
         with conn:
-            cursor = conn.execute(
-                f"""
-                UPDATE moves
-                SET state = ?, dst = COALESCE(?, dst),
-                    displaced = COALESCE(?, displaced),
-                    error = COALESCE(?, error), updated_at = ?
-                WHERE session_id = ? AND seq = ?
-                  AND state IN ({", ".join("?" for _ in allowed)})
-                """,
-                (state, dst, displaced, error, time.time(), session_id, seq, *allowed),
+            rowcount = _update_move_state_on_conn(
+                conn,
+                session_id,
+                seq,
+                state,
+                _ALLOWED_FROM[state],
+                dst=dst,
+                displaced=displaced,
+                error=error,
+                updated_at=time.time(),
             )
-        return cursor.rowcount == 1
+        return rowcount == 1
