@@ -11,7 +11,7 @@ from app.ui.a11y import inspect_tui_component
 from app.ui.modals.wizard import PRIVACY_GUARANTEE_ANNOUNCEMENT, WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
 @pytest.fixture(autouse=True)
@@ -578,9 +578,23 @@ def test_wizard_80x24_unchecked_starter_packs_live_rule_counter_and_finish_toast
     asyncio.run(_test())
 
 
-def test_wizard_downloads_preset_suggests_packs_and_stages_disabled(tmp_path):
-    """Pressing Downloads preset suggests Downloads starter packs, previews target folders, and stages disabled rules."""
-    from textual.widgets import Button, Checkbox, Label
+def test_wizard_downloads_and_documents_presets_activate_recommended_packs(
+    tmp_path, monkeypatch
+):
+    """Downloads and Documents presets select recommended packs as active by default, preserve manual toggles, and apply active rules on Finish."""
+    from unittest.mock import patch
+
+    from textual.widgets import Button, Checkbox, Collapsible, Input, Label
+
+    from app.core.rule_templates import get_recommended_starter_pack_ids
+
+    fake_home = tmp_path / "home"
+    fake_downloads = fake_home / "Downloads"
+    fake_documents = fake_home / "Documents"
+    fake_downloads.mkdir(parents=True)
+    fake_documents.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
 
     async def _test():
         settings = AppSettings(filepath=str(tmp_path / "settings.json"))
@@ -591,34 +605,207 @@ def test_wizard_downloads_preset_suggests_packs_and_stages_disabled(tmp_path):
             app.push_screen(modal)
             await pilot.pause(0.05)
 
-            # Press Downloads preset
+            # Secondary sections start collapsed while essential controls are mounted
+            starter_col = modal.query_one(
+                "#wizard-starter-packs-collapsible", Collapsible
+            )
+            adv_col = modal.query_one(
+                "#wizard-advanced-options-collapsible", Collapsible
+            )
+            assert starter_col.collapsed is True
+            assert adv_col.collapsed is True
+            assert (
+                modal.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
+            )
+
+            # Press Downloads preset -> 3 Downloads packs active
             modal.query_one("#preset-downloads", Button).press()
             await pilot.pause(0.05)
 
-            assert (
-                modal.query_one("#chk-template-media_downloads", Checkbox).value is True
-            )
-            assert (
-                modal.query_one("#chk-template-screenshots_captures", Checkbox).value
-                is True
-            )
-            assert (
-                modal.query_one("#chk-template-installers_packages", Checkbox).value
-                is True
-            )
+            dl_packs = get_recommended_starter_pack_ids("downloads")
+            assert len(dl_packs) == 3
+            for pack_id in dl_packs:
+                assert (
+                    modal.query_one(f"#chk-template-{pack_id}", Checkbox).value is True
+                )
 
             summary_text = str(
                 modal.query_one("#lbl-wizard-rule-summary", Label).render()
             )
+            assert "[active]" in summary_text
             assert "-> Ebooks" in summary_text
-            assert modal.query_one("#chk-wizard-stage-disabled", Checkbox).value is True
+            assert (
+                modal.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
+            )
 
-            # Switching to Documents clears auto-suggested Downloads packs cleanly
+            # Manually toggle a non-preset pack and switch to Documents -> clears Downloads packs, selects 6 Documents packs, preserves manual pack
+            modal.query_one("#chk-template-developer_workspace", Checkbox).value = True
+            await pilot.pause(0.05)
             modal.query_one("#preset-documents", Button).press()
             await pilot.pause(0.05)
+
+            for pack_id in dl_packs:
+                assert (
+                    modal.query_one(f"#chk-template-{pack_id}", Checkbox).value is False
+                )
+            doc_packs = get_recommended_starter_pack_ids("documents")
+            assert len(doc_packs) == 6
+            for pack_id in doc_packs:
+                assert (
+                    modal.query_one(f"#chk-template-{pack_id}", Checkbox).value is True
+                )
             assert (
-                modal.query_one("#chk-template-media_downloads", Checkbox).value
-                is False
+                modal.query_one("#chk-template-developer_workspace", Checkbox).value
+                is True
             )
+
+            doc_summary = str(
+                modal.query_one("#lbl-wizard-rule-summary", Label).render()
+            )
+            assert "[active]" in doc_summary
+            assert "(7 packs)" in doc_summary
+
+            # Finish applies Documents packs as active KEYWORD_RULES and enabled POLICIES
+            modal.query_one("#input-dir", Input).value = str(fake_documents)
+            await pilot.pause(0.05)
+            with patch.object(app, "action_scan_directory") as mock_scan:
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+                mock_scan.assert_called_once()
+
+            scoped_docs = settings.for_folder(str(fake_documents))
+            assert "invoice" in scoped_docs.KEYWORD_RULES
+            assert "contract" in scoped_docs.KEYWORD_RULES
+            assert "resume" in scoped_docs.KEYWORD_RULES
+            assert len(scoped_docs.POLICIES) > 0
+            assert all(p.get("enabled", True) is True for p in scoped_docs.POLICIES)
+
+            # Open wizard again, pick Downloads preset, and Finish -> applies Downloads packs as active rules
+            modal2 = WizardModal(settings, current_dir=str(fake_downloads))
+            app.push_screen(modal2)
+            await pilot.pause(0.05)
+            modal2.query_one("#preset-downloads", Button).press()
+            await pilot.pause(0.05)
+            modal2.query_one("#input-dir", Input).value = str(fake_downloads)
+            await pilot.pause(0.05)
+            with patch.object(app, "action_scan_directory") as mock_scan2:
+                modal2.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+                mock_scan2.assert_called_once()
+
+            scoped_dl = settings.for_folder(str(fake_downloads))
+            assert "ebook" in scoped_dl.KEYWORD_RULES
+            assert "screen_recording" in scoped_dl.KEYWORD_RULES
+            assert len(scoped_dl.POLICIES) > 0
+            assert all(p.get("enabled", True) is True for p in scoped_dl.POLICIES)
+
+    asyncio.run(_test())
+
+
+def test_wizard_collapsed_sections_expand_and_save_advanced_choices(tmp_path):
+    """Expanding collapsed sections allows staging rules disabled, toggling packs, setting proxy, and enabling quarantine."""
+    from unittest.mock import patch
+
+    from textual.widgets import Button, Checkbox, Collapsible, Input, Label, Switch
+
+    async def _test():
+        ws = tmp_path / "adv_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 35)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            starter_col = modal.query_one(
+                "#wizard-starter-packs-collapsible", Collapsible
+            )
+            adv_col = modal.query_one(
+                "#wizard-advanced-options-collapsible", Collapsible
+            )
+            assert starter_col.collapsed is True
+            assert adv_col.collapsed is True
+
+            # Expand both sections
+            starter_col.collapsed = False
+            adv_col.collapsed = False
+            await pilot.pause(0.05)
+            assert starter_col.collapsed is False
+            assert adv_col.collapsed is False
+
+            # Configure starter staging + pack + proxy + quarantine switches
+            modal.query_one("#chk-wizard-stage-disabled", Checkbox).value = True
+            modal.query_one("#chk-template-financial_tax", Checkbox).value = True
+            modal.query_one(
+                "#input-wizard-proxy", Input
+            ).value = "http://proxy.internal:3128"
+            modal.query_one("#switch-wizard-quarantine-critical", Switch).value = True
+            modal.query_one("#switch-wizard-quarantine-high", Switch).value = True
+            await pilot.pause(0.05)
+
+            summary = str(modal.query_one("#lbl-wizard-rule-summary", Label).render())
+            assert "[staged disabled]" in summary
+
+            with patch.object(app, "action_scan_directory") as mock_scan:
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+                mock_scan.assert_called_once()
+
+            assert settings.PROXY == "http://proxy.internal:3128"
+            assert settings.AUTO_QUARANTINE_RATINGS == ["CRITICAL", "HIGH"]
+            scoped = settings.for_folder(str(ws))
+            assert "invoice" in scoped.DISABLED_KEYWORD_RULES
+            assert "invoice" not in scoped.KEYWORD_RULES
+            assert len(scoped.POLICIES) > 0
+            assert all(p.get("enabled") is False for p in scoped.POLICIES)
+
+    asyncio.run(_test())
+
+
+def test_wizard_playground_sync_works_while_starter_packs_collapsed(tmp_path):
+    """Bidirectional sync with SamplePlaygroundModal updates starter packs and summary while collapsed."""
+    from textual.widgets import Button, Checkbox, Collapsible, Label
+
+    from app.ui.modals.sample_playground import SamplePlaygroundModal
+
+    async def _test():
+        ws = tmp_path / "pg_sync_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            starter_col = modal.query_one(
+                "#wizard-starter-packs-collapsible", Collapsible
+            )
+            assert starter_col.collapsed is True
+
+            modal.query_one("#btn-open-playground", Button).press()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, SamplePlaygroundModal)
+
+            pg = app.screen
+            pg.query_one("#chk-playground-pack-legal_contracts", Checkbox).value = True
+            pg.query_one("#chk-playground-stage-disabled", Checkbox).value = False
+            await pilot.pause(0.05)
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, WizardModal)
+            assert starter_col.collapsed is True
+            assert (
+                modal.query_one("#chk-template-legal_contracts", Checkbox).value is True
+            )
+            assert (
+                modal.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
+            )
+            summary = str(modal.query_one("#lbl-wizard-rule-summary", Label).render())
+            assert "[active]" in summary
 
     asyncio.run(_test())

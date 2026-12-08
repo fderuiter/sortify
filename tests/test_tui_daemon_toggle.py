@@ -10,7 +10,10 @@ from textual.widgets import Static
 from app.config import AppSettings
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_scan_daemon"),
+    pytest.mark.cross_platform,
+]
 
 
 @pytest.fixture(autouse=True)

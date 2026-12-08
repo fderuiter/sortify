@@ -588,33 +588,6 @@ class FileRenamerEngine:
         safe_kw = sanitize_name("_".join(keywords))
         return safe_kw, (used_semantic and bool(safe_kw))
 
-    def _generate_rename_proposal(
-        self,
-        original_filename: str,
-        text: str,
-        stop_words: set[str] | None = None,
-        file_date: str | None = None,
-        category: str = "",
-        seq: int = 1,
-        file_path: str | None = None,
-        *,
-        allow_lazy_read: bool = False,
-        base_dir: str | None = None,
-    ) -> tuple[str, str | None]:
-        """Generate ``(proposed_filename, rename_source)`` honoring literal stems and consent."""
-        proposed_fn, rename_source, _ = self._generate_rename_proposal_with_keywords(
-            original_filename=original_filename,
-            text=text,
-            stop_words=stop_words,
-            file_date=file_date,
-            category=category,
-            seq=seq,
-            file_path=file_path,
-            allow_lazy_read=allow_lazy_read,
-            base_dir=base_dir,
-        )
-        return proposed_fn, rename_source
-
     def _generate_rename_proposal_with_keywords(
         self,
         original_filename: str,

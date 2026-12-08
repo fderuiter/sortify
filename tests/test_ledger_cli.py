@@ -460,3 +460,300 @@ def test_reconcile_warns_when_acquire_services_fails_in_text_and_json(
         captured_text = capsys.readouterr()
         assert "skipping document path sync" in captured_text.err
         assert "reconciled 1 entry" in captured_text.err.lower()
+
+
+def test_register_retry_subparser():
+    """Verify ledger retry subparser registration and argument parsing."""
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="subcommand")
+    register_subparser(subparsers)
+
+    args = parser.parse_args(
+        [
+            "ledger",
+            "retry",
+            "--session-id",
+            "sess_1",
+            "--entry-id",
+            "sess_1:1",
+            "--entry-id",
+            "sess_1:2",
+            "--dry-run",
+            "--ledger-db",
+            "/tmp/custom.db",
+            "--json",
+        ]
+    )
+    assert args.subcommand == "ledger"
+    assert args.ledger_command == "retry"
+    assert args.session_id == "sess_1"
+    assert args.entry_id == ["sess_1:1", "sess_1:2"]
+    assert args.dry_run is True
+    assert args.ledger_db == "/tmp/custom.db"
+    assert args.json is True
+
+    args_latest = parser.parse_args(["ledger", "retry", "--latest"])
+    assert args_latest.latest is True
+    assert args_latest.session_id is None
+
+
+def test_ledger_retry_conflicting_latest_and_session_id(capsys):
+    """Verify combining --latest and --session-id exits with code 2."""
+    settings = AppSettings()
+    args = argparse.Namespace(
+        subcommand="ledger",
+        ledger_command="retry",
+        ledger_db=None,
+        session_id="sess_1",
+        latest=True,
+        entry_id=None,
+        dry_run=False,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args, settings)
+    assert exc.value.code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error_code"] == "INVALID_ARGUMENT"
+    assert payload.get("hint")
+
+
+def test_ledger_retry_dry_run_is_strictly_read_only(tmp_path, capsys):
+    """Verify ledger retry --dry-run --json lists eligible failed entries without moving files or writing to DB."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    src = workspace / "invoice.txt"
+    dst = workspace / "Finance" / "invoice.txt"
+    src.write_text("invoice body", encoding="utf-8")
+
+    db_path = tmp_path / "retry_dry.db"
+    ledger = MoveLedger(db_path=str(db_path), auto_init=True)
+    seq = ledger.record_intent("sess_dry", str(src), str(dst))
+    ledger.mark_failed("sess_dry", seq, "PermissionError: locked")
+
+    before_moves = ledger.list_moves("sess_dry")
+    settings = AppSettings()
+    args = argparse.Namespace(
+        subcommand="ledger",
+        ledger_command="retry",
+        ledger_db=str(db_path),
+        session_id="sess_dry",
+        latest=False,
+        entry_id=None,
+        dry_run=True,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_ledger_command(args, settings)
+    assert exc.value.code == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "success"
+    assert payload["dry_run"] is True
+    assert payload["eligible_count"] == 1
+    assert payload["entries"][0]["entry_id"] == f"sess_dry:{seq}"
+    assert src.exists()
+    assert not dst.exists()
+    assert ledger.list_moves("sess_dry") == before_moves
+
+    # Non-existent DB path in --dry-run must not even create a file
+    missing_db = tmp_path / "does_not_exist.db"
+    args_missing = argparse.Namespace(
+        subcommand="ledger",
+        ledger_command="retry",
+        ledger_db=str(missing_db),
+        session_id=None,
+        latest=False,
+        entry_id=None,
+        dry_run=True,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc2:
+        handle_ledger_command(args_missing, settings)
+    assert exc2.value.code == 0
+    payload2 = json.loads(capsys.readouterr().out)
+    assert payload2["eligible_count"] == 0
+    assert not missing_db.exists()
+
+
+def test_ledger_retry_session_id_and_idempotency(tmp_path, monkeypatch, capsys):
+    """Verify ledger retry executes journaled retry, verifies SHA-256, and is idempotent on second run."""
+    from app.core import services
+    from app.core.db_conn import clear_connection_cache
+    from app.core.moves import VERIFIED
+
+    app_dir = tmp_path / "app_store"
+    keys_dir = tmp_path / "keys_store"
+    app_dir.mkdir()
+    keys_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
+    clear_connection_cache()
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    src = workspace / "report.txt"
+    dst = workspace / "Reports" / "report.txt"
+    src.write_text("quarterly report contents", encoding="utf-8")
+
+    try:
+        with services.acquire_services() as lease:
+            sid = lease.history.start_session(str(workspace))
+            seq = lease.history.moves.record_intent(sid, str(src), str(dst))
+            lease.history.moves.mark_failed(sid, seq, "PermissionError: locked")
+
+        settings = AppSettings()
+        args = argparse.Namespace(
+            subcommand="ledger",
+            ledger_command="retry",
+            ledger_db=None,
+            session_id=sid,
+            latest=False,
+            entry_id=None,
+            dry_run=False,
+            json=True,
+            quiet=False,
+        )
+
+        # First retry succeeds and moves the file
+        with pytest.raises(SystemExit) as exc1:
+            handle_ledger_command(args, settings)
+        assert exc1.value.code == 0
+        payload1 = json.loads(capsys.readouterr().out)
+        assert payload1["status"] == "success"
+        assert payload1["retried_count"] == 1
+        assert payload1["verified_count"] == 1
+        assert payload1["failed_count"] == 0
+        assert not src.exists()
+        assert dst.exists()
+        assert dst.read_text(encoding="utf-8") == "quarterly report contents"
+
+        with services.acquire_services() as lease:
+            moves = lease.history.moves.list_moves(sid)
+            assert any(m.state == VERIFIED and m.dst == str(dst) for m in moves)
+
+        # Second retry is idempotent: zero pending failed items and exit code 0
+        with pytest.raises(SystemExit) as exc2:
+            handle_ledger_command(args, settings)
+        assert exc2.value.code == 0
+        payload2 = json.loads(capsys.readouterr().out)
+        assert payload2["status"] == "success"
+        assert payload2["retried_count"] == 0
+        assert payload2["verified_count"] == 0
+        assert payload2["failed_count"] == 0
+    finally:
+        for graph in list(services._services.values()):
+            graph.worker.stop(stop_embeddings=False)
+        services._services.clear()
+        clear_connection_cache()
+
+
+def test_ledger_retry_latest_partial_success_and_total_failure(
+    tmp_path, monkeypatch, capsys
+):
+    """Verify --latest targets only latest failed session and exits 3 on partial success and 1 on total failure."""
+    from app.core import services
+    from app.core.db_conn import clear_connection_cache
+
+    app_dir = tmp_path / "app_store"
+    keys_dir = tmp_path / "keys_store"
+    app_dir.mkdir()
+    keys_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
+    clear_connection_cache()
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    old_src = workspace / "old.txt"
+    old_dst = workspace / "Archive" / "old.txt"
+    old_src.write_text("old file", encoding="utf-8")
+
+    ok_src = workspace / "good.txt"
+    ok_dst = workspace / "Docs" / "good.txt"
+    ok_src.write_text("good file", encoding="utf-8")
+
+    missing_src = workspace / "missing.txt"
+    missing_dst = workspace / "Docs" / "missing.txt"
+
+    try:
+        with services.acquire_services() as lease:
+            old_sid = lease.history.start_session(str(workspace))
+            old_seq = lease.history.moves.record_intent(
+                old_sid, str(old_src), str(old_dst)
+            )
+            lease.history.moves.mark_failed(old_sid, old_seq, "Locked")
+
+            new_sid = lease.history.start_session(str(workspace))
+            seq_ok = lease.history.moves.record_intent(
+                new_sid, str(ok_src), str(ok_dst)
+            )
+            lease.history.moves.mark_failed(new_sid, seq_ok, "Locked")
+            seq_missing = lease.history.moves.record_intent(
+                new_sid, str(missing_src), str(missing_dst)
+            )
+            lease.history.moves.mark_failed(new_sid, seq_missing, "Missing")
+
+        settings = AppSettings()
+        args = argparse.Namespace(
+            subcommand="ledger",
+            ledger_command="retry",
+            ledger_db=None,
+            session_id=None,
+            latest=True,
+            entry_id=None,
+            dry_run=False,
+            json=True,
+            quiet=False,
+        )
+
+        # First run on --latest: 1 verified, 1 failed -> exit 3 (partial_success), old_sid untouched
+        with pytest.raises(SystemExit) as exc1:
+            handle_ledger_command(args, settings)
+        assert exc1.value.code == 3
+        payload1 = json.loads(capsys.readouterr().out)
+        assert payload1["status"] == "partial_success"
+        assert payload1["retried_count"] == 2
+        assert payload1["verified_count"] == 1
+        assert payload1["failed_count"] == 1
+        assert payload1["sessions"] == [new_sid]
+        assert ok_dst.exists()
+        assert old_src.exists() and not old_dst.exists()
+
+        # Second run on --latest: only missing.txt remains unresolved in new_sid -> exit 1 (failed)
+        with pytest.raises(SystemExit) as exc2:
+            handle_ledger_command(args, settings)
+        assert exc2.value.code == 1
+        payload2 = json.loads(capsys.readouterr().out)
+        assert payload2["status"] == "failed"
+        assert payload2["retried_count"] == 1
+        assert payload2["verified_count"] == 0
+        assert payload2["failed_count"] == 1
+
+        # Selective --entry-id retry on old_sid's entry succeeds with exit 0
+        args_entry = argparse.Namespace(
+            subcommand="ledger",
+            ledger_command="retry",
+            ledger_db=None,
+            session_id=None,
+            latest=False,
+            entry_id=[f"{old_sid}:{old_seq}"],
+            dry_run=False,
+            json=True,
+            quiet=False,
+        )
+        with pytest.raises(SystemExit) as exc3:
+            handle_ledger_command(args_entry, settings)
+        assert exc3.value.code == 0
+        payload3 = json.loads(capsys.readouterr().out)
+        assert payload3["status"] == "success"
+        assert payload3["verified_count"] == 1
+        assert old_dst.exists()
+    finally:
+        for graph in list(services._services.values()):
+            graph.worker.stop(stop_embeddings=False)
+        services._services.clear()
+        clear_connection_cache()

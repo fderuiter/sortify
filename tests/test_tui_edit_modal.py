@@ -16,7 +16,10 @@ from app.ui.modals.edit import (
 )
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_snapshots_layout"),
+    pytest.mark.cross_platform,
+]
 
 
 class MockLabel:

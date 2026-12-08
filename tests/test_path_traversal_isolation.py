@@ -15,6 +15,8 @@ from app.core.path_utils import (
 )
 from app.core.verifier import VerificationEngine, VirtualFilesystemTracker
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_sanitize_filename_neutralizes_traversal_operators_and_absolute_prefixes():
     """Verify sanitize_filename strips relative path operators (.., .) and absolute drive/slash prefixes."""

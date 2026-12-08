@@ -62,6 +62,7 @@ from app.ui.modals.edit import RenameModal as RenameModal
 from app.ui.modals.help import ShortcutCheatSheetModal
 from app.ui.modals.help import TroubleshootingHelpModal as TroubleshootingHelpModal
 from app.ui.modals.models import ModelManagerModal
+from app.ui.modals.profile import ProfileSwitcherModal as ProfileSwitcherModal
 from app.ui.modals.quarantine import QuarantineVaultModal
 from app.ui.modals.reports import (
     AuditReportModal,
@@ -278,6 +279,7 @@ class AutoSorterTUI(
         Binding("plus", "rate_positive", "Rating (+)", show=False),
         Binding("minus", "rate_negative", "Rating (-)", show=False),
         Binding("ctrl+o", "open_settings", "Settings", show=False),
+        Binding("ctrl+alt+p", "switch_profile", "Switch Profile", show=False),
         Binding("ctrl+g", "open_model_manager", "Model Manager", show=False),
         Binding(
             "ctrl+k",
@@ -292,11 +294,21 @@ class AutoSorterTUI(
         Binding("p", "toggle_daemon(True)", "Toggle Daemon", show=False),
         Binding("ctrl+s", "scan_directory", "Scan", show=True),
         Binding("ctrl+y", "open_history", "History View", show=False),
-        Binding("ctrl+u", "open_quarantine_vault", "Quarantine Vault", show=False),
+        Binding("ctrl+u", "open_quarantine_vault", "Vault", show=True),
         Binding("ctrl+e", "execute_sort", "Execute Plan", show=True),
         Binding("ctrl+z", "undo_last_sort", "Undo Sort", show=True),
         Binding("ctrl+a", "open_audit_report", "Audit Report", show=False),
         Binding("ctrl+x", "open_extraction_preview", "Extraction Preview", show=False),
+        Binding("o", "open_selected_file(True)", "Open File", show=False),
+        Binding(
+            "O", "reveal_selected_file(True)", "Reveal in File Manager", show=False
+        ),
+        Binding(
+            "shift+o",
+            "reveal_selected_file(True)",
+            "Reveal in File Manager",
+            show=False,
+        ),
         Binding("ctrl+b", "select_dir", "Browse Dir", show=True),
         Binding("ctrl+f", "focus_search", "Search Tree", show=True),
         Binding("g", "generate_sample_corpus(True)", "Sample Dataset", show=False),
@@ -809,7 +821,12 @@ class AutoSorterTUI(
         pb.tooltip = "Active operation background progress indicator"
         pb.display = False
         yield pb
-        initial_status = f"{self._get_ai_status_badge()} {self._get_daemon_status_badge()} Ready. Press [Ctrl+S] to Scan or [Ctrl+B] to select Directory."
+        initial_status = (
+            f"{self._get_ai_status_badge()} "
+            f"{self._get_daemon_status_badge()} "
+            f"{self._get_profile_status_badge()} "
+            "Ready. Press [Ctrl+S] to Scan or [Ctrl+B] to select Directory."
+        )
         sb = Static(
             initial_status,
             id="status-bar",
@@ -1189,6 +1206,18 @@ class AutoSorterTUI(
             return "[Daemon: Paused]"
         return "[Daemon: Idle]"
 
+    def _get_quarantine_status_badge(self) -> str:
+        """Return visual quarantine held-file badge when active scan diagnostics detect holds."""
+        scan_diag = (
+            self._get_active_scan_diagnostics()
+            if hasattr(self, "_get_active_scan_diagnostics")
+            else {}
+        )
+        q_count = int((scan_diag or {}).get("quarantine_files") or 0)
+        if q_count > 0:
+            return f"[Quarantine: {q_count} held]"
+        return ""
+
     def _collect_watched_poll_dirs(self) -> list[str]:
         """Collect deduplicated candidate directories for daemon status polling without stat calls."""
         from app.core.ipc import normalize_watch_path
@@ -1305,6 +1334,13 @@ class AutoSorterTUI(
 
         trigger_ai_active_rescan_if_eligible(self)
 
+    def _get_profile_status_badge(self) -> str:
+        """Return visual status badge showing the active configuration profile."""
+        from app.core.rule_scopes import resolve_profile_display_label
+
+        label = resolve_profile_display_label(getattr(self, "settings", None))
+        return f"[Profile: {label}]"
+
     def _get_ai_status_badge(self) -> str:
         """Return visual AI runtime status badge distinguishing active, downloading, fallback, and disabled."""
         from app.core.downloader import get_ai_runtime_state
@@ -1368,7 +1404,7 @@ class AutoSorterTUI(
             pass
 
     def update_status(self, text: str | None = None) -> None:
-        """Update status bar label with current message, truthful AI badge, and daemon badge."""
+        """Update status bar label with current message, truthful AI badge, daemon badge, and profile badge."""
         try:
             if text is not None:
                 import re
@@ -1382,6 +1418,8 @@ class AutoSorterTUI(
                 ):
                     if clean_text.startswith(badge_str):
                         clean_text = clean_text[len(badge_str) :].lstrip()
+                clean_text = re.sub(r"^\[Profile:[^\]]+\]\s*", "", clean_text)
+                clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
                 self._current_status_text = clean_text
             elif not hasattr(self, "_current_status_text"):
                 self._current_status_text = (
@@ -1391,7 +1429,13 @@ class AutoSorterTUI(
             ai_badge = self._get_ai_status_badge()
             self._last_ai_badge = ai_badge
             daemon_badge = self._get_daemon_status_badge()
-            badges = f"{ai_badge} {daemon_badge}"
+            profile_badge = self._get_profile_status_badge()
+            quarantine_badge = self._get_quarantine_status_badge()
+            badges = " ".join(
+                b
+                for b in (ai_badge, daemon_badge, profile_badge, quarantine_badge)
+                if b
+            )
             full_text = (
                 f"{badges} {self._current_status_text}"
                 if getattr(self, "_current_status_text", "")
@@ -1504,9 +1548,12 @@ class AutoSorterTUI(
             "rate_negative",
             "generate_sample_corpus",
         }
-        if action in {"toggle_daemon", "scan_subfolders"} and (
-            parameters and parameters[0] is True
-        ):
+        if action in {
+            "toggle_daemon",
+            "scan_subfolders",
+            "open_selected_file",
+            "reveal_selected_file",
+        } and (parameters and parameters[0] is True):
             is_char_action = True
 
         if is_char_action:
@@ -1637,6 +1684,101 @@ class AutoSorterTUI(
                 settings=self.settings,
             ),
             on_selected,
+        )
+
+    def _apply_switched_profile(self, target_filepath: str) -> None:
+        """Flush outgoing settings, load target profile settings, refresh status, and rescan."""
+        from app.config import AppSettings
+        from app.core.rule_scopes import resolve_profile_display_label
+
+        old_settings = getattr(self, "settings", None)
+        old_root = getattr(old_settings, "root_settings", old_settings)
+        if old_root is not None and hasattr(old_root, "flush"):
+            old_root.flush()
+
+        existed = os.path.exists(target_filepath)
+        new_settings = AppSettings(filepath=target_filepath)
+        if not existed and hasattr(new_settings, "flush"):
+            new_settings.flush()
+
+        self.locked_files.clear()
+        self._ratings_cache.clear()
+        self._clear_manual_plan_edits()
+        self.has_critical_errors = False
+        self.verification_result = {}
+        self.critical_error_paths.clear()
+        self.warning_paths.clear()
+        self.collision_paths.clear()
+
+        self.settings = new_settings
+        self.pipeline = None
+        self._active_folder_settings = None
+        self._last_ai_poll_token = None
+
+        self.update_status()
+        self._poll_ai_provisioning_status()
+        self.run_worker(
+            self._poll_daemon_status(), name="poll_daemon_on_profile_switch"
+        )
+        with contextlib.suppress(RuntimeError, LookupError):
+            self.refresh_bindings()
+
+        label = resolve_profile_display_label(self.settings)
+        self.announce(
+            f"Switched configuration profile to '{label}'.", priority="assertive"
+        )
+        if getattr(self, "base_dir", None):
+            self.action_scan_directory()
+
+    def action_switch_profile(self) -> None:
+        """Open configuration profile switcher modal and apply selected profile safely."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        from app.core.rule_scopes import resolve_profile_display_label
+
+        def on_profile_selected(target_path: str | None) -> None:
+            if not target_path:
+                return
+            target_abs = os.path.abspath(os.path.expanduser(str(target_path)))
+            curr_root = getattr(self.settings, "root_settings", self.settings)
+            curr_fp = getattr(
+                curr_root, "filepath", getattr(curr_root, "_filepath", None)
+            )
+            curr_abs = (
+                os.path.abspath(os.path.expanduser(str(curr_fp))) if curr_fp else ""
+            )
+            if curr_abs and os.path.normcase(target_abs) == os.path.normcase(curr_abs):
+                label = resolve_profile_display_label(self.settings)
+                self.announce(f"Already using configuration profile '{label}'.")
+                return
+
+            from app.ui.ai_runtime import plan_has_manual_modifications
+
+            if not getattr(
+                self, "non_interactive", False
+            ) and plan_has_manual_modifications(self):
+                summary = self._describe_manual_modifications()
+                target_label = resolve_profile_display_label(target_abs)
+
+                def _on_confirm_switch(confirmed: bool | None) -> None:
+                    if confirmed is True:
+                        self._apply_switched_profile(target_abs)
+
+                self.push_screen(
+                    UnsavedWorkspaceSwitchModal(
+                        new_sources=[f"profile '{target_label}'"],
+                        modification_summary=summary,
+                    ),
+                    _on_confirm_switch,
+                )
+                return
+
+            self._apply_switched_profile(target_abs)
+
+        self.push_screen(
+            ProfileSwitcherModal(current_settings=self.settings),
+            on_profile_selected,
         )
 
     def action_open_daemon_manager(self) -> None:
@@ -2056,6 +2198,111 @@ class AutoSorterTUI(
                 base_dir=self.base_dir,
             ),
             on_preview_closed,
+        )
+
+    def _resolve_external_launch_path(self) -> str | None:
+        """Resolve a single file or folder path from the active node or first selected item."""
+
+        def _normalize_path(raw_fp: Any, src_root: str | None = None) -> str | None:
+            if not raw_fp:
+                return None
+            fp_str = str(raw_fp).strip()
+            if not fp_str:
+                return None
+            if "::" in fp_str and not os.path.exists(fp_str):
+                s_root, rel_part = fp_str.split("::", 1)
+                fp_str = os.path.join(s_root, rel_part)
+            if not os.path.isabs(fp_str):
+                eff_root = src_root or self.base_dir
+                if eff_root:
+                    fp_str = os.path.join(eff_root, fp_str)
+            return os.path.abspath(fp_str)
+
+        active_node = self._get_active_node()
+        if active_node and isinstance(active_node.data, dict):
+            data = active_node.data
+            if data.get("is_file"):
+                info_dict = (
+                    data.get("info") if isinstance(data.get("info"), dict) else {}
+                )
+                fp = (
+                    data.get("filepath")
+                    or info_dict.get("src_path")
+                    or info_dict.get("path")
+                    or info_dict.get("source_path")
+                    or data.get("key")
+                )
+                resolved = _normalize_path(fp, src_root=info_dict.get("source_root"))
+                if resolved:
+                    return resolved
+            elif not data.get("is_empty_state"):
+                folder_fp = (
+                    data.get("filepath") or data.get("folder") or data.get("key")
+                )
+                resolved = _normalize_path(folder_fp)
+                if resolved:
+                    return resolved
+
+        target_files = self._get_target_file_infos()
+        for tf in target_files:
+            fp = (
+                tf.get("src_path")
+                or tf.get("path")
+                or tf.get("filepath")
+                or tf.get("source_path")
+            )
+            resolved = _normalize_path(fp, src_root=tf.get("source_root"))
+            if resolved:
+                return resolved
+
+        if active_node is not None and not active_node.data and self.base_dir:
+            return os.path.abspath(self.base_dir)
+
+        return None
+
+    def action_open_selected_file(self, from_character: bool = False) -> None:
+        """Open the focused or first selected file/folder in its default OS application [o]."""
+        if from_character:
+            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+                return
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        target_path = self._resolve_external_launch_path()
+        if not target_path:
+            self.announce("No file or folder selected to open.", priority="assertive")
+            return
+
+        from app.core.os_launcher import open_path_externally
+
+        result = open_path_externally(target_path)
+        self.announce(
+            result.message,
+            priority="polite" if result.ok else "assertive",
+        )
+
+    def action_reveal_selected_file(self, from_character: bool = False) -> None:
+        """Reveal the focused or first selected file/folder in the system file manager [O]."""
+        if from_character:
+            if not self._tree_has_focus() or not self._character_shortcuts_enabled():
+                return
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+
+        target_path = self._resolve_external_launch_path()
+        if not target_path:
+            self.announce(
+                "No file or folder selected to reveal in file manager.",
+                priority="assertive",
+            )
+            return
+
+        from app.core.os_launcher import reveal_path_in_file_manager
+
+        result = reveal_path_in_file_manager(target_path)
+        self.announce(
+            result.message,
+            priority="polite" if result.ok else "assertive",
         )
 
     def action_open_command_palette(self) -> None:
@@ -2666,6 +2913,8 @@ class AutoSorterTUI(
                     self.action_generate_sample_corpus()
                 elif action == "scan_subfolders":
                     self.action_scan_subfolders()
+                elif action == "open_quarantine_vault":
+                    self.action_open_quarantine_vault()
                 elif action == "open_settings":
                     self.action_open_settings()
                 elif action == "select_dir":

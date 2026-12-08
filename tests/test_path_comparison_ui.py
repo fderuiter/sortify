@@ -17,7 +17,7 @@ from app.ui.tui import (
     format_side_by_side_path_comparison,
 )
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
 
 @pytest.fixture

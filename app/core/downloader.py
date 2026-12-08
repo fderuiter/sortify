@@ -336,7 +336,7 @@ class DownloadManager(LifecycleTelemetryMixin):
             if proxy and proxy.strip() and proxy != self._proxy:
                 self.update_proxy(proxy)
 
-            effective_proxy = self._proxy if not proxy else proxy
+            effective_proxy = proxy or self._proxy
 
             def on_success_wrapper():
                 with self._manager_lock:

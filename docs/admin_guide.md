@@ -1151,15 +1151,17 @@ usage: smart-autosorter ledger [-h]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
                                [--non-interactive]
-                               {status,reconcile,purge,export} ...
+                               {status,reconcile,retry,purge,export} ...
 
 positional arguments:
-  {status,reconcile,purge,export}
+  {status,reconcile,retry,purge,export}
                         Ledger subcommands
     status              Display incomplete or pending transaction ledger
                         entries
     reconcile           Execute automated headless reconciliation for
                         interrupted file moves
+    retry               Retry unresolved failed file moves with MoveLedger
+                        journaling and SHA-256 verification
     purge               Purge completed or session transaction ledger records
     export              Export session history transaction records as CSV or
                         JSON audit log
@@ -1279,6 +1281,57 @@ options:
                         modal dialogs
   --ledger-db LEDGER_DB
                         Path to sidecar transaction ledger database file
+```
+
+###### `ledger retry`
+```text
+usage: smart-autosorter ledger retry [-h]
+                                     [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                     [-q] [--no-color] [--json] [--tui]
+                                     [--interactive]
+                                     [--accept-ai-consent | --decline-ai-consent]
+                                     [--defer-model-download]
+                                     [--prefetch-without-runtime]
+                                     [--skip-wizard] [--non-interactive]
+                                     [--ledger-db LEDGER_DB]
+                                     [--session-id SESSION_ID] [--latest]
+                                     [--entry-id ENTRY_ID] [--dry-run]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --ledger-db LEDGER_DB
+                        Path to sidecar transaction ledger database file
+  --session-id SESSION_ID
+                        Retry failed entries for a specific session ID
+  --latest              Retry failed entries from the most recent session with
+                        unresolved failures
+  --entry-id ENTRY_ID   Retry a specific failed ledger entry ID (repeatable,
+                        e.g. <session_id>:<seq>)
+  --dry-run             Preview eligible failed entries without moving files
+                        or writing to the ledger
 ```
 
 ###### `ledger purge`
@@ -1731,9 +1784,10 @@ options:
   --non-interactive     Run in non-interactive mode and bypass interactive
                         modal dialogs
   --db-path DB_PATH     Path to database file
-  --status STATUS       Filter items by quarantine status (e.g. STAGED,
-                        QUARANTINED, IN_INSPECTION, RELEASED,
-                        DEAD_LETTER_QUEUE)
+  --status STATUS       Filter items by quarantine status (ACTIVE, ALL,
+                        STAGED, QUARANTINED, MANUAL_REVIEW_REQUIRED,
+                        IN_INSPECTION, REDACTED, ARCHIVED, UNARCHIVED,
+                        RELEASED, DISMISSED)
   --base-dir BASE_DIR   Filter items by base directory
 ```
 

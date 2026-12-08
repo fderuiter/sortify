@@ -25,6 +25,8 @@ from app.core.crypto import (
 )
 from app.core.exceptions import CryptoError
 
+pytestmark = pytest.mark.cross_platform
+
 
 def _same_path(p1, p2) -> bool:
     return os.path.normcase(os.path.abspath(str(p1))) == os.path.normcase(

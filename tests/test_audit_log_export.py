@@ -509,7 +509,7 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
             assert os.listdir(env["base_dir"]) == []
 
             # Re-open HistoryModal and attempt to export inside the sorted folder -> blocked
-            app.push_screen(
+            await app.push_screen(
                 HistoryModal(sessions=list_sessions(), base_dir=env["base_dir"]),
                 callback=None,
             )
@@ -518,6 +518,7 @@ def test_history_modal_defaults_to_external_exports_and_blocks_sorted_folder(
             await pilot.pause()
 
             app.action_open_history()
+            await pilot.pause()
             await pilot.pause()
             modal2 = app.screen
             assert isinstance(modal2, HistoryModal)

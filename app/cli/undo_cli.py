@@ -9,19 +9,23 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
-from app.config import AppSettings
-from app.core.exceptions import AuditExportError
-from app.core.session_catalog import (
-    can_undo_session,
-    get_session_moves,
-    has_remaining_undo_moves,
-    list_sessions,
-    preview_session_rollback,
-)
+
+if TYPE_CHECKING:
+    from app.config import AppSettings
+
+
+def _default_list_sessions() -> list[dict[str, Any]]:
+    """Lazily import and invoke ``app.core.session_catalog.list_sessions``."""
+    from app.core.session_catalog import list_sessions as _list_sessions
+
+    return _list_sessions()
+
+
+list_sessions: Callable[[], list[dict[str, Any]]] = _default_list_sessions
 
 
 def register_subparser(
@@ -204,6 +208,14 @@ def execute_undo_command(
     list_sessions_fn : Callable[[], list[dict[str, Any]]], optional
         Session listing callable (defaults to ``app.core.session_catalog.list_sessions``).
     """
+    from app.core.exceptions import AuditExportError
+    from app.core.session_catalog import (
+        can_undo_session,
+        get_session_moves,
+        has_remaining_undo_moves,
+        preview_session_rollback,
+    )
+
     if apply_overrides_fn is not None:
         apply_overrides_fn(settings, args)
 

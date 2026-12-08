@@ -10,7 +10,7 @@ from textual.widgets import Input, Tree
 from app.config import AppSettings
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
 
 @pytest.fixture(autouse=True)

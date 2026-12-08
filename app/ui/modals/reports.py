@@ -155,12 +155,15 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
         settings: Any,
         db: Any = None,
         base_dir: str | None = None,
+        *,
+        read_only: bool = False,
     ) -> None:
         super().__init__()
         self.file_path = file_path
         self.settings = settings
         self.db = db
         self.base_dir = base_dir
+        self.read_only = read_only
         self.is_pdf = str(file_path).lower().endswith(".pdf")
         self.initial_threshold = getattr(settings, "PDF_TEXT_DENSITY_THRESHOLD", 50)
         self.current_threshold = self.initial_threshold
@@ -243,13 +246,15 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
                 )
 
             with Horizontal(classes="button-row"):
-                cancel_label = "Cancel" if self.is_pdf else "Close"
+                cancel_label = (
+                    "Cancel" if (self.is_pdf and not self.read_only) else "Close"
+                )
                 btn_cancel = Button(
                     cancel_label, id="btn-preview-cancel", variant="default"
                 )
                 btn_cancel.tooltip = "Close preview dialog without saving settings"
                 yield btn_cancel
-                if self.is_pdf:
+                if self.is_pdf and not self.read_only:
                     btn_save = Button(
                         "Save & Apply", id="btn-preview-save", variant="primary"
                     )
@@ -317,11 +322,19 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             return f"[STATUS: {scrubbed_status}]"
 
         if not raw_text or not raw_text.strip():
-            return "(No extractable text found in document.)"
+            if source_kind == "missing" and (
+                not self.file_path or not os.path.isfile(self.file_path)
+            ):
+                return "(File is missing or unreadable on disk.)"
+            return (
+                "(No extractable text found in document — file may be binary or empty.)"
+            )
 
         scrubbed = self._scrub_preview_string(raw_text)
         if not scrubbed:
-            return "(No extractable text found in document.)"
+            return (
+                "(No extractable text found in document — file may be binary or empty.)"
+            )
 
         if len(scrubbed) > self.MAX_PREVIEW_CHARS:
             scrubbed = scrubbed[: self.MAX_PREVIEW_CHARS] + "\n... [Preview truncated]"
@@ -407,6 +420,8 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             except pypdf.errors.FileNotDecryptedError:
                 self.is_encrypted = True
                 self.extraction_status = "ENCRYPTED"
+                self.page_data = []
+            except (OSError, ValueError, RuntimeError):
                 self.page_data = []
             self._update_table()
 
@@ -498,9 +513,14 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
 
         summary_label = self.query_one("#preview-summary-label", Label)
         ocr_label = "Rasterized (OCR)" if self.ocr_ready else "OCR Offline"
+        suffix = (
+            " (Read-only preview)"
+            if self.read_only
+            else " (Save & Apply rescans workspace)"
+        )
         summary_label.update(
             f"Total Pages: {len(self.page_data)} | Standard: {std_count} | "
-            f"{ocr_label}: {rast_count} (Save & Apply rescans workspace)"
+            f"{ocr_label}: {rast_count}{suffix}"
         )
 
     def _format_slider_announcement(self, val: int) -> str:
@@ -700,6 +720,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Close verification dialog", show=True),
+        Binding("ctrl+u", "open_quarantine_vault", "Quarantine Vault", show=True),
         Binding("ctrl+r", "retry_selected", "Retry Selected Failed Item", show=True),
         Binding("ctrl+t", "retry_all", "Retry All Failed Items", show=True),
         Binding("ctrl+j", "export_json", "Export JSON Report", show=True),
@@ -731,19 +752,27 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         width: 100%;
         height: auto;
         margin-bottom: 1;
-        layout: horizontal;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-rows: auto;
+        grid-gutter: 0 1;
     }
     .stat-card {
-        width: 1fr;
+        width: 100%;
         min-width: 0;
+        height: auto;
         padding: 0 1;
-        margin-right: 1;
         border: solid $secondary;
         background: $surface;
     }
     .stat-pass {
         color: $success;
         border: solid $success;
+    }
+    .stat-quarantined {
+        color: $warning;
+        border: solid $warning;
     }
     .stat-fail {
         color: $error;
@@ -866,6 +895,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
             total = self.report_data.get("total_files", 0)
             pass_cnt = self.report_data.get("verified_pass_count", 0)
+            quarantined_cnt = self.report_data.get("quarantined_count", 0)
             fail_cnt = self.report_data.get("mismatch_fail_count", 0)
             skip_cnt = self.report_data.get("skipped_count", 0)
             unverified_cnt = self.report_data.get("unverified_count", 0)
@@ -876,6 +906,11 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                     yield Static(
                         f"[PASS]: {pass_cnt}",
                         classes="stat-card stat-pass",
+                        markup=False,
+                    )
+                    yield Static(
+                        f"[QUARANTINED]: {quarantined_cnt}",
+                        classes="stat-card stat-quarantined",
                         markup=False,
                     )
                     yield Static(
@@ -912,6 +947,10 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                                     (
                                         literal_content("Verified Pass [PASS]"),
                                         "VERIFIED_PASS",
+                                    ),
+                                    (
+                                        literal_content("Quarantined [QUARANTINED]"),
+                                        "QUARANTINED",
                                     ),
                                     (
                                         literal_content("Mismatch Fail [FAIL]"),
@@ -970,6 +1009,16 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 btn_csv.tooltip = "Export audit report to an external CSV file"
                 yield btn_csv
 
+                btn_vault = Button(
+                    "Quarantine Vault",
+                    id="btn-open-quarantine-vault",
+                    variant="warning",
+                )
+                btn_vault.tooltip = (
+                    "Open the Quarantine Vault to review or release held files [Ctrl+U]"
+                )
+                yield btn_vault
+
                 btn_close = Button("Close", id="btn-close", variant="default")
                 btn_close.tooltip = "Close verification audit report dialog"
                 yield btn_close
@@ -980,13 +1029,15 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         self._populate_table()
         total = self.report_data.get("total_files", 0)
         pass_cnt = self.report_data.get("verified_pass_count", 0)
+        quarantined_cnt = self.report_data.get("quarantined_count", 0)
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
         self.query_one("#audit-search-input", Input).focus()
         self.announce(
             f"Opened Audit Verification Report dialog. {total} total files: "
-            f"{pass_cnt} passed, {fail_cnt} failed, {skip_cnt} skipped, {unverified_cnt} unverified."
+            f"{pass_cnt} passed, {quarantined_cnt} quarantined, {fail_cnt} failed, "
+            f"{skip_cnt} skipped, {unverified_cnt} unverified."
         )
 
     def _populate_table(
@@ -1269,18 +1320,20 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         """Update stat card labels with current metrics."""
         total = self.report_data.get("total_files", 0)
         pass_cnt = self.report_data.get("verified_pass_count", 0)
+        quarantined_cnt = self.report_data.get("quarantined_count", 0)
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
 
         try:
             cards = list(self.query(".stat-card").results(Static))
-            if len(cards) >= 5:
+            if len(cards) >= 6:
                 cards[0].update(f"Total: {total}")
                 cards[1].update(f"[PASS]: {pass_cnt}")
-                cards[2].update(f"[FAIL]: {fail_cnt}")
-                cards[3].update(f"[SKIPPED]: {skip_cnt}")
-                cards[4].update(f"[UNVERIFIED]: {unverified_cnt}")
+                cards[2].update(f"[QUARANTINED]: {quarantined_cnt}")
+                cards[3].update(f"[FAIL]: {fail_cnt}")
+                cards[4].update(f"[SKIPPED]: {skip_cnt}")
+                cards[5].update(f"[UNVERIFIED]: {unverified_cnt}")
         except Exception:
             pass
 
@@ -1371,6 +1424,20 @@ class AuditReportModal(ResponsiveModalScreen[None]):
     def on_btn_export_csv(self) -> None:
         """Handle CSV export button press."""
         self.action_export_csv()
+
+    def action_open_quarantine_vault(self) -> None:
+        """Close the audit report dialog and open the Quarantine Vault."""
+        app_ref = getattr(self, "app", None)
+        self.dismiss()
+        if app_ref is not None and callable(
+            getattr(app_ref, "action_open_quarantine_vault", None)
+        ):
+            app_ref.action_open_quarantine_vault()
+
+    @on(Button.Pressed, "#btn-open-quarantine-vault")
+    def on_btn_open_quarantine_vault(self) -> None:
+        """Handle Quarantine Vault button press."""
+        self.action_open_quarantine_vault()
 
     @on(Button.Pressed, "#btn-close")
     def on_btn_close(self) -> None:

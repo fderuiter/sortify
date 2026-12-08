@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "f03f68656a14eba7a4cb68d580e4b5dc9e8d421422dcfa60f7601c917e05c180"
+    "checksum": "cff9027e4e51119ad934919608d238a2f94db677392c2eafbf486810b6fa4e3f"
   },
   "classes": [
     {
@@ -73,6 +73,24 @@
             }
           ],
           "returns": "dict"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "get_recent_events",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "int | None",
+              "default": "None",
+              "name": "limit"
+            }
+          ],
+          "returns": "dict[str, Any]"
         },
         {
           "async": false,

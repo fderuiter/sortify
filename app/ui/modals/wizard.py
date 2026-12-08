@@ -8,7 +8,15 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Button, Checkbox, Input, Label, Static, Switch
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Collapsible,
+    Input,
+    Label,
+    Static,
+    Switch,
+)
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
@@ -134,6 +142,16 @@ class WizardModal(ResponsiveModalScreen[None]):
         border: heavy $accent;
         text-style: bold;
     }
+    Collapsible {
+        margin-top: 1;
+        padding: 0 0 0 1;
+        border-top: hkey $primary;
+        background: $surface;
+        height: auto;
+    }
+    CollapsibleTitle:focus {
+        text-style: bold reverse;
+    }
     Checkbox {
         height: 1;
         border: none;
@@ -161,6 +179,9 @@ class WizardModal(ResponsiveModalScreen[None]):
         &.compact .privacy-card {
             margin-top: 0;
             margin-bottom: 0;
+        }
+        &.compact Collapsible {
+            margin-top: 0;
         }
         &.compact .field-label, &.compact .preset-label {
             margin-top: 0;
@@ -274,29 +295,6 @@ class WizardModal(ResponsiveModalScreen[None]):
                     markup=False,
                 )
 
-                chk_defer = Checkbox(
-                    "Defer model download (metered or offline network)",
-                    value=False,
-                    id="chk-defer-download",
-                )
-                chk_defer.tooltip = "Skip automatic background model download and sort immediately with local keyword/TF-IDF rules"
-                self._watch_toggle_control(chk_defer, self.on_checkbox_changed)
-                yield chk_defer
-
-                proxy_val = (
-                    getattr(self.settings, "PROXY", "") or ""
-                    if self.settings is not None
-                    else ""
-                )
-                yield Label("Network Proxy (optional):", classes="preset-label")
-                inp_proxy = Input(
-                    value=str(proxy_val),
-                    placeholder="Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080)",
-                    id="input-wizard-proxy",
-                )
-                inp_proxy.tooltip = "Optional HTTP/HTTPS proxy URL used when downloading local AI model weights"
-                yield inp_proxy
-
                 yield Heading("Workspace Directory:", level=2, classes="field-label")
                 initial_dir = (
                     self.current_dir
@@ -338,81 +336,124 @@ class WizardModal(ResponsiveModalScreen[None]):
                 )
                 yield btn_pg
 
-                chk_sample = Checkbox(
-                    "Generate Sample Documents",
-                    value=False,
-                    id="chk-sample-corpus",
-                )
-                chk_sample.tooltip = (
-                    "Generate sample document corpus in active workspace directory"
-                )
-                self._watch_toggle_control(chk_sample, self.on_checkbox_changed)
-                yield chk_sample
-
-                yield Heading(
-                    "Starter Rule Template Packs:", level=2, classes="field-label"
-                )
-                yield Label(
-                    "Select pre-built template packs to populate keyword rules & compliance policies:"
-                )
-                chk_stage_wizard = Checkbox(
-                    "Stage new starter rules disabled for review",
-                    value=True,
-                    id="chk-wizard-stage-disabled",
-                )
-                chk_stage_wizard.tooltip = "Stage newly applied starter template rules in disabled state until reviewed in Active Rule Manager"
-                self._watch_toggle_control(chk_stage_wizard, self.on_checkbox_changed)
-                yield chk_stage_wizard
-
                 from app.core.rule_templates import get_starter_templates
 
-                for pack in get_starter_templates():
-                    chk = Checkbox(
-                        f"{pack.icon} {pack.title}",
+                starter_templates = get_starter_templates()
+                starter_collapsible = Collapsible(
+                    title=f"Customize Starter Rule Packs ({len(starter_templates)} packs)",
+                    collapsed=True,
+                    id="wizard-starter-packs-collapsible",
+                )
+                starter_collapsible.tooltip = (
+                    "Expand to customize starter rule template packs and staging mode"
+                )
+                with starter_collapsible:
+                    yield Label(
+                        "Select pre-built template packs to populate keyword rules & compliance policies:"
+                    )
+                    chk_stage_wizard = Checkbox(
+                        "Stage new starter rules disabled for review",
                         value=False,
-                        id=f"chk-template-{pack.id}",
+                        id="chk-wizard-stage-disabled",
                     )
-                    chk.tooltip = pack.description
-                    self._watch_toggle_control(chk, self.on_checkbox_changed)
-                    yield chk
+                    chk_stage_wizard.tooltip = "Stage newly applied starter template rules in disabled state until reviewed in Active Rule Manager"
+                    self._watch_toggle_control(
+                        chk_stage_wizard, self.on_checkbox_changed
+                    )
+                    yield chk_stage_wizard
 
-                yield Heading(
-                    "Compliance Sensitivity Quarantine (Opt-In):",
-                    level=2,
-                    classes="field-label",
+                    for pack in starter_templates:
+                        chk = Checkbox(
+                            f"{pack.icon} {pack.title}",
+                            value=False,
+                            id=f"chk-template-{pack.id}",
+                        )
+                        chk.tooltip = pack.description
+                        self._watch_toggle_control(chk, self.on_checkbox_changed)
+                        yield chk
+
+                advanced_collapsible = Collapsible(
+                    title="Advanced Setup (Network, Sample Data & Quarantine)",
+                    collapsed=True,
+                    id="wizard-advanced-options-collapsible",
                 )
-                yield Label(
-                    "Enable automatic quarantine holds only if you want HIGH or CRITICAL sensitivity files staged for review:"
-                )
-                current_auto_ratings = {
-                    str(r).upper()
-                    for r in (
-                        getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or []
+                advanced_collapsible.tooltip = "Expand to configure deferred downloads, proxy URL, sample corpus, and compliance quarantine"
+                with advanced_collapsible:
+                    chk_defer = Checkbox(
+                        "Defer model download (metered or offline network)",
+                        value=False,
+                        id="chk-defer-download",
                     )
-                    if r
-                }
-                sw_quarantine_critical = LabeledSwitch(
-                    label="Auto-Quarantine CRITICAL Sensitivity",
-                    value="CRITICAL" in current_auto_ratings,
-                    switch_id="switch-wizard-quarantine-critical",
-                    tooltip="Automatically hold CRITICAL sensitivity documents (e.g. clinical/medical records) in compliance quarantine",
-                )
-                self._watch_toggle_control(
-                    sw_quarantine_critical, self.on_switch_changed
-                )
-                yield sw_quarantine_critical
-                sw_quarantine_high = LabeledSwitch(
-                    label="Auto-Quarantine HIGH Sensitivity",
-                    value="HIGH" in current_auto_ratings,
-                    switch_id="switch-wizard-quarantine-high",
-                    tooltip="Automatically hold HIGH sensitivity documents (e.g. financial, tax, legal, resume records) in compliance quarantine",
-                )
-                self._watch_toggle_control(sw_quarantine_high, self.on_switch_changed)
-                yield sw_quarantine_high
+                    chk_defer.tooltip = "Skip automatic background model download and sort immediately with local keyword/TF-IDF rules"
+                    self._watch_toggle_control(chk_defer, self.on_checkbox_changed)
+                    yield chk_defer
+
+                    proxy_val = (
+                        getattr(self.settings, "PROXY", "") or ""
+                        if self.settings is not None
+                        else ""
+                    )
+                    yield Label("Network Proxy (optional):", classes="preset-label")
+                    inp_proxy = Input(
+                        value=str(proxy_val),
+                        placeholder="Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080)",
+                        id="input-wizard-proxy",
+                    )
+                    inp_proxy.tooltip = "Optional HTTP/HTTPS proxy URL used when downloading local AI model weights"
+                    yield inp_proxy
+
+                    chk_sample = Checkbox(
+                        "Generate Sample Documents",
+                        value=False,
+                        id="chk-sample-corpus",
+                    )
+                    chk_sample.tooltip = (
+                        "Generate sample document corpus in active workspace directory"
+                    )
+                    self._watch_toggle_control(chk_sample, self.on_checkbox_changed)
+                    yield chk_sample
+
+                    yield Heading(
+                        "Compliance Sensitivity Quarantine (Opt-In):",
+                        level=2,
+                        classes="field-label",
+                    )
+                    yield Label(
+                        "Enable automatic quarantine holds only if you want HIGH or CRITICAL sensitivity files staged for review:"
+                    )
+                    current_auto_ratings = {
+                        str(r).upper()
+                        for r in (
+                            getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or []
+                        )
+                        if r
+                    }
+                    sw_quarantine_critical = LabeledSwitch(
+                        label="Auto-Quarantine CRITICAL Sensitivity",
+                        value="CRITICAL" in current_auto_ratings,
+                        switch_id="switch-wizard-quarantine-critical",
+                        tooltip="Automatically hold CRITICAL sensitivity documents (e.g. clinical/medical records) in compliance quarantine",
+                    )
+                    self._watch_toggle_control(
+                        sw_quarantine_critical, self.on_switch_changed
+                    )
+                    yield sw_quarantine_critical
+                    sw_quarantine_high = LabeledSwitch(
+                        label="Auto-Quarantine HIGH Sensitivity",
+                        value="HIGH" in current_auto_ratings,
+                        switch_id="switch-wizard-quarantine-high",
+                        tooltip="Automatically hold HIGH sensitivity documents (e.g. financial, tax, legal, resume records) in compliance quarantine",
+                    )
+                    self._watch_toggle_control(
+                        sw_quarantine_high, self.on_switch_changed
+                    )
+                    yield sw_quarantine_high
 
             with Vertical(classes="button-row"):
                 yield Label(
-                    self._format_selected_rules_summary(selected_pack_ids=[]),
+                    self._format_selected_rules_summary(
+                        selected_pack_ids=[], stage_disabled=False
+                    ),
                     id="lbl-wizard-rule-summary",
                     classes="rule-summary",
                     markup=False,
@@ -532,8 +573,17 @@ class WizardModal(ResponsiveModalScreen[None]):
                 pol_count += len(pack.policies)
         return matched_packs, len(kw_keys), pol_count
 
+    def _is_stage_disabled(self) -> bool:
+        """Return True when selected starter rules should be staged disabled for review."""
+        try:
+            return bool(self.query_one("#chk-wizard-stage-disabled", Checkbox).value)
+        except NoMatches:
+            return False
+
     def _format_selected_rules_summary(
-        self, selected_pack_ids: list[str] | None = None
+        self,
+        selected_pack_ids: list[str] | None = None,
+        stage_disabled: bool | None = None,
     ) -> str:
         """Build concise summary of selected starter rules and target folders pinned above Finish."""
         from app.core.rule_templates import get_starter_templates
@@ -554,6 +604,14 @@ class WizardModal(ResponsiveModalScreen[None]):
         if not ids:
             return base
 
+        is_staged = (
+            self._is_stage_disabled()
+            if stage_disabled is None
+            else bool(stage_disabled)
+        )
+        mode_label = "staged disabled" if is_staged else "active"
+        base_with_mode = f"{base} [{mode_label}]"
+
         targets: list[str] = []
         id_set = set(ids)
         for pack in get_starter_templates():
@@ -570,11 +628,11 @@ class WizardModal(ResponsiveModalScreen[None]):
                 if cat_folder not in targets:
                     targets.append(str(cat_folder))
         if not targets:
-            return base
+            return base_with_mode
         shown = ", ".join(targets[:3])
         if len(targets) > 3:
             shown = f"{shown} +{len(targets) - 3}"
-        return f"{base} -> {shown}"
+        return f"{base_with_mode} -> {shown}"
 
     def _refresh_rule_summary_label(self) -> None:
         """Refresh the pinned starter rule counter label inside the button row."""
@@ -650,11 +708,36 @@ class WizardModal(ResponsiveModalScreen[None]):
         except Exception:
             pass
 
-    @on(Button.Pressed, "#preset-downloads")
-    def action_preset_downloads(self) -> None:
-        """Select user Downloads folder quick preset and suggest Downloads starter packs."""
+    def _apply_preset_starter_packs(self, preset: str, preset_label: str) -> None:
+        """Clear prior auto-suggested packs and select recommended packs for ``preset``, preserving manual toggles."""
+        import contextlib
+
         from app.core.rule_templates import get_recommended_starter_pack_ids
 
+        self._clear_auto_suggested_packs()
+        suggested = get_recommended_starter_pack_ids(preset)
+        self._updating_preset_packs = True
+        try:
+            for pack_id in suggested:
+                with contextlib.suppress(NoMatches):
+                    chk = self.query_one(f"#chk-template-{pack_id}", Checkbox)
+                    if not chk.value:
+                        chk.value = True
+                        self._packs_auto_suggested_by_preset.add(pack_id)
+        finally:
+            self._updating_preset_packs = False
+        self._refresh_rule_summary_label()
+        if suggested:
+            mode_text = (
+                "staged disabled for review" if self._is_stage_disabled() else "active"
+            )
+            self.announce(
+                f"Selected {len(suggested)} {preset_label} starter packs ({mode_text})."
+            )
+
+    @on(Button.Pressed, "#preset-downloads")
+    def action_preset_downloads(self) -> None:
+        """Select user Downloads folder quick preset and apply Downloads starter packs."""
         path = os.path.expanduser("~/Downloads")
         if self._sample_auto_enabled_by_demo:
             self._sample_auto_enabled_by_demo = False
@@ -663,34 +746,11 @@ class WizardModal(ResponsiveModalScreen[None]):
             except Exception:
                 pass
         self._set_directory_input(path, "Downloads")
-
-        current_checked = set(self._get_selected_pack_ids())
-        if (
-            not current_checked
-            or current_checked == self._packs_auto_suggested_by_preset
-        ):
-            suggested = get_recommended_starter_pack_ids("downloads")
-            import contextlib
-
-            self._updating_preset_packs = True
-            try:
-                for pack_id in suggested:
-                    with contextlib.suppress(NoMatches):
-                        self.query_one(
-                            f"#chk-template-{pack_id}", Checkbox
-                        ).value = True
-                        self._packs_auto_suggested_by_preset.add(pack_id)
-            finally:
-                self._updating_preset_packs = False
-            self._refresh_rule_summary_label()
-            if suggested:
-                self.announce(
-                    f"Suggested {len(suggested)} Downloads starter packs staged disabled for review."
-                )
+        self._apply_preset_starter_packs("downloads", "Downloads")
 
     @on(Button.Pressed, "#preset-documents")
     def action_preset_documents(self) -> None:
-        """Select user Documents folder quick preset."""
+        """Select user Documents folder quick preset and apply Documents starter packs."""
         path = os.path.expanduser("~/Documents")
         if self._sample_auto_enabled_by_demo:
             self._sample_auto_enabled_by_demo = False
@@ -698,8 +758,8 @@ class WizardModal(ResponsiveModalScreen[None]):
                 self.query_one("#chk-sample-corpus", Checkbox).value = False
             except Exception:
                 pass
-        self._clear_auto_suggested_packs()
         self._set_directory_input(path, "Documents")
+        self._apply_preset_starter_packs("documents", "Documents")
 
     def _set_directory_input(self, path: str, preset_name: str) -> None:
         try:
@@ -776,6 +836,12 @@ class WizardModal(ResponsiveModalScreen[None]):
             state = "enabled" if value else "disabled"
             self.announce(f"Automatic HIGH sensitivity quarantine {state}.")
 
+    @on(Collapsible.Toggled)
+    def on_collapsible_toggled(self, event: Collapsible.Toggled) -> None:
+        """Announce section expand/collapse state for screen reader accessibility."""
+        state = "collapsed" if event.collapsible.collapsed else "expanded"
+        self.announce(f"{event.collapsible.title} section {state}.")
+
     @on(Checkbox.Changed)
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         """Announce starter template and provisioning checkbox selection state changes."""
@@ -799,6 +865,7 @@ class WizardModal(ResponsiveModalScreen[None]):
             return
 
         if chk_id == "chk-wizard-stage-disabled":
+            self._refresh_rule_summary_label()
             mode = "disabled for review" if value else "enabled immediately"
             self.announce(f"Starter rule staging mode set to {mode}.")
             return
@@ -907,18 +974,15 @@ class WizardModal(ResponsiveModalScreen[None]):
         except Exception:
             pass
 
-        if raw_dir:
-            from app.ui.modals.edit import DirectorySelectModal
+        from app.ui.modals.edit import DirectorySelectModal
 
-            err = DirectorySelectModal._validate_directory_path(
-                raw_dir, settings=self.settings
-            )
-            if err:
-                self._show_error(err)
-                return
-            chosen_dir = os.path.abspath(os.path.expanduser(raw_dir))
-        else:
-            chosen_dir = os.path.abspath(os.getcwd())
+        err = DirectorySelectModal._validate_directory_path(
+            raw_dir, settings=self.settings
+        )
+        if err:
+            self._show_error(err)
+            return
+        chosen_dir = os.path.abspath(os.path.expanduser(raw_dir))
 
         try:
             consent = self.query_one("#switch-consent", Switch).value
@@ -1024,13 +1088,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         from app.core.rule_templates import apply_starter_templates
 
         selected_packs = self._get_selected_pack_ids()
-        stage_disabled = True
-        try:
-            stage_disabled = bool(
-                self.query_one("#chk-wizard-stage-disabled", Checkbox).value
-            )
-        except NoMatches:
-            stage_disabled = True
+        stage_disabled = self._is_stage_disabled()
 
         applied_starter_ok = True
         toast_msg = "Saved onboarding settings (0 starter rules added)."

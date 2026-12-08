@@ -96,7 +96,7 @@ def _parse_embedded_datetime(raw: Any) -> datetime | None:
             pass
 
     with contextlib.suppress(ValueError):
-        iso_dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        iso_dt = datetime.fromisoformat(cleaned)
         return _parse_embedded_datetime(iso_dt)
 
     return None

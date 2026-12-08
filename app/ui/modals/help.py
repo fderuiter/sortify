@@ -185,6 +185,14 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                     "  + / -       - Rate classification quality (+ / -) on file or folder",
                     classes="shortcut-row",
                 )
+                yield Label(
+                    "  o           - Open focused file or folder in default OS app",
+                    classes="shortcut-row",
+                )
+                yield Label(
+                    "  O / Shift+O - Reveal focused file or folder in system file manager",
+                    classes="shortcut-row",
+                )
 
                 yield Heading(
                     "Selection & Plan Inclusion:", level=2, classes="section-title"
@@ -249,6 +257,10 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
                 )
                 yield Label(
                     "  Ctrl+O      - Open application settings", classes="shortcut-row"
+                )
+                yield Label(
+                    "  Ctrl+Alt+P  - Switch or create a configuration profile",
+                    classes="shortcut-row",
                 )
                 yield Label(
                     "  Ctrl+G      - Open AI Model Manager dialog",

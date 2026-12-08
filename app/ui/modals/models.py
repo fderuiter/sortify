@@ -827,20 +827,6 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         notify(msg, type="info")
         self.announce(msg, priority="polite")
 
-    def _apply_proxy(self) -> str:
-        """Persist and apply proxy setting (kept for backward compatibility)."""
-        p_val = self.query_one("#input-proxy", Input).value.strip()
-        if self.settings:
-            setattr(self.settings, "PROXY", p_val)
-            if hasattr(self.settings, "_save"):
-                with contextlib.suppress(Exception):
-                    self.settings._save()
-        from app.core.downloader import DownloadManager
-
-        dm = DownloadManager.get_instance()
-        dm.update_proxy(p_val)
-        return p_val
-
     def _apply_provisioning_settings(self) -> tuple[str, str]:
         """Validate, persist, and apply mirror, advisory, and proxy controls."""
         from app.core.downloader import DEFAULT_MODEL_URL, DownloadManager
@@ -1118,13 +1104,12 @@ class ModelManagerModal(ResponsiveModalScreen[None]):
         elif succ:
             lbl_prog.update("Download complete!")
         else:
-            lbl_prog.update(
-                status_text
-                if status_text
-                else (
-                    "Downloading..." if is_dl else (self._last_block_reason or "Idle")
-                )
-            )
+            if is_dl:
+                lbl_prog.update(status_text or "Downloading...")
+            elif self._last_block_reason and status_text in ("", "Idle"):
+                lbl_prog.update(self._last_block_reason)
+            else:
+                lbl_prog.update(status_text or "Idle")
 
         if self._prev_is_downloading and not is_dl:
             if is_cancelled:

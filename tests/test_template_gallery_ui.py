@@ -10,7 +10,7 @@ from app.config import AppSettings
 from app.core.rule_templates import apply_starter_templates
 from app.ui.tui import AutoSorterTUI, SettingsModal, TemplateGalleryModal, WizardModal
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
 @pytest.fixture(autouse=True)
@@ -62,12 +62,12 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
             assert scoped.KEYWORD_RULES == {}
             assert scoped.POLICIES == []
 
-            # Re-open wizard, opt into starter templates (default stages disabled for review), and finish
+            # Re-open wizard, opt into starter templates (default applies active rules immediately), and finish
             modal2 = WizardModal(settings, current_dir=app.base_dir)
             await app.push_screen(modal2)
             await pilot.pause()
             assert (
-                modal2.query_one("#chk-wizard-stage-disabled", Checkbox).value is True
+                modal2.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
             )
             modal2.query_one("#chk-template-financial_tax", Checkbox).value = True
             modal2.query_one("#chk-template-personal_admin", Checkbox).value = True
@@ -75,22 +75,23 @@ def test_wizard_modal_starter_templates_applied(tmp_path):
             await pilot.pause()
 
             scoped_after = settings.for_folder(app.base_dir)
-            assert "invoice" in scoped_after.DISABLED_KEYWORD_RULES
-            assert "utility" in scoped_after.DISABLED_KEYWORD_RULES
+            assert "invoice" in scoped_after.KEYWORD_RULES
+            assert "utility" in scoped_after.KEYWORD_RULES
             assert len(scoped_after.POLICIES) > 0
-            assert all(p.get("enabled") is False for p in scoped_after.POLICIES)
+            assert all(p.get("enabled", True) is True for p in scoped_after.POLICIES)
 
-            # Opting out of disabled staging writes active rules immediately
+            # Opting into disabled staging writes rules disabled for review
             modal3 = WizardModal(settings, current_dir=app.base_dir)
             await app.push_screen(modal3)
             await pilot.pause()
-            modal3.query_one("#chk-wizard-stage-disabled", Checkbox).value = False
+            modal3.query_one("#chk-wizard-stage-disabled", Checkbox).value = True
             modal3.query_one("#chk-template-office_hr", Checkbox).value = True
             modal3.action_finish()
             await pilot.pause()
 
-            scoped_active = settings.for_folder(app.base_dir)
-            assert "resume" in scoped_active.KEYWORD_RULES
+            scoped_staged = settings.for_folder(app.base_dir)
+            assert "resume" in scoped_staged.DISABLED_KEYWORD_RULES
+            assert any(p.get("enabled") is False for p in scoped_staged.POLICIES)
 
     asyncio.run(_test())
 

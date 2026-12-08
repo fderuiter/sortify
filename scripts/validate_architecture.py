@@ -3,14 +3,22 @@
 import argparse
 import ast
 import builtins
+import contextlib
 import glob
 import hashlib
+import json
 import os
 import re
 import sys
+import tempfile
 from collections import deque
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+
+ARCHITECTURE_AST_CACHE_VERSION = 1
+ARCHITECTURE_AST_CACHE_REL_PATH = (
+    Path(".cache") / "sortify-hooks" / "architecture_ast_cache.json"
+)
 
 # Add project root to sys.path so we can import app modules
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -1307,10 +1315,252 @@ def _resolve_declared_settings(
     return declared_settings_keys()
 
 
-def main():
+def _validator_fingerprint() -> str:
+    """Return SHA-256 fingerprint of validate_architecture.py for cache invalidation."""
+    try:
+        return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _load_ast_hash_cache(
+    cache_path: Path,
+    validator_fp: str,
+) -> tuple[
+    dict[str, tuple[str, list[tuple[str, int, str]]]],
+    tuple[str, set[str]] | None,
+]:
+    """Load cached AST function hashes and declared settings; fail closed on mismatch."""
+    if not validator_fp or not cache_path.is_file():
+        return {}, None
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}, None
+    if not isinstance(payload, dict):
+        return {}, None
+    if (
+        payload.get("version") != ARCHITECTURE_AST_CACHE_VERSION
+        or payload.get("validator_sha256") != validator_fp
+    ):
+        return {}, None
+
+    raw_files = payload.get("files")
+    if not isinstance(raw_files, dict):
+        return {}, None
+    files_cache: dict[str, tuple[str, list[tuple[str, int, str]]]] = {}
+    for filepath, entry in raw_files.items():
+        if not isinstance(filepath, str) or not isinstance(entry, dict):
+            return {}, None
+        file_sha = entry.get("sha256")
+        raw_hashes = entry.get("hashes")
+        if (
+            not isinstance(file_sha, str)
+            or len(file_sha) != 64
+            or not isinstance(raw_hashes, list)
+        ):
+            return {}, None
+        parsed_hashes: list[tuple[str, int, str]] = []
+        for item in raw_hashes:
+            if (
+                not isinstance(item, list)
+                or len(item) != 3
+                or not isinstance(item[0], str)
+                or isinstance(item[1], bool)
+                or not isinstance(item[1], int)
+                or not isinstance(item[2], str)
+            ):
+                return {}, None
+            parsed_hashes.append((item[0], item[1], item[2]))
+        files_cache[filepath] = (file_sha, parsed_hashes)
+
+    settings_cache: tuple[str, set[str]] | None = None
+    raw_settings = payload.get("declared_settings")
+    if isinstance(raw_settings, dict):
+        cfg_sha = raw_settings.get("sha256")
+        cfg_keys = raw_settings.get("keys")
+        if (
+            isinstance(cfg_sha, str)
+            and len(cfg_sha) == 64
+            and isinstance(cfg_keys, list)
+            and all(isinstance(k, str) for k in cfg_keys)
+        ):
+            settings_cache = (cfg_sha, set(cfg_keys))
+
+    return files_cache, settings_cache
+
+
+def _save_ast_hash_cache(
+    cache_path: Path,
+    validator_fp: str,
+    files_cache: dict[str, tuple[str, list[tuple[str, int, str]]]],
+    settings_cache: tuple[str, set[str]] | None,
+) -> None:
+    """Atomically persist AST function hashes and declared settings under the local cache."""
+    if not validator_fp:
+        return
+    serialized_files = {
+        filepath: {
+            "sha256": file_sha,
+            "hashes": [list(item) for item in hashes],
+        }
+        for filepath, (file_sha, hashes) in sorted(files_cache.items())
+    }
+    payload: dict[str, object] = {
+        "version": ARCHITECTURE_AST_CACHE_VERSION,
+        "validator_sha256": validator_fp,
+        "files": serialized_files,
+    }
+    if settings_cache is not None:
+        payload["declared_settings"] = {
+            "sha256": settings_cache[0],
+            "keys": sorted(settings_cache[1]),
+        }
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix="architecture_ast_cache_", suffix=".tmp", dir=cache_path.parent
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, separators=(",", ":"))
+            os.replace(tmp_path, cache_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _discover_app_py_files(app_root: str = "app") -> list[str]:
+    """Return sorted normalized Python source paths under app_root."""
+    discovered: list[str] = []
+    for root, _, files in os.walk(app_root):
+        for file in files:
+            if file.endswith(".py"):
+                discovered.append(os.path.join(root, file).replace("\\", "/"))
+    discovered.sort()
+    return discovered
+
+
+def _run_ast_validation(
+    errors: list[str],
+    *,
+    target_files: set[str] | None,
+    use_cache: bool = True,
+    app_root: str = "app",
+    cache_path: Path = ARCHITECTURE_AST_CACHE_REL_PATH,
+) -> None:
+    """Run architectural AST checks using cached function-hash indexes for unchanged files."""
+    validator_fp = _validator_fingerprint() if use_cache else ""
+    cached_files, cached_settings = (
+        _load_ast_hash_cache(cache_path, validator_fp) if use_cache else ({}, None)
+    )
+
+    updated_settings_cache: tuple[str, set[str]] | None = None
+    settings_tree_cache: ast.Module | None = None
+    if os.path.exists(SETTINGS_SOURCE):
+        try:
+            cfg_bytes = Path(SETTINGS_SOURCE).read_bytes()
+        except OSError:
+            declared_settings = declared_settings_keys()
+        else:
+            cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
+            if (
+                use_cache
+                and cached_settings is not None
+                and cached_settings[0] == cfg_sha
+            ):
+                declared_settings = cached_settings[1]
+                updated_settings_cache = cached_settings
+            else:
+                settings_tree_cache = ast.parse(
+                    cfg_bytes.decode("utf-8"), filename=SETTINGS_SOURCE
+                )
+                keys = _declared_settings_keys_from_tree(settings_tree_cache)
+                if keys is not None:
+                    declared_settings = keys
+                else:
+                    declared_settings = declared_settings_keys(SETTINGS_SOURCE)
+                updated_settings_cache = (cfg_sha, declared_settings)
+    else:
+        declared_settings = declared_settings_keys()
+
+    function_hashes: dict[str, list[tuple[str, int, str]]] = {}
+    updated_files_cache: dict[str, tuple[str, list[tuple[str, int, str]]]] = {}
+    parsed_trees: list[ast.Module] = []
+
+    for filepath in _discover_app_py_files(app_root):
+        try:
+            raw_bytes = Path(filepath).read_bytes()
+        except OSError:
+            continue
+        file_sha = hashlib.sha256(raw_bytes).hexdigest() if use_cache else ""
+        is_target = target_files is None or filepath in target_files
+
+        if (
+            not is_target
+            and use_cache
+            and filepath in cached_files
+            and cached_files[filepath][0] == file_sha
+        ):
+            for h, lineno, func_name in cached_files[filepath][1]:
+                function_hashes.setdefault(h, []).append((filepath, lineno, func_name))
+            updated_files_cache[filepath] = cached_files[filepath]
+            continue
+
+        if filepath == SETTINGS_SOURCE and settings_tree_cache is not None:
+            tree = settings_tree_cache
+        else:
+            try:
+                tree = ast.parse(raw_bytes.decode("utf-8"), filename=filepath)
+            except (UnicodeDecodeError, SyntaxError, ValueError):
+                continue
+        parsed_trees.append(tree)
+
+        file_hashes: dict[str, list[tuple[str, int, str]]] = {}
+        if is_target:
+            ArchitectureASTVisitor(
+                filepath,
+                errors,
+                declared_settings=declared_settings,
+                function_hashes=file_hashes,
+            ).visit(tree)
+        else:
+            ArchitectureASTVisitor(
+                filepath,
+                [],
+                function_hashes=file_hashes,
+                checks=_CHECK_HASH_INDEX_ONLY,
+            ).visit(tree)
+
+        flat_entries: list[tuple[str, int, str]] = []
+        for h, locs in file_hashes.items():
+            function_hashes.setdefault(h, []).extend(locs)
+            for _, lineno, func_name in locs:
+                flat_entries.append((h, lineno, func_name))
+        if use_cache:
+            updated_files_cache[filepath] = (file_sha, flat_entries)
+
+    _report_duplicate_function_hashes(
+        errors, function_hashes, target_files=target_files
+    )
+    if use_cache:
+        _save_ast_hash_cache(
+            cache_path, validator_fp, updated_files_cache, updated_settings_cache
+        )
+
+
+def main(argv: Sequence[str] | None = None):
     """Execute all architectural validation checks."""
     parser = argparse.ArgumentParser(
         description="Validates architectural constraints and utility anti-duplication rules across the project codebase."
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable local content-hash AST cache for clean CI and diagnostic runs.",
     )
     parser.add_argument(
         "files",
@@ -1318,7 +1568,7 @@ def main():
         default=[],
         help="Optional staged file path(s) to validate.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     (
         run_ast_checks,
@@ -1335,28 +1585,10 @@ def main():
     errors: list[str] = []
 
     if run_ast_checks:
-        parsed_files = _collect_parsed_app_files("app")
-        declared_settings = _resolve_declared_settings(parsed_files)
-        function_hashes: dict[str, list[tuple[str, int, str]]] = {}
-
-        for filepath, tree in parsed_files:
-            if target_files is None or filepath in target_files:
-                ArchitectureASTVisitor(
-                    filepath,
-                    errors,
-                    declared_settings=declared_settings,
-                    function_hashes=function_hashes,
-                ).visit(tree)
-            else:
-                ArchitectureASTVisitor(
-                    filepath,
-                    [],
-                    function_hashes=function_hashes,
-                    checks=_CHECK_HASH_INDEX_ONLY,
-                ).visit(tree)
-
-        _report_duplicate_function_hashes(
-            errors, function_hashes, target_files=target_files
+        _run_ast_validation(
+            errors,
+            target_files=target_files,
+            use_cache=not bool(args.no_cache),
         )
 
     if run_diagram_checks:

@@ -7,8 +7,10 @@ import pytest
 from app.config import AppSettings
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
-
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_tree_filters"),
+    pytest.mark.cross_platform,
+]
 FINANCE = "Quarterly revenue budget invoice tax ledger profit expense accounting balance sheet fiscal report"
 TECH = "Python kubernetes docker server deployment API database backend microservice cluster code"
 

@@ -367,7 +367,7 @@ if sys.platform == "win32":
                 if not si.hStdError:
                     si.hStdError = null_handle
 
-            inherit_handles = True if (si.dwFlags & 0x00000100) else False
+            inherit_handles = bool(si.dwFlags & 0x00000100)
 
             # Ensure all assigned standard handles are inheritable
             duplicated_handles = []

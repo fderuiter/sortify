@@ -34,7 +34,7 @@ from app.main import build_parser
 from app.ui.modals.settings import _get_model_cache_footprint_mb
 from app.ui.tui import AutoSorterTUI, ModelManagerModal
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
 def _make_verified_bundle_payloads() -> tuple[dict[str, bytes], dict[str, str]]:

@@ -10,7 +10,10 @@ from app.config import AppSettings
 from app.ui.modals.edit import DirectorySelectModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_onboarding_models"),
+    pytest.mark.cross_platform,
+]
 
 
 @pytest.fixture(autouse=True)

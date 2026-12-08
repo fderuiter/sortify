@@ -170,6 +170,18 @@ class VimTree(Tree):
                 action(True)
             event.stop()
             event.prevent_default()
+        elif event.key == "o":
+            action = getattr(self.app, "action_open_selected_file", None)
+            if char_shortcuts_enabled and callable(action):
+                action(True)
+            event.stop()
+            event.prevent_default()
+        elif event.key in ("O", "shift+o"):
+            action = getattr(self.app, "action_reveal_selected_file", None)
+            if char_shortcuts_enabled and callable(action):
+                action(True)
+            event.stop()
+            event.prevent_default()
         elif event.key in ("plus", "+"):
             action = getattr(self.app, "action_rate_positive", None)
             if char_shortcuts_enabled and callable(action):

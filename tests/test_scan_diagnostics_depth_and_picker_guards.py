@@ -37,7 +37,7 @@ from app.ui.modals.settings import SettingsModal
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
 
 def _invoke_cli_inproc(
@@ -876,7 +876,7 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
                 new_sources=[str(dir_two)],
                 modification_summary="2 locked files",
             )
-            app_narrow.push_screen(narrow_modal)
+            await app_narrow.push_screen(narrow_modal)
             await _settle_modal(pilot)
             n_box = narrow_modal.query_one(ModalBox)
             assert n_box.styles.padding == Spacing(0, 1, 0, 1)

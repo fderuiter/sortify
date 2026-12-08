@@ -1,7 +1,11 @@
 from unittest import mock
 
+import pytest
+
 from app.config import Settings
 from app.core.mover import execute_moves
+
+pytestmark = pytest.mark.cross_platform
 
 
 def test_execute_moves_empty_protected_paths(tmp_path):

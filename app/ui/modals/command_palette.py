@@ -76,6 +76,14 @@ DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = [
         action_name="action_open_settings",
     ),
     PaletteCommand(
+        id="switch_profile",
+        title="Switch Configuration Profile",
+        category="Settings",
+        shortcut="Ctrl+Alt+P",
+        description="Switch or create a named configuration profile without restarting",
+        action_name="action_switch_profile",
+    ),
+    PaletteCommand(
         id="open_active_rules",
         title="Open Active Rule Manager",
         category="Settings",
@@ -178,6 +186,22 @@ DEFAULT_COMMAND_CATALOG: list[PaletteCommand] = [
         shortcut="Ctrl+X",
         description="Preview PDF visual text extraction strategy",
         action_name="action_open_extraction_preview",
+    ),
+    PaletteCommand(
+        id="open_selected_file",
+        title="Open File Externally",
+        category="Tools",
+        shortcut="o",
+        description="Open focused file or folder in default OS application",
+        action_name="action_open_selected_file",
+    ),
+    PaletteCommand(
+        id="reveal_selected_file",
+        title="Reveal in File Manager",
+        category="Tools",
+        shortcut="O",
+        description="Reveal focused file or folder in the system file manager",
+        action_name="action_reveal_selected_file",
     ),
     PaletteCommand(
         id="focus_search",

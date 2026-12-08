@@ -1,12 +1,14 @@
 """Pydantic v2 domain schema contract models and boundary validation functions."""
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.core.exceptions import InvalidStateTransitionError, SchemaValidationError
-from app.core.jev_classifier import JevClassificationResult
+
+if TYPE_CHECKING:
+    from app.core.jev_classifier import JevClassificationResult
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,18 @@ TERMINAL_QUARANTINE_STATES: frozenset[str] = frozenset(
         "RELEASED",
         "DISMISSED",
     }
+)
+
+UI_VISIBLE_QUARANTINE_STATES: tuple[str, ...] = (
+    "STAGED",
+    "QUARANTINED",
+    "MANUAL_REVIEW_REQUIRED",
+    "IN_INSPECTION",
+    "REDACTED",
+    "ARCHIVED",
+    "UNARCHIVED",
+    "RELEASED",
+    "DISMISSED",
 )
 
 QUARANTINE_TRANSITION_MATRIX: dict[str | None, frozenset[str]] = {
@@ -399,8 +413,10 @@ def validate_quarantine_record(payload: Any) -> QuarantineRecordModel:
         ) from err
 
 
-def validate_jev_classification_result(payload: Any) -> JevClassificationResult:
+def validate_jev_classification_result(payload: Any) -> "JevClassificationResult":
     """Validate Jev classification payload against JevClassificationResult."""
+    from app.core.jev_classifier import JevClassificationResult
+
     if isinstance(payload, JevClassificationResult):
         return payload
     try:

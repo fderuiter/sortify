@@ -271,3 +271,63 @@ def test_catalog_audit_only_preserves_explicit_keyring_backend(
     assert rc == 0
     assert observed_env == ["custom.test.Keyring"]
     assert os.environ.get("PYTHON_KEYRING_BACKEND") == "custom.test.Keyring"
+
+
+def test_catalog_parallel_sharding_preserves_deterministic_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify parallel _audit_components_async shards across workers and reassembles violations in deterministic registry order."""
+    import asyncio
+
+    import app.ui.catalog as catalog_mod
+
+    subset = catalog_mod.CATALOG_REGISTRY[:4]
+
+    def fake_worker(indexed_ids, _settings_filepath, _ai_consent):
+        # Return results in reversed order within each shard to verify parent re-sorting
+        out = []
+        for idx, comp_id in reversed(indexed_ids):
+            out.append(
+                (
+                    idx,
+                    [
+                        A11yViolation(
+                            rule_id="A11Y_TEST",
+                            component_id=comp_id,
+                            component_name=comp_id,
+                            viewport_name="terminal",
+                            viewport_width=80,
+                            locator=f"#{comp_id}",
+                            message=f"synthetic violation {idx}",
+                        )
+                    ],
+                )
+            )
+        return out
+
+    class FakeExecutor:
+        def __init__(self, max_workers: int, **_kwargs):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeLoop:
+        async def run_in_executor(self, _executor, fn, *args):
+            return fn(*args)
+
+    monkeypatch.setattr(catalog_mod, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(catalog_mod, "_audit_component_shard", fake_worker)
+    monkeypatch.setattr(catalog_mod.asyncio, "get_running_loop", lambda: FakeLoop())
+    monkeypatch.setattr(catalog_mod.os, "cpu_count", lambda: 4)
+
+    count, violations = asyncio.run(
+        catalog_mod._audit_components_async(
+            subset, catalog_mod._build_default_settings()
+        )
+    )
+    assert count == 4
+    assert [v.component_id for v in violations] == [c["id"] for c in subset]

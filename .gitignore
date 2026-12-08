@@ -33,6 +33,7 @@ tests/corpus/
 tests/large_corpus/
 
 # Build caches and diagram caches
+.cache/sortify-hooks/
 quality_guardrails_cache.db
 .build_cache.json
 **/.build_cache.json

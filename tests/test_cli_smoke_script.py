@@ -9,6 +9,8 @@ import pytest
 
 from scripts.test_cli import main
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_cli_smoke_script_help_flag():
     """Verify that python scripts/test_cli.py --help displays help and exits with 0."""

@@ -16,6 +16,8 @@ from app.core.resilient_file_ops import (
     resilient_rmtree,
 )
 
+pytestmark = pytest.mark.cross_platform
+
 
 def test_resilient_remove_success(tmp_path):
     # Test successful removal of a file
@@ -384,6 +386,10 @@ def test_has_open_write_handle_live_file_modes(tmp_path):
         mock_psutil.assert_called_once()
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Tests Linux /proc/<pid>/fd symlink and lstat permission semantics",
+)
 def test_has_open_write_handle_linux_proc_tree_and_permissions(tmp_path):
     target = tmp_path / "download.bin"
     target.write_bytes(b"chunk")

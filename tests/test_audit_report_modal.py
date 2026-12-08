@@ -10,7 +10,7 @@ from app.config import AppSettings
 from app.core.audit_reporter import generate_audit_report
 from app.ui.tui import AuditReportModal, AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui")
+pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 async def wait_for_rows(pilot, table: DataTable, expected: int) -> None:
@@ -375,6 +375,7 @@ def test_audit_report_modal_literal_status_badges_on_cards_filter_and_retry(
             assert cards == [
                 "Total: 4",
                 "[PASS]: 1",
+                "[QUARANTINED]: 0",
                 "[FAIL]: 1",
                 "[SKIPPED]: 1",
                 "[UNVERIFIED]: 1",
@@ -382,6 +383,7 @@ def test_audit_report_modal_literal_status_badges_on_cards_filter_and_retry(
             mounted_svg = _svg_text(app)
             for expected in (
                 "[PASS]: 1",
+                "[QUARANTINED]: 0",
                 "[FAIL]: 1",
                 "[SKIPPED]: 1",
                 "[UNVERIFIED]: 1",
@@ -449,6 +451,7 @@ def test_audit_report_modal_literal_status_badges_on_cards_filter_and_retry(
             assert after_cards == [
                 "Total: 1",
                 "[PASS]: 1",
+                "[QUARANTINED]: 0",
                 "[FAIL]: 0",
                 "[SKIPPED]: 0",
                 "[UNVERIFIED]: 0",
@@ -456,6 +459,7 @@ def test_audit_report_modal_literal_status_badges_on_cards_filter_and_retry(
             after_svg = _svg_text(app)
             for expected in (
                 "[PASS]: 1",
+                "[QUARANTINED]: 0",
                 "[FAIL]: 0",
                 "[SKIPPED]: 0",
                 "[UNVERIFIED]: 0",

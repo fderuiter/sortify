@@ -11,6 +11,8 @@ def emit_cli_error(
     status: str = "error",
     exit_code: int = 1,
     json_mode: bool = False,
+    error_code: str | None = None,
+    hint: str | None = None,
     extra: dict[str, Any] | None = None,
     stream: Any = None,
 ) -> NoReturn:
@@ -26,6 +28,10 @@ def emit_cli_error(
         Process exit code to pass to sys.exit (e.g., 1 for operations, 2 for arguments).
     json_mode : bool, default=False
         Whether structured JSON output was requested.
+    error_code : str, optional
+        Machine-readable error code to include in JSON output and text prefix.
+    hint : str, optional
+        Actionable recovery hint to include in JSON output and print on stderr.
     extra : dict of str to Any, optional
         Additional contextual fields to include in the JSON payload (e.g. job_id).
     stream : Any, optional
@@ -59,6 +65,10 @@ def emit_cli_error(
             "status": status,
             "message": clean_msg or human_msg,
         }
+        if error_code:
+            payload["error_code"] = error_code
+        if hint:
+            payload["hint"] = hint
         if extra:
             payload.update(extra)
 
@@ -68,6 +78,11 @@ def emit_cli_error(
             target_stream.flush()
     else:
         target_stream = stream if stream is not None else sys.stderr
-        print(human_msg, file=target_stream)
+        if error_code:
+            print(f"Error [{error_code}]: {clean_msg or human_msg}", file=target_stream)
+        else:
+            print(human_msg, file=target_stream)
+        if hint:
+            print(f"Hint: {hint}", file=target_stream)
 
     sys.exit(exit_code)
