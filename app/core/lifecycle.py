@@ -78,11 +78,6 @@ class LifecycleTelemetryMixin:
             object.__setattr__(self, "_lifecycle_listener_lock", threading.RLock())
         return getattr(self, "_lifecycle_listener_lock")
 
-    def _get_transition_listeners(self) -> list[Callable]:
-        if not hasattr(self, "_listeners"):
-            self._listeners = []
-        return self._listeners
-
     def _get_state_hooks(self) -> list[Callable]:
         if not hasattr(self, "_state_hooks"):
             self._state_hooks = []
@@ -93,24 +88,6 @@ class LifecycleTelemetryMixin:
             self._telemetry_hooks = []
         return self._telemetry_hooks
 
-    def add_transition_listener(
-        self, callback: Callable[[dict[str, Any]], None]
-    ) -> None:
-        """Register a callback to receive structured telemetry events on status change."""
-        with self._lifecycle_lock:
-            listeners = self._get_transition_listeners()
-            if callback not in listeners:
-                listeners.append(callback)
-
-    def remove_transition_listener(
-        self, callback: Callable[[dict[str, Any]], None]
-    ) -> None:
-        """Unregister a telemetry event callback."""
-        with self._lifecycle_lock:
-            listeners = self._get_transition_listeners()
-            if callback in listeners:
-                listeners.remove(callback)
-
     def add_state_change_hook(self, callback: Callable) -> None:
         """Subscribe to lifecycle state transition notifications."""
         with self._lifecycle_lock:
@@ -118,26 +95,12 @@ class LifecycleTelemetryMixin:
             if callback not in hooks:
                 hooks.append(callback)
 
-    def remove_state_change_hook(self, callback: Callable) -> None:
-        """Unsubscribe from lifecycle state transition notifications."""
-        with self._lifecycle_lock:
-            hooks = self._get_state_hooks()
-            if callback in hooks:
-                hooks.remove(callback)
-
     def add_telemetry_hook(self, callback: Callable) -> None:
         """Subscribe to pipeline telemetry event notifications."""
         with self._lifecycle_lock:
             hooks = self._get_telemetry_hooks()
             if callback not in hooks:
                 hooks.append(callback)
-
-    def remove_telemetry_hook(self, callback: Callable) -> None:
-        """Unsubscribe from pipeline telemetry event notifications."""
-        with self._lifecycle_lock:
-            hooks = self._get_telemetry_hooks()
-            if callback in hooks:
-                hooks.remove(callback)
 
     def emit_telemetry(
         self, event: str, data: dict | None = None, **kwargs: Any
@@ -162,31 +125,6 @@ class LifecycleTelemetryMixin:
 
         with self._lifecycle_lock:
             hooks = list(self._get_telemetry_hooks())
-            listeners = list(self._get_transition_listeners())
-
-        for listener in listeners:
-            try:
-                sig = inspect.signature(listener)
-                params = [
-                    p
-                    for p in sig.parameters.values()
-                    if p.kind
-                    in (
-                        inspect.Parameter.POSITIONAL_ONLY,
-                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    )
-                ]
-                has_varargs = any(
-                    p.kind == inspect.Parameter.VAR_POSITIONAL
-                    for p in sig.parameters.values()
-                )
-                if has_varargs or len(params) == 1:
-                    listener(event_payload)
-            except Exception as e:
-                logger.warning(
-                    f"Error executing listener {listener} on emit_telemetry: {e}",
-                    exc_info=True,
-                )
 
         for hook in hooks:
             try:
@@ -249,38 +187,10 @@ class LifecycleTelemetryMixin:
             base_payload.update(sanitize_telemetry_payload(extra_payload))
 
         with self._lifecycle_lock:
-            listeners = list(self._get_transition_listeners())
             state_hooks = list(self._get_state_hooks())
             telemetry_hooks = list(self._get_telemetry_hooks())
 
-        # 1. Notify transition listeners (e.g. SessionStateMachine, ledger listeners)
-        for listener in listeners:
-            try:
-                sig = inspect.signature(listener)
-                param_count = len(
-                    [
-                        p
-                        for p in sig.parameters.values()
-                        if p.kind
-                        in (
-                            inspect.Parameter.POSITIONAL_ONLY,
-                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                        )
-                    ]
-                )
-                if param_count == 2:
-                    listener(old_state, new_state)
-                elif param_count >= 3:
-                    listener(old_state, new_state, context or {})
-                else:
-                    listener(base_payload)
-            except Exception as e:
-                logger.warning(
-                    f"Error executing transition listener {listener}: {e}",
-                    exc_info=True,
-                )
-
-        # 2. Notify state change hooks (SortPipeline style)
+        # 1. Notify state change hooks (SortPipeline style)
         for hook in state_hooks:
             try:
                 sig = inspect.signature(hook)
@@ -304,7 +214,7 @@ class LifecycleTelemetryMixin:
             except Exception as e:
                 logger.warning(f"Error in state change hook {hook}: {e}", exc_info=True)
 
-        # 3. Notify telemetry hooks about the state transition
+        # 2. Notify telemetry hooks about the state transition
         for t_hook in telemetry_hooks:
             try:
                 sig = inspect.signature(t_hook)

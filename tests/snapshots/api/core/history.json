@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7244cbcc297c84b6da2206d740c22e914cde714a28332fc54213ac837c49b7c9"
+    "checksum": "64e9142ec55ff258e7022c90b5ed2ee4f53363e38625144802994926d78553e5"
   },
   "classes": [
     {
@@ -350,42 +350,6 @@
             }
           ],
           "returns": null
-        },
-        {
-          "async": false,
-          "decorators": [],
-          "name": "add_transition_listener",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            },
-            {
-              "annotation": "Callable[[dict[str, Any]], None]",
-              "default": null,
-              "name": "callback"
-            }
-          ],
-          "returns": "None"
-        },
-        {
-          "async": false,
-          "decorators": [],
-          "name": "remove_transition_listener",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            },
-            {
-              "annotation": "Callable[[dict[str, Any]], None]",
-              "default": null,
-              "name": "callback"
-            }
-          ],
-          "returns": "None"
         },
         {
           "async": false,
