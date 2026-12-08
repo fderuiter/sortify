@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a67b9934e35fcfc259ebe9327adb4d2b8d997dd9327cd3264c43f526c3b78b54"
+    "checksum": "7ba78622177b0701e6f217b906d68c843a61911aba70f50aaaf56784d186e10c"
   },
   "cli": [
     {
@@ -355,6 +355,18 @@
           "VALUE"
         ],
         "nargs": 2
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--list-profiles"
+      ],
+      "caller": "parser_config",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "List available named configuration profiles under ~/.autosorter/profiles/"
       },
       "method": "add_argument"
     },
