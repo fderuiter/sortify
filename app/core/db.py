@@ -1478,10 +1478,38 @@ class Database:
         def _write() -> None:
             conn = get_db_connection(self.db_path)
             with conn:
-                conn.execute(
+                upd_cur = conn.execute(
                     "UPDATE documents SET user_verified_target_name = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
                     (clean_name, base_dir, filepath, filepath),
                 )
+                if (
+                    upd_cur.rowcount == 0
+                    and clean_name is not None
+                    and base_dir
+                    and filepath
+                ):
+                    f_hash = self._pop_ephemeral_bypass_hash(base_dir, filepath)
+                    if not f_hash:
+                        disk_fp = os.path.join(base_dir, filepath)
+                        if os.path.isfile(disk_fp):
+                            from app.core.resilient_file_ops import resilient_file_hash
+
+                            with contextlib.suppress(OSError, ValueError):
+                                f_hash = resilient_file_hash(
+                                    disk_fp, skip_media_tags=True
+                                )
+                    conn.execute(
+                        """
+                        INSERT INTO documents (
+                            base_dir, filepath, file_hash, extracted_text,
+                            user_verified_target_path, user_verified_target_name
+                        )
+                        VALUES (?, ?, ?, NULL, NULL, ?)
+                        ON CONFLICT(base_dir, filepath) DO UPDATE SET
+                            user_verified_target_name = excluded.user_verified_target_name
+                        """,
+                        (base_dir, filepath, f_hash, clean_name),
+                    )
 
         self.worker.execute_write(_write)
 

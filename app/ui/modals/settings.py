@@ -248,7 +248,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     .button-row {
         layout: grid;
-        grid-size: 3;
+        grid-size: 4;
+        grid-columns: 1fr 1fr 1fr 1fr;
         grid-gutter: 0 1;
         min-height: 3;
     }
@@ -886,9 +887,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "Open dedicated interactive model management modal"
                 )
                 yield btn_model_mgr
-                btn_help = Button(
-                    "Help", id="btn-help", variant="warning", classes="hidden"
-                )
+                btn_help = Button("Help", id="btn-help", variant="warning")
                 btn_help.tooltip = "Open settings configuration troubleshooting guide"
                 yield btn_help
                 btn_save = Button("Save Settings", id="btn-save", variant="primary")
