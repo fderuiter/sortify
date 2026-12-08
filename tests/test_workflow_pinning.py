@@ -217,12 +217,21 @@ def test_workflows_never_use_uv_run_with_unpinned_packages(path):
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
 def test_workflows_declare_readonly_default_permissions(path):
-    """Every workflow must declare explicit top-level permissions, and code/Python workflows must default to read-only."""
+    """Every workflow must declare explicit top-level permissions, and code/Python workflows must default to read-only or empty."""
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     perms = workflow.get("permissions")
-    assert isinstance(perms, dict) and perms, (
+    assert isinstance(perms, dict), (
         f"{path.name}: missing explicit top-level permissions mapping"
     )
+    if not perms:
+        jobs = workflow.get("jobs") or {}
+        assert jobs and all(
+            isinstance(job.get("permissions"), dict)
+            for job in jobs.values()
+            if isinstance(job, dict)
+        ), (
+            f"{path.name}: top-level permissions: {{}} requires every job to declare explicit permissions"
+        )
     runs_repo_code_or_python = any(
         any(
             action in step.get("uses", "")
@@ -235,8 +244,8 @@ def test_workflows_declare_readonly_default_permissions(path):
         for step in _steps(workflow)
     )
     if runs_repo_code_or_python:
-        assert perms == {"contents": "read"}, (
-            f"{path.name}: workflows checking out code or running Python must default to read-only permissions, got {perms!r}"
+        assert perms in ({}, {"contents": "read"}), (
+            f"{path.name}: workflows checking out code or running Python must default to read-only or empty permissions, got {perms!r}"
         )
 
 

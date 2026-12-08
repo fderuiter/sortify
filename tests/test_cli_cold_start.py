@@ -125,10 +125,17 @@ def test_cli_lazy_exports_remain_accessible() -> None:
     import app.main as main_mod
 
     assert set(cli_pkg.__all__) == {
+        "BatchOutcome",
+        "EXIT_FAILURE",
+        "EXIT_PARTIAL_SUCCESS",
+        "EXIT_SUCCESS",
+        "EXIT_USAGE_ERROR",
+        "build_ledger_retry_hint",
         "register_cli_subcommands",
         "handle_cli_command",
         "json_default",
         "emit_cli_error",
+        "resolve_batch_outcome",
     }
     assert callable(main_mod.build_parser)
     assert callable(main_mod.main)

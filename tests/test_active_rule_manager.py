@@ -566,8 +566,9 @@ async def test_active_rule_manager_export_rules_modal_launch(tmp_path):
         # Summary label should reflect 2 keyword rules and 1 policy
         summary_lbl = export_modal.query_one("#lbl-export-summary", Label)
         summary_text = str(summary_lbl.render())
-        assert "2 active keyword rule(s)" in summary_text
-        assert "1 policy rule(s)" in summary_text
+        assert "Will write 3 rules" in summary_text
+        assert "2 keyword" in summary_text
+        assert "1 policy" in summary_text
 
         # Dismiss export modal
         await pilot.press("escape")

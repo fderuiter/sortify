@@ -76,6 +76,8 @@ class ProfileNamePromptModal(ResponsiveModalScreen[str | None]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
 
     MODAL_CSS = """
@@ -231,6 +233,8 @@ class ProfileDeleteConfirmModal(ResponsiveModalScreen[bool]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
 
     MODAL_CSS = """

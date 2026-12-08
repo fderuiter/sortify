@@ -666,11 +666,11 @@ def test_hazel_and_dropit_exports_handle_trash_duplicate_and_disabled_policies(
     # Disabled policy is omitted in DropIt INI
     assert "*disabled_secret_rule*" not in rules_map
 
-    # Trash and Duplicate policies map to Action = Delete with empty Destination
+    # Trash policy maps to Action = Delete with empty Destination; duplicate policy
+    # fails closed (omitted in DropIt INI because DropIt has no byte-duplicate check)
     assert rules_map["*.tmp_bak"]["Action"] == "Delete"
     assert rules_map["*.tmp_bak"]["Destination"] == ""
-    assert rules_map["*"]["Action"] == "Delete"
-    assert rules_map["*"]["Destination"] == ""
+    assert "*" not in rules_map
     assert rules_map["invoice"]["Action"] == "Move"
 
 

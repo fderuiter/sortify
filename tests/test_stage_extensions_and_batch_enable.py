@@ -485,6 +485,7 @@ def test_cli_rules_enable_disable_all_and_wildcards(tmp_path):
             "rules",
             "disable",
             "--all",
+            "--yes",
             "--settings-file",
             str(settings_path),
             "--json",

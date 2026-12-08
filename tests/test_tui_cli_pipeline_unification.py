@@ -393,6 +393,7 @@ async def test_tui_and_history_undo_workers_use_sort_pipeline_without_orphaned_t
         session_id=sid3,
         latest=False,
         force=False,
+        yes=True,
         json=True,
         quiet=True,
     )

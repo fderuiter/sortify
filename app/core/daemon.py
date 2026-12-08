@@ -851,15 +851,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self.settings,
             base_dir=self.base_dir,
         )
-        if (
-            sf.check_path(
-                filter_target,
-                base_dir=self.base_dir,
-                check_depth=bool(self.base_dir),
-                check_hidden=True,
-            )
-            is not None
-        ):
+        reason = sf.check_path(
+            filter_target,
+            base_dir=self.base_dir,
+            check_depth=bool(self.base_dir),
+            check_hidden=True,
+        )
+        if reason is not None and reason != "active_write":
             return True
 
         return False
