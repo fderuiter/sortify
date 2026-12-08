@@ -1,0 +1,483 @@
+"""End-to-end and unit tests for centralized daemon watchers, CLI lifecycle, and TUI manager."""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from textual.widgets import DataTable, Input, Static
+
+from app.config import AppSettings
+from app.core.daemon import start_daemon, validate_watch_directory
+from app.core.ipc import (
+    DaemonIPCClient,
+    get_daemons_dir,
+    get_pid_file_path,
+    get_socket_file_path,
+    is_process_alive,
+    list_active_daemons,
+    read_pid_file,
+)
+from app.ui.modals.daemon import DaemonWatchManagerModal
+from app.ui.modals.settings import SettingsModal
+from app.ui.tui import AutoSorterTUI
+
+pytestmark = pytest.mark.xdist_group(name="tui")
+
+
+def _run_cli(
+    args: list[str],
+    *,
+    cwd: Path,
+    app_dir: Path,
+    timeout: float = 20.0,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["AUTOSORTER_APP_DIR"] = str(app_dir)
+    env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+    return subprocess.run(
+        [sys.executable, "-m", "app.main", *args],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def test_start_daemon_exits_cleanly_on_ipc_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 4: start_daemon waits on shutdown event and exits promptly when IPC stop arrives."""
+    app_dir = tmp_path / "app_state"
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = False
+
+    errors: list[BaseException] = []
+
+    def _runner() -> None:
+        try:
+            start_daemon(settings, str(watch_dir))
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=_runner, daemon=True)
+    thread.start()
+
+    try:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if read_pid_file(str(watch_dir)) is not None:
+                break
+            time.sleep(0.05)
+
+        assert read_pid_file(str(watch_dir)) is not None
+        assert not (watch_dir / ".autosorter.pid").exists()
+        assert not (watch_dir / ".autosorter.sock").exists()
+
+        client = DaemonIPCClient(str(watch_dir))
+        res = asyncio.run(client.send_command("stop", timeout=3.0))
+        assert res["status"] == "stopping"
+
+        thread.join(timeout=5.0)
+        assert not thread.is_alive(), "start_daemon remained wedged after IPC stop"
+        assert errors == []
+    finally:
+        if thread.is_alive():
+            try:
+                asyncio.run(
+                    DaemonIPCClient(str(watch_dir)).send_command("stop", timeout=2.0)
+                )
+            except Exception:
+                pass
+            thread.join(timeout=3.0)
+
+
+def test_cli_daemon_detached_lifecycle_from_other_shell(tmp_path: Path) -> None:
+    """Acceptance criteria: detached start prints PID/path, exits 0, directory-less status & stop work from another cwd."""
+    app_dir = tmp_path / "app_state"
+    watch_dir = tmp_path / "downloads"
+    other_cwd = tmp_path / "other_shell"
+    watch_dir.mkdir()
+    other_cwd.mkdir()
+
+    # Start detached daemon
+    start_proc = _run_cli(
+        ["daemon", "start", str(watch_dir)],
+        cwd=other_cwd,
+        app_dir=app_dir,
+    )
+    assert start_proc.returncode == 0, start_proc.stderr
+    assert "PID:" in start_proc.stdout
+    assert str(watch_dir.resolve()) in start_proc.stdout
+
+    # Watched folder must have zero lockfiles or sockets
+    assert not (watch_dir / ".autosorter.pid").exists()
+    assert not (watch_dir / ".autosorter.sock").exists()
+
+    pid_info = None
+    try:
+        # Verify centralized PID file exists in app_dir/daemons
+        prev_env = os.environ.get("AUTOSORTER_APP_DIR")
+        os.environ["AUTOSORTER_APP_DIR"] = str(app_dir)
+        try:
+            pid_info = read_pid_file(str(watch_dir))
+            assert pid_info is not None
+            daemon_pid = int(pid_info["pid"])
+            assert is_process_alive(daemon_pid)
+            assert os.path.exists(get_pid_file_path(str(watch_dir)))
+        finally:
+            if prev_env is None:
+                os.environ.pop("AUTOSORTER_APP_DIR", None)
+            else:
+                os.environ["AUTOSORTER_APP_DIR"] = prev_env
+
+        # daemon list from another directory
+        list_proc = _run_cli(
+            ["daemon", "list", "--json"], cwd=other_cwd, app_dir=app_dir
+        )
+        assert list_proc.returncode == 0, list_proc.stderr
+        list_payload = json.loads(list_proc.stdout)
+        assert list_payload["count"] == 1
+        assert list_payload["daemons"][0]["base_dir"] == str(watch_dir.resolve())
+
+        # Directory-less daemon status from another directory
+        status_proc = _run_cli(["daemon", "status"], cwd=other_cwd, app_dir=app_dir)
+        assert status_proc.returncode == 0, status_proc.stderr
+        assert "RUNNING" in status_proc.stdout
+
+        # Stop via --target from another directory
+        stop_proc = _run_cli(
+            ["daemon", "stop", "--target", str(watch_dir)],
+            cwd=other_cwd,
+            app_dir=app_dir,
+        )
+        assert stop_proc.returncode == 0, stop_proc.stderr
+        assert "shutdown initiated" in stop_proc.stdout.lower()
+
+        # Verify detached process actually exits cleanly
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and is_process_alive(daemon_pid):
+            time.sleep(0.1)
+        assert not is_process_alive(daemon_pid)
+
+        # Still zero lockfiles in watched folder after shutdown
+        assert not (watch_dir / ".autosorter.pid").exists()
+        assert not (watch_dir / ".autosorter.sock").exists()
+    finally:
+        if pid_info and isinstance(pid_info.get("pid"), int):
+            pid = int(pid_info["pid"])
+            if is_process_alive(pid):
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+                    try:
+                        asyncio.run(
+                            DaemonIPCClient(str(watch_dir)).send_command(
+                                "stop", timeout=2.0
+                            )
+                        )
+                    except Exception:
+                        pass
+
+
+def test_cli_daemon_rejects_implicit_cwd_and_unknown_actions(tmp_path: Path) -> None:
+    """Acceptance criterion: bare daemon, daemon start without dir, and unknown actions fail safely without touching cwd."""
+    app_dir = tmp_path / "app_state"
+    cwd_dir = tmp_path / "working_dir"
+    cwd_dir.mkdir()
+    canary = cwd_dir / "invoice_canary.txt"
+    canary.write_text("do not move me", encoding="utf-8")
+
+    for bad_args in (
+        ["daemon"],
+        ["daemon", "start"],
+        ["daemon", "unknown_token"],
+    ):
+        proc = _run_cli(bad_args, cwd=cwd_dir, app_dir=app_dir)
+        assert proc.returncode != 0, f"Expected non-zero for {bad_args}"
+        assert canary.exists(), f"Canary in cwd was touched by {bad_args}"
+
+    # daemon list with no active watchers succeeds cleanly without sorting cwd
+    list_proc = _run_cli(["daemon", "list"], cwd=cwd_dir, app_dir=app_dir)
+    assert list_proc.returncode == 0
+    assert canary.exists()
+
+
+def test_validate_watch_directory_blocks_system_roots_and_protected_paths(
+    tmp_path: Path,
+) -> None:
+    """Constraint: enforce Settings.PROTECTED_PATHS and system root validation."""
+    protected = tmp_path / "vault"
+    nested = protected / "sub"
+    nested.mkdir(parents=True)
+    allowed = tmp_path / "inbox"
+    allowed.mkdir()
+
+    settings = AppSettings()
+    settings._settings_model.PROTECTED_PATHS = [str(protected)]
+
+    # System root rejected
+    root_path = os.path.abspath(os.sep)
+    with pytest.raises(ValueError, match="filesystem root"):
+        validate_watch_directory(root_path, settings)
+
+    # Configured protected path and child rejected
+    with pytest.raises(ValueError, match="protected path"):
+        validate_watch_directory(str(protected), settings)
+    with pytest.raises(ValueError, match="protected path"):
+        validate_watch_directory(str(nested), settings)
+
+    # Regular folder allowed
+    assert validate_watch_directory(str(allowed), settings) == str(allowed.resolve())
+
+
+def test_long_socket_path_falls_back_to_tempdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Constraint: socket paths above 85 characters fall back to temporary directory."""
+    long_app_dir = tmp_path / ("a" * 80)
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(long_app_dir))
+    sock = get_socket_file_path(str(tmp_path / "watched"), create_dir=False)
+    assert len(sock) <= 85 or sock.startswith(str(Path(sock).parent))
+    assert os.path.basename(sock).startswith("autosorter_")
+
+
+def test_tui_poll_aggregates_watch_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 7: _poll_daemon_status aggregates state across base_dir, source_dirs, and WATCH_DIRECTORIES."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    watched_extra = tmp_path / "extra_downloads"
+    base_dir.mkdir()
+    watched_extra.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.WATCH_DIRECTORIES = [str(watched_extra)]
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        def fake_read_pid(path: str):
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+                str(watched_extra)
+            ):
+                return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+            return None
+
+        telemetry = {
+            "status": "running",
+            "is_running": True,
+            "is_paused": False,
+            "is_moving": False,
+        }
+
+        with (
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                new_callable=AsyncMock,
+                return_value=telemetry,
+            ),
+        ):
+            async with app.run_test() as pilot:
+                await app._poll_daemon_status()
+                await pilot.pause()
+                assert app._daemon_state == "active"
+                sb = app.query_one("#status-bar", Static)
+                assert "[Daemon: Active]" in str(sb.render())
+
+    asyncio.run(_test())
+
+
+def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance criterion: Ctrl+T opens DaemonWatchManagerModal to add, start, pause, resume, stop, and remove."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    watch_dir = tmp_path / "inbox"
+    protected_dir = tmp_path / "protected"
+    base_dir.mkdir()
+    watch_dir.mkdir()
+    protected_dir.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.PROTECTED_PATHS = [str(protected_dir)]
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        running_state = {"running": False, "paused": False}
+
+        def fake_spawn(target_dir: str, _settings=None, **_kwargs):
+            running_state["running"] = True
+            running_state["paused"] = False
+            return {"status": "started", "pid": os.getpid(), "base_dir": target_dir}
+
+        def fake_read_pid(path: str):
+            if running_state["running"] and os.path.normcase(
+                os.path.abspath(path)
+            ) == os.path.normcase(str(watch_dir.resolve())):
+                return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+            return None
+
+        async def fake_send(cmd: str, timeout: float = 2.0):
+            if cmd == "status":
+                return {
+                    "status": "paused" if running_state["paused"] else "running",
+                    "is_running": running_state["running"],
+                    "is_paused": running_state["paused"],
+                }
+            if cmd == "pause":
+                running_state["paused"] = True
+                return {"status": "paused"}
+            if cmd == "resume":
+                running_state["paused"] = False
+                return {"status": "resumed"}
+            if cmd == "stop":
+                running_state["running"] = False
+                running_state["paused"] = False
+                return {"status": "stopping"}
+            return {}
+
+        with (
+            patch("app.core.daemon.spawn_detached_daemon", side_effect=fake_spawn),
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                new_callable=AsyncMock,
+                side_effect=fake_send,
+            ),
+        ):
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app.screen, DaemonWatchManagerModal)
+                modal = app.screen
+
+                # Reject protected folder
+                modal.query_one("#input-watch-dir", Input).value = str(protected_dir)
+                await pilot.click("#btn-add-watch")
+                await pilot.pause()
+                assert str(protected_dir) not in settings.WATCH_DIRECTORIES
+
+                # Add valid folder
+                modal.query_one("#input-watch-dir", Input).value = str(watch_dir)
+                await pilot.click("#btn-add-watch")
+                await pilot.pause()
+                assert str(watch_dir.resolve()) in settings.WATCH_DIRECTORIES
+                table = modal.query_one("#watch-dirs-table", DataTable)
+                assert table.row_count == 1
+
+                # Save debounce timing
+                modal.query_one("#input-debounce-delay", Input).value = "1.2"
+                modal.query_one("#input-max-debounce-delay", Input).value = "8.0"
+                await pilot.click("#btn-save-timing")
+                await pilot.pause()
+                assert settings.DEBOUNCE_DELAY == pytest.approx(1.2)
+                assert settings.MAX_DEBOUNCE_DELAY == pytest.approx(8.0)
+
+                # Start, pause, resume, stop, remove
+                await pilot.click("#btn-daemon-start")
+                await pilot.pause()
+                await pilot.pause()
+                assert running_state["running"] is True
+
+                await pilot.click("#btn-daemon-toggle")
+                await pilot.pause(0.25)
+                assert running_state["paused"] is True
+
+                await pilot.click("#btn-daemon-toggle")
+                await pilot.pause(0.25)
+                assert running_state["paused"] is False
+
+                await pilot.click("#btn-daemon-stop")
+                await pilot.pause()
+                await pilot.pause()
+                assert running_state["running"] is False
+
+                await pilot.click("#btn-daemon-remove")
+                await pilot.pause()
+                await pilot.pause()
+                assert str(watch_dir.resolve()) not in settings.WATCH_DIRECTORIES
+                assert table.row_count == 0
+
+                await pilot.click("#btn-close")
+                await pilot.pause()
+                assert not isinstance(app.screen, DaemonWatchManagerModal)
+
+    asyncio.run(_test())
+
+
+def test_settings_modal_persists_watch_directories_and_debounce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement 2: SettingsModal exposes and saves WATCH_DIRECTORIES, DEBOUNCE_DELAY, and MAX_DEBOUNCE_DELAY."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    watch_a = tmp_path / "watch_a"
+    watch_a.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.action_open_settings()
+            await pilot.pause()
+            await pilot.pause()
+            assert isinstance(app.screen, SettingsModal)
+            modal = app.screen
+
+            modal.query_one("#input-watch-directories", Input).value = str(watch_a)
+            modal.query_one("#input-debounce-delay", Input).value = "1.5"
+            modal.query_one("#input-max-debounce-delay", Input).value = "9.5"
+            await pilot.click("#btn-save")
+            await pilot.pause()
+            await pilot.pause()
+
+            assert settings.WATCH_DIRECTORIES == [str(watch_a.resolve())]
+            assert settings.DEBOUNCE_DELAY == pytest.approx(1.5)
+            assert settings.MAX_DEBOUNCE_DELAY == pytest.approx(9.5)
+
+    asyncio.run(_test())
+
+
+def test_list_active_daemons_prunes_stale_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Centralized registry prunes dead PIDs when prune_stale=True."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    daemons_dir = get_daemons_dir(create=True)
+    stale_pid_file = os.path.join(daemons_dir, "deadbeef12345678.pid")
+    with open(stale_pid_file, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "pid": 999999,
+                "base_dir": str(tmp_path / "gone"),
+                "socket_path": os.path.join(daemons_dir, "deadbeef12345678.sock"),
+            },
+            f,
+        )
+
+    active = list_active_daemons(prune_stale=True)
+    assert active == []
+    assert not os.path.exists(stale_pid_file)

@@ -128,8 +128,8 @@ def test_daemon_toggle_hotkey_sends_pause_request(temp_workspace):
                 app.update_status()
                 await pilot.pause()
 
-                # Press Ctrl+T shortcut
-                await pilot.press("ctrl+t")
+                # Press 'p' shortcut to pause running daemon
+                await pilot.press("p")
                 await pilot.pause()
 
                 mock_send_command.assert_any_await("pause", timeout=2.0)
@@ -289,7 +289,7 @@ def test_daemon_toggle_hotkey_idle_announces_no_daemon(temp_workspace):
 
         async with app.run_test() as pilot:
             await pilot.pause()
-            await pilot.press("ctrl+t")
+            await pilot.press("p")
             await pilot.pause()
 
             idle_announcements = [
@@ -300,6 +300,13 @@ def test_daemon_toggle_hotkey_idle_announces_no_daemon(temp_workspace):
             ]
             assert len(idle_announcements) >= 1
             assert idle_announcements[-1]["priority"] == "assertive"
+
+            # Pressing Ctrl+T opens DaemonWatchManagerModal
+            from app.ui.modals.daemon import DaemonWatchManagerModal
+
+            await pilot.press("ctrl+t")
+            await pilot.pause()
+            assert isinstance(app.screen, DaemonWatchManagerModal)
 
     asyncio.run(_test())
 

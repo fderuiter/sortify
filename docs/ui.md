@@ -52,6 +52,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.ui.modals.command_palette
 
+## `app.ui.modals.daemon`
+
+::: app.ui.modals.daemon
+
 ## `app.ui.modals.drop_zone`
 
 ::: app.ui.modals.drop_zone
