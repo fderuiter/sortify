@@ -400,12 +400,27 @@ def format_plan_tree(
 
                 renamed = bool(source and Path(str(source)).name != target)
                 action_suffix = f"  [ACTION: {policy_action}]" if policy_action else ""
+                raw_ext_status = str(
+                    info.get("extraction_status") or info.get("status") or ""
+                ).strip()
+                ext_upper = raw_ext_status.upper()
+                extraction_suffix = ""
+                if raw_ext_status and ext_upper not in (
+                    "SUCCESS",
+                    "OK",
+                    "NONE",
+                    "BYPASSED",
+                    "UNSUPPORTED",
+                ):
+                    extraction_suffix = f"  [EXTRACTION: {raw_ext_status}]"
                 base_line = (
                     f"{indent}{target}  (was {source})"
                     if renamed
                     else f"{indent}{target}"
                 )
-                lines.append(f"{base_line}{col_suffix}{action_suffix}{rule_suffix}")
+                lines.append(
+                    f"{base_line}{col_suffix}{action_suffix}{extraction_suffix}{rule_suffix}"
+                )
             elif isinstance(node, dict):
                 sub_before = len(lines)
                 files_before = counts["files"]

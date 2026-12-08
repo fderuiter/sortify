@@ -20,6 +20,7 @@ from typing import Any, Protocol, cast
 
 import defusedxml.ElementTree as DET
 import pypdf
+import pypdf.errors
 
 from app.core.exceptions import ArchiveSafetyError
 from app.core.progress import emit_progress
@@ -326,12 +327,36 @@ class DocumentExtractor(Protocol):
 
 
 class TxtExtractor:
-    """Extractor for plain text files."""
+    """Extractor for plain text files enforcing configured row and character budgets."""
+
+    truncated: bool = False
+    truncation_reason: str | None = None
+    truncated_bounds: dict[str, Any] | None = None
 
     def extract(self, file_path: str, settings=None) -> str:
-        """Extract text from a .txt file."""
+        """Extract text from a plain-text file using bounded line streaming."""
+        self.truncated = False
+        self.truncation_reason = None
+        self.truncated_bounds = None
+
+        max_rows, max_chars = _resolve_text_budgets(settings)
+        acc = _BoundedTextAccumulator(
+            max_rows=max_rows, max_chars=max_chars, separator="\n"
+        )
+
         with open(file_path, encoding="utf-8", errors="ignore") as f:
-            return f.read()
+            while True:
+                remaining = acc.max_chars - acc.total_chars
+                read_limit = max(1, remaining + 2)
+                chunk = f.readline(read_limit)
+                if not chunk:
+                    break
+                line = chunk.rstrip("\r\n")
+                if not acc.add_line(line):
+                    break
+
+        acc.apply_to(self)
+        return acc.render()
 
 
 def _resolve_text_budgets(
@@ -646,12 +671,81 @@ def _extract_delimited_file(
     return acc.render()
 
 
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_OLE2_ENCRYPTION_MARKERS = (
+    "EncryptedPackage".encode("utf-16-le"),
+    "EncryptionInfo".encode("utf-16-le"),
+    "StrongEncryptionDataSpace".encode("utf-16-le"),
+)
+
+
+def _is_encrypted_office_file(file_path: str) -> bool:
+    """Detect password-protected OOXML (OLE2-wrapped) or encrypted ODF archives offline."""
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        with open(file_path, "rb") as f:
+            header = f.read(8)
+            if not header:
+                return False
+            if header == _OLE2_MAGIC:
+                if ext in (".docx", ".pptx", ".xlsx"):
+                    # Standard OOXML files are ZIP containers; an OLE2 wrapper indicates
+                    # Office encryption (EncryptionInfo / EncryptedPackage streams).
+                    sample = header + f.read(256 * 1024)
+                    if any(marker in sample for marker in _OLE2_ENCRYPTION_MARKERS):
+                        return True
+                    # Even without matching stream names in the first 256 KB, an OLE2
+                    # file with an OOXML extension is encrypted/compound-wrapped.
+                    return True
+                return False
+    except OSError:
+        return False
+
+    if ext == ".odt":
+        try:
+            with zipfile.ZipFile(file_path, "r") as zf:
+                if "META-INF/manifest.xml" in zf.namelist():
+                    manifest_bytes = zf.read("META-INF/manifest.xml")
+                    if b"encryption-data" in manifest_bytes:
+                        return True
+        except (zipfile.BadZipFile, OSError, RuntimeError):
+            return False
+
+    return False
+
+
+def _is_encryption_exception(exc: BaseException) -> bool:
+    """Return True if an Office parser exception indicates password encryption."""
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "encrypted",
+            "password",
+            "filepass",
+            "decryption",
+        )
+    )
+
+
+def _extract_ooxml_document(file_path: str, reader_fn: Callable[[Any], str]) -> str:
+    """Extract text from an OOXML document while mapping encryption errors to ENCRYPTED."""
+    if _is_encrypted_office_file(file_path):
+        return "[STATUS:ENCRYPTED]"
+    try:
+        return reader_fn(file_path)
+    except Exception as exc:
+        if _is_encryption_exception(exc):
+            return "[STATUS:ENCRYPTED]"
+        raise
+
+
 class DocxExtractor:
     """Extractor for Microsoft Word documents."""
 
     def extract(self, file_path: str, settings=None) -> str:
         """Extract paragraphs, nested tables, headers, and footers from a .docx file."""
-        return _extract_docx_text(file_path)
+        return _extract_ooxml_document(file_path, _extract_docx_text)
 
 
 class PptxExtractor:
@@ -659,7 +753,7 @@ class PptxExtractor:
 
     def extract(self, file_path: str, settings=None) -> str:
         """Extract slide text, grouped shapes, tables, and speaker notes from a .pptx file."""
-        return _extract_pptx_text(file_path)
+        return _extract_ooxml_document(file_path, _extract_pptx_text)
 
 
 class CsvExtractor:
@@ -742,6 +836,9 @@ class XlsxExtractor:
         self.truncation_reason = None
         self.truncated_bounds = None
 
+        if _is_encrypted_office_file(file_path):
+            return "[STATUS:ENCRYPTED]"
+
         settings = _load_app_settings(settings)
         max_sheets = int(
             getattr(
@@ -808,6 +905,8 @@ class XlsxExtractor:
                 acc.apply_to(self)
 
         except Exception as e:
+            if _is_encryption_exception(e):
+                return "[STATUS:ENCRYPTED]"
             logging.error(
                 f"Excel extraction failed for {file_path}: {e}", exc_info=True
             )
@@ -905,6 +1004,8 @@ class PdfExtractor:
         """Extract embedded text from a PDF page with structured warning logging on failure."""
         try:
             return page.extract_text() or ""
+        except pypdf.errors.FileNotDecryptedError:
+            raise
         except Exception as text_e:
             logging.warning(
                 f"Error extracting embedded text on PDF page {page_num} of {file_path}: {text_e}",
@@ -977,8 +1078,11 @@ class PdfExtractor:
                             "char_count": char_count,
                             "has_vector": has_vector_paths,
                             "status": predicted_status,
+                            "embedded_text": embedded_text.strip(),
                         }
                     )
+        except pypdf.errors.FileNotDecryptedError:
+            raise
         except Exception as e:
             logging.error(
                 f"Failed to preview PDF density for {file_path}: {e}", exc_info=True
@@ -1106,6 +1210,8 @@ class PdfExtractor:
                     if page_text:
                         page_texts.append(page_text)
 
+        except pypdf.errors.FileNotDecryptedError:
+            raise
         except Exception as e:
             logging.error(f"Failed PDF extraction for {file_path}: {e}", exc_info=True)
 
@@ -1381,7 +1487,10 @@ class AudioExtractor:
                     logging.error(
                         f"Whisper executable '{whisper_cmd}' not found on system."
                     )
-                    return f"[STATUS:ERROR: Whisper model offline or '{whisper_cmd}' not found]"
+                    return (
+                        f"[STATUS:ERROR: Whisper CLI '{whisper_cmd}' not found. "
+                        "Install 'smart-autosorter[ml]' (uv sync --extra ml) and ensure 'whisper' is on PATH.]"
+                    )
                 except Exception as e:
                     if dev != "cpu":
                         logging.warning(
@@ -1547,6 +1656,14 @@ class AudioExtractor:
                         transcription_lines.append(clean_line)
 
                 process.wait()
+                if process.returncode == 127:
+                    logging.error(
+                        f"Whisper CLI '{whisper_cmd}' not found inside sandbox (exit code 127)."
+                    )
+                    return (
+                        f"[STATUS:ERROR: Whisper CLI '{whisper_cmd}' not found. "
+                        "Install 'smart-autosorter[ml]' (uv sync --extra ml) and ensure 'whisper' is on PATH.]"
+                    )
                 if process.returncode != 0:
                     logging.error(
                         f"Whisper process failed with return code {process.returncode}"
@@ -2412,8 +2529,17 @@ class OdtExtractor:
 
     def extract(self, file_path: str, settings=None) -> str:
         """Extract text from an .odt archive enforcing zip-bomb and XML entity guards."""
+        if _is_encrypted_office_file(file_path):
+            return "[STATUS:ENCRYPTED]"
         max_rows, max_chars = _resolve_text_budgets(settings)
-        text, acc = _extract_odt_text(file_path, max_rows=max_rows, max_chars=max_chars)
+        try:
+            text, acc = _extract_odt_text(
+                file_path, max_rows=max_rows, max_chars=max_chars
+            )
+        except Exception as exc:
+            if _is_encryption_exception(exc):
+                return "[STATUS:ENCRYPTED]"
+            raise
         acc.apply_to(self)
         return text
 

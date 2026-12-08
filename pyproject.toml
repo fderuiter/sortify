@@ -58,6 +58,7 @@ Documentation = "https://github.com/fderuiter/sortify/tree/main/docs"
 [project.optional-dependencies]
 ml = [
     "easyocr>=1.7.0",
+    "openai-whisper>=20240930",
     "transformers>=4.57.6",
     "onnxruntime>=1.28.0",
     "llama-cpp-python>=0.3.34",
@@ -195,6 +196,7 @@ allowed-unresolved-imports = [
     "onnxruntime",
     "torch",
     "transformers",
+    "whisper",
 ]
 
 [dependency-groups]
@@ -239,11 +241,13 @@ known_first_party = ["app", "scripts"]
 
 [tool.deptry.package_module_name_map]
 llama-cpp-python = "llama_cpp"
+openai-whisper = "whisper"
 pyinstaller = "PyInstaller"
 
 [tool.deptry.per_rule_ignores]
 # Dev-only tools imported by scripts/ and by the repo-only docs generator.
 DEP001 = ["PyInstaller", "requests"]
+DEP002 = ["openai-whisper"]
 DEP004 = ["mkdocs", "pefile", "PyInstaller", "requests", "yaml"]
 
 [tool.pytest.ini_options]
@@ -313,7 +317,7 @@ show_missing = true
 "app/ui/modals/edit.py" = 24
 "app/ui/modals/models.py" = 3
 "app/ui/modals/quarantine.py" = 13
-"app/ui/modals/reports.py" = 11
+"app/ui/modals/reports.py" = 9
 "app/ui/modals/rules.py" = 76
 "app/ui/modals/sample_playground.py" = 13
 "app/ui/modals/session.py" = 21

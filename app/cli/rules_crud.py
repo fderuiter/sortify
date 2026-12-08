@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import fnmatch
 import json
 import re
 import sys
@@ -208,7 +209,7 @@ def register_crud_subparsers(
         parents=[
             build_global_subparser_parent(settings_help=_RULES_CRUD_SETTINGS_HELP)
         ],
-        help="Enable a disabled keyword, learned, or policy rule",
+        help="Enable disabled keyword, learned, extension, or policy rules",
     )
     add_rules_common(p_enable)
     p_enable.add_argument(
@@ -216,19 +217,26 @@ def register_crud_subparsers(
         nargs="?",
         default=None,
         metavar="PATTERN",
-        help="Rule pattern or policy expression to enable",
+        help="Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or policy expression to enable",
     )
     p_enable.add_argument(
         "--pattern",
         dest="pattern_opt",
         type=str,
         default=None,
-        help="Rule pattern or policy expression to enable",
+        help="Rule pattern, wildcard, or policy expression to enable",
+    )
+    p_enable.add_argument(
+        "--all",
+        action="store_true",
+        dest="match_all",
+        default=False,
+        help="Enable all disabled rules matching the selected --kind",
     )
     p_enable.add_argument(
         "--kind",
         type=str,
-        choices=["all", "keyword", "learned", "policy"],
+        choices=["all", *_VALID_RULE_KINDS],
         default="all",
         help="Restrict enable operation to a specific rule kind (default: all)",
     )
@@ -238,7 +246,7 @@ def register_crud_subparsers(
         parents=[
             build_global_subparser_parent(settings_help=_RULES_CRUD_SETTINGS_HELP)
         ],
-        help="Disable an active keyword, learned, or policy rule",
+        help="Disable active keyword, learned, extension, or policy rules",
     )
     add_rules_common(p_disable)
     p_disable.add_argument(
@@ -246,19 +254,26 @@ def register_crud_subparsers(
         nargs="?",
         default=None,
         metavar="PATTERN",
-        help="Rule pattern or policy expression to disable",
+        help="Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or policy expression to disable",
     )
     p_disable.add_argument(
         "--pattern",
         dest="pattern_opt",
         type=str,
         default=None,
-        help="Rule pattern or policy expression to disable",
+        help="Rule pattern, wildcard, or policy expression to disable",
+    )
+    p_disable.add_argument(
+        "--all",
+        action="store_true",
+        dest="match_all",
+        default=False,
+        help="Disable all active rules matching the selected --kind",
     )
     p_disable.add_argument(
         "--kind",
         type=str,
-        choices=["all", "keyword", "learned", "policy"],
+        choices=["all", *_VALID_RULE_KINDS],
         default="all",
         help="Restrict disable operation to a specific rule kind (default: all)",
     )
@@ -387,43 +402,77 @@ def _collect_rule_rows(
                     }
                 )
 
-    if kind_filter in ("all", "extension") and status_filter in ("all", "active"):
-        ext_map = getattr(view, "EXTENSION_CATEGORIES", {}) or {}
-        if isinstance(ext_map, dict):
+    if kind_filter in ("all", "extension"):
+
+        def _append_ext_rows(
+            ext_map: dict[str, Any], *, is_enabled: bool, status_str: str
+        ) -> None:
+            if not isinstance(ext_map, dict):
+                return
+            target_list = active_extension if is_enabled else disabled_rows
+            precedence_str = "Extension" if is_enabled else "Disabled"
             for cat, raw_exts in ext_map.items():
                 if isinstance(raw_exts, dict):
                     for subcat, sub_exts in raw_exts.items():
                         ext_list = [str(e) for e in (sub_exts or [])]
-                        active_extension.append(
+                        target_list.append(
                             {
                                 "kind": "extension",
                                 "pattern": ", ".join(ext_list),
                                 "extensions": ext_list,
                                 "target": f"{cat}/{subcat}",
-                                "enabled": True,
-                                "status": "active",
+                                "enabled": is_enabled,
+                                "status": status_str,
                                 "priority": 50,
-                                "precedence": "Extension",
+                                "precedence": precedence_str,
                                 "masked_by": None,
                                 "scope": scope_label,
                             }
                         )
                 elif isinstance(raw_exts, list):
                     ext_list = [str(e) for e in raw_exts]
-                    active_extension.append(
+                    target_list.append(
                         {
                             "kind": "extension",
                             "pattern": ", ".join(ext_list),
                             "extensions": ext_list,
                             "target": str(cat),
-                            "enabled": True,
-                            "status": "active",
+                            "enabled": is_enabled,
+                            "status": status_str,
                             "priority": 50,
-                            "precedence": "Extension",
+                            "precedence": precedence_str,
                             "masked_by": None,
                             "scope": scope_label,
                         }
                     )
+                elif isinstance(raw_exts, str):
+                    target_list.append(
+                        {
+                            "kind": "extension",
+                            "pattern": str(cat),
+                            "extensions": [str(cat)],
+                            "target": str(raw_exts),
+                            "enabled": is_enabled,
+                            "status": status_str,
+                            "priority": 50,
+                            "precedence": precedence_str,
+                            "masked_by": None,
+                            "scope": scope_label,
+                        }
+                    )
+
+        if status_filter in ("all", "active"):
+            _append_ext_rows(
+                getattr(view, "EXTENSION_CATEGORIES", {}) or {},
+                is_enabled=True,
+                status_str="active",
+            )
+        if status_filter in ("all", "disabled"):
+            _append_ext_rows(
+                getattr(view, "DISABLED_EXTENSION_CATEGORIES", {}) or {},
+                is_enabled=False,
+                status_str="disabled",
+            )
 
     active_pre_policies.sort(key=lambda item: (item[0], item[1]))
     active_post_policies.sort(key=lambda item: (item[0], item[1]))
@@ -651,8 +700,13 @@ def handle_rules_crud_subcommand(
                         json_mode=is_json,
                         exit_code=2,
                     )
+                ext_table_name = (
+                    "DISABLED_EXTENSION_CATEGORIES"
+                    if as_disabled
+                    else "EXTENSION_CATEGORIES"
+                )
                 ext_cats = copy.deepcopy(
-                    dict(getattr(target_view, "EXTENSION_CATEGORIES", {}) or {})
+                    dict(getattr(target_view, ext_table_name, {}) or {})
                 )
                 existing_list = ext_cats.get(target_str)
                 if isinstance(existing_list, list):
@@ -663,14 +717,14 @@ def handle_rules_crud_subcommand(
                     ext_cats[target_str] = merged_exts
                 else:
                     ext_cats[target_str] = ext_tokens
-                target_view.EXTENSION_CATEGORIES = ext_cats
+                setattr(target_view, ext_table_name, ext_cats)
                 created_entry = {
                     "kind": "extension",
                     "pattern": ", ".join(ext_cats[target_str]),
                     "extensions": list(ext_cats[target_str]),
                     "target": target_str,
-                    "enabled": True,
-                    "status": "active",
+                    "enabled": not as_disabled,
+                    "status": "disabled" if as_disabled else "active",
                     "scope": scope_label,
                 }
             else:
@@ -821,53 +875,55 @@ def handle_rules_crud_subcommand(
                 target_view.DISABLED_LEARNED_RULES = disabled_learned
 
         if kind_filter in ("all", "extension"):
-            ext_cats = copy.deepcopy(
-                dict(getattr(target_view, "EXTENSION_CATEGORIES", {}) or {})
-            )
-            cat_match = None
-            for cat_k in ext_cats:
-                if str(cat_k).lower() == pattern.lower():
-                    cat_match = cat_k
-                    break
-            if cat_match is not None:
-                old_exts = ext_cats.pop(cat_match)
-                target_view.EXTENSION_CATEGORIES = ext_cats
-                removed_items.append(
-                    {
-                        "kind": "extension",
-                        "pattern": str(old_exts),
-                        "target": cat_match,
-                        "status": "active",
-                    }
-                )
-            else:
-                norm_ext = (
-                    pattern.lower()
-                    if pattern.startswith(".")
-                    else f".{pattern.lower()}"
-                )
-                ext_changed = False
-                for cat_k in list(ext_cats.keys()):
-                    val = ext_cats[cat_k]
-                    if isinstance(val, list) and norm_ext in [
-                        str(x).lower() for x in val
-                    ]:
-                        filtered = [x for x in val if str(x).lower() != norm_ext]
-                        if filtered:
-                            ext_cats[cat_k] = filtered
-                        else:
-                            ext_cats.pop(cat_k, None)
-                        ext_changed = True
-                        removed_items.append(
-                            {
-                                "kind": "extension",
-                                "pattern": norm_ext,
-                                "target": cat_k,
-                                "status": "active",
-                            }
-                        )
-                if ext_changed:
-                    target_view.EXTENSION_CATEGORIES = ext_cats
+            for ext_attr, ext_status in (
+                ("EXTENSION_CATEGORIES", "active"),
+                ("DISABLED_EXTENSION_CATEGORIES", "disabled"),
+            ):
+                ext_cats = copy.deepcopy(dict(getattr(target_view, ext_attr, {}) or {}))
+                cat_match = None
+                for cat_k in ext_cats:
+                    if str(cat_k).lower() == pattern.lower():
+                        cat_match = cat_k
+                        break
+                if cat_match is not None:
+                    old_exts = ext_cats.pop(cat_match)
+                    setattr(target_view, ext_attr, ext_cats)
+                    removed_items.append(
+                        {
+                            "kind": "extension",
+                            "pattern": str(old_exts),
+                            "target": cat_match,
+                            "status": ext_status,
+                        }
+                    )
+                else:
+                    norm_ext = (
+                        pattern.lower()
+                        if pattern.startswith(".")
+                        else f".{pattern.lower()}"
+                    )
+                    ext_changed = False
+                    for cat_k in list(ext_cats.keys()):
+                        val = ext_cats[cat_k]
+                        if isinstance(val, list) and norm_ext in [
+                            str(x).lower() for x in val
+                        ]:
+                            filtered = [x for x in val if str(x).lower() != norm_ext]
+                            if filtered:
+                                ext_cats[cat_k] = filtered
+                            else:
+                                ext_cats.pop(cat_k, None)
+                            ext_changed = True
+                            removed_items.append(
+                                {
+                                    "kind": "extension",
+                                    "pattern": norm_ext,
+                                    "target": cat_k,
+                                    "status": ext_status,
+                                }
+                            )
+                    if ext_changed:
+                        setattr(target_view, ext_attr, ext_cats)
 
         if kind_filter in ("all", "policy"):
             policies = [dict(p) for p in (getattr(target_view, "POLICIES", []) or [])]
@@ -916,32 +972,92 @@ def handle_rules_crud_subcommand(
 
     if rules_cmd in ("enable", "disable"):
         enable_mode = rules_cmd == "enable"
-        pattern = _extract_pattern_arg(args, subcmd=rules_cmd, json_mode=is_json)
+        match_all = bool(getattr(args, "match_all", False))
+        raw_pat_pos = getattr(args, "pattern_pos", None)
+        raw_pat_opt = getattr(args, "pattern_opt", None)
+        has_explicit_pattern = bool(
+            (raw_pat_pos is not None and str(raw_pat_pos).strip())
+            or (raw_pat_opt is not None and str(raw_pat_opt).strip())
+        )
+        if match_all and has_explicit_pattern:
+            emit_cli_error(
+                f"Error: Cannot combine --all with a pattern argument for 'rules {rules_cmd}'.",
+                json_mode=is_json,
+                exit_code=2,
+            )
+        if match_all:
+            pattern = "*"
+        else:
+            pattern = _extract_pattern_arg(args, subcmd=rules_cmd, json_mode=is_json)
+        has_wildcard = any(ch in pattern for ch in ("*", "?", "["))
         kind_filter = str(getattr(args, "kind", "all") or "all").lower()
         updated_items: list[dict[str, Any]] = []
+
+        def _pattern_matches(candidate: str) -> bool:
+            if match_all:
+                return True
+            cand_low = str(candidate).lower()
+            pat_low = pattern.lower()
+            if cand_low == pat_low:
+                return True
+            if has_wildcard:
+                return fnmatch.fnmatchcase(cand_low, pat_low)
+            return False
+
+        def _ext_entry_matches(cat_key: str, ext_val: Any) -> bool:
+            if match_all:
+                return True
+            if _pattern_matches(cat_key):
+                return True
+            if isinstance(ext_val, str):
+                return _pattern_matches(ext_val)
+            if isinstance(ext_val, (list, tuple, set)):
+                for e_item in ext_val:
+                    e_str = str(e_item)
+                    if _pattern_matches(e_str) or _pattern_matches(e_str.lstrip(".")):
+                        return True
+            return False
+
+        def _format_ext_pattern(cat_key: str, ext_val: Any) -> tuple[str, str]:
+            if isinstance(ext_val, (list, tuple, set)):
+                return ", ".join(str(e) for e in ext_val), str(cat_key)
+            return str(cat_key), str(ext_val)
+
+        def _merge_ext_into(dst: dict[str, Any], key: str, val: Any) -> None:
+            if key in dst and isinstance(dst[key], list) and isinstance(val, list):
+                merged = list(dst[key])
+                for item in val:
+                    if item not in merged:
+                        merged.append(item)
+                dst[key] = merged
+            else:
+                dst[key] = copy.deepcopy(val)
 
         if kind_filter in ("all", "keyword"):
             active_kw = dict(getattr(target_view, "KEYWORD_RULES", {}) or {})
             disabled_kw = dict(getattr(target_view, "DISABLED_KEYWORD_RULES", {}) or {})
             if enable_mode:
-                k_dis = _find_dict_key_case_insensitive(disabled_kw, pattern)
-                if k_dis is not None:
-                    tgt = disabled_kw.pop(k_dis)
-                    active_kw[k_dis] = tgt
+                matched_dis = [
+                    k for k in list(disabled_kw.keys()) if _pattern_matches(k)
+                ]
+                if matched_dis:
+                    for k_dis in matched_dis:
+                        tgt = disabled_kw.pop(k_dis)
+                        active_kw[k_dis] = tgt
+                        updated_items.append(
+                            {
+                                "kind": "keyword",
+                                "pattern": k_dis,
+                                "target": tgt,
+                                "enabled": True,
+                                "status": "active",
+                            }
+                        )
                     target_view.KEYWORD_RULES = active_kw
                     target_view.DISABLED_KEYWORD_RULES = disabled_kw
-                    updated_items.append(
-                        {
-                            "kind": "keyword",
-                            "pattern": k_dis,
-                            "target": tgt,
-                            "enabled": True,
-                            "status": "active",
-                        }
-                    )
-                else:
-                    k_act = _find_dict_key_case_insensitive(active_kw, pattern)
-                    if k_act is not None:
+                elif not match_all:
+                    matched_act = [k for k in active_kw if _pattern_matches(k)]
+                    for k_act in matched_act:
                         updated_items.append(
                             {
                                 "kind": "keyword",
@@ -952,24 +1068,25 @@ def handle_rules_crud_subcommand(
                             }
                         )
             else:
-                k_act = _find_dict_key_case_insensitive(active_kw, pattern)
-                if k_act is not None:
-                    tgt = active_kw.pop(k_act)
-                    disabled_kw[k_act] = tgt
+                matched_act = [k for k in list(active_kw.keys()) if _pattern_matches(k)]
+                if matched_act:
+                    for k_act in matched_act:
+                        tgt = active_kw.pop(k_act)
+                        disabled_kw[k_act] = tgt
+                        updated_items.append(
+                            {
+                                "kind": "keyword",
+                                "pattern": k_act,
+                                "target": tgt,
+                                "enabled": False,
+                                "status": "disabled",
+                            }
+                        )
                     target_view.KEYWORD_RULES = active_kw
                     target_view.DISABLED_KEYWORD_RULES = disabled_kw
-                    updated_items.append(
-                        {
-                            "kind": "keyword",
-                            "pattern": k_act,
-                            "target": tgt,
-                            "enabled": False,
-                            "status": "disabled",
-                        }
-                    )
-                else:
-                    k_dis = _find_dict_key_case_insensitive(disabled_kw, pattern)
-                    if k_dis is not None:
+                elif not match_all:
+                    matched_dis = [k for k in disabled_kw if _pattern_matches(k)]
+                    for k_dis in matched_dis:
                         updated_items.append(
                             {
                                 "kind": "keyword",
@@ -985,8 +1102,14 @@ def handle_rules_crud_subcommand(
             disabled_learned = dict(
                 getattr(target_view, "DISABLED_LEARNED_RULES", {}) or {}
             )
+
+            def _match_learned_dict(mapping: dict[str, Any]) -> list[str]:
+                if match_all or has_wildcard:
+                    return [k for k in mapping if _pattern_matches(k)]
+                return _find_learned_keys(mapping, pattern)
+
             if enable_mode:
-                matched_dis = _find_learned_keys(disabled_learned, pattern)
+                matched_dis = _match_learned_dict(disabled_learned)
                 if matched_dis:
                     for k_l in matched_dis:
                         tgt = disabled_learned.pop(k_l)
@@ -1002,8 +1125,8 @@ def handle_rules_crud_subcommand(
                         )
                     target_view.LEARNED_RULES = active_learned
                     target_view.DISABLED_LEARNED_RULES = disabled_learned
-                else:
-                    matched_act = _find_learned_keys(active_learned, pattern)
+                elif not match_all:
+                    matched_act = _match_learned_dict(active_learned)
                     for k_l in matched_act:
                         updated_items.append(
                             {
@@ -1015,7 +1138,7 @@ def handle_rules_crud_subcommand(
                             }
                         )
             else:
-                matched_act = _find_learned_keys(active_learned, pattern)
+                matched_act = _match_learned_dict(active_learned)
                 if matched_act:
                     for k_l in matched_act:
                         tgt = active_learned.pop(k_l)
@@ -1031,8 +1154,8 @@ def handle_rules_crud_subcommand(
                         )
                     target_view.LEARNED_RULES = active_learned
                     target_view.DISABLED_LEARNED_RULES = disabled_learned
-                else:
-                    matched_dis = _find_learned_keys(disabled_learned, pattern)
+                elif not match_all:
+                    matched_dis = _match_learned_dict(disabled_learned)
                     for k_l in matched_dis:
                         updated_items.append(
                             {
@@ -1044,27 +1167,106 @@ def handle_rules_crud_subcommand(
                             }
                         )
 
+        if kind_filter in ("all", "extension"):
+            active_ext = copy.deepcopy(
+                dict(getattr(target_view, "EXTENSION_CATEGORIES", {}) or {})
+            )
+            disabled_ext = copy.deepcopy(
+                dict(getattr(target_view, "DISABLED_EXTENSION_CATEGORIES", {}) or {})
+            )
+            if enable_mode:
+                matched_dis_ext = [
+                    k for k, v in list(disabled_ext.items()) if _ext_entry_matches(k, v)
+                ]
+                if matched_dis_ext:
+                    for k_e in matched_dis_ext:
+                        val = disabled_ext.pop(k_e)
+                        _merge_ext_into(active_ext, k_e, val)
+                        pat_str, tgt_str = _format_ext_pattern(k_e, val)
+                        updated_items.append(
+                            {
+                                "kind": "extension",
+                                "pattern": pat_str,
+                                "target": tgt_str,
+                                "enabled": True,
+                                "status": "active",
+                            }
+                        )
+                    target_view.EXTENSION_CATEGORIES = active_ext
+                    target_view.DISABLED_EXTENSION_CATEGORIES = disabled_ext
+                elif not match_all:
+                    for k_e, val in active_ext.items():
+                        if _ext_entry_matches(k_e, val):
+                            pat_str, tgt_str = _format_ext_pattern(k_e, val)
+                            updated_items.append(
+                                {
+                                    "kind": "extension",
+                                    "pattern": pat_str,
+                                    "target": tgt_str,
+                                    "enabled": True,
+                                    "status": "active",
+                                }
+                            )
+            else:
+                matched_act_ext = [
+                    k for k, v in list(active_ext.items()) if _ext_entry_matches(k, v)
+                ]
+                if matched_act_ext:
+                    for k_e in matched_act_ext:
+                        val = active_ext.pop(k_e)
+                        _merge_ext_into(disabled_ext, k_e, val)
+                        pat_str, tgt_str = _format_ext_pattern(k_e, val)
+                        updated_items.append(
+                            {
+                                "kind": "extension",
+                                "pattern": pat_str,
+                                "target": tgt_str,
+                                "enabled": False,
+                                "status": "disabled",
+                            }
+                        )
+                    target_view.EXTENSION_CATEGORIES = active_ext
+                    target_view.DISABLED_EXTENSION_CATEGORIES = disabled_ext
+                elif not match_all:
+                    for k_e, val in disabled_ext.items():
+                        if _ext_entry_matches(k_e, val):
+                            pat_str, tgt_str = _format_ext_pattern(k_e, val)
+                            updated_items.append(
+                                {
+                                    "kind": "extension",
+                                    "pattern": pat_str,
+                                    "target": tgt_str,
+                                    "enabled": False,
+                                    "status": "disabled",
+                                }
+                            )
+
         if kind_filter in ("all", "policy"):
             policies = [dict(p) for p in (getattr(target_view, "POLICIES", []) or [])]
             pol_changed = False
             for pol in policies:
                 expr = str(pol.get("expression", "")).strip()
-                if expr == pattern or expr.lower() == pattern.lower():
+                if not _pattern_matches(expr):
+                    continue
+                curr_enabled = pol.get("enabled", True) is not False
+                if match_all and curr_enabled == enable_mode:
+                    continue
+                if curr_enabled != enable_mode:
                     pol["enabled"] = enable_mode
                     pol_changed = True
-                    updated_items.append(
-                        {
-                            "kind": "policy",
-                            "pattern": expr,
-                            "target": str(pol.get("target_path", "")),
-                            "enabled": enable_mode,
-                            "status": "active" if enable_mode else "disabled",
-                        }
-                    )
+                updated_items.append(
+                    {
+                        "kind": "policy",
+                        "pattern": expr,
+                        "target": str(pol.get("target_path", "")),
+                        "enabled": enable_mode,
+                        "status": "active" if enable_mode else "disabled",
+                    }
+                )
             if pol_changed:
                 target_view.POLICIES = policies
 
-        if not updated_items:
+        if not updated_items and not match_all:
             emit_cli_error(
                 f"Error: No matching rule found for '{pattern}' in scope '{scope_label}'.",
                 json_mode=is_json,
@@ -1077,6 +1279,7 @@ def handle_rules_crud_subcommand(
             "status": status_verb,
             "scope": scope_label,
             "pattern": pattern,
+            "all": match_all,
             "updated_count": len(updated_items),
             "updated": updated_items,
         }
@@ -1084,9 +1287,14 @@ def handle_rules_crud_subcommand(
             sys.stdout.write(json.dumps(payload, indent=2) + "\n")
             sys.stdout.flush()
         elif not quiet:
-            print(
-                f"{status_verb.capitalize()} {len(updated_items)} rule(s) matching '{pattern}' (scope: {scope_label})."
-            )
+            if match_all:
+                print(
+                    f"{status_verb.capitalize()} {len(updated_items)} rule(s) (scope: {scope_label})."
+                )
+            else:
+                print(
+                    f"{status_verb.capitalize()} {len(updated_items)} rule(s) matching '{pattern}' (scope: {scope_label})."
+                )
         sys.exit(0)
 
     return False

@@ -80,6 +80,30 @@ def format_file_inspector_lines(
     lines.append(format_labeled_markup_line("Locked", locked))
     lines.append(format_labeled_markup_line("ML Rating", rating))
 
+    raw_ext_status = info.get("extraction_status") or info.get("status")
+    ext_status_str = str(raw_ext_status).strip() if raw_ext_status is not None else ""
+    if ext_status_str and ext_status_str.upper() not in ("NONE", "SUCCESS", "OK"):
+        upper_status = ext_status_str.upper()
+        if upper_status == "ENCRYPTED":
+            display_status = (
+                "ENCRYPTED (Password-protected — unlock file to extract text)"
+            )
+            status_style = "bold error"
+        elif upper_status.startswith("ERROR") or upper_status in (
+            "FAILED",
+            "TIMEOUT",
+        ):
+            display_status = ext_status_str
+            status_style = "bold error"
+        else:
+            display_status = ext_status_str
+            status_style = "bold warning"
+        lines.append(
+            format_labeled_markup_line(
+                "Extraction Status", display_status, label_style=status_style
+            )
+        )
+
     if lock_error:
         lines.append(
             format_labeled_markup_line(

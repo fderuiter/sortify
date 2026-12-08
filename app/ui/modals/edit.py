@@ -29,6 +29,109 @@ logger = logging.getLogger(__name__)
 
 _PATH_SEGMENT_SPLIT_RE = re.compile(r"[/\\]+")
 _DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:")
+_EXPLICIT_EXT_RE = re.compile(r"(\.[a-zA-Z0-9]*[a-zA-Z][a-zA-Z0-9]*)$")
+_TRAILING_EXT_TOKEN_RE = re.compile(r"(?:\.?\{extension\})+$", re.IGNORECASE)
+
+_WORKSPACE_BOUNDARY_ERROR = (
+    "Destination must stay inside the current workspace. "
+    "Use Ctrl+B to switch workspaces."
+)
+
+
+def resolve_workspace_subfolder(
+    path_str: str, base_dir: str | None
+) -> tuple[str | None, str | None]:
+    """Validate and normalize a destination folder path within ``base_dir``.
+
+    Returns ``(normalized_relative_path, error_message)``. Absolute paths inside
+    ``base_dir`` are converted to normalized relative subfolder paths; paths outside
+    ``base_dir`` return an inline error message.
+    """
+    cleaned = (path_str or "").strip()
+    if not cleaned:
+        return "", None
+    if "\x00" in cleaned:
+        return None, "Null bytes are not permitted in paths."
+    if ".." in _PATH_SEGMENT_SPLIT_RE.split(cleaned):
+        return None, "Directory traversal ('..') segments are not permitted."
+
+    s_check = _DRIVE_PREFIX_RE.sub("", cleaned)
+    if any(c in s_check for c in '<>"|?*\x00'):
+        return None, "Destination path contains illegal characters."
+
+    if _is_absolute_path(cleaned):
+        from app.core.mover import is_subpath_or_equal
+        from app.core.path_utils import safe_relpath
+
+        is_win_abs_on_posix = os.name != "nt" and bool(_DRIVE_PREFIX_RE.match(cleaned))
+        if (
+            is_win_abs_on_posix
+            or not base_dir
+            or not is_subpath_or_equal(cleaned, base_dir)
+        ):
+            return None, _WORKSPACE_BOUNDARY_ERROR
+        rel = (
+            safe_relpath(os.path.abspath(cleaned), os.path.abspath(base_dir))
+            .replace("\\", "/")
+            .strip("/")
+        )
+        if rel in ("", "."):
+            return None, "Please specify a subfolder inside the current workspace."
+        try:
+            validate_target_path(rel)
+        except ValueError as ve:
+            return None, str(ve)
+        return rel, None
+
+    try:
+        validate_target_path(cleaned)
+    except ValueError as ve:
+        return None, str(ve)
+    norm = "/".join(
+        seg for seg in cleaned.replace("\\", "/").split("/") if seg and seg != "."
+    )
+    if not norm:
+        return None, "Please specify a subfolder inside the current workspace."
+    return norm, None
+
+
+def _check_extension_modification(
+    pattern_str: str,
+    formatted_name: str,
+    orig_ext: str,
+    orig_stem: str = "",
+) -> str | None:
+    """Return an inline validation error when a rename attempts to alter ``orig_ext``."""
+    expected_ext = orig_ext or ""
+    actual_ext = os.path.splitext(formatted_name)[1] if formatted_name else ""
+    if formatted_name and actual_ext.lower() != expected_ext.lower():
+        if expected_ext:
+            return (
+                f"Extension '{expected_ext}' is locked and cannot be changed "
+                f"to '{actual_ext or '(none)'}'."
+            )
+        return (
+            f"Original file has no extension; adding extension '{actual_ext}' "
+            "is not allowed."
+        )
+
+    raw = (pattern_str or "").strip()
+    if raw and raw != orig_stem:
+        without_ext_tok = _TRAILING_EXT_TOKEN_RE.sub("", raw).strip()
+        ext_match = _EXPLICIT_EXT_RE.search(without_ext_tok)
+        if ext_match:
+            typed_ext = ext_match.group(1)
+            if len(typed_ext) <= 9 and typed_ext.lower() != expected_ext.lower():
+                if expected_ext:
+                    return (
+                        f"Extension '{expected_ext}' is locked and cannot be changed "
+                        f"to '{typed_ext}'."
+                    )
+                return (
+                    f"Original file has no extension; adding extension '{typed_ext}' "
+                    "is not allowed."
+                )
+    return None
 
 
 class RenameResult(str):
@@ -151,6 +254,17 @@ class RenameModal(
         margin-top: 1;
         margin-bottom: 1;
     }
+    .modal-error {
+        color: $error;
+        text-style: bold;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+    .workspace-hint {
+        width: 100%;
+        color: $text-muted;
+        margin-bottom: 0;
+    }
     .modal-preview {
         color: $accent;
         margin-top: 1;
@@ -164,6 +278,18 @@ class RenameModal(
         margin-left: 1;
     }
     RenameModal {
+        &.compact .modal-title,
+        &.compact .modal-subtitle,
+        &.compact .token-help,
+        &.compact .modal-warning,
+        &.compact .modal-error,
+        &.compact .modal-preview {
+            margin-top: 0;
+            margin-bottom: 0;
+        }
+        &.compact .workspace-hint {
+            display: none;
+        }
         &.narrow .button-row {
             layout: grid;
             grid-size: 2;
@@ -453,10 +579,27 @@ class RenameModal(
                     id="modal-title",
                 )
                 if self.files:
-                    yield Label(
-                        f"Batch renaming {len(self.files)} files. Sequential index starts at {self.seq:02d}.",
-                        classes="modal-subtitle",
-                    )
+                    batch_exts: set[str] = set()
+                    for idx, item in enumerate(self.files):
+                        item_meta, _, _, _, _ = self._extract_file_metadata(
+                            item, self.seq + idx
+                        )
+                        batch_exts.add(str(item_meta.get("extension") or "").lower())
+                    non_empty_exts = {e for e in batch_exts if e}
+                    if len(batch_exts) == 1 and len(non_empty_exts) == 1:
+                        only_ext = next(iter(non_empty_exts))
+                        batch_subtitle = (
+                            f"Batch renaming {len(self.files)} files • "
+                            f"Sequential index starts at {self.seq:02d} • "
+                            f"Extension '{only_ext}' is locked"
+                        )
+                    else:
+                        batch_subtitle = (
+                            f"Batch renaming {len(self.files)} files • "
+                            f"Sequential index starts at {self.seq:02d} • "
+                            "Original extensions are locked"
+                        )
+                    yield Label(batch_subtitle, classes="modal-subtitle")
                 elif not self.is_folder:
                     orig_full = (
                         f"{self.original_name}{self.extension}"
@@ -465,39 +608,47 @@ class RenameModal(
                     )
                     if orig_full and self.original_name != self.current_name:
                         subtitle_txt = (
-                            f"Original file: {orig_full} • Extension '{self.extension}' is locked unless modified in template"
+                            f"Original file: {orig_full} • Extension '{self.extension}' is locked"
                             if self.extension
                             else f"Original file: {orig_full}"
                         )
                         yield Label(subtitle_txt, classes="modal-subtitle")
                     elif self.extension:
                         yield Label(
-                            f"Extension '{self.extension}' is locked unless modified in template",
+                            f"Extension '{self.extension}' is locked",
                             classes="modal-subtitle",
                         )
                 yield Label(
-                    "Tokens: {date}, {category}, {stem}, {keywords}, {original}, {extension}, {seq}",
+                    "Tokens: {date}, {year}, {month}, {day}, {category}, {stem}, {keywords}, {original}, {extension}, {seq}",
                     classes="token-help",
                 )
                 inp = Input(
                     value=self.current_name,
-                    placeholder="Enter new name or pattern (e.g. {date}_{category}_{original})...",
+                    placeholder="Enter new name or pattern (e.g. {date}_{keywords})...",
                     id="input-name",
                 )
                 inp.tooltip = "Enter new file or folder name or pattern template"
                 yield inp
 
                 yield Heading(
-                    "Optional Destination Path Override (relative or absolute):",
+                    "Optional Workspace Subfolder (relative):",
                     level=2,
                 )
                 dest_inp = Input(
                     value=self.destination_override,
-                    placeholder="e.g. /external/backup, D:\\Archive, or subcategory...",
+                    placeholder="e.g. Financial/Payroll or Archive/2026...",
                     id="input-destination",
                 )
-                dest_inp.tooltip = "Enter optional destination directory path override (absolute or relative)"
+                dest_inp.tooltip = (
+                    "Enter optional relative subfolder inside current workspace "
+                    "(use Ctrl+B to switch workspaces)"
+                )
                 yield dest_inp
+                yield Label(
+                    "Must stay inside current workspace. Use Ctrl+B to switch workspaces.",
+                    id="label-workspace-hint",
+                    classes="workspace-hint",
+                )
 
                 yield Label("", id="warning-collision", classes="modal-warning")
 
@@ -507,13 +658,16 @@ class RenameModal(
                     classes="modal-preview",
                 )
             with Horizontal(classes="button-row"):
-                if not self.is_folder and not self.files:
+                if not self.is_folder:
                     btn_reset = Button(
                         "Reset to Original",
                         id="btn-reset-original",
                         variant="default",
                     )
-                    btn_reset.tooltip = "Restore original source filename and clear rename suggestion [Alt+R]"
+                    btn_reset.tooltip = (
+                        "Restore original source filename(s) and clear rename "
+                        "suggestions [Alt+R]"
+                    )
                     yield btn_reset
                 btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
                 btn_cancel.tooltip = "Cancel rename action and close dialog"
@@ -571,19 +725,55 @@ class RenameModal(
                 self._last_collision_state = msg
             return True, err
 
-        # Check illegal characters in filename
+        # Check unrecognized brace tokens in pattern
+        if name_val and "{" in name_val:
+            from app.core.pattern_formatter import PatternTokenFormatter
+
+            unknown_tokens = PatternTokenFormatter.find_unknown_tokens(name_val)
+            if unknown_tokens:
+                bad_list = ", ".join(unknown_tokens)
+                msg = (
+                    f"Unrecognized token(s): {bad_list}. "
+                    "Use {date}, {year}, {month}, {day}, {category}, {stem}, "
+                    "{keywords}, {original}, {extension}, or {seq}."
+                )
+                self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)
+                return True, msg
+
+        # Check illegal characters and locked extensions in filename
+        batch_previews: list[str] = []
+        formatted_name = ""
         if self.files:
             batch_previews = self.get_batch_previews(name_val) if name_val else []
-            for formatted_name in batch_previews:
-                if any(c in formatted_name for c in '<>:"/\\|?*\x00'):
+            for idx, formatted_item in enumerate(batch_previews):
+                if any(c in formatted_item for c in '<>:"/\\|?*\x00'):
                     msg = "Filename contains illegal filesystem characters."
                     self._set_collision_warning(
                         f"⚠️ Validation Error: {msg}", is_error=True
                     )
                     return True, msg
+                if idx < len(self.files):
+                    item_meta, _, _, _, _ = self._extract_file_metadata(
+                        self.files[idx], self.seq + idx
+                    )
+                    ext_err = _check_extension_modification(
+                        name_val,
+                        formatted_item,
+                        str(item_meta.get("extension") or ""),
+                        str(item_meta.get("original") or ""),
+                    )
+                    if ext_err:
+                        self._set_collision_warning(
+                            f"⚠️ Validation Error: {ext_err}", is_error=True
+                        )
+                        return True, ext_err
         else:
             formatted = self._evaluate_preview(name_val) if name_val else ""
-            if self.extension and formatted and not formatted.endswith(self.extension):
+            if (
+                self.extension
+                and formatted
+                and not formatted.lower().endswith(self.extension.lower())
+            ):
                 formatted_name = f"{formatted}{self.extension}"
             else:
                 formatted_name = formatted
@@ -595,58 +785,61 @@ class RenameModal(
                         f"⚠️ Validation Error: {msg}", is_error=True
                     )
                     return True, msg
-
-        if dest_val:
-            s_check = _DRIVE_PREFIX_RE.sub("", dest_val)
-            if any(c in s_check for c in '<>"|?*\x00'):
-                msg = "Destination path contains illegal characters."
-                self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)
-                return True, msg
-            if not _is_absolute_path(dest_val):
-                try:
-                    validate_target_path(dest_val)
-                except ValueError as ve:
-                    msg = str(ve)
+                ext_err = _check_extension_modification(
+                    name_val,
+                    formatted,
+                    self.extension,
+                    self.original_name or self.current_name,
+                )
+                if ext_err:
                     self._set_collision_warning(
-                        f"⚠️ Validation Error: {msg}", is_error=True
+                        f"⚠️ Validation Error: {ext_err}", is_error=True
                     )
-                    return True, msg
+                    return True, ext_err
+
+        norm_dest_val = ""
+        if dest_val:
+            resolved_dest, dest_err = resolve_workspace_subfolder(
+                dest_val, self.base_dir
+            )
+            if dest_err or resolved_dest is None:
+                err_msg = dest_err or _WORKSPACE_BOUNDARY_ERROR
+                self._set_collision_warning(
+                    f"⚠️ Validation Error: {err_msg}", is_error=True
+                )
+                return True, err_msg
+            norm_dest_val = resolved_dest
 
         collision_msg: str | None = None
 
         if self.is_folder:
-            if not dest_val and name_val and not _is_absolute_path(name_val):
-                try:
-                    validate_target_path(name_val)
-                except ValueError as ve:
-                    msg = str(ve)
+            if not norm_dest_val and name_val:
+                resolved_name, name_err = resolve_workspace_subfolder(
+                    name_val, self.base_dir
+                )
+                if name_err or resolved_name is None:
+                    err_msg = name_err or _WORKSPACE_BOUNDARY_ERROR
                     self._set_collision_warning(
-                        f"⚠️ Validation Error: {msg}", is_error=True
+                        f"⚠️ Validation Error: {err_msg}", is_error=True
                     )
-                    return True, msg
-            raw_target = dest_val if dest_val else formatted_name
-            if raw_target and not _is_absolute_path(raw_target):
-                try:
-                    validate_target_path(raw_target)
-                except ValueError as ve:
-                    msg = str(ve)
+                    return True, err_msg
+                formatted_name = resolved_name
+            raw_target = norm_dest_val if norm_dest_val else formatted_name
+            if raw_target:
+                resolved_raw, raw_err = resolve_workspace_subfolder(
+                    raw_target, self.base_dir
+                )
+                if raw_err or resolved_raw is None:
+                    err_msg = raw_err or _WORKSPACE_BOUNDARY_ERROR
                     self._set_collision_warning(
-                        f"⚠️ Validation Error: {msg}", is_error=True
+                        f"⚠️ Validation Error: {err_msg}", is_error=True
                     )
-                    return True, msg
+                    return True, err_msg
+                raw_target = resolved_raw
 
             if raw_target:
-                if (
-                    dest_val
-                    or _is_absolute_path(raw_target)
-                    or "/" in raw_target
-                    or "\\" in raw_target
-                ):
-                    target_folder = (
-                        raw_target
-                        if _is_absolute_path(raw_target)
-                        else raw_target.replace("\\", "/").strip("/")
-                    )
+                if norm_dest_val or "/" in raw_target or "\\" in raw_target:
+                    target_folder = raw_target.replace("\\", "/").strip("/")
                 elif (
                     "/" in self.category
                     and not _is_absolute_path(self.category)
@@ -670,12 +863,8 @@ class RenameModal(
                         f"Folder '{target_folder}' already exists in plan. "
                         "Confirming will merge folder contents safely."
                     )
-                elif self.base_dir or _is_absolute_path(target_folder):
-                    disk_path = (
-                        target_folder
-                        if _is_absolute_path(target_folder)
-                        else os.path.join(self.base_dir or "", target_folder)
-                    )
+                elif self.base_dir:
+                    disk_path = os.path.join(self.base_dir, target_folder)
                     if os.path.isdir(disk_path):
                         collision_msg = (
                             f"Target folder '{target_folder}' exists on disk. "
@@ -696,7 +885,9 @@ class RenameModal(
                         self._extract_file_metadata(item, self.seq + idx)
                     )
                     fn = batch_previews[idx]
-                    eff_folder = str(dest_val if dest_val else (item_folder or ""))
+                    eff_folder = str(
+                        norm_dest_val if norm_dest_val else (item_folder or "")
+                    )
                     norm_folder = (
                         eff_folder
                         if _is_absolute_path(eff_folder)
@@ -827,7 +1018,7 @@ class RenameModal(
                                 )
                                 break
         else:
-            target_folder = dest_val if dest_val else self.category
+            target_folder = norm_dest_val if norm_dest_val else self.category
             if formatted_name:
                 if self.plan:
                     folder_dict = resolve_plan_folder_dict(
@@ -934,7 +1125,16 @@ class RenameModal(
             return
 
         val = self.query_one("#input-name", Input).value.strip()
-        dest_val = self.query_one("#input-destination", Input).value.strip()
+        raw_dest_val = self.query_one("#input-destination", Input).value.strip()
+        dest_val = ""
+        if raw_dest_val:
+            resolved_dest, dest_err = resolve_workspace_subfolder(
+                raw_dest_val, self.base_dir
+            )
+            if dest_err or resolved_dest is None:
+                self.announce(f"Cannot confirm rename: {dest_err}")
+                return
+            dest_val = resolved_dest
 
         if self.files:
             if not val and not dest_val:
@@ -978,6 +1178,14 @@ class RenameModal(
             return
 
         formatted = self._evaluate_preview(val) if val else ""
+        if self.is_folder and formatted and _is_absolute_path(formatted):
+            resolved_fld, fld_err = resolve_workspace_subfolder(
+                formatted, self.base_dir
+            )
+            if fld_err or resolved_fld is None:
+                self.announce(f"Cannot confirm rename: {fld_err}")
+                return
+            formatted = resolved_fld
 
         if formatted:
             result = RenameResult(
@@ -992,9 +1200,45 @@ class RenameModal(
 
     @on(Button.Pressed, "#btn-reset-original")
     def action_reset_original(self) -> None:
-        """Reset single-file rename input to original source stem and confirm revert."""
-        if self.is_folder or self.files:
+        """Reset single or batch rename input to original source filename(s) and confirm revert."""
+        if self.is_folder:
             return
+        if self.files:
+            batch_items = []
+            for idx, f in enumerate(self.files):
+                file_seq = self.seq + idx
+                _meta, fallback, key, folder, info = self._extract_file_metadata(
+                    f, file_seq
+                )
+                batch_items.append(
+                    {
+                        "file": f,
+                        "key": key,
+                        "old_name": key,
+                        "new_name": fallback,
+                        "folder": folder,
+                        "old_folder": folder,
+                        "info": info,
+                    }
+                )
+            with contextlib.suppress(Exception):
+                self.query_one("#input-name", Input).value = "{original}"
+                self.query_one("#input-destination", Input).value = ""
+                lbl = self.query_one("#label-preview", Label)
+                lbl.update(f"Preview: {self._evaluate_preview('{original}')}")
+            result = RenameResult(
+                "{original}",
+                destination_override=None,
+                batch_items=batch_items,
+                is_batch=True,
+                is_reset=True,
+            )
+            self.announce(
+                f"Reset {len(batch_items)} filename(s) to original source names."
+            )
+            self.dismiss(result)
+            return
+
         orig_stem = self.original_name or self.current_name
         if not orig_stem:
             return
@@ -1147,12 +1391,16 @@ class ReassignModal(
         margin-bottom: 1;
     }
     .modal-warning {
+        width: 100%;
+        height: auto;
         color: $warning;
         text-style: bold;
         margin-top: 1;
         margin-bottom: 1;
     }
     .modal-error {
+        width: 100%;
+        height: auto;
         color: $error;
         text-style: bold;
         margin-top: 1;
@@ -1378,7 +1626,12 @@ class ReassignModal(
             return
 
         target = self._resolve_current_target_value()
-        is_external = bool(target and _is_absolute_path(target))
+        _resolved_target, target_err = (
+            resolve_workspace_subfolder(target, self.base_dir) if target else ("", None)
+        )
+        is_external = bool(
+            target and target_err is not None and _is_absolute_path(target)
+        )
         pat_val = pat_inp.value.strip()
 
         self._syncing_rule_checkbox = True
@@ -1400,10 +1653,10 @@ class ReassignModal(
 
         if is_external:
             lbl_tokens.update(
-                "External destination path — learned rules require relative workspace folders."
+                "Outside current workspace — use Ctrl+B to switch workspaces."
             )
             lbl_tokens.add_class("rule-tokens-warning")
-            lbl_matches.update("Matches 0 files in current plan (file move only)")
+            lbl_matches.update("Matches 0 files in current plan (blocked)")
             return
 
         if not pat_val:
@@ -1491,15 +1744,14 @@ class ReassignModal(
                         "Choose an existing destination folder from workspace or plan"
                     )
                     yield sel
-                yield Heading(
-                    "Or Enter Target Category / External Directory Path:", level=2
-                )
+                yield Heading("Or Enter Workspace Subfolder (relative):", level=2)
                 inp = Input(
-                    placeholder="e.g. Clients/Acme, /Volumes/Backup, or D:\\External\\Archive",
+                    placeholder="e.g. Clients/Acme or Financial/Payroll",
                     id="input-target-folder",
                 )
                 inp.tooltip = (
-                    "Enter relative folder name or absolute external directory path"
+                    "Enter a relative subfolder within the active workspace "
+                    "(use Ctrl+B to switch workspaces)"
                 )
                 yield inp
                 yield Label("", id="warning-collision", classes="modal-warning")
@@ -1593,19 +1845,15 @@ class ReassignModal(
                 self._last_collision_state = msg
             return True, msg
 
-        s_check = _DRIVE_PREFIX_RE.sub("", target)
-        if any(c in s_check for c in '<>"|?*\x00'):
-            msg = "Destination path contains illegal characters."
-            self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)
-            return True, msg
-
-        if not _is_absolute_path(target):
-            try:
-                validate_target_path(target)
-            except ValueError as ve:
-                msg = str(ve)
-                self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)
-                return True, msg
+        resolved_target, target_err = resolve_workspace_subfolder(target, self.base_dir)
+        if target_err or resolved_target is None:
+            err_msg = target_err or _WORKSPACE_BOUNDARY_ERROR
+            self._set_collision_warning(f"⚠️ Validation Error: {err_msg}", is_error=True)
+            if self._last_collision_state != err_msg:
+                self.announce(f"⚠️ Validation Error: {err_msg}")
+                self._last_collision_state = err_msg
+            return True, err_msg
+        target = resolved_target
 
         # Check collision across staging plan and filesystem
         collisions = []
@@ -1720,6 +1968,12 @@ class ReassignModal(
             self.announce("Cancelled bulk reassign.")
             self.dismiss(None)
             return
+
+        resolved_val, val_err = resolve_workspace_subfolder(val, self.base_dir)
+        if val_err or resolved_val is None:
+            self.announce(f"Cannot confirm reassignment: {val_err}")
+            return
+        val = resolved_val
 
         learn_checked = False
         learned_pat: str | None = None

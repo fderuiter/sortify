@@ -267,40 +267,72 @@ def _match_extension_in_collection(
     return False
 
 
+def _iter_candidate_extensions(item: str) -> list[str]:
+    """Return candidate lowercase file extensions ordered longest-first.
+
+    Supports multi-part archive suffixes such as ``.tar.gz`` or ``.tar.bz2``
+    before falling back to single-dot suffixes, while returning an empty list
+    for extensionless names and dotfiles such as ``.gitignore``.
+    """
+    base = os.path.basename(item).strip()
+    _, single_ext = os.path.splitext(base)
+    if not single_ext or single_ext == ".":
+        return []
+    single_ext_low = single_ext.lower()
+    trimmed = base.lstrip(".")
+    parts = trimmed.split(".")
+    candidates: list[str] = []
+    if len(parts) > 2:
+        max_parts = min(len(parts) - 1, 3)
+        for count in range(max_parts, 1, -1):
+            suffix = "." + ".".join(parts[-count:]).lower()
+            if suffix not in candidates:
+                candidates.append(suffix)
+    if single_ext_low not in candidates:
+        candidates.append(single_ext_low)
+    return candidates
+
+
 def get_extension_category_target(item: str, settings) -> str | None:
     """Evaluate extension category mapping rules or MIME fallback categories for a file."""
-    ext = os.path.splitext(item)[1].lower()
-    if not ext:
+    candidate_exts = _iter_candidate_extensions(item)
+    if not candidate_exts:
         return None
+    ext = candidate_exts[-1]
 
-    ext_no_dot = ext.lstrip(".")
-
-    # 1. User-configured EXTENSION_CATEGORIES setting
+    # 1. User-configured EXTENSION_CATEGORIES setting (longest multi-part suffix first)
     ext_categories = getattr(settings, "EXTENSION_CATEGORIES", {})
     if isinstance(ext_categories, dict):
-        if ext in ext_categories and isinstance(ext_categories[ext], str):
-            return ext_categories[ext]
-        if ext_no_dot in ext_categories and isinstance(ext_categories[ext_no_dot], str):
-            return ext_categories[ext_no_dot]
-        for cat_folder, ext_list in ext_categories.items():
-            if not isinstance(cat_folder, str):
-                continue
-            if _match_extension_in_collection(ext, ext_no_dot, ext_list):
-                return cat_folder
-            if isinstance(ext_list, dict):
-                for sub_folder, sub_exts in ext_list.items():
-                    if isinstance(sub_folder, str) and _match_extension_in_collection(
-                        ext, ext_no_dot, sub_exts
-                    ):
-                        return f"{cat_folder.rstrip('/')}/{sub_folder.lstrip('/')}"
+        for cand_ext in candidate_exts:
+            cand_no_dot = cand_ext.lstrip(".")
+            if cand_ext in ext_categories and isinstance(ext_categories[cand_ext], str):
+                return ext_categories[cand_ext]
+            if cand_no_dot in ext_categories and isinstance(
+                ext_categories[cand_no_dot], str
+            ):
+                return ext_categories[cand_no_dot]
+            for cat_folder, ext_list in ext_categories.items():
+                if not isinstance(cat_folder, str):
+                    continue
+                if _match_extension_in_collection(cand_ext, cand_no_dot, ext_list):
+                    return cat_folder
+                if isinstance(ext_list, dict):
+                    for sub_folder, sub_exts in ext_list.items():
+                        if isinstance(
+                            sub_folder, str
+                        ) and _match_extension_in_collection(
+                            cand_ext, cand_no_dot, sub_exts
+                        ):
+                            return f"{cat_folder.rstrip('/')}/{sub_folder.lstrip('/')}"
 
     # 2. Screenshot capture filename detection before generic Images fallback
     if _is_screenshot_capture_filename(item, ext):
         return "Screenshots"
 
     # 3. Built-in default extension mapping (runs before MIME zip/archive fallback)
-    if ext in DEFAULT_EXTENSION_CATEGORIES:
-        return DEFAULT_EXTENSION_CATEGORIES[ext]
+    for cand_ext in candidate_exts:
+        if cand_ext in DEFAULT_EXTENSION_CATEGORIES:
+            return DEFAULT_EXTENSION_CATEGORIES[cand_ext]
 
     # 4. Fallback MIME-type evaluation
     mime_type, _ = mimetypes.guess_type(item)

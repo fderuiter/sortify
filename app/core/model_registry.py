@@ -5,13 +5,188 @@ the same instance to every caller (ONNX, OCR, GGUF, Jev and Florence models),
 with integrity checks and offline enforcement on load.
 """
 
+import importlib.util
 import logging
 import os
+import shutil
 import threading
 from typing import Any
 
 from app.core.network_guard import block_external_network
 from app.core.network_guard import install as apply_global_socket_sandbox
+from app.core.path_utils import scrub_user_home_paths
+
+
+def resolve_easyocr_model_dir() -> str | None:
+    """Resolve the offline EasyOCR weight directory without triggering downloads."""
+    try:
+        from app.core.offline_loader import OfflineModelLoader
+
+        return OfflineModelLoader.resolve_model_path("easyocr")
+    except (ImportError, OSError, RuntimeError, ValueError) as e:
+        from app.core.path_utils import get_base_path, is_packaged
+
+        # A packaged build only loads weights that passed verification (#722).
+        if is_packaged():
+            logging.error(
+                f"OCR is unavailable: no verified EasyOCR model: {e}",
+                exc_info=True,
+            )
+            return None
+        logging.debug(
+            "No verified EasyOCR model; searching fallback paths", exc_info=True
+        )
+        try:
+            base_path = get_base_path(__file__)
+        except (OSError, ValueError, RuntimeError):
+            logging.debug(
+                "Could not resolve base path; using package parent", exc_info=True
+            )
+            base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # The working directory is deliberately not searched: it is often
+        # a folder of untrusted files that this app is sorting.
+        local_easyocr_path = os.path.join(base_path, "offline_bundle", "easyocr")
+        easyocr_path = os.environ.get("EASYOCR_MODULE_PATH")
+        if os.path.exists(local_easyocr_path):
+            return local_easyocr_path
+        if easyocr_path:
+            return os.path.join(easyocr_path, "model")
+        return os.path.expanduser("~/.EasyOCR/model")
+
+
+def _find_easyocr_weight_files(model_dir: str | None) -> list[str]:
+    """Return sorted ``.pth`` weight filenames present in ``model_dir``."""
+    if not model_dir or not os.path.isdir(model_dir):
+        return []
+    try:
+        return sorted(
+            entry
+            for entry in os.listdir(model_dir)
+            if entry.lower().endswith(".pth")
+            and os.path.isfile(os.path.join(model_dir, entry))
+            and os.path.getsize(os.path.join(model_dir, entry)) > 0
+        )
+    except OSError:
+        return []
+
+
+def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
+    """Inspect offline EasyOCR package and local weight readiness without network calls."""
+    raw_langs = getattr(settings, "OCR_LANGUAGES", "en") if settings else "en"
+    if not isinstance(raw_langs, str):
+        raw_langs = "en"
+    langs = [lang.strip() for lang in raw_langs.split(",") if lang.strip()] or ["en"]
+
+    package_available = importlib.util.find_spec("easyocr") is not None
+    model_dir = resolve_easyocr_model_dir()
+    display_dir = scrub_user_home_paths(model_dir) if model_dir else "~/.EasyOCR/model"
+    weight_files = _find_easyocr_weight_files(model_dir)
+    weights_present = bool(weight_files)
+
+    if package_available and weights_present:
+        status = "READY"
+        ready = True
+        detail = f"Ready ({len(weight_files)} weight file(s) in {display_dir})."
+    elif not package_available and not weights_present:
+        status = "MISSING_ML_EXTRA"
+        ready = False
+        detail = (
+            f"EasyOCR package not installed and no weights found in {display_dir}. "
+            "Install 'smart-autosorter[ml]' (uv sync --extra ml) and provision "
+            f"EasyOCR .pth weights into {display_dir} (or set EASYOCR_MODULE_PATH)."
+        )
+    elif not package_available:
+        status = "MISSING_ML_EXTRA"
+        ready = False
+        detail = (
+            f"EasyOCR weights found in {display_dir}, but the 'easyocr' package is not installed. "
+            "Run 'uv sync --extra ml' to enable OCR."
+        )
+    else:
+        status = "WEIGHTS_MISSING"
+        ready = False
+        detail = (
+            f"EasyOCR weights not found in {display_dir}. "
+            "EasyOCR runs strictly offline (download_enabled=False); place pre-downloaded "
+            f".pth weights in {display_dir} or set EASYOCR_MODULE_PATH."
+        )
+
+    return {
+        "ready": ready,
+        "status": status,
+        "package_available": package_available,
+        "weights_present": weights_present,
+        "weight_files": weight_files,
+        "model_dir": model_dir or "",
+        "display_dir": display_dir,
+        "languages": langs,
+        "detail": detail,
+    }
+
+
+def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
+    """Inspect offline Whisper CLI and FFmpeg binary readiness without spawning subprocesses."""
+    whisper_cmd: Any = "whisper"
+    if settings is not None:
+        settings_dict = getattr(settings, "__dict__", None)
+        if isinstance(settings_dict, dict) and "WHISPER_CMD" in settings_dict:
+            whisper_cmd = settings_dict["WHISPER_CMD"]
+    if isinstance(whisper_cmd, list):
+        whisper_exe = str(whisper_cmd[0]) if whisper_cmd else "whisper"
+    else:
+        whisper_exe = str(whisper_cmd or "whisper")
+
+    if os.path.sep in whisper_exe or (os.path.altsep and os.path.altsep in whisper_exe):
+        whisper_path: str | None = (
+            whisper_exe
+            if os.path.isfile(whisper_exe) and os.access(whisper_exe, os.X_OK)
+            else None
+        )
+    else:
+        whisper_path = shutil.which(whisper_exe)
+
+    ffmpeg_path = shutil.which("ffmpeg")
+    whisper_available = whisper_path is not None
+    ffmpeg_available = ffmpeg_path is not None
+    package_available = importlib.util.find_spec("whisper") is not None
+
+    if whisper_available and ffmpeg_available:
+        status = "READY"
+        ready = True
+        detail = "Ready (whisper CLI and ffmpeg available on PATH)."
+    elif not whisper_available and not ffmpeg_available:
+        status = "MISSING_WHISPER_AND_FFMPEG"
+        ready = False
+        detail = (
+            f"Whisper CLI ('{whisper_exe}') and 'ffmpeg' not found on PATH. "
+            "Run 'uv sync --extra ml' to install openai-whisper and install FFmpeg "
+            "via your OS package manager (e.g. apt/brew/winget install ffmpeg)."
+        )
+    elif not whisper_available:
+        status = "MISSING_WHISPER"
+        ready = False
+        detail = (
+            f"Whisper CLI ('{whisper_exe}') not found on PATH. "
+            "Run 'uv sync --extra ml' (installs openai-whisper) and ensure 'whisper' is on PATH."
+        )
+    else:
+        status = "MISSING_FFMPEG"
+        ready = False
+        detail = (
+            "FFmpeg binary not found on PATH (required for audio transcoding). "
+            "Install FFmpeg via your OS package manager (e.g. apt/brew/winget install ffmpeg)."
+        )
+
+    return {
+        "ready": ready,
+        "status": status,
+        "whisper_available": whisper_available,
+        "whisper_package_available": package_available,
+        "whisper_path": scrub_user_home_paths(whisper_path) if whisper_path else None,
+        "ffmpeg_available": ffmpeg_available,
+        "ffmpeg_path": scrub_user_home_paths(ffmpeg_path) if ffmpeg_path else None,
+        "detail": detail,
+    }
 
 
 class SharedModelRegistry:
@@ -348,44 +523,9 @@ class SharedModelRegistry:
         """Lazily load and return the EasyOCR Reader from registry."""
         model_id = "easyocr"
 
-        # Resolve easyocr_dir
-        try:
-            from app.core.offline_loader import OfflineModelLoader
-
-            easyocr_dir = OfflineModelLoader.resolve_model_path("easyocr")
-        except Exception as e:
-            from app.core.path_utils import is_packaged
-
-            # A packaged build only loads weights that passed verification
-            # (#722); falling back here would pick up the refused folder.
-            if is_packaged():
-                logging.error(
-                    f"OCR is unavailable: no verified EasyOCR model: {e}",
-                    exc_info=True,
-                )
-                return None
-            logging.debug(
-                "No verified EasyOCR model; searching fallback paths", exc_info=True
-            )
-            try:
-                from app.core.path_utils import get_base_path
-
-                base_path = get_base_path(__file__)
-            except Exception:
-                logging.debug(
-                    "Could not resolve base path; using package parent", exc_info=True
-                )
-                base_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            # The working directory is deliberately not searched: it is often
-            # a folder of untrusted files that this app is sorting.
-            local_easyocr_path = os.path.join(base_path, "offline_bundle", "easyocr")
-            easyocr_path = os.environ.get("EASYOCR_MODULE_PATH")
-            if os.path.exists(local_easyocr_path):
-                easyocr_dir = local_easyocr_path
-            elif easyocr_path:
-                easyocr_dir = os.path.join(easyocr_path, "model")
-            else:
-                easyocr_dir = os.path.expanduser("~/.EasyOCR/model")
+        easyocr_dir = resolve_easyocr_model_dir()
+        if easyocr_dir is None:
+            return None
 
         # Get settings
         from app.config import AppSettings
