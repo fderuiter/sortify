@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import plistlib
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -788,6 +789,53 @@ def apply_starter_templates(
     return new_keywords, new_policies
 
 
+_BARE_EXT_PATTERN_RE = re.compile(r"^(?:\*\.|\.)([A-Za-z0-9]{1,16})$")
+_CATCHALL_WILDCARDS = frozenset({"*", "*.*", "**", "**/*"})
+_DROPIT_METADATA_POLICY_TYPES = frozenset(
+    {"size", "age", "modified_date", "created_date", "exif_date"}
+)
+_DROPIT_UNSUPPORTED_CONDITION_FIELDS = frozenset({"content", "path"})
+
+
+@dataclass(frozen=True)
+class SkippedExportRule:
+    """Description of a rule omitted during fail-closed export planning."""
+
+    rule_type: str
+    label: str
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialize skipped rule details for CLI JSON output."""
+        return {
+            "rule_type": self.rule_type,
+            "label": self.label,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class RuleExportPlan:
+    """Preflight summary of rules that will be written or skipped for a target format."""
+
+    target_format: str
+    keyword_count: int = 0
+    learned_count: int = 0
+    extension_count: int = 0
+    policy_count: int = 0
+    disabled_keyword_count: int = 0
+    disabled_learned_count: int = 0
+    disabled_extension_count: int = 0
+    folder_scope_count: int = 0
+    written_count: int = 0
+    skipped_rules: list[SkippedExportRule] = field(default_factory=list)
+
+    @property
+    def skipped_count(self) -> int:
+        """Return total number of skipped rules."""
+        return len(self.skipped_rules)
+
+
 @dataclass(frozen=True)
 class _ExportPolicyEntry:
     """Normalized policy fields prepared for Hazel and DropIt export."""
@@ -807,12 +855,138 @@ class _ExportPolicyEntry:
     regex: bool
     case_sensitive: bool
     conditions: list[dict[str, Any]] | None
+    priority: int = 75
+    halting: bool = False
+
+
+def _normalize_export_format(target_format: str) -> str:
+    """Normalize a requested export format string to canonical form."""
+    fmt_clean = str(target_format).strip().lower().replace(" ", "_").replace(".", "")
+    if "sortify" in fmt_clean or fmt_clean in ("json", "sortify_json"):
+        return "sortify_json"
+    if "hazel" in fmt_clean or fmt_clean in ("hazelrules",):
+        return "hazel"
+    if "dropit" in fmt_clean or fmt_clean in ("ini", "dropit_ini"):
+        return "dropit_ini"
+    raise ValueError(
+        f"Unsupported export format '{target_format}'. Supported formats: 'sortify_json', 'hazel', 'dropit_ini'."
+    )
+
+
+def _is_bare_extension_pattern(expr: str) -> bool:
+    """Return True only when ``expr`` represents a bare file extension like ``*.pdf`` or ``.pdf``."""
+    return bool(_BARE_EXT_PATTERN_RE.fullmatch(str(expr or "").strip()))
+
+
+def _extract_bare_extension(expr: str) -> str:
+    """Extract the alphanumeric extension stem from a bare extension pattern."""
+    match = _BARE_EXT_PATTERN_RE.fullmatch(str(expr or "").strip())
+    return match.group(1).lower() if match else ""
 
 
 def _iter_export_keywords(keyword_rules: dict[str, str]) -> Iterator[tuple[str, str]]:
     """Yield stripped ``(keyword, target_dir)`` pairs for external export."""
     for kw, target_dir in keyword_rules.items():
-        yield str(kw).strip(), str(target_dir).strip()
+        kw_clean = str(kw).strip()
+        target_clean = str(target_dir).strip()
+        if kw_clean and target_clean:
+            yield kw_clean, target_clean
+
+
+def _iter_export_extension_groups(
+    extension_categories: dict[str, Any],
+) -> Iterator[tuple[str, list[str]]]:
+    """Yield normalized ``(target_folder, [bare_ext, ...])`` groups for external export.
+
+    Supports both ``{"Category/Folder": [".pdf", ".docx"]}`` and ``{".xyz": "Category/Folder"}``
+    mappings used in Sortify settings.
+    """
+    grouped: dict[str, list[str]] = {}
+    for raw_key, raw_val in (extension_categories or {}).items():
+        key_clean = str(raw_key).strip()
+        if not key_clean:
+            continue
+        if isinstance(raw_val, list):
+            exts = [
+                ext_clean
+                for item in raw_val
+                if (ext_clean := str(item).strip().lstrip("*.").lstrip(".").lower())
+            ]
+            if exts:
+                bucket = grouped.setdefault(key_clean, [])
+                for ext_clean in exts:
+                    if ext_clean not in bucket:
+                        bucket.append(ext_clean)
+        elif isinstance(raw_val, str):
+            target_clean = raw_val.strip()
+            ext_clean = key_clean.lstrip("*.").lstrip(".").lower()
+            if target_clean and ext_clean:
+                bucket = grouped.setdefault(target_clean, [])
+                if ext_clean not in bucket:
+                    bucket.append(ext_clean)
+
+    for target_folder, exts in grouped.items():
+        if target_folder and exts:
+            yield target_folder, exts
+
+
+def _conditions_use_fields(
+    conditions: list[dict[str, Any]] | None, forbidden_fields: frozenset[str]
+) -> bool:
+    """Return True if any leaf in a compound condition tree references ``forbidden_fields``."""
+    if not conditions:
+        return False
+    for node in conditions:
+        if not isinstance(node, dict):
+            continue
+        sub = node.get("conditions")
+        if isinstance(sub, list):
+            if _conditions_use_fields(sub, forbidden_fields):
+                return True
+            continue
+        if str(node.get("field", "name")).strip().lower() in forbidden_fields:
+            return True
+    return False
+
+
+def _format_skipped_policy_label(entry: _ExportPolicyEntry) -> str:
+    """Format a concise human-readable label for a skipped policy."""
+    dest_label = "OS Trash" if entry.is_trash else (entry.target_path or "(no target)")
+    expr_label = entry.expression or "*"
+    type_labels = {
+        "duplicate": "Duplicate disposal",
+        "size": "Size filter",
+        "age": "Age filter",
+        "modified_date": "Modified date filter",
+        "created_date": "Created date filter",
+        "exif_date": "EXIF date filter",
+        "content": "Content filter",
+        "pattern": "Pattern filter",
+        "keyword": "Keyword policy",
+        "compliance": "Compliance policy",
+        "unarchive": "Unarchive policy",
+    }
+    prefix = type_labels.get(
+        entry.policy_type, f"{entry.policy_type.capitalize()} policy"
+    )
+    return f"{prefix} ({expr_label} -> {dest_label})"
+
+
+def _dropit_policy_skip_reason(entry: _ExportPolicyEntry, rules_val: str) -> str | None:
+    """Return a fail-closed skip reason when a policy cannot be safely represented in DropIt INI."""
+    if not entry.enabled:
+        return "Disabled rule omitted in DropIt INI"
+    if entry.policy_type == "duplicate":
+        return "DropIt INI has no byte-duplicate check"
+    if entry.policy_type in _DROPIT_METADATA_POLICY_TYPES:
+        return "DropIt INI masks only match filenames"
+    if entry.policy_type == "content" or _conditions_use_fields(
+        entry.conditions, _DROPIT_UNSUPPORTED_CONDITION_FIELDS
+    ):
+        return "DropIt INI cannot evaluate content or path filters"
+    if entry.is_trash and str(rules_val or "").strip() in _CATCHALL_WILDCARDS:
+        return "Refused to emit wildcard Delete rule in DropIt INI"
+    return None
 
 
 def _iter_export_policies(
@@ -832,6 +1006,11 @@ def _iter_export_policies(
             p_expr = "*"
         if not p_expr and conds is None:
             continue
+        raw_prio = pol.get("priority", 75)
+        try:
+            prio_int = int(raw_prio) if raw_prio is not None else 75
+        except (TypeError, ValueError):
+            prio_int = 75
         yield _ExportPolicyEntry(
             index=idx,
             policy_type=p_type,
@@ -848,6 +1027,8 @@ def _iter_export_policies(
             regex=bool(pol.get("regex", False)),
             case_sensitive=bool(pol.get("case_sensitive", False)),
             conditions=conds,
+            priority=prio_int,
+            halting=bool(pol.get("halting", False)),
         )
 
 
@@ -858,8 +1039,9 @@ def _build_hazel_policy_condition(
     if regex:
         return "Name", "matches regex", p_expr
     if p_type == "pattern":
-        cond_target = "Extension" if ("." in p_expr and "*" not in p_expr) else "Name"
-        return cond_target, "matches", p_expr
+        if _is_bare_extension_pattern(p_expr):
+            return "Extension", "is", _extract_bare_extension(p_expr)
+        return "Name", "matches", p_expr
     if p_type == "duplicate":
         return "Duplicate", "is", ("true" if p_expr in ("*", "") else p_expr)
     if p_type in ("size", "age", "modified_date", "created_date", "exif_date"):
@@ -882,7 +1064,9 @@ def _build_hazel_policy_condition(
         if p_expr.startswith((">", "<", "=")):
             return cond_target, p_expr[:1], p_expr[1:].strip()
         return cond_target, "is", p_expr
-    return "Name", "contains", p_expr
+    if p_type in ("keyword", "compliance"):
+        return "Any", "contains", p_expr
+    return "Any", "contains", p_expr
 
 
 def _format_dropit_clause_mask(field_name: str, operator: str, value: str) -> str:
@@ -967,67 +1151,18 @@ def _format_dropit_compound_rules(entry: _ExportPolicyEntry) -> tuple[str, bool]
     return entry.expression, True
 
 
-def export_active_rules(
+def _build_export_bundle(
     settings: Any,
     target_format: str,
-    destination_path: str | Path,
     *,
     folder: str | Path | None = None,
-) -> Path:
-    """Serialize rules from active settings into the selected target format and save to disk.
-
-    Args:
-        settings: Application settings object (`AppSettings` or `ScopedSettingsView`).
-        target_format: Selected export format ('sortify_json', 'hazel', or 'dropit_ini').
-        destination_path: File path on disk where rules should be exported.
-        folder: Optional workspace folder path to export folder-scoped rules for.
-
-    Returns
-    -------
-        Path object pointing to the written exported rules file.
-
-    Raises
-    ------
-        ValueError: If destination path is invalid, contains traversal segments, or format is unsupported.
-        OSError: If destination path or parent directory cannot be written to.
-    """
-    if destination_path is None or not str(destination_path).strip():
-        raise ValueError("Destination file path cannot be empty.")
-
-    path_str = str(destination_path).strip()
-    if "\0" in path_str:
-        raise ValueError("Invalid destination path: contains null characters.")
-
-    raw_path = Path(path_str)
-    if ".." in raw_path.parts:
-        raise ValueError(
-            "Directory traversal segments ('..') are not allowed in export destination path."
-        )
-
-    dest_path = raw_path.expanduser().resolve()
-    if dest_path.is_dir():
-        raise ValueError(
-            f"Destination path '{dest_path}' is an existing directory, not a file."
-        )
-
-    # Guard and create parent directory
-    try:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise OSError(
-            f"Cannot create destination directory '{dest_path.parent}': {exc}"
-        ) from exc
-
-    if not os.access(dest_path.parent, os.W_OK):
-        raise OSError(f"Destination directory '{dest_path.parent}' is not writable.")
-    if dest_path.exists() and not os.access(dest_path, os.W_OK):
-        raise OSError(f"Destination file '{dest_path}' is not writable.")
-
+) -> tuple[RuleExportPlan, Any]:
+    """Build both the preflight ``RuleExportPlan`` and serialized payload for ``target_format``."""
     from app.core.rule_scopes import resolve_scoped_settings
 
-    fmt_clean = str(target_format).strip().lower().replace(" ", "_").replace(".", "")
+    resolved_fmt = _normalize_export_format(target_format)
 
-    if "sortify" in fmt_clean or fmt_clean in ("json", "sortify_json"):
+    if resolved_fmt == "sortify_json":
         if folder is not None and str(folder).strip():
             eff_source = resolve_scoped_settings(
                 settings, folder, fallback_to_global=False
@@ -1064,7 +1199,7 @@ def export_active_rules(
             copy.deepcopy(dict(p)) for p in (getattr(eff_source, "POLICIES", []) or [])
         ]
 
-        payload = {
+        payload: dict[str, Any] = {
             "format": "sortify",
             "version": 2,
             "KEYWORD_RULES": keyword_rules,
@@ -1076,10 +1211,29 @@ def export_active_rules(
             "POLICIES": policies,
             "FOLDER_RULE_SCOPES": exported_scopes,
         }
-        dest_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        written_total = (
+            len(keyword_rules)
+            + len(learned_rules)
+            + len(extension_categories)
+            + len(policies)
+            + len(disabled_keyword_rules)
+            + len(disabled_learned_rules)
+            + len(disabled_extension_categories)
         )
-        return dest_path
+        plan = RuleExportPlan(
+            target_format="sortify_json",
+            keyword_count=len(keyword_rules),
+            learned_count=len(learned_rules),
+            extension_count=len(extension_categories),
+            policy_count=len(policies),
+            disabled_keyword_count=len(disabled_keyword_rules),
+            disabled_learned_count=len(disabled_learned_rules),
+            disabled_extension_count=len(disabled_extension_categories),
+            folder_scope_count=len(exported_scopes),
+            written_count=written_total,
+            skipped_rules=[],
+        )
+        return plan, payload
 
     # Non-destructive: extract rules without mutating settings
     ext_source = (
@@ -1088,11 +1242,16 @@ def export_active_rules(
         else settings
     )
     keyword_rules = dict(getattr(ext_source, "KEYWORD_RULES", {}) or {})
+    learned_rules = dict(getattr(ext_source, "LEARNED_RULES", {}) or {})
+    raw_ext_cats = getattr(ext_source, "EXTENSION_CATEGORIES", {}) or {}
+    extension_categories = (
+        copy.deepcopy(dict(raw_ext_cats)) if isinstance(raw_ext_cats, dict) else {}
+    )
     policies = [
         copy.deepcopy(dict(p)) for p in (getattr(ext_source, "POLICIES", []) or [])
     ]
 
-    if "hazel" in fmt_clean:
+    if resolved_fmt == "hazel":
         hazel_field_map = {
             "name": "Name",
             "extension": "Extension",
@@ -1155,17 +1314,19 @@ def export_active_rules(
             return cond_entry
 
         rules_list: list[dict[str, Any]] = []
+        kw_written = 0
         for kw_clean, target_clean in _iter_export_keywords(keyword_rules):
             rules_list.append(
                 {
                     "NSRuleName": f"Rule: {kw_clean}",
                     "NSRuleIsEnabled": True,
+                    "SortifyRuleKind": "keyword",
                     "NSRuleConditions": [
                         {
-                            "target": "Name",
+                            "target": "Any",
                             "operator": "contains",
                             "value": kw_clean,
-                            "NSRuleConditionTarget": "Name",
+                            "NSRuleConditionTarget": "Any",
                             "NSRuleConditionOperator": "contains",
                             "NSRuleConditionValue": kw_clean,
                         }
@@ -1178,7 +1339,67 @@ def export_active_rules(
                     ],
                 }
             )
+            kw_written += 1
 
+        learned_written = 0
+        for pat_clean, target_clean in _iter_export_keywords(learned_rules):
+            rules_list.append(
+                {
+                    "NSRuleName": f"Learned: {pat_clean}",
+                    "NSRuleIsEnabled": True,
+                    "SortifyRuleKind": "learned",
+                    "SortifyPriority": 90,
+                    "NSRuleConditions": [
+                        {
+                            "target": "Any",
+                            "operator": "contains",
+                            "value": pat_clean,
+                            "NSRuleConditionTarget": "Any",
+                            "NSRuleConditionOperator": "contains",
+                            "NSRuleConditionValue": pat_clean,
+                        }
+                    ],
+                    "NSRuleActions": [
+                        {
+                            "NSRuleActionType": "NSRuleActionMove",
+                            "DestinationPath": target_clean,
+                        }
+                    ],
+                }
+            )
+            learned_written += 1
+
+        ext_written = 0
+        for target_folder, exts in _iter_export_extension_groups(extension_categories):
+            ext_conds = [
+                {
+                    "target": "Extension",
+                    "operator": "is",
+                    "value": ext_clean,
+                    "NSRuleConditionTarget": "Extension",
+                    "NSRuleConditionOperator": "is",
+                    "NSRuleConditionValue": ext_clean,
+                }
+                for ext_clean in exts
+            ]
+            ext_rule: dict[str, Any] = {
+                "NSRuleName": f"Extensions: {target_folder}",
+                "NSRuleIsEnabled": True,
+                "SortifyRuleKind": "extension_category",
+                "NSRuleConditions": ext_conds,
+                "NSRuleActions": [
+                    {
+                        "NSRuleActionType": "NSRuleActionMove",
+                        "DestinationPath": target_folder,
+                    }
+                ],
+            }
+            if len(ext_conds) > 1:
+                ext_rule["NSRuleConditionMode"] = "any"
+            rules_list.append(ext_rule)
+            ext_written += 1
+
+        pol_written = 0
         for entry in _iter_export_policies(policies):
             if entry.is_trash:
                 hazel_act_type = "NSRuleActionTrash"
@@ -1201,6 +1422,17 @@ def export_active_rules(
                     }
                 )
 
+            def _attach_sortify_meta(
+                rule_dict: dict[str, Any], pol_entry: _ExportPolicyEntry
+            ) -> dict[str, Any]:
+                rule_dict["SortifyPriority"] = pol_entry.priority
+                rule_dict["SortifyHalting"] = pol_entry.halting
+                if pol_entry.action:
+                    rule_dict["SortifyAction"] = pol_entry.action
+                if pol_entry.policy_type:
+                    rule_dict["SortifyPolicyType"] = pol_entry.policy_type
+                return rule_dict
+
             if entry.conditions is not None:
                 hz_conds = [
                     _serialize_hazel_node(c, default_case=entry.case_sensitive)
@@ -1216,7 +1448,8 @@ def export_active_rules(
                 }
                 if entry.negate:
                     rule_entry["NSRuleNegated"] = True
-                rules_list.append(rule_entry)
+                rules_list.append(_attach_sortify_meta(rule_entry, entry))
+                pol_written += 1
                 continue
 
             cond_target, cond_op, cond_val = _build_hazel_policy_condition(
@@ -1251,78 +1484,234 @@ def export_active_rules(
                     if (entry.negate and entry.match_mode != "none")
                     else entry.match_mode
                 )
-            rules_list.append(rule_entry)
+            rules_list.append(_attach_sortify_meta(rule_entry, entry))
+            pol_written += 1
 
         hazel_data = {"Rules": rules_list}
-        with open(dest_path, "wb") as f:
-            plistlib.dump(hazel_data, f, sort_keys=True)
-        return dest_path
-
-    elif "dropit" in fmt_clean or fmt_clean in ("ini", "dropit_ini"):
-        config = configparser.ConfigParser(interpolation=None)
-        config.optionxform = lambda optionstr: optionstr  # type: ignore[method-assign]
-        config["DropIt"] = {
-            "Profile": "Sortify Exported Rules",
-            "Version": "8.5",
-        }
-        assoc_idx = 1
-        for kw_clean, target_clean in _iter_export_keywords(keyword_rules):
-            sec_name = f"Association_{assoc_idx}"
-            config[sec_name] = {
-                "Name": kw_clean,
-                "Rules": kw_clean,
-                "Action": "Move",
-                "Destination": target_clean,
-            }
-            assoc_idx += 1
-
-        for entry in _iter_export_policies(policies):
-            if not entry.enabled:
-                continue
-            if entry.is_trash:
-                dropit_act = "Delete"
-                dropit_dest = ""
-            elif entry.is_unarchive:
-                dropit_act = "Extract"
-                dropit_dest = entry.target_path
-            else:
-                dropit_act = "Move"
-                dropit_dest = entry.target_path
-
-            rules_val, needs_structured_meta = _format_dropit_compound_rules(entry)
-            has_conds = entry.conditions is not None
-
-            sec_name = f"Association_{assoc_idx}"
-            sec_dict: dict[str, str] = {
-                "Name": entry.expression,
-                "Rules": rules_val,
-                "Action": dropit_act,
-                "Destination": dropit_dest,
-            }
-            if entry.regex:
-                sec_dict["Regex"] = "true"
-            if entry.case_sensitive:
-                sec_dict["CaseSensitive"] = "true"
-            if entry.negate or (not has_conds and entry.match_mode == "none"):
-                sec_dict["Negate"] = "true"
-            if entry.conditions is not None and (
-                needs_structured_meta
-                or entry.match_mode != "all"
-                or entry.negate
-                or entry.case_sensitive
-            ):
-                sec_dict["MatchMode"] = entry.match_mode
-                sec_dict["SortifyConditions"] = json.dumps(
-                    entry.conditions, ensure_ascii=False
-                )
-            config[sec_name] = sec_dict
-            assoc_idx += 1
-
-        with open(dest_path, "w", encoding="utf-8") as f:
-            config.write(f)
-        return dest_path
-
-    else:
-        raise ValueError(
-            f"Unsupported export format '{target_format}'. Supported formats: 'sortify_json', 'hazel', 'dropit_ini'."
+        plan = RuleExportPlan(
+            target_format="hazel",
+            keyword_count=kw_written,
+            learned_count=learned_written,
+            extension_count=ext_written,
+            policy_count=pol_written,
+            written_count=kw_written + learned_written + ext_written + pol_written,
+            skipped_rules=[],
         )
+        return plan, hazel_data
+
+    # DropIt INI (fail-closed)
+    config = configparser.ConfigParser(interpolation=None)
+    config.optionxform = lambda optionstr: optionstr  # type: ignore[method-assign]
+    config["DropIt"] = {
+        "Profile": "Sortify Exported Rules",
+        "Version": "8.5",
+    }
+    assoc_idx = 1
+    kw_written = 0
+    for kw_clean, target_clean in _iter_export_keywords(keyword_rules):
+        sec_name = f"Association_{assoc_idx}"
+        config[sec_name] = {
+            "Name": kw_clean,
+            "Rules": kw_clean,
+            "Action": "Move",
+            "Destination": target_clean,
+            "SortifyRuleKind": "keyword",
+        }
+        assoc_idx += 1
+        kw_written += 1
+
+    learned_written = 0
+    for pat_clean, target_clean in _iter_export_keywords(learned_rules):
+        sec_name = f"Association_{assoc_idx}"
+        config[sec_name] = {
+            "Name": pat_clean,
+            "Rules": pat_clean,
+            "Action": "Move",
+            "Destination": target_clean,
+            "SortifyRuleKind": "learned",
+            "SortifyPriority": "90",
+        }
+        assoc_idx += 1
+        learned_written += 1
+
+    ext_written = 0
+    for target_folder, exts in _iter_export_extension_groups(extension_categories):
+        sec_name = f"Association_{assoc_idx}"
+        config[sec_name] = {
+            "Name": target_folder,
+            "Rules": ";".join(f"*.{ext_clean}" for ext_clean in exts),
+            "Action": "Move",
+            "Destination": target_folder,
+            "SortifyRuleKind": "extension_category",
+        }
+        assoc_idx += 1
+        ext_written += 1
+
+    pol_written = 0
+    skipped_rules: list[SkippedExportRule] = []
+    for entry in _iter_export_policies(policies):
+        rules_val, needs_structured_meta = _format_dropit_compound_rules(entry)
+        skip_reason = _dropit_policy_skip_reason(entry, rules_val)
+        if skip_reason is not None:
+            skipped_rules.append(
+                SkippedExportRule(
+                    rule_type="policy",
+                    label=_format_skipped_policy_label(entry),
+                    reason=skip_reason,
+                )
+            )
+            continue
+
+        if entry.is_trash:
+            dropit_act = "Delete"
+            dropit_dest = ""
+        elif entry.is_unarchive:
+            dropit_act = "Extract"
+            dropit_dest = entry.target_path
+        else:
+            dropit_act = "Move"
+            dropit_dest = entry.target_path
+
+        has_conds = entry.conditions is not None
+
+        sec_name = f"Association_{assoc_idx}"
+        sec_dict: dict[str, str] = {
+            "Name": entry.expression,
+            "Rules": rules_val,
+            "Action": dropit_act,
+            "Destination": dropit_dest,
+            "SortifyPriority": str(entry.priority),
+            "SortifyHalting": "true" if entry.halting else "false",
+        }
+        if entry.action:
+            sec_dict["SortifyAction"] = entry.action
+        if entry.policy_type:
+            sec_dict["SortifyPolicyType"] = entry.policy_type
+        if entry.rename_pattern and not entry.is_trash:
+            sec_dict["RenamePattern"] = entry.rename_pattern
+        if entry.regex:
+            sec_dict["Regex"] = "true"
+        if entry.case_sensitive:
+            sec_dict["CaseSensitive"] = "true"
+        if entry.negate or (not has_conds and entry.match_mode == "none"):
+            sec_dict["Negate"] = "true"
+        if entry.conditions is not None and (
+            needs_structured_meta
+            or entry.match_mode != "all"
+            or entry.negate
+            or entry.case_sensitive
+        ):
+            sec_dict["MatchMode"] = entry.match_mode
+            sec_dict["SortifyConditions"] = json.dumps(
+                entry.conditions, ensure_ascii=False
+            )
+        config[sec_name] = sec_dict
+        assoc_idx += 1
+        pol_written += 1
+
+    plan = RuleExportPlan(
+        target_format="dropit_ini",
+        keyword_count=kw_written,
+        learned_count=learned_written,
+        extension_count=ext_written,
+        policy_count=pol_written,
+        written_count=kw_written + learned_written + ext_written + pol_written,
+        skipped_rules=skipped_rules,
+    )
+    return plan, config
+
+
+def plan_rule_export(
+    settings: Any,
+    target_format: str,
+    *,
+    folder: str | Path | None = None,
+) -> RuleExportPlan:
+    """Compute exact written counts and fail-closed skipped rules before writing an export.
+
+    Args:
+        settings: Application settings object (``AppSettings`` or ``ScopedSettingsView``).
+        target_format: Selected export format (``'sortify_json'``, ``'hazel'``, or ``'dropit_ini'``).
+        folder: Optional workspace folder path to scope exported rules.
+
+    Returns
+    -------
+        ``RuleExportPlan`` describing exact written counts and any skipped rules.
+    """
+    plan, _ = _build_export_bundle(settings, target_format, folder=folder)
+    return plan
+
+
+def export_active_rules(
+    settings: Any,
+    target_format: str,
+    destination_path: str | Path,
+    *,
+    folder: str | Path | None = None,
+) -> Path:
+    """Serialize rules from active settings into the selected target format and save to disk.
+
+    Args:
+        settings: Application settings object (`AppSettings` or `ScopedSettingsView`).
+        target_format: Selected export format ('sortify_json', 'hazel', or 'dropit_ini').
+        destination_path: File path on disk where rules should be exported.
+        folder: Optional workspace folder path to export folder-scoped rules for.
+
+    Returns
+    -------
+        Path object pointing to the written exported rules file.
+
+    Raises
+    ------
+        ValueError: If destination path is invalid, contains traversal segments, or format is unsupported.
+        OSError: If destination path or parent directory cannot be written to.
+    """
+    if destination_path is None or not str(destination_path).strip():
+        raise ValueError("Destination file path cannot be empty.")
+
+    path_str = str(destination_path).strip()
+    if "\0" in path_str:
+        raise ValueError("Invalid destination path: contains null characters.")
+
+    raw_path = Path(path_str)
+    if ".." in raw_path.parts:
+        raise ValueError(
+            "Directory traversal segments ('..') are not allowed in export destination path."
+        )
+
+    dest_path = raw_path.expanduser().resolve()
+    if dest_path.is_dir():
+        raise ValueError(
+            f"Destination path '{dest_path}' is an existing directory, not a file."
+        )
+
+    # Validate format and compute serialized payload before touching the filesystem
+    plan, payload = _build_export_bundle(settings, target_format, folder=folder)
+
+    # Guard and create parent directory
+    try:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OSError(
+            f"Cannot create destination directory '{dest_path.parent}': {exc}"
+        ) from exc
+
+    if not os.access(dest_path.parent, os.W_OK):
+        raise OSError(f"Destination directory '{dest_path.parent}' is not writable.")
+    if dest_path.exists() and not os.access(dest_path, os.W_OK):
+        raise OSError(f"Destination file '{dest_path}' is not writable.")
+
+    if plan.target_format == "sortify_json":
+        dest_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return dest_path
+
+    if plan.target_format == "hazel":
+        with open(dest_path, "wb") as f:
+            plistlib.dump(payload, f, sort_keys=True)
+        return dest_path
+
+    with open(dest_path, "w", encoding="utf-8") as f:
+        payload.write(f)
+    return dest_path

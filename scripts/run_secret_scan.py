@@ -17,9 +17,9 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Credential file extensions that must never be assigned to Sortify *_key or API key identifiers.
+# Credential file extensions that must never be assigned to Sortify key/*_key or API key identifiers.
 _CREDENTIAL_FILENAME_ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<ident>node_key|file_key|dest_key|item_key|scoped_key|row_key|api[_-]?key|secret[_-]?key)['"]?[ \t]*[:=][ \t]*(?:(?P<q>['"])(?P<qsecret>[^'"\r\n]*\.(?:key|pem|env|pfx|p12))(?P=q)|(?P<usecret>[^\s'"#;,()\[\]{}`]*\.(?:key|pem|env|pfx|p12))(?=$|[\s,;#`]))"""
+    r"""(?i)(?:^|(?<=[^a-zA-Z0-9_]))(?P<ident>key|node_key|file_key|dest_key|item_key|scoped_key|row_key|api[_-]?key|secret[_-]?key)['"]?[ \t]*[:=][ \t]*(?:(?P<q>['"])(?P<qsecret>[^'"\r\n]*\.(?:key|pem|env|pfx|p12))(?P=q)|(?P<usecret>[^\s'"#;,()\[\]{}`]*\.(?:key|pem|env|pfx|p12))(?=$|[\s,;#`]))"""
 )
 
 _PUBLIC_KEY_IDENT_RE = re.compile(r"(?:^|[_-])public[_-]?key(?:$|[_-])", re.IGNORECASE)

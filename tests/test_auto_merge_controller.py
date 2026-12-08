@@ -1223,11 +1223,22 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
     workflow_run_cfg = triggers.get("workflow_run") or {}
     assert workflow_run_cfg.get("workflows") == ["CI Pipeline", "PR Risk Classifier"]
     assert workflow_run_cfg.get("types") == ["completed"]
+    assert triggers.get("schedule") == [{"cron": "*/30 * * * *"}]
 
     check_job = workflow["jobs"]["check-queue"]
-    assert "concurrency" not in check_job
+    assert check_job["concurrency"] == {
+        "group": "auto-merge-check-queue",
+        "cancel-in-progress": True,
+    }
+    check_if = str(check_job.get("if") or "")
+    assert "github.event.workflow_run.conclusion == 'success'" in check_if
+    assert "github.event.workflow_run.event == 'push'" in check_if
+    assert "github.event.workflow_run.head_branch == 'main'" in check_if
     assert check_job["timeout-minutes"] == 5
-    assert check_job["permissions"] == {"pull-requests": "read"}
+    assert check_job["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+    }
     assert check_job["outputs"] == {
         "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
     }
@@ -2175,20 +2186,37 @@ def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     check_job = workflow["jobs"]["check-queue"]
-    assert check_job["permissions"] == {"pull-requests": "read"}
+    assert check_job["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    assert check_job["concurrency"] == {
+        "group": "auto-merge-check-queue",
+        "cancel-in-progress": True,
+    }
     assert check_job["timeout-minutes"] == 5
     assert check_job["outputs"] == {
         "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
     }
     check_steps = check_job["steps"]
-    assert len(check_steps) == 1
-    check_step = check_steps[0]
-    assert check_step.get("id") == "check-queue"
-    assert "actions/github-script@" in check_step.get("uses", "")
-    script = (check_step.get("with") or {}).get("script", "")
-    assert "pulls.list" in script
-    assert "automerge:eligible" in script
-    assert "has_eligible" in script
+    assert not any("actions/github-script@" in s.get("uses", "") for s in check_steps)
+    assert not any("astral-sh/setup-uv@" in s.get("uses", "") for s in check_steps)
+    check_checkout = next(
+        s for s in check_steps if "actions/checkout@" in s.get("uses", "")
+    )
+    assert (check_checkout.get("with") or {}).get("ref") == "refs/heads/main"
+    assert (check_checkout.get("with") or {}).get("persist-credentials") is False
+    check_setup_py = next(
+        s for s in check_steps if "actions/setup-python@" in s.get("uses", "")
+    )
+    assert (check_setup_py.get("with") or {}).get("python-version") == "3.12"
+    for step in check_steps:
+        assert "uv " not in step.get("run", "")
+    check_step = next(s for s in check_steps if s.get("id") == "check-queue")
+    assert (
+        check_step.get("run", "").strip()
+        == "python -m scripts.auto_merge_controller --check-only"
+    )
 
     merge_job = workflow["jobs"]["auto-merge"]
     assert merge_job["needs"] == ["check-queue"]
@@ -2458,231 +2486,238 @@ def test_owner_approved_protected_prs_update_sequentially_and_pass_required_ci_b
     assert [m[0] for m in merges] == [910, 911]
 
 
-def test_auto_merge_controller_workflow_check_queue_script_in_node(tmp_path: Path):
-    """Execute auto-merge-controller.yml check-queue script across unreviewed and owner-approved PRs."""
-    import json
-    import shutil
-    import subprocess
+def test_auto_merge_controller_check_only_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """Execute scripts.auto_merge_controller --check-only across unreviewed, owner-approved, and blocked PRs."""
+    from scripts import auto_merge_controller
 
-    node_bin = shutil.which("node")
-    if node_bin is None:
-        pytest.skip("node binary not available in test environment")
-
-    workflow_path = (
-        Path(__file__).resolve().parents[1]
-        / ".github"
-        / "workflows"
-        / "auto-merge-controller.yml"
-    )
-    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    script_body = workflow["jobs"]["check-queue"]["steps"][0]["with"]["script"]
-
-    def run_check_queue(
+    def run_check_only(
         pulls: list[dict[str, Any]],
-        reviews_map: dict[str, Any],
-        commits_map: dict[str, Any] | None = None,
-    ) -> str:
-        state_path = tmp_path / "queue_state.json"
-        out_path = tmp_path / "queue_out.json"
-        runner = tmp_path / "run_check_queue.cjs"
-        state_path.write_text(
-            json.dumps(
-                {
-                    "pulls": pulls,
-                    "reviews": reviews_map,
-                    "commits": commits_map or {},
-                }
-            ),
-            encoding="utf-8",
+        reviews_map: dict[int, list[dict[str, Any]]] | None = None,
+        commits_map: dict[int, list[dict[str, Any]]] | None = None,
+        *,
+        with_github_output: bool = True,
+    ) -> tuple[str, str | None]:
+        client = MagicMock(spec=GitHubClient)
+        client.list_open_pull_requests.return_value = pulls
+        client.list_pull_request_reviews.side_effect = lambda pr_num: (
+            reviews_map or {}
+        ).get(pr_num, [])
+        client.list_pull_request_commits.side_effect = lambda pr_num: (
+            commits_map or {}
+        ).get(pr_num, [])
+        monkeypatch.setattr(
+            auto_merge_controller, "GitHubClient", lambda token, owner, repo: client
         )
-        runner.write_text(
-            """
-const fs = require('fs');
-const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const outPath = process.argv[3];
-const outputs = {};
-const github = {
-  paginate: async (fn, params) => (await fn(params)).data,
-  rest: {
-    pulls: {
-      list: async () => ({ data: state.pulls || [] }),
-      listReviews: async ({ pull_number }) => ({ data: (state.reviews || {})[String(pull_number)] || [] }),
-      listCommits: async ({ pull_number }) => ({ data: (state.commits || {})[String(pull_number)] || [] }),
-    },
-  },
-};
-const context = { repo: { owner: 'fderuiter', repo: 'sortify' } };
-const core = {
-  info: () => {},
-  setOutput: (k, v) => { outputs[k] = v; },
-};
-(async () => {
-"""
-            + script_body
-            + """
-  fs.writeFileSync(outPath, JSON.stringify(outputs));
-})().catch((err) => { console.error(err); process.exit(1); });
-""",
-            encoding="utf-8",
+        output_file = tmp_path / "github_output.txt"
+        if output_file.exists():
+            output_file.unlink()
+        if with_github_output:
+            monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
+        else:
+            monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+
+        auto_merge_controller.main(
+            ["--check-only", "--repo", "fderuiter/sortify", "--token", "tok"]
         )
-        proc = subprocess.run(
-            [node_bin, str(runner), str(state_path), str(out_path)],
-            capture_output=True,
-            text=True,
-            check=False,
+        stdout_text = capsys.readouterr().out.strip()
+        gh_out = (
+            output_file.read_text(encoding="utf-8").strip()
+            if output_file.exists()
+            else None
         )
-        assert proc.returncode == 0, proc.stderr
-        return json.loads(out_path.read_text(encoding="utf-8"))["has_eligible"]
+        # Ensure read-only: no write APIs are ever invoked
+        client.merge_pull_request.assert_not_called()
+        client.update_branch.assert_not_called()
+        client.add_labels.assert_not_called()
+        client.remove_label.assert_not_called()
+        return stdout_text, gh_out
+
+    # 0. Empty queue -> false (and works with GITHUB_OUTPUT unset)
+    assert run_check_only([], with_github_output=False) == ("has_eligible=false", None)
 
     # 1. Protected PR with automerge + automerge:blocked and NO owner approval -> false
-    assert (
-        run_check_queue(
-            [
-                {
-                    "number": 10,
-                    "draft": False,
-                    "head": {"sha": "s1"},
-                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
-                }
-            ],
-            {},
-        )
-        == "false"
-    )
+    assert run_check_only(
+        [
+            {
+                "number": 10,
+                "draft": False,
+                "head": {"sha": "s1"},
+                "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+            }
+        ],
+        {},
+    ) == ("has_eligible=false", "has_eligible=false")
 
     # 2. Protected PR with automerge + automerge:blocked and stale owner approval -> false
-    assert (
-        run_check_queue(
-            [
-                {
-                    "number": 11,
-                    "draft": False,
-                    "head": {"sha": "s2_new"},
-                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
-                }
-            ],
+    assert run_check_only(
+        [
             {
-                "11": [
-                    {
-                        "user": {"login": "fderuiter", "type": "User"},
-                        "state": "APPROVED",
-                        "commit_id": "s1_old",
-                    }
-                ]
-            },
-        )
-        == "false"
-    )
+                "number": 11,
+                "draft": False,
+                "head": {"sha": "s2_new"},
+                "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+            }
+        ],
+        {
+            11: [
+                {
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "s1_old",
+                }
+            ]
+        },
+    ) == ("has_eligible=false", "has_eligible=false")
 
     # 3. Protected PR with automerge + active @fderuiter approval on current head -> true
-    assert (
-        run_check_queue(
-            [
-                {
-                    "number": 12,
-                    "draft": False,
-                    "head": {"sha": "s_head"},
-                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
-                }
-            ],
+    assert run_check_only(
+        [
             {
-                "12": [
-                    {
-                        "user": {"login": "fderuiter", "type": "User"},
-                        "state": "APPROVED",
-                        "commit_id": "s_head",
-                    }
-                ]
-            },
-        )
-        == "true"
-    )
+                "number": 12,
+                "draft": False,
+                "head": {"sha": "s_head"},
+                "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+            }
+        ],
+        {
+            12: [
+                {
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "s_head",
+                }
+            ]
+        },
+    ) == ("has_eligible=true", "has_eligible=true")
 
     # 4. Protected PR with automerge + automerge:blocked updated via verified web-flow base merge -> true
-    assert (
-        run_check_queue(
-            [
+    assert run_check_only(
+        [
+            {
+                "number": 13,
+                "draft": False,
+                "head": {"sha": "s_webflow_merge"},
+                "base": {"ref": "main"},
+                "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+            }
+        ],
+        {
+            13: [
                 {
-                    "number": 13,
-                    "draft": False,
-                    "head": {"sha": "s_webflow_merge"},
-                    "base": {"ref": "main"},
-                    "labels": [{"name": "automerge"}, {"name": "automerge:blocked"}],
+                    "id": 100,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "s_approved_v1",
                 }
-            ],
-            {
-                "13": [
-                    {
-                        "id": 100,
-                        "user": {"login": "fderuiter", "type": "User"},
-                        "state": "APPROVED",
-                        "commit_id": "s_approved_v1",
-                    }
-                ]
-            },
-            {
-                "13": [
-                    {
-                        "sha": "s_approved_v1",
-                        "parents": [{"sha": "main_v1"}],
-                        "commit": {
-                            "message": "fix: protected change",
-                            "verification": {"verified": True},
-                        },
+            ]
+        },
+        {
+            13: [
+                {
+                    "sha": "s_approved_v1",
+                    "parents": [{"sha": "main_v1"}],
+                    "commit": {
+                        "message": "fix: protected change",
+                        "verification": {"verified": True},
                     },
-                    {
-                        "sha": "s_webflow_merge",
-                        "parents": [{"sha": "s_approved_v1"}, {"sha": "main_v2"}],
-                        "committer": {"login": "web-flow"},
-                        "commit": {
-                            "message": "Merge branch 'main' into fix/protected",
-                            "verification": {"verified": True},
-                        },
+                },
+                {
+                    "sha": "s_webflow_merge",
+                    "parents": [{"sha": "s_approved_v1"}, {"sha": "main_v2"}],
+                    "committer": {"login": "web-flow"},
+                    "commit": {
+                        "message": "Merge branch 'main' into fix/protected",
+                        "verification": {"verified": True},
                     },
-                ]
-            },
-        )
-        == "true"
-    )
+                },
+            ]
+        },
+    ) == ("has_eligible=true", "has_eligible=true")
 
     # 5. Stale automerge:approved label with unapproved post-review commit -> false
-    assert (
-        run_check_queue(
-            [
+    assert run_check_only(
+        [
+            {
+                "number": 14,
+                "draft": False,
+                "head": {"sha": "s_unapproved_push"},
+                "base": {"ref": "main"},
+                "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+            }
+        ],
+        {
+            14: [
                 {
-                    "number": 14,
-                    "draft": False,
-                    "head": {"sha": "s_unapproved_push"},
-                    "base": {"ref": "main"},
-                    "labels": [{"name": "automerge"}, {"name": "automerge:approved"}],
+                    "id": 101,
+                    "user": {"login": "fderuiter", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": "s_approved_v1",
                 }
-            ],
+            ]
+        },
+        {
+            14: [
+                {
+                    "sha": "s_unapproved_push",
+                    "parents": [{"sha": "s_approved_v1"}],
+                    "committer": {"login": "stitch"},
+                    "commit": {
+                        "message": "feat: extra unapproved commit",
+                        "verification": {"verified": True},
+                    },
+                }
+            ]
+        },
+    ) == ("has_eligible=false", "has_eligible=false")
+
+    # 6. Unreviewed automerge:eligible non-draft PR -> true; draft PR -> false
+    assert run_check_only(
+        [
             {
-                "14": [
-                    {
-                        "id": 101,
-                        "user": {"login": "fderuiter", "type": "User"},
-                        "state": "APPROVED",
-                        "commit_id": "s_approved_v1",
-                    }
-                ]
-            },
+                "number": 15,
+                "draft": True,
+                "head": {"sha": "s_draft"},
+                "labels": [{"name": "automerge:eligible"}],
+            }
+        ]
+    ) == ("has_eligible=false", "has_eligible=false")
+
+    assert run_check_only(
+        [
             {
-                "14": [
-                    {
-                        "sha": "s_unapproved_push",
-                        "parents": [{"sha": "s_approved_v1"}],
-                        "committer": {"login": "stitch"},
-                        "commit": {
-                            "message": "feat: extra unapproved commit",
-                            "verification": {"verified": True},
-                        },
-                    }
-                ]
-            },
-        )
-        == "false"
-    )
+                "number": 16,
+                "draft": False,
+                "head": {"sha": "s_elig"},
+                "labels": [{"name": "automerge:eligible"}],
+            }
+        ]
+    ) == ("has_eligible=true", "has_eligible=true")
+
+
+def test_list_open_pull_requests_paginates_beyond_50():
+    """Verify GitHubClient.list_open_pull_requests uses _get_paginated across multiple pages."""
+    client = GitHubClient("tok", "fderuiter", "sortify")
+    page1 = [{"number": i} for i in range(1, 101)]
+    page2 = [{"number": i} for i in range(101, 116)]
+    seen_calls: list[tuple[str, dict[str, Any] | None]] = []
+
+    def fake_get(endpoint: str, params: dict[str, Any] | None = None) -> Any:
+        seen_calls.append((endpoint, params))
+        if params and params.get("page") == 1:
+            return page1
+        return page2
+
+    client._get = fake_get  # type: ignore[method-assign]
+    prs = client.list_open_pull_requests()
+    assert len(prs) == 115
+    assert prs[0]["number"] == 1
+    assert prs[-1]["number"] == 115
+    assert seen_calls == [
+        ("pulls", {"state": "open", "per_page": 100, "page": 1}),
+        ("pulls", {"state": "open", "per_page": 100, "page": 2}),
+    ]
 
 
 def test_is_pr_owner_approved_candidate_preserves_verified_webflow_merge_when_blocked_label_present():

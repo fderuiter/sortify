@@ -299,12 +299,52 @@ _INLINE_SIZE_RE = re.compile(
 _INLINE_DATE_RE = re.compile(
     r"^(?:"
     r"(?:date|created|modified|added|opened|accessed|age|mtime|ctime)\s*(?:[<>]=?|!=|==|=|:)\s*\S+"
-    r"|[<>]=?\s*\d+\s*(?:s|sec|secs|m|min|mins|h|hr|hrs|d|days?|w|weeks?|mo|months?|y|yrs?|years?)\b"
+    r"|[<>]=?\s*\d+\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?|w|weeks?|mo|months?|y|yrs?|years?)\b"
+    r"|(?:older|newer)\s+than\s+\d+\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?|w|weeks?|mo|months?|y|yrs?|years?)\b"
+    r"|(?:in\s+the\s+last|within(?:\s+the\s+last)?|last)\s+\d+\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?|w|weeks?|mo|months?|y|yrs?|years?)\b"
     r"|[<>]=?\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}"
     r")$",
     flags=re.IGNORECASE,
 )
 _INLINE_NUMERIC_RE = re.compile(r"^[<>]=?\s*\d+(?:\.\d+)?$")
+_CATCHALL_TRASH_WILDCARDS = frozenset({"*", "*.*", "**", "**/*"})
+_SIMPLE_EXT_MASK_RE = re.compile(r"^(?:\*\.|\.)([A-Za-z0-9]{1,16})$")
+
+
+def _parse_sortify_priority(raw_val: Any, *, default: int = 75) -> tuple[int, bool]:
+    """Parse optional ``SortifyPriority`` metadata, returning ``(priority, was_explicit)``."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return default, False
+    text = str(raw_val).strip()
+    if not text:
+        return default, False
+    try:
+        parsed = int(text)
+    except ValueError:
+        return default, False
+    return max(0, min(100, parsed)), True
+
+
+def _extract_extension_target_map(ext_categories: Any) -> dict[str, str]:
+    """Flatten ``EXTENSION_CATEGORIES`` into a ``{'.ext': target_folder}`` lookup map."""
+    ext_map: dict[str, str] = {}
+    if not isinstance(ext_categories, dict):
+        return ext_map
+    for raw_k, raw_v in ext_categories.items():
+        k_clean = str(raw_k).strip()
+        if not k_clean:
+            continue
+        if isinstance(raw_v, list):
+            for item in raw_v:
+                ext_clean = str(item).strip().lstrip("*.").lstrip(".").lower()
+                if ext_clean:
+                    ext_map[f".{ext_clean}"] = k_clean
+        elif isinstance(raw_v, str):
+            target_clean = raw_v.strip()
+            ext_clean = k_clean.lstrip("*.").lstrip(".").lower()
+            if target_clean and ext_clean:
+                ext_map[f".{ext_clean}"] = target_clean
+    return ext_map
 
 
 def _split_identifier_words(raw: str) -> set[str]:
@@ -1083,7 +1123,7 @@ class RuleConflictAnalyzer:
         if not import_result or not settings:
             return conflicts
 
-        # 1. Evaluate keyword rule collisions across active and disabled rules
+        # 1. Evaluate keyword rule collisions across active, disabled, and learned rules
         existing_disabled = dict(getattr(settings, "DISABLED_KEYWORD_RULES", {}) or {})
         existing_keywords = dict(getattr(settings, "KEYWORD_RULES", {}) or {})
         existing_kw_map: dict[str, tuple[str, str]] = {}
@@ -1091,6 +1131,16 @@ class RuleConflictAnalyzer:
             existing_kw_map[str(k).strip().lower()] = (k, v)
         for k, v in existing_keywords.items():
             existing_kw_map[str(k).strip().lower()] = (k, v)
+
+        existing_dis_learned = dict(
+            getattr(settings, "DISABLED_LEARNED_RULES", {}) or {}
+        )
+        existing_learned = dict(getattr(settings, "LEARNED_RULES", {}) or {})
+        existing_learned_map: dict[str, tuple[str, str]] = {}
+        for k, v in existing_dis_learned.items():
+            existing_learned_map[str(k).strip().lower()] = (k, v)
+        for k, v in existing_learned.items():
+            existing_learned_map[str(k).strip().lower()] = (k, v)
 
         keyword_rules = getattr(import_result, "keyword_rules", {}) or {}
         disabled_kw_rules = getattr(import_result, "disabled_keyword_rules", {}) or {}
@@ -1101,8 +1151,11 @@ class RuleConflictAnalyzer:
             if not kw_clean:
                 continue
             kw_lower = kw_clean.lower()
-            if kw_lower in existing_kw_map:
-                ex_orig_kw, ex_target = existing_kw_map[kw_lower]
+            existing_entry = existing_kw_map.get(kw_lower) or existing_learned_map.get(
+                kw_lower
+            )
+            if existing_entry is not None:
+                ex_orig_kw, ex_target = existing_entry
                 san_ex = normalize_rule_path(ex_target)
                 san_imp = normalize_rule_path(target_path)
                 if san_ex != san_imp:
@@ -1112,6 +1165,67 @@ class RuleConflictAnalyzer:
                             identifier=ex_orig_kw,
                             existing_target=str(ex_target),
                             imported_target=str(target_path),
+                            resolution="keep_existing",
+                        )
+                    )
+
+        # 1b. Evaluate learned rule collisions against existing learned and keyword rules
+        learned_rules = getattr(import_result, "learned_rules", {}) or {}
+        disabled_learned_rules = (
+            getattr(import_result, "disabled_learned_rules", {}) or {}
+        )
+        combined_incoming_learned = dict(disabled_learned_rules)
+        combined_incoming_learned.update(learned_rules)
+        for pat, target_path in combined_incoming_learned.items():
+            pat_clean = str(pat).strip()
+            if not pat_clean:
+                continue
+            pat_lower = pat_clean.lower()
+            existing_entry = existing_learned_map.get(pat_lower) or existing_kw_map.get(
+                pat_lower
+            )
+            if existing_entry is not None:
+                ex_orig_pat, ex_target = existing_entry
+                san_ex = normalize_rule_path(ex_target)
+                san_imp = normalize_rule_path(target_path)
+                if san_ex != san_imp:
+                    conflicts.append(
+                        RuleConflict(
+                            rule_type="learned",
+                            identifier=ex_orig_pat,
+                            existing_target=str(ex_target),
+                            imported_target=str(target_path),
+                            resolution="keep_existing",
+                        )
+                    )
+
+        # 1c. Evaluate extension category collisions
+        existing_ext_map = _extract_extension_target_map(
+            getattr(settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {}
+        )
+        existing_ext_map.update(
+            _extract_extension_target_map(
+                getattr(settings, "EXTENSION_CATEGORIES", {}) or {}
+            )
+        )
+        incoming_ext_map = _extract_extension_target_map(
+            getattr(import_result, "disabled_extension_categories", {}) or {}
+        )
+        incoming_ext_map.update(
+            _extract_extension_target_map(
+                getattr(import_result, "extension_categories", {}) or {}
+            )
+        )
+        for ext_key, imp_target in incoming_ext_map.items():
+            if ext_key in existing_ext_map:
+                ex_target = existing_ext_map[ext_key]
+                if normalize_rule_path(ex_target) != normalize_rule_path(imp_target):
+                    conflicts.append(
+                        RuleConflict(
+                            rule_type="extension",
+                            identifier=ext_key,
+                            existing_target=str(ex_target),
+                            imported_target=str(imp_target),
                             resolution="keep_existing",
                         )
                     )
@@ -1129,9 +1243,11 @@ class RuleConflictAnalyzer:
             if not p_expr and not policy.get("conditions"):
                 continue
 
+            matched_existing_policy = False
             imp_sig = _policy_conflict_signature(policy)
             for ex_p in existing_policies:
                 if _policy_conflict_signature(ex_p) == imp_sig:
+                    matched_existing_policy = True
                     ex_target = ex_p.get("target_path", "")
                     ex_prio = ex_p.get("priority", 75)
                     ex_act = str(ex_p.get("action", "")).strip().lower()
@@ -1161,6 +1277,37 @@ class RuleConflictAnalyzer:
                                 resolution="keep_existing",
                             )
                         )
+
+            if (
+                not matched_existing_policy
+                and existing_ext_map
+                and not policy.get("conditions")
+                and not policy.get("regex")
+                and not policy.get("negate")
+                and str(policy.get("type", "")).strip().lower() == "pattern"
+            ):
+                ext_match = _SIMPLE_EXT_MASK_RE.fullmatch(p_expr)
+                if ext_match:
+                    ext_key = f".{ext_match.group(1).lower()}"
+                    if ext_key in existing_ext_map:
+                        ex_target = existing_ext_map[ext_key]
+                        if normalize_rule_path(ex_target) != normalize_rule_path(
+                            p_target
+                        ):
+                            conflicts.append(
+                                RuleConflict(
+                                    rule_type="policy",
+                                    identifier=_format_policy_conflict_identifier(
+                                        policy
+                                    ),
+                                    existing_target=str(ex_target),
+                                    imported_target=str(p_target),
+                                    imported_priority=int(p_prio)
+                                    if p_prio is not None
+                                    else None,
+                                    resolution="keep_existing",
+                                )
+                            )
 
         return conflicts
 
@@ -2089,6 +2236,10 @@ class BaseRuleImporter(abc.ABC):
         rule_name: str,
         source_label: str,
         priority: int = 75,
+        halting: bool = False,
+        action_override: str = "",
+        policy_type_override: str = "",
+        preserve_as_policy: bool = False,
         unsupported_key: str = "rule",
         mask_noun: str = "mask",
         negated_prefixes: tuple[str, ...] = ("!", "-"),
@@ -2106,6 +2257,18 @@ class BaseRuleImporter(abc.ABC):
             return None
         val_clean = str(raw_mask).strip()
         if not val_clean:
+            return None
+
+        if is_trash and val_clean in _CATCHALL_TRASH_WILDCARDS:
+            result.warnings.append(
+                f"{source_label} '{rule_name}' skipped wildcard trash/delete {mask_noun} '{val_clean}' for safety."
+            )
+            result.unsupported.append(
+                {
+                    unsupported_key: rule_name,
+                    "reason": f"Wildcard delete/trash {mask_noun} '{val_clean}' omitted for safety.",
+                }
+            )
             return None
 
         if (
@@ -2172,18 +2335,39 @@ class BaseRuleImporter(abc.ABC):
                     else f"*.{val_clean}"
                 )
 
+        if is_trash and expr in _CATCHALL_TRASH_WILDCARDS:
+            result.warnings.append(
+                f"{source_label} '{rule_name}' skipped wildcard trash/delete {mask_noun} '{expr}' for safety."
+            )
+            result.unsupported.append(
+                {
+                    unsupported_key: rule_name,
+                    "reason": f"Wildcard delete/trash {mask_noun} '{expr}' omitted for safety.",
+                }
+            )
+            return None
+
+        resolved_action = (
+            "trash"
+            if is_trash
+            else ("unarchive" if is_unarchive else action_override.strip().lower())
+        )
+
         if is_pattern:
+            pol_type = (
+                policy_type_override.strip().lower()
+                if policy_type_override.strip()
+                else ("unarchive" if is_unarchive else "pattern")
+            )
             pol_dict: dict[str, Any] = {
-                "type": "unarchive" if is_unarchive else "pattern",
+                "type": pol_type,
                 "expression": expr,
                 "target_path": "" if is_trash else target_dir,
                 "priority": priority,
-                "halting": False,
+                "halting": halting,
             }
-            if is_trash:
-                pol_dict["action"] = "trash"
-            elif is_unarchive:
-                pol_dict["action"] = "unarchive"
+            if resolved_action:
+                pol_dict["action"] = resolved_action
             if has_explicit_disabled:
                 pol_dict["enabled"] = False
             if rename_pattern and not is_trash:
@@ -2193,24 +2377,24 @@ class BaseRuleImporter(abc.ABC):
 
         if is_trash:
             pol_dict = {
-                "type": "keyword",
+                "type": policy_type_override.strip().lower() or "keyword",
                 "action": "trash",
                 "expression": val_clean,
                 "target_path": "",
                 "priority": priority,
-                "halting": False,
+                "halting": halting,
             }
             if has_explicit_disabled:
                 pol_dict["enabled"] = False
             result.policies.append(pol_dict)
         elif is_unarchive:
             pol_dict = {
-                "type": "unarchive",
+                "type": policy_type_override.strip().lower() or "unarchive",
                 "action": "unarchive",
                 "expression": val_clean,
                 "target_path": target_dir,
                 "priority": priority,
-                "halting": False,
+                "halting": halting,
             }
             if has_explicit_disabled:
                 pol_dict["enabled"] = False
@@ -2219,6 +2403,10 @@ class BaseRuleImporter(abc.ABC):
             result.policies.append(pol_dict)
         elif (
             not has_explicit_disabled
+            and not preserve_as_policy
+            and not halting
+            and not resolved_action
+            and not policy_type_override.strip()
             and len(val_clean.split()) == 1
             and all(c.isalnum() or c in "_-" for c in val_clean)
             and not rename_pattern
@@ -2226,12 +2414,14 @@ class BaseRuleImporter(abc.ABC):
             result.keyword_rules[val_clean.lower()] = target_dir
         else:
             pol_dict = {
-                "type": "keyword",
+                "type": policy_type_override.strip().lower() or "keyword",
                 "expression": val_clean,
                 "target_path": target_dir,
                 "priority": priority,
-                "halting": False,
+                "halting": halting,
             }
+            if resolved_action:
+                pol_dict["action"] = resolved_action
             if has_explicit_disabled:
                 pol_dict["enabled"] = False
             if rename_pattern:
@@ -2539,6 +2729,42 @@ class HazelRuleImporter(BaseRuleImporter):
             rule_enabled = rule.get("NSRuleIsEnabled")
             has_explicit_disabled = isinstance(rule_enabled, bool) and not rule_enabled
 
+            rule_priority, has_explicit_priority = _parse_sortify_priority(
+                rule.get("SortifyPriority")
+                if "SortifyPriority" in rule
+                else rule.get("sortify_priority"),
+                default=75,
+            )
+            rule_halting = _is_truthy_flag(
+                rule.get("SortifyHalting")
+                if "SortifyHalting" in rule
+                else rule.get("sortify_halting")
+            )
+            sortify_action = (
+                str(rule.get("SortifyAction") or rule.get("sortify_action") or "")
+                .strip()
+                .lower()
+            )
+            sortify_policy_type = (
+                str(
+                    rule.get("SortifyPolicyType")
+                    or rule.get("sortify_policy_type")
+                    or ""
+                )
+                .strip()
+                .lower()
+            )
+            sortify_rule_kind = (
+                str(rule.get("SortifyRuleKind") or rule.get("sortify_rule_kind") or "")
+                .strip()
+                .lower()
+            )
+            if sortify_action == "trash":
+                is_trash = True
+                target_dir = ""
+            elif sortify_action == "unarchive":
+                is_unarchive = True
+
             conditions = (
                 rule.get("NSRuleConditions")
                 or rule.get("Conditions")
@@ -2549,7 +2775,18 @@ class HazelRuleImporter(BaseRuleImporter):
             if not isinstance(conditions, list) or not conditions:
                 if is_trash:
                     expr_val = rule_name if rule_name else "*"
-                    p_type = (
+                    if expr_val in _CATCHALL_TRASH_WILDCARDS:
+                        result.warnings.append(
+                            f"Hazel rule '{rule_name}' skipped wildcard trash/delete mask '{expr_val}' for safety."
+                        )
+                        result.unsupported.append(
+                            {
+                                "rule": rule_name,
+                                "reason": f"Wildcard delete/trash mask '{expr_val}' omitted for safety.",
+                            }
+                        )
+                        continue
+                    p_type = sortify_policy_type or (
                         "pattern" if _has_wildcard_or_ext_mask(expr_val) else "keyword"
                     )
                     pol_no_cond: dict[str, Any] = {
@@ -2557,15 +2794,15 @@ class HazelRuleImporter(BaseRuleImporter):
                         "action": "trash",
                         "expression": expr_val,
                         "target_path": "",
-                        "priority": 75,
-                        "halting": False,
+                        "priority": rule_priority,
+                        "halting": rule_halting,
                     }
                     if has_explicit_disabled:
                         pol_no_cond["enabled"] = False
                     result.policies.append(pol_no_cond)
                 elif is_unarchive:
                     expr_val = rule_name if rule_name else "*"
-                    p_type = (
+                    p_type = sortify_policy_type or (
                         "pattern"
                         if _has_wildcard_or_ext_mask(expr_val)
                         else "unarchive"
@@ -2575,8 +2812,8 @@ class HazelRuleImporter(BaseRuleImporter):
                         "action": "unarchive",
                         "expression": expr_val,
                         "target_path": target_dir,
-                        "priority": 75,
-                        "halting": False,
+                        "priority": rule_priority,
+                        "halting": rule_halting,
                     }
                     if has_explicit_disabled:
                         pol_no_cond["enabled"] = False
@@ -2589,16 +2826,22 @@ class HazelRuleImporter(BaseRuleImporter):
                     and resolved_mode != "none"
                     and not rule_negate
                     and not rule_rename_pattern
+                    and not has_explicit_priority
+                    and not rule_halting
+                    and not sortify_action
+                    and not sortify_policy_type
                 ):
                     result.keyword_rules[rule_name.lower()] = target_dir
                 else:
                     pol_no_cond = {
-                        "type": "keyword",
+                        "type": sortify_policy_type or "keyword",
                         "expression": rule_name,
                         "target_path": target_dir,
-                        "priority": 75,
-                        "halting": False,
+                        "priority": rule_priority,
+                        "halting": rule_halting,
                     }
+                    if sortify_action:
+                        pol_no_cond["action"] = sortify_action
                     if resolved_mode == "none":
                         pol_no_cond["match_mode"] = "none"
                     if rule_negate:
@@ -2624,6 +2867,8 @@ class HazelRuleImporter(BaseRuleImporter):
             def _attach_optional_rename(p_dict: dict[str, Any]) -> dict[str, Any]:
                 if rule_rename_pattern and not is_trash:
                     p_dict["rename_pattern"] = rule_rename_pattern
+                if sortify_action and not p_dict.get("action"):
+                    p_dict["action"] = sortify_action
                 return p_dict
 
             def _has_nested_subconditions(c: dict[str, Any]) -> bool:
@@ -2695,8 +2940,8 @@ class HazelRuleImporter(BaseRuleImporter):
                             "type": meta_type,
                             "expression": meta_expr,
                             "target_path": "" if is_trash else target_dir,
-                            "priority": 75,
-                            "halting": False,
+                            "priority": rule_priority,
+                            "halting": rule_halting,
                         }
                         if is_trash:
                             meta_pol["action"] = "trash"
@@ -2744,13 +2989,19 @@ class HazelRuleImporter(BaseRuleImporter):
                 continue
 
             if saw_duplicate_cond and not parsed_tree:
+                dup_prio = rule_priority if has_explicit_priority else 80
+                dup_act = (
+                    "trash"
+                    if is_trash
+                    else (sortify_action if sortify_action else "archive")
+                )
                 dup_pol: dict[str, Any] = {
                     "type": "duplicate",
-                    "action": "trash" if is_trash else "archive",
+                    "action": dup_act,
                     "expression": "*",
                     "target_path": target_dir,
-                    "priority": 80,
-                    "halting": False,
+                    "priority": dup_prio,
+                    "halting": rule_halting,
                 }
                 if has_explicit_disabled:
                     dup_pol["enabled"] = False
@@ -2769,6 +3020,85 @@ class HazelRuleImporter(BaseRuleImporter):
                 result.unsupported.append({"rule": rule_name, "reason": str(exc)})
                 continue
 
+            # Round-trip Sortify-exported learned rules and extension category groups
+            if (
+                sortify_rule_kind == "learned"
+                and len(validated_tree) == 1
+                and "conditions" not in validated_tree[0]
+                and not is_trash
+                and not is_unarchive
+                and not has_explicit_disabled
+                and target_dir
+            ):
+                learned_val = str(validated_tree[0].get("value", "")).strip()
+                if learned_val:
+                    result.learned_rules[learned_val] = target_dir
+                    continue
+
+            if (
+                sortify_rule_kind == "extension_category"
+                and not is_trash
+                and not is_unarchive
+                and not has_explicit_disabled
+                and target_dir
+                and all(
+                    isinstance(n, dict)
+                    and "conditions" not in n
+                    and n.get("field") == "extension"
+                    for n in validated_tree
+                )
+            ):
+                exts_out = [
+                    f".{str(n.get('value', '')).strip().lstrip('*.').lstrip('.').lower()}"
+                    for n in validated_tree
+                    if str(n.get("value", "")).strip().lstrip("*.").lstrip(".")
+                ]
+                if exts_out:
+                    existing_exts = result.extension_categories.setdefault(
+                        target_dir, []
+                    )
+                    for e_item in exts_out:
+                        if e_item not in existing_exts:
+                            existing_exts.append(e_item)
+                    continue
+
+            # Preserve single-clause regex rules cleanly (avoids wrapping simple regexes)
+            single_regex_leaf = (
+                len(validated_tree) == 1
+                and "conditions" not in validated_tree[0]
+                and resolved_mode in ("all", "any")
+                and validated_tree[0].get("operator") == "regex"
+                and validated_tree[0].get("field") == "name"
+            )
+            if single_regex_leaf:
+                leaf = validated_tree[0]
+                rx_val = leaf["value"]
+                rx_pol: dict[str, Any] = {
+                    "type": sortify_policy_type
+                    or (
+                        "unarchive"
+                        if is_unarchive
+                        else ("action" if is_trash else "pattern")
+                    ),
+                    "expression": rx_val,
+                    "regex": True,
+                    "target_path": "" if is_trash else target_dir,
+                    "priority": rule_priority,
+                    "halting": rule_halting,
+                }
+                if rule_negate or leaf.get("negate"):
+                    rx_pol["negate"] = True
+                if leaf.get("case_sensitive"):
+                    rx_pol["case_sensitive"] = True
+                if is_trash:
+                    rx_pol["action"] = "trash"
+                elif is_unarchive:
+                    rx_pol["action"] = "unarchive"
+                if has_explicit_disabled:
+                    rx_pol["enabled"] = False
+                result.policies.append(_attach_optional_rename(rx_pol))
+                continue
+
             # Preserve single-clause positive legacy representations when unambiguous
             single_leaf = (
                 len(validated_tree) == 1
@@ -2778,7 +3108,7 @@ class HazelRuleImporter(BaseRuleImporter):
                 and not validated_tree[0].get("negate")
                 and not validated_tree[0].get("case_sensitive")
                 and validated_tree[0].get("operator") != "regex"
-                and validated_tree[0].get("field") in ("name", "extension")
+                and validated_tree[0].get("field") in ("name", "extension", "any_text")
             )
 
             if single_leaf:
@@ -2790,7 +3120,8 @@ class HazelRuleImporter(BaseRuleImporter):
                 if leaf_op == "equals" and leaf_field == "name":
                     matched_expr_for_dup = val_str
                     compound_pol: dict[str, Any] = {
-                        "type": _infer_compound_policy_type(
+                        "type": sortify_policy_type
+                        or _infer_compound_policy_type(
                             validated_tree, is_unarchive=is_unarchive, is_trash=is_trash
                         ),
                         "expression": summarize_policy_conditions(
@@ -2799,8 +3130,8 @@ class HazelRuleImporter(BaseRuleImporter):
                         "match_mode": "all",
                         "conditions": validated_tree,
                         "target_path": "" if is_trash else target_dir,
-                        "priority": 75,
-                        "halting": False,
+                        "priority": rule_priority,
+                        "halting": rule_halting,
                     }
                     if is_trash:
                         compound_pol["action"] = "trash"
@@ -2817,6 +3148,16 @@ class HazelRuleImporter(BaseRuleImporter):
                             result,
                             rule_name=rule_name,
                             source_label="Hazel rule",
+                            priority=rule_priority,
+                            halting=rule_halting,
+                            action_override=sortify_action,
+                            policy_type_override=sortify_policy_type,
+                            preserve_as_policy=(
+                                has_explicit_priority
+                                or bool(sortify_policy_type)
+                                or bool(sortify_action)
+                                or rule_halting
+                            ),
                             negated_prefixes=(),
                             check_inline_filters=False,
                             op_kind=leaf_op,
@@ -2846,15 +3187,16 @@ class HazelRuleImporter(BaseRuleImporter):
                 validated_tree, match_mode=resolved_mode, negate=rule_negate
             )
             compound_pol = {
-                "type": _infer_compound_policy_type(
+                "type": sortify_policy_type
+                or _infer_compound_policy_type(
                     validated_tree, is_unarchive=is_unarchive, is_trash=is_trash
                 ),
                 "expression": summary_expr,
                 "match_mode": resolved_mode,
                 "conditions": validated_tree,
                 "target_path": "" if is_trash else target_dir,
-                "priority": 75,
-                "halting": False,
+                "priority": rule_priority,
+                "halting": rule_halting,
             }
             if rule_negate:
                 compound_pol["negate"] = True
@@ -3266,6 +3608,40 @@ class DropItRuleImporter(BaseRuleImporter):
                     modifiers["match_mode"] = mm
                 continue
 
+            if k_norm in ("renamepattern", "rename_pattern"):
+                norm_ren, ren_err = _normalize_imported_rename_pattern(v_str)
+                if ren_err is not None:
+                    result.warnings.append(
+                        f"DropIt rule '{rule_name}' skipped invalid rename pattern '{v_str}': {ren_err}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": ren_err})
+                else:
+                    modifiers["rename_pattern"] = norm_ren
+                continue
+
+            if k_norm in ("sortifypriority", "sortify_priority"):
+                prio_val, was_explicit = _parse_sortify_priority(raw_v, default=75)
+                if was_explicit:
+                    modifiers["priority"] = prio_val
+                    modifiers["has_explicit_priority"] = True
+                continue
+
+            if k_norm in ("sortifyhalting", "sortify_halting"):
+                modifiers["halting"] = _is_truthy_flag(raw_v)
+                continue
+
+            if k_norm in ("sortifyaction", "sortify_action"):
+                modifiers["sortify_action"] = v_str.lower()
+                continue
+
+            if k_norm in ("sortifypolicytype", "sortify_policy_type"):
+                modifiers["sortify_policy_type"] = v_str.lower()
+                continue
+
+            if k_norm in ("sortifyrulekind", "sortify_rule_kind"):
+                modifiers["sortify_rule_kind"] = v_str.lower()
+                continue
+
             if k_norm in ("sortifyconditions", "sortify_conditions"):
                 try:
                     loaded_conds = (
@@ -3614,6 +3990,25 @@ class DropItRuleImporter(BaseRuleImporter):
         rule_case = bool(mods.get("case_sensitive", False))
         explicit_mode = mods.get("match_mode")
         sortify_conds = mods.get("sortify_conditions")
+        rule_rename_pattern = str(mods.get("rename_pattern") or "").strip()
+        rule_priority = int(mods.get("priority", 75))
+        has_explicit_priority = bool(mods.get("has_explicit_priority", False))
+        rule_halting = bool(mods.get("halting", False))
+        sortify_action = str(mods.get("sortify_action") or "").strip().lower()
+        sortify_policy_type = str(mods.get("sortify_policy_type") or "").strip().lower()
+        sortify_rule_kind = str(mods.get("sortify_rule_kind") or "").strip().lower()
+        if sortify_action == "trash":
+            is_trash = True
+            target_dir = ""
+        elif sortify_action == "unarchive":
+            is_unarchive = True
+
+        def _attach_dropit_meta(p_dict: dict[str, Any]) -> dict[str, Any]:
+            if rule_rename_pattern and not is_trash:
+                p_dict["rename_pattern"] = rule_rename_pattern
+            if sortify_action and not p_dict.get("action"):
+                p_dict["action"] = sortify_action
+            return p_dict
 
         if isinstance(sortify_conds, list) and sortify_conds:
             mode_val = explicit_mode if explicit_mode in VALID_MATCH_MODES else "all"
@@ -3621,15 +4016,16 @@ class DropItRuleImporter(BaseRuleImporter):
                 sortify_conds, match_mode=mode_val, negate=rule_negate
             )
             pol_rt: dict[str, Any] = {
-                "type": _infer_compound_policy_type(
+                "type": sortify_policy_type
+                or _infer_compound_policy_type(
                     sortify_conds, is_unarchive=is_unarchive, is_trash=is_trash
                 ),
                 "expression": summary,
                 "match_mode": mode_val,
                 "conditions": sortify_conds,
                 "target_path": "" if is_trash else target_dir,
-                "priority": 75,
-                "halting": False,
+                "priority": rule_priority,
+                "halting": rule_halting,
             }
             if rule_negate:
                 pol_rt["negate"] = True
@@ -3639,10 +4035,46 @@ class DropItRuleImporter(BaseRuleImporter):
                 pol_rt["action"] = "trash"
             elif is_unarchive:
                 pol_rt["action"] = "unarchive"
-            result.policies.append(pol_rt)
+            result.policies.append(_attach_dropit_meta(pol_rt))
             return
 
         pattern_clean = str(pattern or "").strip()
+
+        # Round-trip Sortify-exported learned rules and extension categories
+        if (
+            sortify_rule_kind == "learned"
+            and pattern_clean
+            and target_dir
+            and not is_trash
+            and not is_unarchive
+            and not rule_regex
+            and not rule_negate
+            and not extra_excludes
+        ):
+            result.learned_rules[pattern_clean] = target_dir
+            return
+
+        if (
+            sortify_rule_kind == "extension_category"
+            and pattern_clean
+            and target_dir
+            and not is_trash
+            and not is_unarchive
+            and not rule_regex
+            and not rule_negate
+            and not extra_excludes
+        ):
+            ext_tokens = [
+                f".{tok.strip().lstrip('*.').lstrip('.').lower()}"
+                for tok in re.split(r"[;|,]", pattern_clean)
+                if tok.strip().lstrip("*.").lstrip(".")
+            ]
+            if ext_tokens:
+                existing_exts = result.extension_categories.setdefault(target_dir, [])
+                for e_item in ext_tokens:
+                    if e_item not in existing_exts:
+                        existing_exts.append(e_item)
+                return
 
         # Detect /regex/ literal syntax in DropIt rules
         if (
@@ -3669,14 +4101,17 @@ class DropItRuleImporter(BaseRuleImporter):
 
             if not extra_excludes:
                 pol_rx: dict[str, Any] = {
-                    "type": "unarchive"
-                    if is_unarchive
-                    else ("action" if is_trash else "pattern"),
+                    "type": sortify_policy_type
+                    or (
+                        "unarchive"
+                        if is_unarchive
+                        else ("action" if is_trash else "pattern")
+                    ),
                     "expression": raw_rx,
                     "regex": True,
                     "target_path": "" if is_trash else target_dir,
-                    "priority": 75,
-                    "halting": False,
+                    "priority": rule_priority,
+                    "halting": rule_halting,
                 }
                 if rule_negate or explicit_mode == "none":
                     pol_rx["negate"] = True
@@ -3686,7 +4121,7 @@ class DropItRuleImporter(BaseRuleImporter):
                     pol_rx["action"] = "trash"
                 elif is_unarchive:
                     pol_rx["action"] = "unarchive"
-                result.policies.append(pol_rx)
+                result.policies.append(_attach_dropit_meta(pol_rx))
                 return
 
             rx_conds: list[dict[str, Any]] = [
@@ -3710,17 +4145,20 @@ class DropItRuleImporter(BaseRuleImporter):
                 )
             mode_val = explicit_mode if explicit_mode in VALID_MATCH_MODES else "all"
             pol_rx_comp: dict[str, Any] = {
-                "type": "unarchive"
-                if is_unarchive
-                else ("action" if is_trash else "pattern"),
+                "type": sortify_policy_type
+                or (
+                    "unarchive"
+                    if is_unarchive
+                    else ("action" if is_trash else "pattern")
+                ),
                 "expression": summarize_policy_conditions(
                     rx_conds, match_mode=mode_val, negate=rule_negate
                 ),
                 "match_mode": mode_val,
                 "conditions": rx_conds,
                 "target_path": "" if is_trash else target_dir,
-                "priority": 75,
-                "halting": False,
+                "priority": rule_priority,
+                "halting": rule_halting,
             }
             if rule_negate:
                 pol_rx_comp["negate"] = True
@@ -3730,7 +4168,7 @@ class DropItRuleImporter(BaseRuleImporter):
                 pol_rx_comp["action"] = "trash"
             elif is_unarchive:
                 pol_rx_comp["action"] = "unarchive"
-            result.policies.append(pol_rx_comp)
+            result.policies.append(_attach_dropit_meta(pol_rx_comp))
             return
 
         include_masks: list[str] = []
@@ -3811,10 +4249,21 @@ class DropItRuleImporter(BaseRuleImporter):
                     result,
                     rule_name=rule_name,
                     source_label="DropIt rule",
+                    priority=rule_priority,
+                    halting=rule_halting,
+                    action_override=sortify_action,
+                    policy_type_override=sortify_policy_type,
+                    preserve_as_policy=(
+                        has_explicit_priority
+                        or bool(sortify_policy_type)
+                        or bool(sortify_action)
+                        or rule_halting
+                    ),
                     negated_prefixes=(),
                     check_inline_filters=False,
                     is_unarchive=is_unarchive,
                     is_trash=is_trash,
+                    rename_pattern=rule_rename_pattern,
                 )
             return
 
@@ -3860,7 +4309,8 @@ class DropItRuleImporter(BaseRuleImporter):
             return
 
         pol_comp: dict[str, Any] = {
-            "type": _infer_compound_policy_type(
+            "type": sortify_policy_type
+            or _infer_compound_policy_type(
                 validated_conds, is_unarchive=is_unarchive, is_trash=is_trash
             ),
             "expression": summarize_policy_conditions(
@@ -3869,8 +4319,8 @@ class DropItRuleImporter(BaseRuleImporter):
             "match_mode": resolved_mode,
             "conditions": validated_conds,
             "target_path": "" if is_trash else target_dir,
-            "priority": 75,
-            "halting": False,
+            "priority": rule_priority,
+            "halting": rule_halting,
         }
         if rule_negate:
             pol_comp["negate"] = True
@@ -3880,7 +4330,7 @@ class DropItRuleImporter(BaseRuleImporter):
             pol_comp["action"] = "trash"
         elif is_unarchive:
             pol_comp["action"] = "unarchive"
-        result.policies.append(pol_comp)
+        result.policies.append(_attach_dropit_meta(pol_comp))
 
 
 class TagSpacesRuleImporter(BaseRuleImporter):

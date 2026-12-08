@@ -3612,10 +3612,12 @@ class FilteredExecutionConfirmModal(ResponsiveModalScreen[str | None]):
                 btn_cancel.tooltip = "Cancel execution and return to filtered plan tree"
                 yield btn_cancel
 
+                has_visible_files = self.visible_included_count > 0
+
                 btn_full = Button(
                     f"Execute Full Plan ({self.total_included_count})",
                     id="btn-filtered-exec-full",
-                    variant="default",
+                    variant="default" if has_visible_files else "primary",
                 )
                 btn_full.tooltip = f"Execute all {self.total_included_count} included files in the full plan"
                 yield btn_full
@@ -3623,24 +3625,43 @@ class FilteredExecutionConfirmModal(ResponsiveModalScreen[str | None]):
                 btn_visible = Button(
                     f"Execute Visible Only ({self.visible_included_count})",
                     id="btn-filtered-exec-visible",
-                    variant="primary",
+                    variant="primary" if has_visible_files else "default",
+                    disabled=not has_visible_files,
                 )
-                btn_visible.tooltip = f"Execute only the {self.visible_included_count} visible included files"
+                btn_visible.tooltip = (
+                    f"Execute only the {self.visible_included_count} visible included files"
+                    if has_visible_files
+                    else "Disabled: No visible included files match the active search filter"
+                )
                 yield btn_visible
 
     def on_mount(self) -> None:
         """Focus primary action button and announce filtered execution dialog."""
         super().on_mount()
-        matches = self.query("#btn-filtered-exec-visible")
-        if matches:
-            matches.first(Button).focus()
-        self.announce(
-            f"Confirm Filtered Execution: {self.hidden_included_count} included file(s) hidden by search filter."
-        )
+        if self.visible_included_count <= 0:
+            full_matches = self.query("#btn-filtered-exec-full")
+            if full_matches:
+                full_matches.first(Button).focus()
+            self.announce(
+                f"Confirm Filtered Execution: 0 visible included files match the active filter; "
+                f"Execute Visible Only is disabled. {self.hidden_included_count} included file(s) hidden by search filter."
+            )
+        else:
+            matches = self.query("#btn-filtered-exec-visible")
+            if matches:
+                matches.first(Button).focus()
+            self.announce(
+                f"Confirm Filtered Execution: {self.hidden_included_count} included file(s) hidden by search filter."
+            )
 
     @on(Button.Pressed, "#btn-filtered-exec-visible")
     def action_execute_visible(self) -> None:
         """Confirm executing visible included files only."""
+        if self.visible_included_count <= 0:
+            self.announce(
+                "Execute Visible Only is disabled: no visible included files match the active filter."
+            )
+            return
         self.announce(
             f"Confirmed executing {self.visible_included_count} visible included file(s)."
         )

@@ -487,22 +487,22 @@ def test_expensive_test_jobs_gated_behind_fast_checks(job_name: str):
 
 
 def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
-    """Verify required-ci runs on windows-latest, aggregates all upstream jobs, and fails closed."""
+    """Verify required-ci runs on ubuntu-latest, aggregates all upstream jobs, and fails closed."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert "required-ci" in jobs, "Missing 'required-ci' job in ci.yml"
 
     job = jobs["required-ci"]
     assert job.get("name") == "Required CI"
-    assert job.get("runs-on") == "windows-latest"
+    assert job.get("runs-on") == "ubuntu-latest"
     assert job.get("if") == "${{ always() }}"
 
     expected_upstream = FAST_STAGE_JOBS | set(GATED_TEST_JOBS)
     assert _needs_set(job) == expected_upstream
-    assert _ubuntu_latest_allocations(jobs) == 4
+    assert _ubuntu_latest_allocations(jobs) == 5
     assert [
         name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
-    ] == ["static-checks", "heavy-tests", "verify-offline-bundle"]
+    ] == ["static-checks", "heavy-tests", "verify-offline-bundle", "required-ci"]
 
     steps = job.get("steps", [])
     gate_step = next(
@@ -1064,6 +1064,15 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Offline Secret Scanning Parity",
+        "ci_needle": "scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml",
+        "hook_ids": ("gitleaks-dir",),
+        "hook_needle": "scripts/run_secret_scan.py",
+        "agents_needle": "scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml",
+        "contributing_needle": "scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Workflow Linting",
         "ci_needle": "raven-actions/actionlint@",
         "hook_ids": ("actionlint",),
@@ -1218,7 +1227,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 16
+    assert len(_OFFLINE_CI_GATE_SPECS) == 17
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1277,7 +1286,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 16 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 17 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1441,7 +1450,7 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
 
 
 def test_ci_workflow_branch_concurrency_and_main_protection():
-    """Verify pull_request, push, and workflow_dispatch share branch concurrency and cancel superseded runs."""
+    """Verify pull_request, push, and workflow_dispatch share branch concurrency and cancel superseded runs only off main."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
@@ -1454,7 +1463,10 @@ def test_ci_workflow_branch_concurrency_and_main_protection():
     # Fork PRs cannot collide with same-named branches (e.g. 'main') in the base repository
     assert "github.event.pull_request.head.repo.full_name != github.repository" in group
 
-    assert concurrency.get("cancel-in-progress") is True
+    assert (
+        concurrency.get("cancel-in-progress")
+        == "${{ github.ref != 'refs/heads/main' }}"
+    )
 
 
 def test_security_and_audit_scopes_gitleaks_on_workflow_dispatch(tmp_path: Path):

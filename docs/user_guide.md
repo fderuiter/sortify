@@ -236,7 +236,7 @@ Use the following shortcuts and button controls:
 - **Edit Rule** (`[Enter]` or `#btn-edit-rule`): Opens the rule editor modal for the highlighted keyword rule or compound policy, allowing you to update its rule category, policy attributes, match mode, boolean condition clauses, flags, summary pattern expression, rename template, or target folder while live-previewing sample matches.
 - **Delete Rule** (`[Delete]` or `#btn-delete-rule`): Prompts a confirmation dialog (`DeleteRuleConfirmModal`) before permanently deleting the selected rule or policy from settings.
 - **Import Rules** (`[Ctrl+I]` / `[I]` or `#btn-import-rules`): Opens the external rule import dialog (`RuleImportModal`) to import rules from Hazel, DropIt, TagSpaces, or Sortify JSON. Completing the import workflow updates the rules table immediately without closing the active rule manager.
-- **Export Rules** (`[Ctrl+E]` / `[E]` or `#btn-export-rules`): Opens the export dialog (`ExportRulesModal`) displaying active rule counts and exports active rules (including compound boolean conditions, exclusions, metadata policies, and rename templates) to Sortify JSON, Hazel, or DropIt formats.
+- **Export Rules** (`[Ctrl+E]` / `[E]` or `#btn-export-rules`): Opens the export dialog (`ExportRulesModal`) showing format-aware preflight counts and any fail-closed skipped rules before exporting to Sortify JSON, Hazel, or DropIt formats.
 - **Browse Templates** (`[Ctrl+B]` / `[B]` or `#btn-browse-templates`): Opens the template gallery modal (`TemplateGalleryModal`) to browse and apply pre-configured starter packs. When templates are applied, the rules table refreshes immediately.
 - **Close Dialog** (`[Esc]` or `#btn-close-rules`): Closes the active rule manager and returns to the previous view. When any rule was added, edited, toggled, imported, or deleted during the session, Sortify automatically rescans the active workspace directory.
 
@@ -317,19 +317,19 @@ When an imported rule targets a keyword or pattern that already exists in your s
 ### Exporting Active Rules
 <a id="exporting-active-rules"></a>
 
-The **Export Active Rules** modal serializes your active keyword rules and compliance policies to disk for backups or migration into other workflow tools.
+The **Export Active Rules** modal (`ExportRulesModal`) and `rules export` CLI compute a format-aware preflight plan before writing to disk, surfacing exact written counts and any fail-closed skipped rules.
 
 #### Supported Export Formats
-- **Sortify JSON (`*.json`)**: Native Sortify JSON format (`format: "sortify"`, version 2) preserving full rule structure across `KEYWORD_RULES`, `DISABLED_KEYWORD_RULES`, `LEARNED_RULES`, `DISABLED_LEARNED_RULES`, `EXTENSION_CATEGORIES`, `POLICIES` (active and disabled, including compound boolean conditions, metadata expressions, and rename templates), and per-folder `FOLDER_RULE_SCOPES`.
-- **Hazel Rules (`*.hazelrules`)**: Apple property list format mapping active keyword rules and policies to Hazel-compatible move (`NSRuleActionMove`), unarchive (`NSRuleActionUnarchive`), and trash (`NSRuleActionTrash`) rules.
-- **DropIt Configuration (`*.ini`)**: Standard DropIt configuration file with `[DropIt]` header and `[Association_N]` sections (mapping trash/duplicate disposal policies to `Delete` and omitting disabled policies).
+- **Sortify JSON (`*.json`)**: Lossless native Sortify JSON format (`format: "sortify"`, version 2) preserving full rule structure across `KEYWORD_RULES`, `DISABLED_KEYWORD_RULES`, `LEARNED_RULES`, `DISABLED_LEARNED_RULES`, `EXTENSION_CATEGORIES`, `DISABLED_EXTENSION_CATEGORIES`, `POLICIES` (active and disabled, including compound boolean conditions, metadata expressions, priorities, halting flags, and rename templates), and per-folder `FOLDER_RULE_SCOPES`.
+- **Hazel Rules (`*.hazelrules`)**: Apple property list format exporting active `KEYWORD_RULES`, `LEARNED_RULES`, `EXTENSION_CATEGORIES`, and `POLICIES` to Hazel-compatible move (`NSRuleActionMove`), unarchive (`NSRuleActionUnarchive`), trash (`NSRuleActionTrash`), and rename (`NSRuleActionRename`) rules while preserving `Any` keyword/compliance targets, bare `Extension` targets, and `SortifyPriority` / `SortifyHalting` / `SortifyAction` metadata for round-trip re-import.
+- **DropIt Configuration (`*.ini`)**: Standard DropIt configuration file with `[DropIt]` header and `[Association_N]` sections exporting compatible `KEYWORD_RULES`, `LEARNED_RULES`, `EXTENSION_CATEGORIES`, and filename/pattern `POLICIES` (including `RenamePattern`, `Regex`, and `Sortify*` metadata). Incompatible policies — including `duplicate` disposal rules, metadata filters (`size`, `age`, `modified_date`, `created_date`, `exif_date`), content/path-only filters, wildcard deletes, and disabled policies — are skipped fail-closed and listed in the preflight callout and CLI `skipped_rules` output rather than emitting unsafe wildcard deletes or raw metadata masks.
 
 *Note: While TagSpaces tag groups can be imported into keyword rules, exporting back to native TagSpaces taxonomy files is not supported.*
 
 #### Export Workflow
-1. Select your target format from the **Export Format** dropdown (`sortify_json`, `hazel`, or `dropit_ini`). The destination filename automatically updates its extension (`.json`, `.hazelrules`, or `.ini`).
+1. Select your target format from the **Export Format** dropdown (`sortify_json`, `hazel`, or `dropit_ini`). The destination filename extension (`.json`, `.hazelrules`, or `.ini`), preflight rule summary, and any fail-closed skipped-rules callout update immediately.
 2. Enter the target file path in the **Destination File Path** field (`#input-export-path`).
-3. Select **Export Rules** (`#btn-do-export`) or press `[Enter]`.
+3. Select **Export N Rules** (`#btn-do-export`) or press `[Enter]`. For scripted exports, `smart-autosorter rules export <path> --dry-run --json` previews exact `written_count`, per-store counts, `skipped_count`, and `skipped_rules` before writing.
 
 #### Path Validation and Safety Guards
 Destination paths are validated before writing:

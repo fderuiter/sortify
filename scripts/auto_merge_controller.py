@@ -192,7 +192,7 @@ class GitHubClient:
 
     def list_open_pull_requests(self) -> list[dict[str, Any]]:
         """Fetch list of open pull requests."""
-        return self._get("pulls", params={"state": "open", "per_page": 50})
+        return self._get_paginated("pulls", params={"state": "open"})
 
     def get_pull_request(self, pr_number: int) -> dict[str, Any]:
         """Get detailed information for a specific pull request."""
@@ -352,9 +352,10 @@ def is_pr_owner_approved_candidate(client: GitHubClient, pr: dict[str, Any]) -> 
     labels = [lbl["name"] for lbl in pr.get("labels", [])]
     if "disable-automerge" in labels or "automerge:conflict" in labels:
         return False
-    if "automerge:approved" in labels and "automerge:blocked" not in labels:
-        return True
-    if AUTOMERGE_OPT_IN_LABEL not in labels:
+    is_approved_label = (
+        "automerge:approved" in labels and "automerge:blocked" not in labels
+    )
+    if not is_approved_label and AUTOMERGE_OPT_IN_LABEL not in labels:
         return False
 
     pr_number = pr.get("number")
@@ -379,8 +380,8 @@ def is_pr_owner_approved_candidate(client: GitHubClient, pr: dict[str, Any]) -> 
         )
         return False
 
-    owner_reviews: list[dict[str, Any]] = []
-    for review in reviews:
+    indexed_owner_reviews: list[tuple[int, dict[str, Any]]] = []
+    for idx, review in enumerate(reviews):
         if not isinstance(review, dict):
             continue
         user = review.get("user")
@@ -393,11 +394,25 @@ def is_pr_owner_approved_candidate(client: GitHubClient, pr: dict[str, Any]) -> 
             continue
         state = str(review.get("state") or "").strip().upper()
         if state in ACTIONABLE_REVIEW_STATES:
-            owner_reviews.append(review)
+            indexed_owner_reviews.append((idx, review))
 
-    if not owner_reviews:
+    if not indexed_owner_reviews:
         return False
-    latest = owner_reviews[-1]
+    if all(
+        isinstance(r.get("submitted_at"), str) and r["submitted_at"].strip()
+        for _, r in indexed_owner_reviews
+    ):
+        indexed_owner_reviews.sort(
+            key=lambda item: (
+                str(item[1]["submitted_at"]).strip(),
+                int(item[1]["id"]) if isinstance(item[1].get("id"), int) else 0,
+                item[0],
+            )
+        )
+    elif all(isinstance(r.get("id"), int) for _, r in indexed_owner_reviews):
+        indexed_owner_reviews.sort(key=lambda item: (int(item[1]["id"]), item[0]))
+
+    latest = indexed_owner_reviews[-1][1]
     if str(latest.get("state") or "").strip().upper() != "APPROVED":
         return False
     approved_sha = str(latest.get("commit_id") or "").strip()
@@ -938,6 +953,26 @@ def process_auto_merge_queue(
     return AutoMergeResult(action=AutoMergeAction.NONE, pr_id=None)
 
 
+def check_eligible_pull_requests(client: GitHubClient) -> bool:
+    """Return True if any open non-draft PR is eligible for the auto-merge queue."""
+    prs = client.list_open_pull_requests()
+    unreviewed_eligible = 0
+    owner_approved_eligible = 0
+    for pr in prs:
+        if pr.get("draft"):
+            continue
+        if is_pr_eligible_for_automerge(pr):
+            unreviewed_eligible += 1
+        elif is_pr_owner_approved_candidate(client, pr):
+            owner_approved_eligible += 1
+    logger.info(
+        "Found %d unreviewed eligible and %d owner-approved open pull request(s).",
+        unreviewed_eligible,
+        owner_approved_eligible,
+    )
+    return (unreviewed_eligible + owner_approved_eligible) > 0
+
+
 def parse_args(args: list[str] | None = None) -> argparse.Namespace:
     """Parse command line arguments for the auto-merge controller."""
     parser = argparse.ArgumentParser(
@@ -952,6 +987,11 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         "--token",
         default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
         help="GitHub API token (default: $GITHUB_TOKEN or $GH_TOKEN)",
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Only check whether any open pull request is eligible for auto-merge without modifying PRs.",
     )
     return parser.parse_args(args)
 
@@ -979,6 +1019,16 @@ def main(args: list[str] | None = None) -> None:
 
     owner, repo = parts[0], parts[1]
     client = GitHubClient(token, owner, repo)
+
+    if parsed_args.check_only:
+        has_eligible = check_eligible_pull_requests(client)
+        output_value = "true" if has_eligible else "false"
+        github_output = os.environ.get("GITHUB_OUTPUT")
+        if github_output:
+            with open(github_output, "a", encoding="utf-8") as fh:
+                fh.write(f"has_eligible={output_value}\n")
+        print(f"has_eligible={output_value}")
+        return
 
     result = process_auto_merge_queue(client)
     if result.action == AutoMergeAction.MERGED:

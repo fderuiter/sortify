@@ -87,6 +87,10 @@ def test_scheduled_audit_splits_readonly_staging_from_app_publish():
     workflow = yaml.safe_load(raw_text)
 
     assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("concurrency") == {
+        "group": "scheduled-audit",
+        "cancel-in-progress": False,
+    }
     assert "@fderuiter/security-team" not in raw_text
     assert "@fderuiter/maintainers" not in raw_text
     assert "reportLower.includes" not in raw_text
@@ -110,8 +114,7 @@ def test_scheduled_audit_splits_readonly_staging_from_app_publish():
     assert publish_job.get("if") == "always()"
     assert publish_job.get("timeout-minutes") == 15
     assert publish_job.get("permissions") == {
-        "contents": "write",
-        "pull-requests": "write",
+        "contents": "read",
         "issues": "write",
     }
     publish_job_dump = yaml.safe_dump(publish_job)
@@ -250,16 +253,44 @@ def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_jo
     assert "auto-merge" in jobs
 
     check_job = jobs["check-queue"]
-    assert check_job.get("permissions") == {"pull-requests": "read"}
+    assert check_job.get("permissions") == {
+        "contents": "read",
+        "pull-requests": "read",
+    }
     assert check_job.get("timeout-minutes") == 5
-    assert "concurrency" not in check_job
+    assert check_job.get("concurrency") == {
+        "group": "auto-merge-check-queue",
+        "cancel-in-progress": True,
+    }
+    check_if = str(check_job.get("if") or "")
+    assert "github.event.workflow_run.event == 'push'" in check_if
+    assert "github.event.workflow_run.head_branch == 'main'" in check_if
     assert check_job.get("outputs") == {
         "has_eligible": "${{ steps.check-queue.outputs.has_eligible }}"
     }
-    check_job_dump = yaml.safe_dump(check_job)
-    assert "actions/checkout@" not in check_job_dump
-    assert "astral-sh/setup-uv@" not in check_job_dump
-    assert "GITHUB_TOKEN" not in check_job_dump
+    check_steps = check_job.get("steps") or []
+    assert not any("actions/github-script@" in s.get("uses", "") for s in check_steps)
+    assert not any("astral-sh/setup-uv@" in s.get("uses", "") for s in check_steps)
+    check_checkout = next(
+        (s for s in check_steps if "actions/checkout@" in s.get("uses", "")), None
+    )
+    assert check_checkout is not None
+    assert (check_checkout.get("with") or {}).get("ref") == "refs/heads/main"
+    assert (check_checkout.get("with") or {}).get("persist-credentials") is False
+    check_setup_py = next(
+        (s for s in check_steps if "actions/setup-python@" in s.get("uses", "")), None
+    )
+    assert check_setup_py is not None
+    assert (check_setup_py.get("with") or {}).get("python-version") == "3.12"
+    check_run_step = next(
+        (s for s in check_steps if s.get("id") == "check-queue"), None
+    )
+    assert check_run_step is not None
+    assert (
+        check_run_step.get("run", "").strip()
+        == "python -m scripts.auto_merge_controller --check-only"
+    )
+    assert "uv" not in yaml.safe_dump(check_steps)
 
     merge_job = jobs["auto-merge"]
     merge_keys = list(merge_job.keys())
