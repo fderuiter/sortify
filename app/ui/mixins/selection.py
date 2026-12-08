@@ -376,6 +376,42 @@ def _remap_learned_rules_for_folder_rename(
 class SelectionActionsMixin:
     """Key-bound actions that select, edit and rate nodes in the plan tree."""
 
+    def _reset_shift_range_anchor(self: TUIHostProtocol) -> None:
+        """Reset anchor state used for reversible Shift+Up/Down range selection."""
+        setattr(self, "_shift_range_anchor_node", None)
+        setattr(self, "_shift_range_base_selected", None)
+        setattr(self, "_shift_range_last_target_node", None)
+
+    def _clear_transient_selection(self: TUIHostProtocol) -> bool:
+        """Reset ``selected_paths``, visual range mode, shift anchor, and ``is_selected`` flags."""
+        had_selection = bool(getattr(self, "selected_paths", None))
+        had_visual = bool(getattr(self, "visual_select_active", False)) or bool(
+            getattr(self, "visual_selected_nodes", None)
+        )
+        if hasattr(self, "selected_paths") and self.selected_paths is not None:
+            self.selected_paths.clear()
+        self.visual_select_active = False
+        self.visual_selected_nodes = []
+        SelectionActionsMixin._reset_shift_range_anchor(self)
+        if isinstance(getattr(self, "plan", None), dict):
+            for fi in self._collect_file_nodes_from_dict(self.plan):
+                if fi.get("is_selected"):
+                    fi["is_selected"] = False
+        return had_selection or had_visual
+
+    def action_clear_selection(self: TUIHostProtocol) -> None:
+        """Clear active transient edit selections and visual range mode."""
+        prev_count = len(getattr(self, "selected_paths", None) or ())
+        cleared = SelectionActionsMixin._clear_transient_selection(self)
+        self.refresh_tree_selection_markers()
+        if cleared:
+            if prev_count > 0:
+                self.announce(f"Cleared selection ({prev_count} file item(s)).")
+            else:
+                self.announce("Cleared active selection.")
+        else:
+            self.announce("No active selection to clear.")
+
     def register_visual_selected_node(
         self: TUIHostProtocol, node: TreeNode[Any]
     ) -> None:
@@ -390,17 +426,17 @@ class SelectionActionsMixin:
         anchor_node: TreeNode[Any] | None,
         target_node: TreeNode[Any] | None,
     ) -> None:
-        """Extend transient edit selection across ``anchor_node`` and ``target_node`` [Shift+Up/Down]."""
+        """Extend or shrink transient edit selection between anchor and ``target_node`` [Shift+Up/Down]."""
         if not hasattr(self, "selected_paths") or self.selected_paths is None:
             self.selected_paths = set()
         query = self._get_current_search_query()
-        added_any = False
-        for node in (anchor_node, target_node):
+
+        def _collect_node_file_ids(node: TreeNode[Any] | None) -> set[str]:
             if node is None:
-                continue
+                return set()
             data = getattr(node, "data", None)
             if not isinstance(data, dict) or data.get("is_empty_state"):
-                continue
+                return set()
             if data.get("is_file"):
                 info = data.get("info")
                 file_infos = [info] if isinstance(info, dict) else []
@@ -411,6 +447,7 @@ class SelectionActionsMixin:
                     current_folder=str(data.get("folder") or ""),
                     query=query,
                 )
+            pids: set[str] = set()
             for fi in file_infos:
                 _, found_k = _find_key_for_info(self.plan, fi)
                 pid = resolve_file_selection_id(
@@ -420,19 +457,95 @@ class SelectionActionsMixin:
                     str(fi.get("folder") or ""),
                 )
                 if pid:
-                    self.selected_paths.add(pid)
-                    fi["is_selected"] = True
-                    added_any = True
-        if added_any:
+                    pids.add(pid)
+            return pids
+
+        visible_nodes: list[TreeNode[Any]] = []
+        try:
+            from textual.css.query import NoMatches
+            from textual.widgets import Tree
+
+            tree_matches = self.query("#plan-tree")
+            if tree_matches:
+                tree = tree_matches.first(Tree)
+
+                def _walk_visible(n: TreeNode[Any]) -> None:
+                    for ch in n.children:
+                        cdata = getattr(ch, "data", None)
+                        if isinstance(cdata, dict) and not cdata.get("is_empty_state"):
+                            visible_nodes.append(ch)
+                        if ch.is_expanded:
+                            _walk_visible(ch)
+
+                _walk_visible(tree.root)
+        except (NoMatches, AttributeError, RuntimeError):
+            visible_nodes = []
+
+        stored_anchor = getattr(self, "_shift_range_anchor_node", None)
+        stored_base = getattr(self, "_shift_range_base_selected", None)
+        last_target = getattr(self, "_shift_range_last_target_node", None)
+
+        if (
+            stored_anchor is None
+            or stored_base is None
+            or last_target is not anchor_node
+            or (visible_nodes and stored_anchor not in visible_nodes)
+        ):
+            stored_anchor = anchor_node
+            stored_base = set(self.selected_paths)
+            setattr(self, "_shift_range_anchor_node", stored_anchor)
+            setattr(self, "_shift_range_base_selected", stored_base)
+
+        range_nodes: list[TreeNode[Any]] = []
+        if (
+            visible_nodes
+            and stored_anchor in visible_nodes
+            and target_node in visible_nodes
+        ):
+            idx_a = visible_nodes.index(stored_anchor)
+            idx_t = visible_nodes.index(target_node)
+            lo, hi = (idx_a, idx_t) if idx_a <= idx_t else (idx_t, idx_a)
+            range_nodes = visible_nodes[lo : hi + 1]
+        else:
+            range_nodes = [n for n in (stored_anchor, target_node) if n is not None]
+
+        range_pids: set[str] = set()
+        for rn in range_nodes:
+            range_pids.update(_collect_node_file_ids(rn))
+
+        prev_selected = set(self.selected_paths)
+        new_selected = set(stored_base) | range_pids
+        self.selected_paths.clear()
+        self.selected_paths.update(new_selected)
+        setattr(self, "_shift_range_last_target_node", target_node)
+
+        if isinstance(getattr(self, "plan", None), dict):
+            for fi in self._collect_file_nodes_from_dict(self.plan):
+                _, found_k = _find_key_for_info(self.plan, fi)
+                pid = resolve_file_selection_id(
+                    self,
+                    fi,
+                    str(fi.get("key") or found_k or ""),
+                    str(fi.get("folder") or ""),
+                )
+                fi["is_selected"] = pid in self.selected_paths
+
+        if self.selected_paths != prev_selected:
             self.refresh_tree_selection_markers()
+            verb = (
+                "Reduced"
+                if len(self.selected_paths) < len(prev_selected)
+                else "Extended"
+            )
             self.announce(
-                f"Extended selection to {len(self.selected_paths)} file item(s)."
+                f"{verb} selection to {len(self.selected_paths)} file item(s)."
             )
 
     def action_visual_range_select(self: TUIHostProtocol) -> None:
         """Toggle visual range selection mode [V]."""
         if self._is_text_control_focused():
             return
+        SelectionActionsMixin._reset_shift_range_anchor(self)
         self.visual_select_active = not self.visual_select_active
         if self.visual_select_active:
             self.visual_selected_nodes = []
@@ -452,6 +565,7 @@ class SelectionActionsMixin:
         """Toggle transient edit selection ``[●]``/``[ ]`` for active node, folder, or visual range [Space]."""
         if self._is_text_control_focused():
             return
+        SelectionActionsMixin._reset_shift_range_anchor(self)
         if not hasattr(self, "selected_paths") or self.selected_paths is None:
             self.selected_paths = set()
 
@@ -677,6 +791,7 @@ class SelectionActionsMixin:
                 is_excluded=True,
             )
 
+        SelectionActionsMixin._clear_transient_selection(self)
         self.rebuild_tree()
         self.announce(f"Excluded {len(target_files)} file(s) from sorting plan.")
 
@@ -718,6 +833,7 @@ class SelectionActionsMixin:
                 is_excluded=False,
             )
 
+        SelectionActionsMixin._clear_transient_selection(self)
         self.rebuild_tree()
         self.announce(f"Included {len(target_files)} file(s) in sorting plan.")
 
@@ -933,6 +1049,7 @@ class SelectionActionsMixin:
                 if hasattr(settings_obj, "flush"):
                     settings_obj.flush()
 
+            SelectionActionsMixin._clear_transient_selection(host)
             host.rebuild_tree()
             if saved_rule_patterns:
                 host.announce(
@@ -960,6 +1077,7 @@ class SelectionActionsMixin:
         """Toggle Select All / Deselect All transient edit selection in plan [A]."""
         if self._is_text_control_focused():
             return
+        SelectionActionsMixin._reset_shift_range_anchor(self)
         if not hasattr(self, "selected_paths") or self.selected_paths is None:
             self.selected_paths = set()
 
@@ -1020,6 +1138,7 @@ class SelectionActionsMixin:
 
     def action_invert_selection(self: TUIHostProtocol) -> None:
         """Invert transient edit selection across visible file items in ``#plan-tree``."""
+        SelectionActionsMixin._reset_shift_range_anchor(self)
         if not hasattr(self, "selected_paths") or self.selected_paths is None:
             self.selected_paths = set()
 
@@ -1286,6 +1405,7 @@ class SelectionActionsMixin:
             action_word = "Locked" if should_lock else "Unlocked"
             msg = f"{action_word} {len(target_files)} file(s) in sorting plan."
 
+        SelectionActionsMixin._clear_transient_selection(self)
         self.announce(msg)
         self.rebuild_tree()
 
@@ -1602,14 +1722,33 @@ class SelectionActionsMixin:
         selected_keys = [e["key"] for e in selected_entries if e.get("key")]
         node = self._get_active_node()
 
-        # If no edit selection is active and a folder category node is focused, rename folder
-        if (
-            not selected_keys
-            and node
-            and node.data
+        is_focused_folder = (
+            node is not None
+            and isinstance(node.data, dict)
             and not node.data.get("is_file")
             and not node.data.get("is_empty_state")
-        ):
+        )
+        folder_has_selected_child = False
+        if is_focused_folder and selected_keys and node is not None:
+            selected_set = set(getattr(self, "selected_paths", None) or set())
+            folder_info = node.data.get("info", {})
+            folder_path = str(node.data.get("folder") or "")
+            if isinstance(folder_info, dict):
+                folder_children = self._collect_file_nodes_from_dict(folder_info)
+                for cf in folder_children:
+                    _, found_k = _find_key_for_info(self.plan, cf)
+                    pid = resolve_file_selection_id(
+                        self,
+                        cf,
+                        str(cf.get("key") or found_k or ""),
+                        str(cf.get("folder") or folder_path),
+                    )
+                    if pid in selected_set or bool(cf.get("is_selected")):
+                        folder_has_selected_child = True
+                        break
+
+        # Rename focused folder when no child in that folder belongs to selected_paths
+        if is_focused_folder and (not selected_keys or not folder_has_selected_child):
             data = node.data
             old_name = str(data.get("key") or "")
             old_folder_path = str(data.get("folder") or old_name)
@@ -1788,6 +1927,7 @@ class SelectionActionsMixin:
                 if existing_dest is not None:
                     _merge_plan_dicts(existing_dest, old_content)
                     _recursively_update_folder(existing_dest, eff_folder_path)
+                    SelectionActionsMixin._clear_transient_selection(self)
                     self.rebuild_tree(run_validation=True)
                     self.announce(
                         f"Merged folder category '{old_folder_path}' into '{eff_folder_path}'{remap_suffix}"
@@ -1802,6 +1942,7 @@ class SelectionActionsMixin:
                     else:
                         dest_dict.update(old_content)
                     _recursively_update_folder(dest_dict, eff_folder_path)
+                    SelectionActionsMixin._clear_transient_selection(self)
                     self.rebuild_tree(run_validation=True)
                     self.announce(
                         f"Renamed folder category '{old_folder_path}' -> '{eff_folder_path}'{remap_suffix}"
@@ -2012,6 +2153,7 @@ class SelectionActionsMixin:
                         )
                     renamed_count += 1
 
+                SelectionActionsMixin._clear_transient_selection(self)
                 self.rebuild_tree(run_validation=True)
                 self.announce(f"Batch renamed {renamed_count} files [Locked]")
 
@@ -2217,6 +2359,7 @@ class SelectionActionsMixin:
                             reverted_target_name=True,
                         )
                     data["key"] = restored_key
+                    SelectionActionsMixin._clear_transient_selection(self)
                     self.rebuild_tree(run_validation=True)
                     self.announce(f"Restored original filename '{restored_key}'")
                     return
@@ -2335,6 +2478,7 @@ class SelectionActionsMixin:
                         is_locked=True,
                         confirmed=True,
                     )
+                SelectionActionsMixin._clear_transient_selection(self)
                 self.rebuild_tree(run_validation=True)
                 self.announce(f"Renamed target file to '{new_filename}' [Locked]")
 
@@ -2597,6 +2741,7 @@ class SelectionActionsMixin:
                 node.data["is_excluded"] = False
                 node.data["is_checked"] = True
 
+        SelectionActionsMixin._clear_transient_selection(host)
         host.rebuild_tree()
         if len(target_files) == 1:
             msg = f"Set rating '{rating_to_set or 'cleared'}' for '{last_key}'"
