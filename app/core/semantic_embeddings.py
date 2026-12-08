@@ -48,6 +48,7 @@ class ModelProperties(tuple):
     """Subclass of tuple to hold signature, dimensions, and version while tracking validity."""
 
     is_valid: bool
+    _onnx_file: str | None = None
 
     def __new__(
         cls, signature: str, dimensions: int, version: str, is_valid: bool = True
@@ -55,7 +56,31 @@ class ModelProperties(tuple):
         """Create a new instance of ModelProperties."""
         obj = super().__new__(cls, (signature, dimensions, version))
         obj.is_valid = is_valid
+        obj._onnx_file = None
         return obj
+
+
+def _find_onnx_model_file(model_path: str | None) -> str | None:
+    """Locate the first ONNX model file within a file or directory path."""
+    if not model_path or not os.path.exists(model_path):
+        return None
+    if os.path.isdir(model_path):
+        for root, _, files in os.walk(model_path):
+            for f in files:
+                if f.lower().endswith(".onnx"):
+                    return os.path.join(root, f)
+        return None
+    if model_path.lower().endswith(".onnx"):
+        return model_path
+    return None
+
+
+def _l2_normalize_vector(vector: np.ndarray) -> list[float]:
+    """Return a unit L2-normalized vector as a plain Python float list."""
+    norm = np.linalg.norm(vector)
+    if norm > 0:
+        return (vector / norm).tolist()
+    return vector.tolist()
 
 
 def _parse_onnx_type(node_type_str) -> type:
@@ -112,18 +137,7 @@ def get_active_model_properties(model_path: str | None) -> tuple[str, int, str]:
         return ModelProperties(signature, dimensions, version, is_valid)
 
     # Fast path: check if we can resolve the onnx file and retrieve its modification time
-    onnx_file = None
-    if os.path.exists(model_path):
-        if os.path.isdir(model_path):
-            for root, _, files in os.walk(model_path):
-                for f in files:
-                    if f.lower().endswith(".onnx"):
-                        onnx_file = os.path.join(root, f)
-                        break
-                if onnx_file:
-                    break
-        elif model_path.lower().endswith(".onnx"):
-            onnx_file = model_path
+    onnx_file = _find_onnx_model_file(model_path)
 
     if onnx_file and os.path.exists(onnx_file):
         try:
@@ -137,39 +151,27 @@ def get_active_model_properties(model_path: str | None) -> tuple[str, int, str]:
                 return _model_properties_cache[cache_key]
 
         # Cache miss: compute properties by reading and parsing the file
-        from app.core.resilient_file_ops import resilient_file_hash
+        from app.core.shared_registry import SharedModelRegistry
 
+        registry = SharedModelRegistry.get_instance()
         try:
-            signature = resilient_file_hash(onnx_file)
+            signature = registry._get_cached_file_hash(onnx_file)
         except Exception:
             logging.debug("Could not hash ONNX model %s", onnx_file, exc_info=True)
             signature = f"sig_{os.path.basename(onnx_file)}"
 
         # Try reading dimensions from the model if onnxruntime is available
         try:
-            from app.core.shared_registry import SharedModelRegistry
-
-            registry = SharedModelRegistry.get_instance()
-            sess = registry.get_onnx_session(onnx_file)
-            out = sess.get_outputs()[0]
-            if out.shape and len(out.shape) >= 2:
-                dimensions = out.shape[-1]
-                if not isinstance(dimensions, int):
-                    dimensions = 384
-            else:
-                is_valid = False
-                registry.unload_model(f"onnx_{onnx_file}")
+            dimensions = registry._probe_onnx_output_dimensions(
+                onnx_file,
+                strict_positive_int=False,
+                default_dimensions=384,
+            )
         except Exception:
             logging.debug(
                 "Could not read ONNX model dimensions for %s", onnx_file, exc_info=True
             )
             is_valid = False
-            try:
-                from app.core.shared_registry import SharedModelRegistry
-
-                SharedModelRegistry.get_instance().unload_model(f"onnx_{onnx_file}")
-            except Exception:
-                logging.debug("Could not unload ONNX model", exc_info=True)
 
         version_file = os.path.join(os.path.dirname(onnx_file), "version.txt")
         if os.path.exists(version_file):
@@ -178,6 +180,7 @@ def get_active_model_properties(model_path: str | None) -> tuple[str, int, str]:
                     version = vf.read().strip()
 
         props = ModelProperties(signature, dimensions, version, is_valid)
+        props._onnx_file = onnx_file
         with _model_properties_cache_lock:
             _model_properties_cache[cache_key] = props
         return props
@@ -229,6 +232,8 @@ class SemanticEmbeddingManager:
         self.dimensions = properties[1]
         self.version = properties[2]
         self.is_model_valid = getattr(properties, "is_valid", True)
+        self._resolved_onnx_model_path: str | None = model_path
+        self._resolved_onnx_file: str | None = getattr(properties, "_onnx_file", None)
 
         self.validation_error_message = None
 
@@ -243,31 +248,7 @@ class SemanticEmbeddingManager:
                 try:
                     self.validate_model_assets()
                 except Exception as e:
-                    err_msg = str(e)
-                    err_lower = err_msg.lower()
-                    missing_ml_extra = (
-                        isinstance(e, (ImportError, ModuleNotFoundError))
-                        or isinstance(e.__cause__, (ImportError, ModuleNotFoundError))
-                        or "onnxruntime" in err_lower
-                        or "transformers" in err_lower
-                    )
-                    recovery_action = (
-                        "INSTALL_ML_EXTRA" if missing_ml_extra else "RE_DOWNLOAD_MODEL"
-                    )
-                    self.is_model_valid = False
-                    self.is_degraded = True
-                    self.degradation_state = "DEGRADED_FALLBACK"
-                    self.degradation_reason = err_msg
-                    self.suggested_recovery_action = recovery_action
-                    self.validation_error_message = err_msg
-                    from app.core.shared_registry import SharedModelRegistry
-
-                    SharedModelRegistry.get_instance().record_model_health(
-                        "onnx_embeddings",
-                        status="DEGRADED_FALLBACK",
-                        failure_reason=err_msg,
-                        suggested_recovery_action=recovery_action,
-                    )
+                    err_msg, _ = self._record_degraded_fallback(error=e)
                     if force_validation:
                         raise
                     logging.warning(
@@ -275,6 +256,8 @@ class SemanticEmbeddingManager:
                         err_msg,
                     )
                     self.model_path = None
+                    self._resolved_onnx_model_path = None
+                    self._resolved_onnx_file = None
                     fallback_props = get_active_model_properties(None)
                     self.signature = fallback_props[0]
                     self.dimensions = fallback_props[1]
@@ -282,6 +265,103 @@ class SemanticEmbeddingManager:
 
         # Initialize global metadata and verify profile
         self.verify_active_model()
+
+    def _resolve_onnx_file(self) -> str | None:
+        """Return the cached ONNX file for ``self.model_path`` or discover it on disk."""
+        if (
+            self._resolved_onnx_file
+            and self._resolved_onnx_model_path == self.model_path
+            and os.path.exists(self._resolved_onnx_file)
+        ):
+            return self._resolved_onnx_file
+        onnx_file = _find_onnx_model_file(self.model_path)
+        self._resolved_onnx_model_path = self.model_path
+        self._resolved_onnx_file = onnx_file
+        return onnx_file
+
+    def _classify_degraded_fallback(
+        self,
+        error: Exception | None = None,
+        message: str | None = None,
+    ) -> tuple[str, str]:
+        """Classify failure reason and recovery guidance without overwriting prior weight errors."""
+        if error is not None:
+            err_msg = message or str(error)
+            err_lower = err_msg.lower()
+            missing_ml_extra = (
+                isinstance(error, (ImportError, ModuleNotFoundError))
+                or isinstance(error.__cause__, (ImportError, ModuleNotFoundError))
+                or "onnxruntime" in err_lower
+                or "transformers" in err_lower
+            )
+            recovery_action = (
+                "INSTALL_ML_EXTRA" if missing_ml_extra else "RE_DOWNLOAD_MODEL"
+            )
+            return err_msg, recovery_action
+
+        default_msg = "Model validation failed or files are missing."
+        existing_msg = getattr(self, "validation_error_message", None)
+        existing_action = getattr(self, "suggested_recovery_action", None)
+        msg = message or existing_msg or default_msg
+        msg_lower = msg.lower()
+
+        if existing_action == "RE_DOWNLOAD_MODEL":
+            return msg, "RE_DOWNLOAD_MODEL"
+
+        has_prior_error = bool(message or existing_msg)
+        if has_prior_error:
+            missing_ml_runtime = (
+                existing_action == "INSTALL_ML_EXTRA"
+                or "onnxruntime" in msg_lower
+                or "transformers" in msg_lower
+            )
+            return (
+                msg,
+                "INSTALL_ML_EXTRA" if missing_ml_runtime else "RE_DOWNLOAD_MODEL",
+            )
+
+        import importlib.util
+
+        missing_ml_runtime = bool(
+            self.model_path
+            and os.path.exists(self.model_path)
+            and (
+                existing_action == "INSTALL_ML_EXTRA"
+                or importlib.util.find_spec("onnxruntime") is None
+            )
+        )
+        if missing_ml_runtime:
+            return (
+                "Optional 'onnxruntime' package is not installed.",
+                "INSTALL_ML_EXTRA",
+            )
+        return msg, "RE_DOWNLOAD_MODEL"
+
+    def _record_degraded_fallback(
+        self,
+        error: Exception | None = None,
+        message: str | None = None,
+    ) -> tuple[str, str]:
+        """Mark the manager invalid/degraded and report health to SharedModelRegistry."""
+        err_msg, recovery_action = self._classify_degraded_fallback(
+            error=error, message=message
+        )
+        self.is_model_valid = False
+        self.is_degraded = True
+        self.degradation_state = "DEGRADED_FALLBACK"
+        self.degradation_reason = err_msg
+        self.suggested_recovery_action = recovery_action
+        self.validation_error_message = err_msg
+
+        from app.core.shared_registry import SharedModelRegistry
+
+        SharedModelRegistry.get_instance().record_model_health(
+            "onnx_embeddings",
+            status="DEGRADED_FALLBACK",
+            failure_reason=err_msg,
+            suggested_recovery_action=recovery_action,
+        )
+        return err_msg, recovery_action
 
     @property
     def is_mock(self) -> bool:
@@ -341,28 +421,19 @@ class SemanticEmbeddingManager:
             raise ModelValidationError(f"Model path does not exist: {self.model_path}")
 
         # 2. Find the ONNX file
-        onnx_file = None
-        if os.path.isdir(self.model_path):
-            for root, _, files in os.walk(self.model_path):
-                for f in files:
-                    if f.lower().endswith(".onnx"):
-                        onnx_file = os.path.join(root, f)
-                        break
-                if onnx_file:
-                    break
-        elif self.model_path.lower().endswith(".onnx"):
-            onnx_file = self.model_path
+        onnx_file = self._resolve_onnx_file()
 
         if not onnx_file or not os.path.exists(onnx_file):
             raise ModelValidationError(
                 f"Model path does not contain a valid ONNX model file: {self.model_path}"
             )
 
-        # 3. Compute SHA-256 signature of the ONNX file
-        from app.core.resilient_file_ops import resilient_file_hash
+        # 3. Compute SHA-256 signature of the ONNX file via cached registry helper
+        from app.core.shared_registry import SharedModelRegistry
 
+        registry = SharedModelRegistry.get_instance()
         try:
-            computed_sig = resilient_file_hash(onnx_file)
+            computed_sig = registry._get_cached_file_hash(onnx_file)
         except Exception as e:
             raise ModelValidationError(
                 f"Failed to read or compute SHA-256 signature of ONNX model: {e}"
@@ -395,31 +466,16 @@ class SemanticEmbeddingManager:
                 raise ModelValidationError(f"Required tokenizer file is missing: {tf}")
 
         # 6. Check ONNX session initialization and dimensions
-        from app.core.shared_registry import SharedModelRegistry
-
-        registry = SharedModelRegistry.get_instance()
         try:
-            sess = registry.get_onnx_session(onnx_file)
-            out = sess.get_outputs()[0]
-            if not out.shape or len(out.shape) < 2:
-                raise ModelValidationError(
-                    "ONNX model output shape is incompatible (must be at least 2D)."
-                )
-            dimensions = out.shape[-1]
-            if not isinstance(dimensions, int) or dimensions <= 0:
-                raise ModelValidationError(f"Invalid model dimensions: {dimensions}")
+            registry._probe_onnx_output_dimensions(onnx_file, strict_positive_int=True)
+        except ValueError as e:
+            raise ModelValidationError(str(e)) from e
+        except (ImportError, ModuleNotFoundError) as e:
+            raise ModelValidationError(
+                f"Optional ML dependency 'onnxruntime' is not installed ({e}). "
+                "Install 'smart-autosorter[ml]' to enable semantic embeddings."
+            ) from e
         except Exception as e:
-            try:
-                registry.unload_model(f"onnx_{onnx_file}")
-            except Exception:
-                logging.debug("Could not unload ONNX model", exc_info=True)
-            if isinstance(e, ModelValidationError):
-                raise e
-            if isinstance(e, (ImportError, ModuleNotFoundError)):
-                raise ModelValidationError(
-                    f"Optional ML dependency 'onnxruntime' is not installed ({e}). "
-                    "Install 'smart-autosorter[ml]' to enable semantic embeddings."
-                ) from e
             raise ModelValidationError(
                 f"ONNX session initialization or dimension extraction failed: {e}"
             ) from e
@@ -454,6 +510,27 @@ class SemanticEmbeddingManager:
         if self._reconstruction_thread and self._reconstruction_thread.is_alive():
             self._reconstruction_thread.join(timeout=10.0)
 
+    def _reconstruct_doc_batch(
+        self, base_dir: str, docs: list[tuple[str, str]]
+    ) -> bool:
+        """Embed and upsert a chunk of documents; return False if stop was requested."""
+        batch = []
+        for filepath, text in docs:
+            with self._lock:
+                if self._stop_requested:
+                    return False
+            vector = self.generate_embedding(text)
+            batch.append((filepath, vector))
+
+        with self._lock:
+            if self._stop_requested:
+                return False
+        self.db.upsert_document_vectors(base_dir, batch, model_signature=self.signature)
+
+        # Cooperative pause to ensure UI thread remains highly responsive
+        time.sleep(0.02)
+        return True
+
     def _run_reconstruction(self, base_dir: str):
         """Background thread target for embedding generation."""
         set_low_priority()
@@ -478,24 +555,8 @@ class SemanticEmbeddingManager:
                     )
                     if not docs:
                         break
-
-                    batch = []
-                    for filepath, text in docs:
-                        with self._lock:
-                            if self._stop_requested:
-                                break
-                        vector = self.generate_embedding(text)
-                        batch.append((filepath, vector))
-
-                    with self._lock:
-                        if self._stop_requested:
-                            break
-                    self.db.upsert_document_vectors(
-                        base_dir, batch, model_signature=self.signature
-                    )
-
-                    # Cooperative pause to ensure UI thread remains highly responsive
-                    time.sleep(0.02)
+                    if not self._reconstruct_doc_batch(base_dir, docs):
+                        break
 
                 # Process in-memory tracked corrupted vectors for this base_dir
                 corrupted_paths = self.db.get_corrupted_vectors_by_base_dir(base_dir)
@@ -510,24 +571,8 @@ class SemanticEmbeddingManager:
                         docs = self.db.get_documents_by_filepaths(base_dir, chunk)
                         if not docs:
                             continue
-
-                        batch = []
-                        for filepath, text in docs:
-                            with self._lock:
-                                if self._stop_requested:
-                                    break
-                            vector = self.generate_embedding(text)
-                            batch.append((filepath, vector))
-
-                        with self._lock:
-                            if self._stop_requested:
-                                break
-                        self.db.upsert_document_vectors(
-                            base_dir, batch, model_signature=self.signature
-                        )
-
-                        # Cooperative pause to ensure UI thread remains highly responsive
-                        time.sleep(0.02)
+                        if not self._reconstruct_doc_batch(base_dir, docs):
+                            break
         except Exception as e:
             logging.error(
                 f"Error during background vector reconstruction: {e}", exc_info=True
@@ -565,12 +610,7 @@ class SemanticEmbeddingManager:
             [rng.uniform(-1.0, 1.0) for _ in range(self.dimensions)],
             dtype=np.float32,
         )
-        norm = np.linalg.norm(raw_vec)
-        if norm > 0:
-            normalized_vec = raw_vec / norm
-        else:
-            normalized_vec = raw_vec
-        return normalized_vec.tolist()
+        return _l2_normalize_vector(raw_vec)
 
     def get_embedding(self, text: str | None) -> list[float]:
         """Generate vector embedding of active model dimensions (alias for generate_embedding)."""
@@ -587,61 +627,17 @@ class SemanticEmbeddingManager:
         # If model_path is provided, we must check local ONNX model
         if self.model_path is not None:
             if not getattr(self, "is_model_valid", True):
-                import importlib.util
-
-                msg = (
-                    getattr(
-                        self,
-                        "validation_error_message",
-                        "Model validation failed or files are missing.",
-                    )
-                    or "Model validation failed or files are missing."
-                )
-                msg_lower = msg.lower()
-                missing_ml_runtime = os.path.exists(self.model_path) and (
-                    getattr(self, "suggested_recovery_action", None)
-                    == "INSTALL_ML_EXTRA"
-                    or "onnxruntime" in msg_lower
-                    or "transformers" in msg_lower
-                    or importlib.util.find_spec("onnxruntime") is None
-                )
-                rec_action = (
-                    "INSTALL_ML_EXTRA" if missing_ml_runtime else "RE_DOWNLOAD_MODEL"
-                )
-                if (
-                    missing_ml_runtime
-                    and msg == "Model validation failed or files are missing."
+                if getattr(self, "is_degraded", False) and not getattr(
+                    self, "force_validation", False
                 ):
-                    msg = "Optional 'onnxruntime' package is not installed."
-                self.is_degraded = True
-                self.degradation_state = "DEGRADED_FALLBACK"
-                self.degradation_reason = msg
-                self.suggested_recovery_action = rec_action
-                from app.core.shared_registry import SharedModelRegistry
-
-                SharedModelRegistry.get_instance().record_model_health(
-                    "onnx_embeddings",
-                    status="DEGRADED_FALLBACK",
-                    failure_reason=msg,
-                    suggested_recovery_action=rec_action,
-                )
+                    return self._generate_fallback_embedding(text)
+                msg, _ = self._record_degraded_fallback()
                 if getattr(self, "force_validation", False):
                     raise ModelValidationError(msg)
                 return self._generate_fallback_embedding(text)
 
             try:
-                onnx_file = None
-                if os.path.exists(self.model_path):
-                    if os.path.isdir(self.model_path):
-                        for root, _, files in os.walk(self.model_path):
-                            for f in files:
-                                if f.lower().endswith(".onnx"):
-                                    onnx_file = os.path.join(root, f)
-                                    break
-                            if onnx_file:
-                                break
-                    elif self.model_path.lower().endswith(".onnx"):
-                        onnx_file = self.model_path
+                onnx_file = self._resolve_onnx_file()
 
                 if onnx_file and os.path.exists(onnx_file):
                     tokenizer_path = (
@@ -742,40 +738,12 @@ class SemanticEmbeddingManager:
                     embedding_vector = embedding[0]
 
                     # L2 Normalization
-                    norm = np.linalg.norm(embedding_vector)
-                    if norm > 0:
-                        normalized_embedding = embedding_vector / norm
-                    else:
-                        normalized_embedding = embedding_vector
-
-                    return normalized_embedding.tolist()
+                    return _l2_normalize_vector(embedding_vector)
                 else:
                     raise ModelValidationError("Model ONNX file not found.")
 
             except Exception as e:
-                err_msg = str(e)
-                err_lower = err_msg.lower()
-                missing_ml_extra = (
-                    isinstance(e, (ImportError, ModuleNotFoundError))
-                    or isinstance(e.__cause__, (ImportError, ModuleNotFoundError))
-                    or "onnxruntime" in err_lower
-                    or "transformers" in err_lower
-                )
-                recovery_action = (
-                    "INSTALL_ML_EXTRA" if missing_ml_extra else "RE_DOWNLOAD_MODEL"
-                )
-                self.is_degraded = True
-                self.degradation_state = "DEGRADED_FALLBACK"
-                self.degradation_reason = err_msg
-                self.suggested_recovery_action = recovery_action
-                from app.core.shared_registry import SharedModelRegistry
-
-                SharedModelRegistry.get_instance().record_model_health(
-                    "onnx_embeddings",
-                    status="DEGRADED_FALLBACK",
-                    failure_reason=err_msg,
-                    suggested_recovery_action=recovery_action,
-                )
+                self._record_degraded_fallback(error=e)
                 if isinstance(e, ModelValidationError) and getattr(
                     self, "force_validation", False
                 ):
@@ -860,6 +828,8 @@ class SemanticEmbeddingManager:
         # 6. Securely upsert newly generated embeddings back to the database in chunks of 50
         new_vectors_to_upsert = []
         for fp, text in resolved_texts.items():
+            if getattr(self, "is_degraded", False):
+                break
             try:
                 vec = self.generate_embedding(text)
                 if (

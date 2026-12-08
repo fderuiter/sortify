@@ -1234,3 +1234,152 @@ def test_session_startup_missing_vocab_and_missing_onnxruntime_degrades_to_tfidf
             assert len(plan2) > 0
         finally:
             session2.close()
+
+
+def test_cold_init_walks_and_hashes_onnx_once(db, temp_dir):
+    """Cold SemanticEmbeddingManager.__init__ walks model_path once and hashes model.onnx once."""
+    import os
+    from unittest.mock import MagicMock, patch
+
+    from app.core.hashes_registry import HASHES
+    from app.core.semantic_embeddings import (
+        _model_properties_cache,
+        _model_properties_cache_lock,
+    )
+    from app.core.shared_registry import SharedModelRegistry
+
+    model_dir = temp_dir / "cold_single_pass_model"
+    model_dir.mkdir()
+    onnx_file = model_dir / "model.onnx"
+    onnx_file.write_bytes(b"cold-init-onnx-bytes")
+    (model_dir / "vocab.txt").write_text("[PAD]\n", encoding="utf-8")
+    (model_dir / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+
+    expected_hash = HASHES["model_download"]["model.onnx"]
+    registry = SharedModelRegistry.get_instance()
+    registry.unload_all_models()
+    with _model_properties_cache_lock:
+        _model_properties_cache.clear()
+
+    mock_session = MagicMock()
+    out_node = MagicMock()
+    out_node.shape = [1, 4, 384]
+    mock_session.get_outputs.return_value = [out_node]
+    mock_ort = MagicMock()
+    mock_ort.InferenceSession.return_value = mock_session
+
+    walk_calls = 0
+    real_walk = os.walk
+
+    def counting_walk(path, *args, **kwargs):
+        nonlocal walk_calls
+        if str(path) == str(model_dir):
+            walk_calls += 1
+        return real_walk(path, *args, **kwargs)
+
+    hash_calls = 0
+
+    def counting_hash(path):
+        nonlocal hash_calls
+        if str(path) == str(onnx_file):
+            hash_calls += 1
+        return expected_hash
+
+    with (
+        patch.dict(sys.modules, {"onnxruntime": mock_ort}),
+        patch("os.walk", side_effect=counting_walk),
+        patch(
+            "app.core.resilient_file_ops.resilient_file_hash",
+            side_effect=counting_hash,
+        ),
+    ):
+        manager = SemanticEmbeddingManager(
+            db, model_path=str(model_dir), force_validation=True
+        )
+        assert manager.is_model_valid is True
+        assert manager.dimensions == 384
+        assert walk_calls == 1
+        assert hash_calls == 1
+
+
+def test_runtime_inference_failure_marks_invalid_and_skips_batch_retries(db, temp_dir):
+    """Runtime ONNX error marks is_model_valid False so a 25-doc batch runs 1 attempt instead of 25."""
+    from unittest.mock import MagicMock, patch
+
+    from app.core.shared_registry import SharedModelRegistry
+
+    model_dir = temp_dir / "runtime_fail_model"
+    model_dir.mkdir()
+    (model_dir / "model.onnx").write_bytes(b"runtime-fail-onnx")
+
+    registry = SharedModelRegistry.get_instance()
+    registry.unload_all_models()
+
+    manager = SemanticEmbeddingManager(
+        db, model_path=str(model_dir), bypass_validation=True
+    )
+    manager.is_model_valid = True
+    manager.is_degraded = False
+
+    registry._models[f"tokenizer_{model_dir}"] = lambda text, **kw: {
+        "input_ids": [[1, 2, 3]],
+        "attention_mask": [[1, 1, 1]],
+    }
+
+    mock_session = MagicMock()
+    mock_session.get_inputs.return_value = []
+    mock_session.run.side_effect = RuntimeError("ONNX runtime execution error")
+
+    filepaths = [f"/docs/doc_{i}.txt" for i in range(25)]
+    for fp in filepaths:
+        db.upsert_document(
+            str(temp_dir), fp, f"Document content for {fp}", f"hash_{fp}"
+        )
+
+    with patch.object(registry, "get_onnx_session", return_value=mock_session):
+        vectors = manager.get_vectors_batch(str(temp_dir), filepaths, regenerate=True)
+
+    assert manager.is_model_valid is False
+    assert manager.is_degraded is True
+    assert manager.degradation_state == "DEGRADED_FALLBACK"
+    assert mock_session.run.call_count == 1
+    assert vectors == {}
+
+
+def test_missing_onnxruntime_after_weight_error_preserves_re_download_model(
+    db, temp_dir, monkeypatch
+):
+    """Missing onnxruntime after a prior weight validation error preserves RE_DOWNLOAD_MODEL."""
+    import importlib.util
+
+    from app.core.shared_registry import SharedModelRegistry
+
+    model_dir = temp_dir / "weight_error_model"
+    model_dir.mkdir()
+    (model_dir / "model.onnx").write_bytes(b"corrupted-weight-bytes")
+
+    manager = SemanticEmbeddingManager(
+        db, model_path=str(model_dir), bypass_validation=True
+    )
+    manager.is_model_valid = False
+    manager.is_degraded = False
+    manager.validation_error_message = (
+        "Model SHA-256 signature mismatch or unrecognized."
+    )
+    manager.suggested_recovery_action = "RE_DOWNLOAD_MODEL"
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, pkg=None: (
+            None if name == "onnxruntime" else real_find_spec(name, pkg)
+        ),
+    )
+
+    vec = manager.generate_embedding("Quarterly financial invoice")
+    assert len(vec) == manager.dimensions
+    assert manager.suggested_recovery_action == "RE_DOWNLOAD_MODEL"
+    health = SharedModelRegistry.get_instance().get_model_health("onnx_embeddings")
+    assert health["status"] == "DEGRADED_FALLBACK"
+    assert health["suggested_recovery_action"] == "RE_DOWNLOAD_MODEL"

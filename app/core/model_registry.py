@@ -33,6 +33,7 @@ class SharedModelRegistry:
         self._models = {}
         self._expected_hashes = {}
         self._model_health = {}
+        self._file_hash_cache: dict[tuple[str, int, int, Any], str] = {}
         self._cached_settings = None
         self.apply_onnx_thread_limits()
         try:
@@ -159,6 +160,76 @@ class SharedModelRegistry:
                 self._models[model_id] = session
             return session
 
+    def _get_cached_file_hash(self, file_path: str) -> str:
+        """Compute or return a cached SHA-256 digest keyed by path, size, mtime, and hash callable.
+
+        Hashing always runs outside ``self._lock`` so concurrent callers are not blocked.
+        """
+        from app.core.resilient_file_ops import resilient_file_hash
+
+        abs_path = os.path.abspath(file_path)
+        try:
+            stat_result = os.stat(abs_path)
+        except OSError:
+            return resilient_file_hash(file_path)
+
+        hash_callable_key: Any = resilient_file_hash
+        try:
+            hash(hash_callable_key)
+        except TypeError:
+            hash_callable_key = id(resilient_file_hash)
+
+        cache_key = (
+            abs_path,
+            stat_result.st_size,
+            stat_result.st_mtime_ns,
+            hash_callable_key,
+        )
+        with self._lock:
+            cached = self._file_hash_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        digest = resilient_file_hash(file_path)
+        with self._lock:
+            if len(self._file_hash_cache) >= 512:
+                self._file_hash_cache.clear()
+            self._file_hash_cache[cache_key] = digest
+        return digest
+
+    def _probe_onnx_output_dimensions(
+        self,
+        onnx_file: str,
+        *,
+        strict_positive_int: bool = True,
+        default_dimensions: int = 384,
+    ) -> int:
+        """Load an ONNX session, verify >=2D output shape, and return output dimensions.
+
+        Unloads the cached ONNX session whenever session loading or output validation fails.
+        """
+        try:
+            sess = self.get_onnx_session(onnx_file)
+            out = sess.get_outputs()[0]
+            if not out.shape or len(out.shape) < 2:
+                raise ValueError(
+                    "ONNX model output shape is incompatible (must be at least 2D)."
+                )
+            dimensions = out.shape[-1]
+            if not isinstance(dimensions, int) or (
+                strict_positive_int and dimensions <= 0
+            ):
+                if strict_positive_int:
+                    raise ValueError(f"Invalid model dimensions: {dimensions}")
+                return default_dimensions
+            return dimensions
+        except Exception:
+            try:
+                self.unload_model(f"onnx_{onnx_file}")
+            except Exception:
+                logging.debug("Could not unload ONNX model", exc_info=True)
+            raise
+
     def register_expected_hashes(self, model_id: str, hashes: dict[str, str]):
         """Register expected SHA-256 hashes for files of a model."""
         with self._lock:
@@ -240,9 +311,7 @@ class SharedModelRegistry:
                         )
                         raise FileNotFoundError(reason)
 
-                    from app.core.resilient_file_ops import resilient_file_hash
-
-                    actual_hash = resilient_file_hash(file_path)
+                    actual_hash = self._get_cached_file_hash(file_path)
                     if actual_hash != expected_hash:
                         reason = f"Integrity check failed for {filename}. Expected {expected_hash}, got {actual_hash}"
                         self.record_model_health(
@@ -254,9 +323,7 @@ class SharedModelRegistry:
                         raise HashVerificationError(reason)
             else:
                 # Single file
-                from app.core.resilient_file_ops import resilient_file_hash
-
-                actual_hash = resilient_file_hash(model_path)
+                actual_hash = self._get_cached_file_hash(model_path)
                 expected_hash = (
                     expected.get(os.path.basename(model_path))
                     or list(expected.values())[0]
@@ -633,5 +700,6 @@ class SharedModelRegistry:
         with self._lock:
             self._models.clear()
             self._per_model_locks.clear()
+            self._file_hash_cache.clear()
 
         self._free_memory()

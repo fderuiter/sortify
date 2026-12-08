@@ -774,3 +774,71 @@ def test_offline_load_skips_network_advisory_when_pinned_hashes_match(
             "pinned-model", lambda resolved_dir: f"loaded:{resolved_dir}"
         )
     SecurityAdvisoryClient.reset_instance()
+
+
+def test_cold_load_model_and_florence2_hash_safetensors_once(
+    monkeypatch, isolated_home
+):
+    """Cold OfflineModelLoader.load_model and Florence2VisualProcessor.load hash model.safetensors once."""
+    from app.core import resilient_file_ops
+    from app.core.hashes_registry import HASHES
+    from app.core.security_advisory import SecurityAdvisoryClient
+
+    model_dir = isolated_home / ".smart-autosorter" / "offline_bundle" / "florence-2"
+    model_dir.mkdir(parents=True)
+    cfg_bytes = b'{"model_type": "florence2"}'
+    weights_bytes = b"florence2-safetensors-weights-payload"
+    (model_dir / "config.json").write_bytes(cfg_bytes)
+    weights_path = model_dir / "model.safetensors"
+    weights_path.write_bytes(weights_bytes)
+
+    pinned = {
+        "config.json": _sha256(cfg_bytes),
+        "model.safetensors": _sha256(weights_bytes),
+    }
+
+    monkeypatch.setitem(HASHES, "florence-2", dict(pinned))
+    SharedModelRegistry._instance = None
+    registry = SharedModelRegistry.get_instance()
+    registry.register_expected_hashes("florence-2", dict(pinned))
+    OfflineModelLoader.register_model(
+        "florence-2", expected_files=["config.json", "model.safetensors"]
+    )
+    SecurityAdvisoryClient.reset_instance()
+
+    orig_hash = resilient_file_ops.resilient_file_hash
+    safetensors_hash_calls = 0
+
+    def counting_hash(path: str) -> str:
+        nonlocal safetensors_hash_calls
+        if os.path.abspath(path) == os.path.abspath(str(weights_path)):
+            safetensors_hash_calls += 1
+        return orig_hash(path)
+
+    mock_transformers = MagicMock()
+    mock_transformers.Florence2ForConditionalGeneration.from_pretrained.return_value = (
+        MagicMock()
+    )
+    mock_transformers.Florence2Processor.from_pretrained.return_value = MagicMock()
+    mock_torch = MagicMock()
+
+    with (
+        patch.dict(
+            sys.modules, {"transformers": mock_transformers, "torch": mock_torch}
+        ),
+        patch(
+            "app.core.resilient_file_ops.resilient_file_hash",
+            side_effect=counting_hash,
+        ),
+    ):
+        # 1. Cold Florence2VisualProcessor.load hashes model.safetensors exactly once
+        processor = Florence2VisualProcessor(model_id="florence-2")
+        processor.load()
+        assert safetensors_hash_calls == 1
+
+        # 2. Subsequent OfflineModelLoader.load_model reuses cached digest (0 extra hashes)
+        loaded = OfflineModelLoader.load_model(
+            "florence-2", lambda resolved_dir: f"loaded:{resolved_dir}"
+        )
+        assert loaded == f"loaded:{model_dir}"
+        assert safetensors_hash_calls == 1
