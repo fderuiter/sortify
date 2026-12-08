@@ -131,11 +131,17 @@ Mapping of temporarily disabled learned keyword patterns to relative target fold
 
 Custom mapping of file extensions to relative category folder paths (or category folder paths to lists of file extensions) used for fallback file-type routing.
 
+### `DISABLED_EXTENSION_CATEGORIES`
+- **Type**: `dict`
+- **Default**: `{}`
+
+Mapping of temporarily disabled or staged extension category rules, preserving extension-to-folder mappings while inactive and enforcing the same validation as EXTENSION_CATEGORIES.
+
 ### `FOLDER_RULE_SCOPES`
 - **Type**: `dict`
 - **Default**: `{}`
 
-Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, and POLICIES entries, all validated against relative target path and policy constraints.
+Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, and POLICIES entries, all validated against relative target path and policy constraints.
 
 ### `POLICIES`
 - **Type**: `list[PolicyRule]`
@@ -1829,8 +1835,10 @@ positional arguments:
     add                 Add or update a keyword, learned, extension, or policy
                         rule
     remove              Remove a rule by pattern or expression
-    enable              Enable a disabled keyword, learned, or policy rule
-    disable             Disable an active keyword, learned, or policy rule
+    enable              Enable disabled keyword, learned, extension, or policy
+                        rules
+    disable             Disable active keyword, learned, extension, or policy
+                        rules
 
 options:
   -h, --help            show this help message and exit
@@ -2267,12 +2275,13 @@ usage: smart-autosorter rules enable [-h]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download] [--skip-wizard]
                                      [--non-interactive] [--folder FOLDER]
-                                     [--pattern PATTERN_OPT]
-                                     [--kind {all,keyword,learned,policy}]
+                                     [--pattern PATTERN_OPT] [--all]
+                                     [--kind {all,keyword,learned,extension,policy}]
                                      [PATTERN]
 
 positional arguments:
-  PATTERN               Rule pattern or policy expression to enable
+  PATTERN               Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or
+                        policy expression to enable
 
 options:
   -h, --help            show this help message and exit
@@ -2298,8 +2307,9 @@ options:
                         modal dialogs
   --folder FOLDER       Scope rule operation to a specific target directory
   --pattern PATTERN_OPT
-                        Rule pattern or policy expression to enable
-  --kind {all,keyword,learned,policy}
+                        Rule pattern, wildcard, or policy expression to enable
+  --all                 Enable all disabled rules matching the selected --kind
+  --kind {all,keyword,learned,extension,policy}
                         Restrict enable operation to a specific rule kind
                         (default: all)
 ```
@@ -2313,12 +2323,13 @@ usage: smart-autosorter rules disable [-h]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download] [--skip-wizard]
                                       [--non-interactive] [--folder FOLDER]
-                                      [--pattern PATTERN_OPT]
-                                      [--kind {all,keyword,learned,policy}]
+                                      [--pattern PATTERN_OPT] [--all]
+                                      [--kind {all,keyword,learned,extension,policy}]
                                       [PATTERN]
 
 positional arguments:
-  PATTERN               Rule pattern or policy expression to disable
+  PATTERN               Rule pattern, wildcard (e.g. '*.log', 'invoice*'), or
+                        policy expression to disable
 
 options:
   -h, --help            show this help message and exit
@@ -2344,8 +2355,10 @@ options:
                         modal dialogs
   --folder FOLDER       Scope rule operation to a specific target directory
   --pattern PATTERN_OPT
-                        Rule pattern or policy expression to disable
-  --kind {all,keyword,learned,policy}
+                        Rule pattern, wildcard, or policy expression to
+                        disable
+  --all                 Disable all active rules matching the selected --kind
+  --kind {all,keyword,learned,extension,policy}
                         Restrict disable operation to a specific rule kind
                         (default: all)
 ```

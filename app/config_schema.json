@@ -372,9 +372,15 @@
       "title": "Extension Categories",
       "type": "object"
     },
+    "DISABLED_EXTENSION_CATEGORIES": {
+      "additionalProperties": true,
+      "description": "Mapping of temporarily disabled or staged extension category rules, preserving extension-to-folder mappings while inactive and enforcing the same validation as EXTENSION_CATEGORIES.",
+      "title": "Disabled Extension Categories",
+      "type": "object"
+    },
     "FOLDER_RULE_SCOPES": {
       "additionalProperties": true,
-      "description": "Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, and POLICIES entries, all validated against relative target path and policy constraints.",
+      "description": "Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, and POLICIES entries, all validated against relative target path and policy constraints.",
       "title": "Folder Rule Scopes",
       "type": "object"
     },

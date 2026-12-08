@@ -678,13 +678,21 @@ class Settings(BaseSettings):
             "paths to lists of file extensions) used for fallback file-type routing."
         ),
     )
+    DISABLED_EXTENSION_CATEGORIES: dict = Field(
+        default_factory=dict,
+        description=(
+            "Mapping of temporarily disabled or staged extension category rules, preserving "
+            "extension-to-folder mappings while inactive and enforcing the same validation as "
+            "EXTENSION_CATEGORIES."
+        ),
+    )
     FOLDER_RULE_SCOPES: dict = Field(
         default_factory=dict,
         description=(
             "Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries "
             "containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, "
-            "DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, and POLICIES entries, all validated against "
-            "relative target path and policy constraints."
+            "DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, and "
+            "POLICIES entries, all validated against relative target path and policy constraints."
         ),
     )
     POLICIES: list[PolicyRule] = Field(
@@ -1280,7 +1288,7 @@ class Settings(BaseSettings):
             _probe_target_path_template(target_path)
         return v
 
-    @field_validator("EXTENSION_CATEGORIES")
+    @field_validator("EXTENSION_CATEGORIES", "DISABLED_EXTENSION_CATEGORIES")
     @classmethod
     def validate_extension_categories(cls, v: dict) -> dict:
         """Validate that custom extension category mappings use safe relative target folder paths."""
@@ -1350,16 +1358,20 @@ class Settings(BaseSettings):
                     else:
                         validated_entry[table_name] = validated_map
 
-            if "EXTENSION_CATEGORIES" in raw_scope:
-                validated_ext = dict(
-                    cls.validate_extension_categories(raw_scope["EXTENSION_CATEGORIES"])
-                )
-                if "EXTENSION_CATEGORIES" in validated_entry:
-                    merged_ext = dict(validated_entry["EXTENSION_CATEGORIES"])
-                    merged_ext.update(validated_ext)
-                    validated_entry["EXTENSION_CATEGORIES"] = merged_ext
-                else:
-                    validated_entry["EXTENSION_CATEGORIES"] = validated_ext
+            for ext_table_name in (
+                "EXTENSION_CATEGORIES",
+                "DISABLED_EXTENSION_CATEGORIES",
+            ):
+                if ext_table_name in raw_scope:
+                    validated_ext = dict(
+                        cls.validate_extension_categories(raw_scope[ext_table_name])
+                    )
+                    if ext_table_name in validated_entry:
+                        merged_ext = dict(validated_entry[ext_table_name])
+                        merged_ext.update(validated_ext)
+                        validated_entry[ext_table_name] = merged_ext
+                    else:
+                        validated_entry[ext_table_name] = validated_ext
 
             if "POLICIES" in raw_scope:
                 validated_pols = list(cls.validate_policies(raw_scope["POLICIES"]))

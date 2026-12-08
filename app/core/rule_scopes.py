@@ -17,6 +17,7 @@ FOLDER_SCOPE_RULE_KEYS: tuple[str, ...] = (
     "LEARNED_RULES",
     "DISABLED_LEARNED_RULES",
     "EXTENSION_CATEGORIES",
+    "DISABLED_EXTENSION_CATEGORIES",
     "POLICIES",
 )
 
@@ -145,8 +146,9 @@ class ScopedSettingsView:
     """Folder-scoped view over an :class:`AppSettings` (or ``Settings``) object.
 
     Reads and writes ``KEYWORD_RULES``, ``DISABLED_KEYWORD_RULES``,
-    ``LEARNED_RULES``, ``DISABLED_LEARNED_RULES``, ``EXTENSION_CATEGORIES``, and
-    ``POLICIES`` within ``FOLDER_RULE_SCOPES[scope_key]``, while delegating all
+    ``LEARNED_RULES``, ``DISABLED_LEARNED_RULES``, ``EXTENSION_CATEGORIES``,
+    ``DISABLED_EXTENSION_CATEGORIES``, and ``POLICIES`` within
+    ``FOLDER_RULE_SCOPES[scope_key]``, while delegating all
     other settings attributes and persistence methods to ``root_settings``.
     """
 
@@ -286,14 +288,15 @@ class ScopedSettingsView:
                 disabled_key="DISABLED_LEARNED_RULES",
             )
 
-        if name == "EXTENSION_CATEGORIES":
-            merged_ext = copy.deepcopy(
-                dict(getattr(self._root_settings, "EXTENSION_CATEGORIES", {}) or {})
+        if name in ("EXTENSION_CATEGORIES", "DISABLED_EXTENSION_CATEGORIES"):
+            return copy.deepcopy(
+                self._merge_active_disabled_table(
+                    scope_entry,
+                    name=name,
+                    active_key="EXTENSION_CATEGORIES",
+                    disabled_key="DISABLED_EXTENSION_CATEGORIES",
+                )
             )
-            merged_ext.update(
-                copy.deepcopy(dict(scope_entry.get("EXTENSION_CATEGORIES", {}) or {}))
-            )
-            return merged_ext
 
         # POLICIES
         g_pols = [
