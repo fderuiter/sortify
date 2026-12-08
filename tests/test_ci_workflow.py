@@ -1127,6 +1127,24 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Run Pre-Commit Hygiene Hooks",
+        "ci_needle": "uv run pre-commit run",
+        "hook_ids": (
+            "check-added-large-files",
+            "check-case-conflict",
+            "check-json",
+            "check-toml",
+            "check-yaml",
+            "check-merge-conflict",
+            "debug-statements",
+            "forbid-cache-files",
+        ),
+        "hook_needle": "check-added-large-files",
+        "agents_needle": "uv run pre-commit run",
+        "contributing_needle": "uv run pre-commit run",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Validate External Links",
         "ci_needle": "scripts/validate_links.py --local-only",
         "hook_ids": ("validate-links",),
@@ -1227,7 +1245,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 17
+    assert len(_OFFLINE_CI_GATE_SPECS) == 18
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1286,7 +1304,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 17 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 18 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1348,6 +1366,67 @@ def test_offline_ci_gates_precommit_and_docs_parity():
                 agents_md,
                 contributing_md.replace(token, ""),
             )
+
+
+def test_static_checks_runs_all_eight_precommit_hygiene_hooks_and_agents_md_parity():
+    """Verify CI static-checks runs all eight hygiene hooks and AGENTS.md documents uv audit, hygiene hooks, and merge drivers."""
+    expected_hygiene_hooks = (
+        "check-added-large-files",
+        "check-case-conflict",
+        "check-json",
+        "check-toml",
+        "check-yaml",
+        "check-merge-conflict",
+        "debug-statements",
+        "forbid-cache-files",
+    )
+
+    repo_root = Path(__file__).resolve().parent.parent
+    workflow = _load_ci_workflow()
+    precommit_cfg = yaml.safe_load(
+        (repo_root / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    )
+    agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+
+    local_repo = next(r for r in precommit_cfg["repos"] if r.get("repo") == "local")
+    hook_ids = {h["id"] for h in local_repo["hooks"]}
+    for hook_id in expected_hygiene_hooks:
+        assert hook_id in hook_ids, (
+            f"Missing hygiene hook {hook_id!r} in .pre-commit-config.yaml"
+        )
+
+    static_steps = workflow["jobs"]["static-checks"]["steps"]
+    hygiene_step = next(
+        (s for s in static_steps if s.get("name") == "Run Pre-Commit Hygiene Hooks"),
+        None,
+    )
+    assert hygiene_step is not None, (
+        "Missing 'Run Pre-Commit Hygiene Hooks' step in static-checks"
+    )
+    assert hygiene_step.get("continue-on-error") is not True
+    hygiene_run = str(hygiene_step.get("run", ""))
+    assert "uv run pre-commit run" in hygiene_run
+    assert "--all-files" in hygiene_run
+    assert "|| true" not in hygiene_run
+    for hook_id in expected_hygiene_hooks:
+        assert hook_id in hygiene_run, f"CI hygiene step omits hook {hook_id!r}"
+
+    audit_step = next(
+        (s for s in static_steps if s.get("name") == "Run Dependency Audit"),
+        None,
+    )
+    assert audit_step is not None, (
+        "Missing 'Run Dependency Audit' step in static-checks"
+    )
+    audit_cmd = str(audit_step.get("run", "")).strip()
+    assert audit_cmd in agents_md, (
+        f"AGENTS.md must document CI dependency audit command {audit_cmd!r}"
+    )
+    for hook_id in expected_hygiene_hooks:
+        assert hook_id in agents_md, f"AGENTS.md must document hygiene hook {hook_id!r}"
+    assert "snapshot-json" in agents_md and "snapshot-svg" in agents_md, (
+        "AGENTS.md must document snapshot merge driver registration via scripts/install_git_hooks.py"
+    )
 
 
 def test_gitleaks_config_fails_closed_on_missing_extend_or_blanket_exclusions():

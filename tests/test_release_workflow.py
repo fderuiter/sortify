@@ -519,10 +519,12 @@ def test_release_workflow_smoke_test_before_archiving():
         build_job.get("env") or {}
     ).get("PYTHON_KEYRING_BACKEND")
     assert keyring_backend == "keyring.backends.fail.Keyring"
+    assert (smoke_step.get("env") or {}).get("CPU_BUILD") == "1"
 
     run_script = smoke_step.get("run", "")
     assert "smart-autosorter" in run_script
     assert "--smoke-test" in run_script
+    assert "--help" in run_script
     assert "smoke_test_error.txt" in run_script
     assert "sys.exit(" in run_script
 

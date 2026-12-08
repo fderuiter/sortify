@@ -852,13 +852,30 @@ def test_install_git_hooks_handles_standard_repo_and_core_hookspath(
     hook_file = std_repo / ".git" / "hooks" / "pre-commit"
     assert hook_file.is_file()
     assert os.access(hook_file, os.X_OK) or os.name == "nt"
+    assert (
+        _git(std_repo, "config", "--local", "--get", "merge.snapshot-json.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P"
+    )
+    assert (
+        _git(std_repo, "config", "--local", "--get", "merge.snapshot-svg.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P"
+    )
 
     # 2. Sandbox repository where Git sets core.hooksPath exits 0 cleanly without error
+    # and still configures snapshot merge drivers
     sandbox_repo = tmp_path / "sandbox_repo"
     _init_temp_repo(sandbox_repo)
     _git(sandbox_repo, "config", "core.hooksPath", "/dev/null")
     assert install_git_hooks(repo_root=sandbox_repo) == 0
     assert not (sandbox_repo / ".git" / "hooks" / "pre-commit").exists()
+    assert (
+        _git(sandbox_repo, "config", "--local", "--get", "merge.snapshot-json.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=json %O %A %B %P"
+    )
+    assert (
+        _git(sandbox_repo, "config", "--local", "--get", "merge.snapshot-svg.driver")
+        == "uv run python scripts/snapshot_merge_driver.py --mode=svg %O %A %B %P"
+    )
 
 
 def test_pr_adding_key_fixture_and_redaction_test_stays_low_risk_eligible():

@@ -200,8 +200,99 @@ def write_smoke_test_error(message, include_traceback=False):
             logger.error("All diagnostic log write options failed.")
 
 
+_SMOKE_TEST_ML_MODULES: tuple[str, ...] = (
+    "torch",
+    "easyocr",
+    "transformers",
+    "onnxruntime",
+    "llama_cpp",
+    "scipy",
+    "sklearn",
+    "numpy",
+    "pandas",
+    "PIL",
+)
+
+
+def _has_build_marker(marker_name: str) -> bool:
+    """Return True if an environment flag or packaged build marker file is active."""
+    if os.environ.get(marker_name) == "1":
+        return True
+
+    from app.core.path_utils import get_base_path, get_meipass_dir, is_packaged
+
+    mei = get_meipass_dir() or ""
+    try:
+        base = get_base_path(__file__)
+    except OSError:
+        base = ""
+    exe_dir = os.path.dirname(sys.executable) if is_packaged() else ""
+
+    candidates = [
+        os.path.join(mei, marker_name) if mei else "",
+        os.path.join(mei, "_internal", marker_name) if mei else "",
+        os.path.join(base, marker_name) if base else "",
+        os.path.join(base, "_internal", marker_name) if base else "",
+        os.path.join(exe_dir, marker_name) if exe_dir else "",
+        os.path.join(exe_dir, "_internal", marker_name) if exe_dir else "",
+    ]
+    return any(c and os.path.exists(c) for c in candidates)
+
+
+def _verify_smoke_test_ml(*, require_cpu_torch: bool) -> None:
+    """Verify core ML module imports, ML availability, and optional CPU-only PyTorch."""
+    import importlib
+
+    for module_name in _SMOKE_TEST_ML_MODULES:
+        try:
+            importlib.import_module(module_name)
+        except (ImportError, OSError, RuntimeError) as exc:
+            raise RuntimeError(
+                f"Required ML module '{module_name}' failed to import: {exc}"
+            ) from exc
+
+    from app.core.verifier import is_ml_available
+
+    if not is_ml_available():
+        raise RuntimeError("is_ml_available() returned False in non-lite smoke test.")
+    print("Verified core ML imports and is_ml_available() == True.")
+
+    if require_cpu_torch:
+        import torch
+
+        if torch.cuda.is_available():
+            raise RuntimeError(
+                "Expected CPU-only PyTorch, but torch.cuda.is_available() returned True."
+            )
+        torch_version = str(getattr(torch, "__version__", ""))
+        if sys.platform in ("linux", "win32") and "+cpu" not in torch_version:
+            raise RuntimeError(
+                f"Expected CPU-only PyTorch (+cpu) on {sys.platform}, got: {torch_version}"
+            )
+        if "+cu" in torch_version or "cuda" in torch_version.lower():
+            raise RuntimeError(
+                f"Unexpected CUDA PyTorch build detected: {torch_version}"
+            )
+        print(f"Verified CPU-only PyTorch: {torch_version}")
+
+
+def _verify_smoke_test_cli_and_tui() -> None:
+    """Verify headless CLI parser construction and TUI module import readiness."""
+    import importlib
+
+    parser = build_parser()
+    parsed = parser.parse_args(["--smoke-test"])
+    if not getattr(parsed, "smoke_test", False):
+        raise RuntimeError("CLI parser failed to parse --smoke-test flag.")
+
+    tui_module = importlib.import_module("app.ui.tui")
+    if not callable(getattr(tui_module, "run_tui", None)):
+        raise RuntimeError("TUI module app.ui.tui is missing callable run_tui.")
+    print("Verified headless CLI parser and TUI module import readiness.")
+
+
 def run_smoke_test():
-    """Run a complete database smoke test to verify SQLCipher encryption and connectivity."""
+    """Run a complete smoke test verifying SQLCipher, ML runtime (when non-lite), and CLI/TUI readiness."""
     print("Starting automated database connection and encryption smoke test...")
     import tempfile
 
@@ -268,6 +359,19 @@ def run_smoke_test():
                 write_smoke_test_error(err_msg, include_traceback=False)
                 sys.exit(1)
             print(f"Verified SQLCipher active version: {ver[0]}")
+
+        from app.core.path_utils import is_packaged
+
+        is_lite_build = _has_build_marker("LITE_BUILD")
+        is_cpu_build = _has_build_marker("CPU_BUILD")
+        require_ml = not is_lite_build and (is_packaged() or is_cpu_build)
+
+        if require_ml:
+            _verify_smoke_test_ml(require_cpu_torch=is_cpu_build)
+        else:
+            print("Skipping ML smoke test assertions (lite or unpackaged environment).")
+
+        _verify_smoke_test_cli_and_tui()
 
         print("Smoke test successfully completed. Encryption is active and verified!")
         sys.exit(0)
