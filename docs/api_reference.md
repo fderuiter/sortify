@@ -12,6 +12,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.cli
 
+## `app.cli.confirmation`
+
+::: app.cli.confirmation
+
 ## `app.cli.error_emitter`
 
 ::: app.cli.error_emitter

@@ -289,7 +289,7 @@ def test_purge_command(temp_ledger, capsys, monkeypatch):
     )
     with pytest.raises(SystemExit) as exc:
         handle_ledger_command(args_prompt, settings)
-    assert exc.value.code == 1
+    assert exc.value.code == 2
 
     # Purge prompt cancelled
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)

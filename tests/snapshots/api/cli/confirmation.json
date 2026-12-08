@@ -1,0 +1,154 @@
+{
+  "_metadata": {
+    "checksum": "78bd1ccb51ce91279176de5b09a6253df713560ed33dadd8dd58a167a69313e6"
+  },
+  "classes": [],
+  "cli": [
+    {
+      "args": [
+        "-y",
+        "--yes"
+      ],
+      "caller": "parser",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "yes_help or 'Confirm destructive operation without prompting'"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--dry-run"
+      ],
+      "caller": "parser",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "dry_run_help or 'Preview affected items without making any changes'"
+      },
+      "method": "add_argument"
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "add_confirmation_args",
+      "parameters": [
+        {
+          "annotation": "argparse.ArgumentParser",
+          "default": null,
+          "name": "parser"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "add_yes"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "add_dry_run"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "yes_help"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "dry_run_help"
+        }
+      ],
+      "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "is_non_interactive",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace | None",
+          "default": "None",
+          "name": "args"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "is_json"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "require_confirmation",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "prompt"
+        },
+        {
+          "annotation": "argparse.Namespace | None",
+          "default": "None",
+          "name": "args"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "confirmed"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "is_json"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "non_interactive_message"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "hint"
+        },
+        {
+          "annotation": "str",
+          "default": "'Operation cancelled.'",
+          "name": "cancel_message"
+        },
+        {
+          "annotation": "Sequence[str] | None",
+          "default": "None",
+          "name": "preview_lines"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "quiet"
+        },
+        {
+          "annotation": "dict[str, Any] | None",
+          "default": "None",
+          "name": "extra"
+        }
+      ],
+      "returns": "None"
+    }
+  ]
+}

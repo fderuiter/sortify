@@ -427,6 +427,7 @@ def test_all_ten_cli_subcommands_and_tui_accept_profile_and_settings_file_sharin
         [
             "undo",
             "--latest",
+            "--yes",
             "--settings-file",
             str(alt_settings),
             "--json",
@@ -979,6 +980,7 @@ def test_rules_cli_crud_subcommands_in_text_and_json_modes(
             str(folder_a),
             "--profile",
             "ops",
+            "--yes",
             "--json",
         ],
         env=env,
@@ -995,6 +997,7 @@ def test_rules_cli_crud_subcommands_in_text_and_json_modes(
             str(folder_a),
             "--profile",
             "ops",
+            "--yes",
         ],
         env=env,
     )

@@ -609,6 +609,8 @@ def _resolve_rules_target_settings(
             want_fp = os.path.normcase(os.path.abspath(resolved_fp))
             if curr_fp != want_fp:
                 root_settings = AppSettings(filepath=resolved_fp)
+                if getattr(default_settings, "_non_interactive", False):
+                    object.__setattr__(root_settings, "_non_interactive", True)
 
     raw_folder = getattr(args, "folder", None)
     if raw_folder is not None and str(raw_folder).strip():

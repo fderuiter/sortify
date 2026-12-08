@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
 
@@ -201,6 +202,11 @@ def register_crud_subparsers(
         default="all",
         help="Restrict removal to a specific rule kind (default: all)",
     )
+    add_confirmation_args(
+        p_remove,
+        yes_help="Confirm removing matching rules without prompting",
+        dry_run_help="Preview matching rules that would be removed without saving settings",
+    )
 
     p_enable = rules_subparsers.add_parser(
         "enable",
@@ -274,6 +280,11 @@ def register_crud_subparsers(
         choices=["all", *_VALID_RULE_KINDS],
         default="all",
         help="Restrict disable operation to a specific rule kind (default: all)",
+    )
+    add_confirmation_args(
+        p_disable,
+        yes_help="Confirm bulk disabling rules without prompting",
+        dry_run_help="Preview matching rules that would be disabled without saving settings",
     )
 
 
@@ -815,7 +826,10 @@ def handle_rules_crud_subcommand(
     if rules_cmd == "remove":
         pattern = _extract_pattern_arg(args, subcmd="remove", json_mode=is_json)
         kind_filter = str(getattr(args, "kind", "all") or "all").lower()
+        dry_run = bool(getattr(args, "dry_run", False))
+        assume_yes = bool(getattr(args, "yes", False))
         removed_items: list[dict[str, Any]] = []
+        pending_updates: dict[str, Any] = {}
 
         if kind_filter in ("all", "keyword"):
             active_kw = dict(getattr(target_view, "KEYWORD_RULES", {}) or {})
@@ -823,7 +837,7 @@ def handle_rules_crud_subcommand(
             k_act = _find_dict_key_case_insensitive(active_kw, pattern)
             if k_act is not None:
                 tgt = active_kw.pop(k_act)
-                target_view.KEYWORD_RULES = active_kw
+                pending_updates["KEYWORD_RULES"] = active_kw
                 removed_items.append(
                     {
                         "kind": "keyword",
@@ -835,7 +849,7 @@ def handle_rules_crud_subcommand(
             k_dis = _find_dict_key_case_insensitive(disabled_kw, pattern)
             if k_dis is not None:
                 tgt = disabled_kw.pop(k_dis)
-                target_view.DISABLED_KEYWORD_RULES = disabled_kw
+                pending_updates["DISABLED_KEYWORD_RULES"] = disabled_kw
                 removed_items.append(
                     {
                         "kind": "keyword",
@@ -862,7 +876,7 @@ def handle_rules_crud_subcommand(
                             "status": "active",
                         }
                     )
-                target_view.LEARNED_RULES = active_learned
+                pending_updates["LEARNED_RULES"] = active_learned
             matched_dis = _find_learned_keys(disabled_learned, pattern)
             if matched_dis:
                 for k_l in matched_dis:
@@ -875,7 +889,7 @@ def handle_rules_crud_subcommand(
                             "status": "disabled",
                         }
                     )
-                target_view.DISABLED_LEARNED_RULES = disabled_learned
+                pending_updates["DISABLED_LEARNED_RULES"] = disabled_learned
 
         if kind_filter in ("all", "extension"):
             for ext_attr, ext_status in (
@@ -890,7 +904,7 @@ def handle_rules_crud_subcommand(
                         break
                 if cat_match is not None:
                     old_exts = ext_cats.pop(cat_match)
-                    setattr(target_view, ext_attr, ext_cats)
+                    pending_updates[ext_attr] = ext_cats
                     removed_items.append(
                         {
                             "kind": "extension",
@@ -926,7 +940,7 @@ def handle_rules_crud_subcommand(
                                 }
                             )
                     if ext_changed:
-                        setattr(target_view, ext_attr, ext_cats)
+                        pending_updates[ext_attr] = ext_cats
 
         if kind_filter in ("all", "policy"):
             policies = [dict(p) for p in (getattr(target_view, "POLICIES", []) or [])]
@@ -947,7 +961,7 @@ def handle_rules_crud_subcommand(
                 else:
                     kept_policies.append(pol)
             if len(kept_policies) != len(policies):
-                target_view.POLICIES = kept_policies
+                pending_updates["POLICIES"] = kept_policies
 
         if not removed_items:
             emit_cli_error(
@@ -956,6 +970,57 @@ def handle_rules_crud_subcommand(
                 exit_code=1,
             )
 
+        preview_lines = [
+            f"  [{item['kind']}:{item['status']}] {item['pattern']} -> {item['target']}"
+            for item in removed_items
+        ]
+
+        if dry_run:
+            payload = {
+                "status": "removed",
+                "dry_run": True,
+                "scope": scope_label,
+                "pattern": pattern,
+                "removed_count": len(removed_items),
+                "removed": removed_items,
+            }
+            if is_json:
+                sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+                sys.stdout.flush()
+            elif not quiet:
+                print(
+                    f"Dry-run: would remove {len(removed_items)} rule(s) matching '{pattern}' (scope: {scope_label}):"
+                )
+                for line in preview_lines:
+                    print(line)
+            sys.exit(0)
+
+        require_confirmation(
+            f"Remove {len(removed_items)} rule(s) matching '{pattern}' (scope: {scope_label})? [y/N]: ",
+            args=args,
+            settings=root_settings,
+            confirmed=assume_yes,
+            is_json=is_json,
+            non_interactive_message=(
+                f"Removing {len(removed_items)} rule(s) matching '{pattern}' "
+                f"(scope: {scope_label}) requires confirmation in non-interactive mode."
+            ),
+            hint="Re-run with --yes (-y) to confirm, or --dry-run to preview.",
+            cancel_message="Rule removal cancelled.",
+            preview_lines=[
+                f"Rules to remove ({len(removed_items)}, scope: {scope_label}):",
+                *preview_lines,
+            ],
+            quiet=quiet,
+            extra={
+                "scope": scope_label,
+                "pattern": pattern,
+                "removed_count": len(removed_items),
+            },
+        )
+
+        for attr_name, attr_val in pending_updates.items():
+            setattr(target_view, attr_name, attr_val)
         root_settings.flush()
         payload = {
             "status": "removed",
@@ -976,6 +1041,8 @@ def handle_rules_crud_subcommand(
     if rules_cmd in ("enable", "disable"):
         enable_mode = rules_cmd == "enable"
         match_all = bool(getattr(args, "match_all", False))
+        dry_run = bool(getattr(args, "dry_run", False)) if not enable_mode else False
+        assume_yes = bool(getattr(args, "yes", False)) if not enable_mode else False
         raw_pat_pos = getattr(args, "pattern_pos", None)
         raw_pat_opt = getattr(args, "pattern_opt", None)
         has_explicit_pattern = bool(
@@ -995,6 +1062,7 @@ def handle_rules_crud_subcommand(
         has_wildcard = any(ch in pattern for ch in ("*", "?", "["))
         kind_filter = str(getattr(args, "kind", "all") or "all").lower()
         updated_items: list[dict[str, Any]] = []
+        pending_updates = {}
 
         def _pattern_matches(candidate: str) -> bool:
             if match_all:
@@ -1056,8 +1124,8 @@ def handle_rules_crud_subcommand(
                                 "status": "active",
                             }
                         )
-                    target_view.KEYWORD_RULES = active_kw
-                    target_view.DISABLED_KEYWORD_RULES = disabled_kw
+                    pending_updates["KEYWORD_RULES"] = active_kw
+                    pending_updates["DISABLED_KEYWORD_RULES"] = disabled_kw
                 elif not match_all:
                     matched_act = [k for k in active_kw if _pattern_matches(k)]
                     for k_act in matched_act:
@@ -1085,8 +1153,8 @@ def handle_rules_crud_subcommand(
                                 "status": "disabled",
                             }
                         )
-                    target_view.KEYWORD_RULES = active_kw
-                    target_view.DISABLED_KEYWORD_RULES = disabled_kw
+                    pending_updates["KEYWORD_RULES"] = active_kw
+                    pending_updates["DISABLED_KEYWORD_RULES"] = disabled_kw
                 elif not match_all:
                     matched_dis = [k for k in disabled_kw if _pattern_matches(k)]
                     for k_dis in matched_dis:
@@ -1126,8 +1194,8 @@ def handle_rules_crud_subcommand(
                                 "status": "active",
                             }
                         )
-                    target_view.LEARNED_RULES = active_learned
-                    target_view.DISABLED_LEARNED_RULES = disabled_learned
+                    pending_updates["LEARNED_RULES"] = active_learned
+                    pending_updates["DISABLED_LEARNED_RULES"] = disabled_learned
                 elif not match_all:
                     matched_act = _match_learned_dict(active_learned)
                     for k_l in matched_act:
@@ -1155,8 +1223,8 @@ def handle_rules_crud_subcommand(
                                 "status": "disabled",
                             }
                         )
-                    target_view.LEARNED_RULES = active_learned
-                    target_view.DISABLED_LEARNED_RULES = disabled_learned
+                    pending_updates["LEARNED_RULES"] = active_learned
+                    pending_updates["DISABLED_LEARNED_RULES"] = disabled_learned
                 elif not match_all:
                     matched_dis = _match_learned_dict(disabled_learned)
                     for k_l in matched_dis:
@@ -1195,8 +1263,8 @@ def handle_rules_crud_subcommand(
                                 "status": "active",
                             }
                         )
-                    target_view.EXTENSION_CATEGORIES = active_ext
-                    target_view.DISABLED_EXTENSION_CATEGORIES = disabled_ext
+                    pending_updates["EXTENSION_CATEGORIES"] = active_ext
+                    pending_updates["DISABLED_EXTENSION_CATEGORIES"] = disabled_ext
                 elif not match_all:
                     for k_e, val in active_ext.items():
                         if _ext_entry_matches(k_e, val):
@@ -1228,8 +1296,8 @@ def handle_rules_crud_subcommand(
                                 "status": "disabled",
                             }
                         )
-                    target_view.EXTENSION_CATEGORIES = active_ext
-                    target_view.DISABLED_EXTENSION_CATEGORIES = disabled_ext
+                    pending_updates["EXTENSION_CATEGORIES"] = active_ext
+                    pending_updates["DISABLED_EXTENSION_CATEGORIES"] = disabled_ext
                 elif not match_all:
                     for k_e, val in disabled_ext.items():
                         if _ext_entry_matches(k_e, val):
@@ -1267,7 +1335,7 @@ def handle_rules_crud_subcommand(
                     }
                 )
             if pol_changed:
-                target_view.POLICIES = policies
+                pending_updates["POLICIES"] = policies
 
         if not updated_items and not match_all:
             emit_cli_error(
@@ -1276,8 +1344,65 @@ def handle_rules_crud_subcommand(
                 exit_code=1,
             )
 
-        root_settings.flush()
         status_verb = "enabled" if enable_mode else "disabled"
+        if dry_run:
+            payload = {
+                "status": status_verb,
+                "dry_run": True,
+                "scope": scope_label,
+                "pattern": pattern,
+                "all": match_all,
+                "updated_count": len(updated_items),
+                "updated": updated_items,
+            }
+            if is_json:
+                sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+                sys.stdout.flush()
+            elif not quiet:
+                if match_all:
+                    print(
+                        f"Dry-run: would disable {len(updated_items)} rule(s) (scope: {scope_label})."
+                    )
+                else:
+                    print(
+                        f"Dry-run: would disable {len(updated_items)} rule(s) matching '{pattern}' (scope: {scope_label})."
+                    )
+                for item in updated_items:
+                    print(f"  [{item['kind']}] {item['pattern']} -> {item['target']}")
+            sys.exit(0)
+
+        if not enable_mode and match_all:
+            preview_lines = [
+                f"  [{item['kind']}] {item['pattern']} -> {item['target']}"
+                for item in updated_items
+            ]
+            require_confirmation(
+                f"Disable {len(updated_items)} active rule(s) (scope: {scope_label})? [y/N]: ",
+                args=args,
+                settings=root_settings,
+                confirmed=assume_yes,
+                is_json=is_json,
+                non_interactive_message=(
+                    f"Disabling {len(updated_items)} active rule(s) (scope: {scope_label}) "
+                    "with --all requires confirmation in non-interactive mode."
+                ),
+                hint="Re-run with --yes (-y) to confirm, or --dry-run to preview.",
+                cancel_message="Bulk rule disable cancelled.",
+                preview_lines=[
+                    f"Active rules to disable ({len(updated_items)}, scope: {scope_label}):",
+                    *preview_lines,
+                ],
+                quiet=quiet,
+                extra={
+                    "scope": scope_label,
+                    "all": True,
+                    "updated_count": len(updated_items),
+                },
+            )
+
+        for attr_name, attr_val in pending_updates.items():
+            setattr(target_view, attr_name, attr_val)
+        root_settings.flush()
         payload = {
             "status": status_verb,
             "scope": scope_label,

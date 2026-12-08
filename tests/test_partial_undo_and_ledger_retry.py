@@ -317,7 +317,9 @@ def test_cli_undo_list_moves_dry_run_step_id_and_file_text_and_json(
     assert (workspace / "Notes" / "notes_b.txt").exists()
 
     # 3. Revert single file using --file in JSON mode
-    code, out, _ = _invoke(["undo", "--file", "Finance/invoice_a.txt", "--json"])
+    code, out, _ = _invoke(
+        ["undo", "--file", "Finance/invoice_a.txt", "--yes", "--json"]
+    )
     assert code == 0
     undo_a_json = json.loads(out)
     assert undo_a_json["status"] == "success"
@@ -331,7 +333,9 @@ def test_cli_undo_list_moves_dry_run_step_id_and_file_text_and_json(
     assert sess_mid["status"] == "partially_rolled_back"
 
     # 4. Revert remaining move using --step-id in text mode (defaults to --latest partially_rolled_back session)
-    code, _, err_txt = _invoke(["undo", "--step-id", str(step_map["notes_b.txt"])])
+    code, _, err_txt = _invoke(
+        ["undo", "--step-id", str(step_map["notes_b.txt"]), "--yes"]
+    )
     assert code == 0
     assert "Undo completed successfully" in err_txt
     assert file_b.exists()

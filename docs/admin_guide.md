@@ -1000,9 +1000,9 @@ usage: smart-autosorter undo [-h]
                              [--prefetch-without-runtime] [--skip-wizard]
                              [--non-interactive] [--session-id SESSION_ID]
                              [--list] [--latest] [--export PATH] [--force]
-                             [--list-moves] [--dry-run] [--step-id STEP_IDS]
-                             [--file FILES] [-f {csv,json}]
-                             [--ledger-db LEDGER_DB]
+                             [-y] [--list-moves] [--dry-run]
+                             [--step-id STEP_IDS] [--file FILES]
+                             [-f {csv,json}] [--ledger-db LEDGER_DB]
 
 options:
   -h, --help            show this help message and exit
@@ -1036,6 +1036,7 @@ options:
   --export PATH         Export audit records for the selected session (or all
                         sessions) to CSV or JSON
   --force               Force undo even if sorted files are missing
+  -y, --yes             Confirm reverting files on disk without prompting
   --list-moves          List remaining undoable file moves for the target
                         session
   --dry-run             Preview undo outcome and potential collisions without
@@ -1346,7 +1347,8 @@ usage: smart-autosorter ledger purge [-h]
                                      [--skip-wizard] [--non-interactive]
                                      [--ledger-db LEDGER_DB]
                                      [--session-id SESSION_ID] [--completed]
-                                     [--failed] [--aborted] [--force]
+                                     [--failed] [--aborted] [-y] [--dry-run]
+                                     [--force]
 
 options:
   -h, --help            show this help message and exit
@@ -1380,7 +1382,12 @@ options:
   --completed           Purge all completed transaction records
   --failed              Purge all failed and aborted transaction records
   --aborted             Purge all aborted transaction records
-  --force               Bypass confirmation prompt when purging records
+  -y, --yes             Confirm purging matching ledger records without
+                        prompting
+  --dry-run             Preview matching ledger record count without deleting
+                        records
+  --force               Alias for --yes; bypass confirmation prompt when
+                        purging records
 ```
 
 ###### `ledger export`
@@ -1622,7 +1629,7 @@ usage: smart-autosorter model remove [-h]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
                                      [--skip-wizard] [--non-interactive]
-                                     [--model-dir MODEL_DIR]
+                                     [--model-dir MODEL_DIR] [-y] [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -1651,6 +1658,9 @@ options:
                         modal dialogs
   --model-dir MODEL_DIR
                         Explicit local model directory path override
+  -y, --yes             Confirm deleting cached model files without prompting
+  --dry-run             Preview local model bundle path and size without
+                        deleting files
 ```
 
 ###### `model delete`
@@ -1663,7 +1673,7 @@ usage: smart-autosorter model remove [-h]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
                                      [--skip-wizard] [--non-interactive]
-                                     [--model-dir MODEL_DIR]
+                                     [--model-dir MODEL_DIR] [-y] [--dry-run]
 
 options:
   -h, --help            show this help message and exit
@@ -1692,6 +1702,9 @@ options:
                         modal dialogs
   --model-dir MODEL_DIR
                         Explicit local model directory path override
+  -y, --yes             Confirm deleting cached model files without prompting
+  --dry-run             Preview local model bundle path and size without
+                        deleting files
 ```
 
 ##### `quarantine`
@@ -1959,8 +1972,8 @@ usage: smart-autosorter quarantine dismiss [-h]
                                            [--db-path DB_PATH]
                                            [--job-id JOB_ID]
                                            [--job-ids JOB_IDS]
-                                           [--restore-source] [--trash]
-                                           [--yes]
+                                           [--restore-source] [--trash] [-y]
+                                           [--dry-run]
                                            [JOB_ID ...]
 
 positional arguments:
@@ -1997,7 +2010,10 @@ options:
   --restore-source      Restore staged file to its original source path before
                         dismissing (default)
   --trash               Move staged copy to OS Trash before dismissing
-  --yes, -y             Confirm non-interactive dismissal without prompting
+  -y, --yes             Confirm destructive --trash dismissal without
+                        prompting
+  --dry-run             Preview quarantine items that would be dismissed
+                        without modifying files or database
 ```
 
 ##### `rules`
@@ -2455,6 +2471,7 @@ usage: smart-autosorter rules remove [-h]
                                      [--skip-wizard] [--non-interactive]
                                      [--folder FOLDER] [--pattern PATTERN_OPT]
                                      [--kind {all,keyword,learned,extension,policy}]
+                                     [-y] [--dry-run]
                                      [PATTERN]
 
 positional arguments:
@@ -2493,6 +2510,9 @@ options:
   --kind {all,keyword,learned,extension,policy}
                         Restrict removal to a specific rule kind (default:
                         all)
+  -y, --yes             Confirm removing matching rules without prompting
+  --dry-run             Preview matching rules that would be removed without
+                        saving settings
 ```
 
 ###### `rules enable`
@@ -2561,6 +2581,7 @@ usage: smart-autosorter rules disable [-h]
                                       [--folder FOLDER]
                                       [--pattern PATTERN_OPT] [--all]
                                       [--kind {all,keyword,learned,extension,policy}]
+                                      [-y] [--dry-run]
                                       [PATTERN]
 
 positional arguments:
@@ -2600,6 +2621,9 @@ options:
   --kind {all,keyword,learned,extension,policy}
                         Restrict disable operation to a specific rule kind
                         (default: all)
+  -y, --yes             Confirm bulk disabling rules without prompting
+  --dry-run             Preview matching rules that would be disabled without
+                        saving settings
 ```
 
 ### `sandbox_cli.py`
