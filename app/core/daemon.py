@@ -99,7 +99,7 @@ def _run_sorting_process_entry(
         )
         settings.load()
         daemon = ContinuousWatchdogDaemon(settings, base_dir)
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
         event_to_pass = cancel_event if cancel_event is not None else threading.Event()
         lock_timeout = float(getattr(AppSession, "folder_lock_timeout", 10.0) or 10.0)
         with FolderLock(daemon.base_dir, timeout=lock_timeout):
@@ -366,41 +366,10 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             return self._state != DaemonState.STOPPED
 
     @property
-    def _is_running(self) -> bool:
-        """Backwards compatibility accessor for running state."""
-        with self._lock:
-            return self._state != DaemonState.STOPPED
-
-    @_is_running.setter
-    def _is_running(self, value: bool) -> None:
-        with self._lock:
-            if value:
-                if self._state == DaemonState.STOPPED:
-                    self._transition_to(DaemonState.RUNNING)
-            else:
-                if self._state != DaemonState.STOPPED:
-                    self._transition_to(DaemonState.STOPPED)
-
-    @property
     def is_paused(self) -> bool:
         """Check if daemon triage processing is currently paused."""
         with self._lock:
             return self._state == DaemonState.PAUSED
-
-    @property
-    def _is_paused(self) -> bool:
-        """Backwards compatibility accessor for paused state."""
-        with self._lock:
-            return self._state == DaemonState.PAUSED
-
-    @_is_paused.setter
-    def _is_paused(self, value: bool) -> None:
-        with self._lock:
-            if value:
-                self._transition_to(DaemonState.PAUSED)
-            else:
-                if self._state == DaemonState.PAUSED:
-                    self._transition_to(DaemonState.RUNNING)
 
     def _is_cancelled(self, token: threading.Event | None = None) -> bool:
         """Cooperatively check if lifecycle token or scoped run token is cancelled."""
@@ -525,7 +494,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         )
         uptime = time.time() - self._start_time if self._start_time else 0.0
         with self._lock:
-            paused = self._is_paused
+            paused = self.is_paused
             last_error = self._inspect_worker_failure_locked()
 
         if last_error:
@@ -659,7 +628,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     def mark_pending_dirty(self):
         """Thread-safe mark of pending dirty state."""
         with self._lock:
-            if self._is_running:
+            if self.is_running:
                 self._pending_dirty = True
 
     def _resolve_event_path(self, file_path: str) -> str:
@@ -913,7 +882,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         *,
         reset_stale_queue: bool = False,
     ) -> bool:
-        if not self._is_running:
+        if not self.is_running:
             return True
         if (
             reset_stale_queue

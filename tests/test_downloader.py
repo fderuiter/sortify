@@ -1224,3 +1224,129 @@ def test_unmocked_download_manager_opener_blocked_without_breaking_global_urllib
 
     plain_opener = urllib.request.build_opener()
     assert plain_opener.open.__func__ is urllib.request.OpenerDirector.open
+
+
+@pytest.mark.parametrize("module_name", ["onnxruntime", "llama_cpp"])
+def test_is_optional_runtime_available_caches_and_resets(monkeypatch, module_name):
+    """Verify _is_optional_runtime_available caches per module and DownloadManager.reset_instance clears it."""
+    import importlib
+    import importlib.machinery
+    import importlib.util
+    import sys
+
+    from app.core.downloader import (
+        _RUNTIME_PROBE_CACHE,
+        _is_optional_runtime_available,
+        is_llama_cpp_available,
+        is_onnxruntime_available,
+    )
+
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
+    DownloadManager.reset_instance()
+    assert _RUNTIME_PROBE_CACHE == {}
+
+    probe_calls: list[str] = []
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name, pkg=None):
+        if name == module_name:
+            probe_calls.append(name)
+            return importlib.machinery.ModuleSpec(module_name, loader=None)
+        return real_find_spec(name, pkg)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+
+    public_probe = (
+        is_onnxruntime_available
+        if module_name == "onnxruntime"
+        else is_llama_cpp_available
+    )
+    assert public_probe() is True
+    assert _is_optional_runtime_available(module_name) is True
+    assert probe_calls == [module_name]
+    assert len(_RUNTIME_PROBE_CACHE) == 1
+
+    # Clearing via DownloadManager.reset_instance forces a fresh probe
+    DownloadManager.reset_instance()
+    assert _RUNTIME_PROBE_CACHE == {}
+    assert public_probe() is True
+    assert probe_calls == [module_name, module_name]
+
+    # sys.modules[module_name] = None short-circuits to False without probing
+    monkeypatch.setitem(sys.modules, module_name, None)
+    assert _is_optional_runtime_available(module_name) is False
+    assert probe_calls == [module_name, module_name]
+
+    # Loader present but import_module raises -> returns False and caches negative result
+    monkeypatch.delitem(sys.modules, module_name, raising=False)
+    DownloadManager.reset_instance()
+
+    import importlib.abc
+
+    class _DummyLoader(importlib.abc.Loader):
+        pass
+
+    fake_loader = _DummyLoader()
+
+    def failing_find_spec(name, pkg=None):
+        if name == module_name:
+            probe_calls.append(f"fail:{name}")
+            return importlib.machinery.ModuleSpec(module_name, loader=fake_loader)
+        return real_find_spec(name, pkg)
+
+    real_import_module = importlib.import_module
+
+    def failing_import_module(name, package=None):
+        if name == module_name:
+            raise OSError("missing shared library")
+        return real_import_module(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", failing_find_spec)
+    monkeypatch.setattr(importlib, "import_module", failing_import_module)
+
+    assert _is_optional_runtime_available(module_name) is False
+    assert _is_optional_runtime_available(module_name) is False
+    assert probe_calls.count(f"fail:{module_name}") == 1
+
+    DownloadManager.reset_instance()
+
+
+def test_remove_local_model_bundle_evicts_verification_cache_before_idle(
+    temp_model_dir, monkeypatch
+):
+    """Verify remove_local_model_bundle evicts _VERIFICATION_CACHE before transitioning to IDLE."""
+    from app.core.downloader import (
+        _VERIFICATION_CACHE,
+        _VERIFICATION_CACHE_LOCK,
+        remove_local_model_bundle,
+    )
+
+    resolved_dir = os.path.abspath(temp_model_dir)
+    model_file = os.path.join(resolved_dir, "model.onnx")
+    with open(model_file, "wb") as f:
+        f.write(b"dummy-onnx-weights")
+
+    with _VERIFICATION_CACHE_LOCK:
+        _VERIFICATION_CACHE[resolved_dir] = (("sig",), True, "verified", "ok")
+
+    dm = DownloadManager.get_instance()
+    cache_present_at_idle_transition: list[bool] = []
+    orig_transition = dm._transition_to_locked
+
+    def spy_transition(new_state):
+        if new_state == DownloadState.IDLE:
+            with _VERIFICATION_CACHE_LOCK:
+                cache_present_at_idle_transition.append(
+                    resolved_dir in _VERIFICATION_CACHE
+                )
+        return orig_transition(new_state)
+
+    monkeypatch.setattr(dm, "_transition_to_locked", spy_transition)
+
+    summary = remove_local_model_bundle(resolved_dir)
+    assert summary["model_dir"] == resolved_dir
+    assert summary["removed"] is True
+    assert "model.onnx" in summary["removed_files"]
+    assert not os.path.exists(model_file)
+    assert resolved_dir not in _VERIFICATION_CACHE
+    assert cache_present_at_idle_transition == [False]

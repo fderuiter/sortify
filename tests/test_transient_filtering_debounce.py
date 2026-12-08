@@ -11,6 +11,7 @@ from app.config import AppSettings, Settings
 from app.core.daemon import (
     ContinuousWatchdogDaemon,
     DaemonFolderHandler,
+    DaemonState,
     FileChangeEvent,
 )
 from app.core.scanner import (
@@ -117,7 +118,7 @@ def test_sorting_run_initiates_at_max_debounce_limit(tmp_path):
     """
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     # We mock time.time and threading.Timer to simulate continuous write traffic
     mock_time = 1000.0
@@ -174,7 +175,7 @@ def test_scanning_stage_filters_out_transient_files(tmp_path):
     """Verify that files found during sorting scan are filtered using should_ignore_path."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     # Mock AppSession and its methods to check that the daemon executes the flow correctly
     mock_app_session_class = mock.MagicMock()
@@ -218,7 +219,7 @@ def test_direct_timer_callback_execution_at_max_debounce_limit(tmp_path):
     """Verify timer callbacks execute directly when max debounce threshold is hit during continuous activity."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     mock_time = 1000.0
     timer_calls = []
@@ -280,7 +281,7 @@ def test_observer_thread_non_blocking_during_events(tmp_path):
     """Verify file system observer events process without acquiring blocking locks."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     daemon._event_queue = asyncio.Queue()
     handler = DaemonFolderHandler(daemon)
@@ -593,7 +594,7 @@ async def test_stat_instability_and_capped_quiescence_retries(tmp_path, monkeypa
     settings.DEBOUNCE_DELAY = 0.05
     settings.MAX_DEBOUNCE_DELAY = 0.15
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue()
     daemon.MAX_QUIESCENCE_RETRIES = 2
 

@@ -5,7 +5,7 @@ import os
 import time
 from unittest.mock import patch
 
-from app.core.daemon import ContinuousWatchdogDaemon, FileChangeEvent
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState, FileChangeEvent
 from app.core.mover import _collect_move_items, execute_moves
 
 
@@ -209,7 +209,7 @@ def test_watchdog_daemon_uses_priority_queue_and_fast_path_jev(tmp_path):
     """Verify ContinuousWatchdogDaemon._event_queue uses asyncio.PriorityQueue and fast-path Jev classification sets event priority keys."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     loop = asyncio.new_event_loop()
     daemon._event_loop = loop

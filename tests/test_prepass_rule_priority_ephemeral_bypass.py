@@ -12,7 +12,7 @@ from reportlab.pdfgen import canvas
 from textual.widgets import Checkbox, Input, Select
 
 from app.config import AppSettings
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.db_conn import get_db_connection
 from app.core.extractor import extract_file_text, get_file_hash
 from app.core.jev_classifier import JevClassificationResult
@@ -315,7 +315,7 @@ async def test_keyword_and_learned_rules_across_batch_daemon_and_rule_edit_modal
         settings=daemon_settings,
         base_dir=str(daemon_ws),
     )
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     fake_jev = JevClassificationResult(
         category="Unrelated JEV Category",
         sensitivity_rating="LOW",

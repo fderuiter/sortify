@@ -208,6 +208,19 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     """
 
+    _BUSY_CONTROL_SELECTORS: tuple[str, ...] = (
+        "#btn-daemon-refresh",
+        "#btn-add-watch",
+        "#btn-daemon-start",
+        "#btn-daemon-toggle",
+        "#btn-daemon-stop",
+        "#btn-daemon-remove",
+    )
+    _LOADING_TARGET_SELECTORS: tuple[str, ...] = (
+        "#watch-dirs-table",
+        "#watcher-detail-pane",
+    )
+
     def __init__(
         self,
         settings: Any = None,
@@ -315,7 +328,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
                 with Vertical(id="watcher-detail-pane"):
                     yield Static(
-                        "No watched folder selected.",
+                        "Loading watched folders...",
                         id="watcher-telemetry-summary",
                         markup=False,
                     )
@@ -393,6 +406,13 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     markup=False,
                 )
 
+            yield Static(
+                "",
+                id="lbl-daemon-busy",
+                classes="modal-busy-banner hidden",
+                markup=False,
+            )
+
             btn_close = Button("Close", id="btn-close", variant="primary")
             btn_close.tooltip = "Close the daemon watch manager dialog"
             btn_remove = Button("Remove", id="btn-daemon-remove", variant="default")
@@ -424,7 +444,10 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Populate initial watched folders table and query live watcher status."""
         super().on_mount()
         self._watch_dirs = self._load_initial_watch_dirs()
-        self.run_worker(self._refresh_watchers(), exclusive=False)
+        self.run_worker(
+            self._refresh_watchers(busy_message="Loading watched folders..."),
+            exclusive=False,
+        )
 
     def _get_selected_dir(self) -> str | None:
         """Return the currently highlighted directory path from the table, if any."""
@@ -650,32 +673,45 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         with contextlib.suppress(NoMatches, LookupError, AttributeError):
             self.query_one("#watcher-activity-log", Static).update(activity_text)
 
-    async def _refresh_watchers(self) -> None:
+    async def _refresh_watchers(
+        self, *, busy_message: str = "Refreshing watched folders..."
+    ) -> None:
         """Reload watcher status rows in the DataTable and update the detail pane."""
-        prev_selected = self._get_selected_dir()
-        table = self.query_one("#watch-dirs-table", DataTable)
-        table.clear()
-        self._row_paths = list(self._watch_dirs)
-        self._row_states.clear()
+        async with self.busy_state(
+            busy_message,
+            disable_selectors=self._BUSY_CONTROL_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            banner_selector="#lbl-daemon-busy",
+        ):
+            prev_selected = self._get_selected_dir()
+            table = self.query_one("#watch-dirs-table", DataTable)
+            table.clear()
+            self._row_paths = list(self._watch_dirs)
+            self._row_states.clear()
 
-        if self._row_paths:
-            states = await asyncio.gather(
-                *(self._query_watcher_state(folder) for folder in self._row_paths)
-            )
-            for folder, state in zip(self._row_paths, states, strict=True):
-                self._row_states[folder] = state
-                table.add_row(state["status"], state["pid"], folder)
+            if self._row_paths:
+                states = await asyncio.gather(
+                    *(self._query_watcher_state(folder) for folder in self._row_paths)
+                )
+                if not self.is_mounted:
+                    return
+                for folder, state in zip(self._row_paths, states, strict=True):
+                    self._row_states[folder] = state
+                    table.add_row(state["status"], state["pid"], folder)
 
-        selected_target: str | None = None
-        if prev_selected and prev_selected in self._row_paths:
-            idx = self._row_paths.index(prev_selected)
-            selected_target = prev_selected
-            with contextlib.suppress(IndexError, ValueError, AttributeError):
-                table.move_cursor(row=idx)
-        elif self._row_paths:
-            selected_target = self._row_paths[0]
+            if not self.is_mounted:
+                return
 
-        self._render_detail_pane(selected_target)
+            selected_target: str | None = None
+            if prev_selected and prev_selected in self._row_paths:
+                idx = self._row_paths.index(prev_selected)
+                selected_target = prev_selected
+                with contextlib.suppress(IndexError, ValueError, AttributeError):
+                    table.move_cursor(row=idx)
+            elif self._row_paths:
+                selected_target = self._row_paths[0]
+
+            self._render_detail_pane(selected_target)
 
     @on(DataTable.RowHighlighted, "#watch-dirs-table")
     def on_watch_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -696,8 +732,10 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-daemon-refresh")
     async def action_refresh_watchers(self) -> None:
         """Manually refresh all watcher telemetry rows and the detail pane."""
+        if self.is_busy:
+            return
         self._set_error("")
-        await self._refresh_watchers()
+        await self._refresh_watchers(busy_message="Refreshing watched folders...")
         self.announce("Refreshed watcher telemetry.", priority="polite")
 
     @on(Button.Pressed, "#btn-browse-watch")
@@ -753,6 +791,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Validate and add a folder from the input field into WATCH_DIRECTORIES."""
         from app.core.daemon import validate_watch_directory
 
+        if self.is_busy:
+            return
         self._set_error("")
         inp = self.query_one("#input-watch-dir", Input)
         raw = inp.value.strip()
@@ -762,12 +802,20 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._set_error(str(err))
             return
 
-        norm_key = os.path.normcase(validated)
-        if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
-            self._watch_dirs.append(validated)
-            self._persist_watch_dirs()
-        inp.value = ""
-        await self._refresh_watchers()
+        async with self.busy_state(
+            f"Adding watched folder {validated}... Press Esc to close.",
+            disable_selectors=self._BUSY_CONTROL_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            banner_selector="#lbl-daemon-busy",
+        ):
+            norm_key = os.path.normcase(validated)
+            if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
+                self._watch_dirs.append(validated)
+                self._persist_watch_dirs()
+            inp.value = ""
+            await self._refresh_watchers(
+                busy_message=f"Adding watched folder {validated}... Press Esc to close."
+            )
         self.announce(f"Added watched folder: {validated}", priority="assertive")
 
     @on(Button.Pressed, "#btn-save-timing")
@@ -812,6 +860,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Start a detached background watcher for the selected or entered folder."""
         from app.core.daemon import spawn_detached_daemon, validate_watch_directory
 
+        if self.is_busy:
+            return
         self._set_error("")
         target = self._get_selected_dir()
         if not target:
@@ -828,18 +878,27 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._set_error("Select or add a folder to start watching.")
             return
 
-        try:
-            info = await asyncio.to_thread(spawn_detached_daemon, target, self.settings)
-        except (ValueError, RuntimeError, OSError) as err:
-            self._set_error(f"Failed to start daemon: {err}")
-            return
+        busy_msg = f"Starting daemon for {target}... Press Esc to close."
+        async with self.busy_state(
+            busy_msg,
+            disable_selectors=self._BUSY_CONTROL_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            banner_selector="#lbl-daemon-busy",
+        ):
+            try:
+                info = await asyncio.to_thread(
+                    spawn_detached_daemon, target, self.settings
+                )
+            except (ValueError, RuntimeError, OSError) as err:
+                self._set_error(f"Failed to start daemon: {err}")
+                return
 
-        norm_key = os.path.normcase(target)
-        if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
-            self._watch_dirs.append(target)
-            self._persist_watch_dirs()
+            norm_key = os.path.normcase(target)
+            if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
+                self._watch_dirs.append(target)
+                self._persist_watch_dirs()
 
-        await self._refresh_watchers()
+            await self._refresh_watchers(busy_message=busy_msg)
         self.announce(
             f"Started watchdog daemon (PID {info.get('pid')}) for {target}.",
             priority="assertive",
@@ -850,26 +909,41 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Pause or resume the selected watcher via IPC."""
         from app.core.ipc import DaemonIPCClient
 
+        if self.is_busy:
+            return
         self._set_error("")
         target = self._get_selected_dir()
         if not target:
             self._set_error("Select a watched folder first.")
             return
 
-        state = await self._query_watcher_state(target)
-        if not state.get("running"):
-            self._set_error(f"No running watcher for '{target}'. Click Start first.")
-            return
+        cached_state = self._row_states.get(target)
+        verb = (
+            "Resuming" if (cached_state and cached_state.get("paused")) else "Pausing"
+        )
+        busy_msg = f"{verb} daemon for {target}... Press Esc to close."
+        async with self.busy_state(
+            busy_msg,
+            disable_selectors=self._BUSY_CONTROL_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            banner_selector="#lbl-daemon-busy",
+        ):
+            state = await self._query_watcher_state(target)
+            if not state.get("running"):
+                self._set_error(
+                    f"No running watcher for '{target}'. Click Start first."
+                )
+                return
 
-        client = DaemonIPCClient(target)
-        cmd = "resume" if state.get("paused") else "pause"
-        try:
-            await client.send_command(cmd, timeout=2.0)
-        except (TimeoutError, OSError, RuntimeError, ValueError) as err:
-            self._set_error(f"Failed to {cmd} daemon: {err}")
-            return
+            client = DaemonIPCClient(target)
+            cmd = "resume" if state.get("paused") else "pause"
+            try:
+                await client.send_command(cmd, timeout=2.0)
+            except (TimeoutError, OSError, RuntimeError, ValueError) as err:
+                self._set_error(f"Failed to {cmd} daemon: {err}")
+                return
 
-        await self._refresh_watchers()
+            await self._refresh_watchers(busy_message=busy_msg)
         msg = (
             "Watchdog daemon resumed." if cmd == "resume" else "Watchdog daemon paused."
         )
@@ -880,26 +954,37 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Stop the selected watcher via IPC."""
         from app.core.ipc import DaemonIPCClient
 
+        if self.is_busy:
+            return
         self._set_error("")
         target = self._get_selected_dir()
         if not target:
             self._set_error("Select a watched folder first.")
             return
 
-        state = self._row_states.get(target) or await self._query_watcher_state(target)
-        if not state.get("running"):
-            self._set_error(f"Watcher is already stopped for '{target}'.")
-            return
+        busy_msg = f"Stopping daemon for {target}... Press Esc to close."
+        async with self.busy_state(
+            busy_msg,
+            disable_selectors=self._BUSY_CONTROL_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            banner_selector="#lbl-daemon-busy",
+        ):
+            state = self._row_states.get(target) or await self._query_watcher_state(
+                target
+            )
+            if not state.get("running"):
+                self._set_error(f"Watcher is already stopped for '{target}'.")
+                return
 
-        client = DaemonIPCClient(target)
-        try:
-            await client.send_command("stop", timeout=2.0)
-        except (TimeoutError, OSError, RuntimeError, ValueError) as err:
-            self._set_error(f"Failed to stop daemon: {err}")
-            return
+            client = DaemonIPCClient(target)
+            try:
+                await client.send_command("stop", timeout=2.0)
+            except (TimeoutError, OSError, RuntimeError, ValueError) as err:
+                self._set_error(f"Failed to stop daemon: {err}")
+                return
 
-        await asyncio.sleep(0.15)
-        await self._refresh_watchers()
+            await asyncio.sleep(0.15)
+            await self._refresh_watchers(busy_message=busy_msg)
         self.announce(f"Stopped watchdog daemon for {target}.", priority="assertive")
 
     @on(Button.Pressed, "#btn-daemon-remove")
@@ -907,24 +992,37 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Stop if active and remove the selected folder from WATCH_DIRECTORIES."""
         from app.core.ipc import DaemonIPCClient
 
+        if self.is_busy:
+            return
         self._set_error("")
         target = self._get_selected_dir()
         if not target:
             self._set_error("Select a watched folder to remove.")
             return
 
-        state = self._row_states.get(target) or await self._query_watcher_state(target)
-        if state.get("running"):
-            with contextlib.suppress(TimeoutError, OSError, RuntimeError, ValueError):
-                await DaemonIPCClient(target).send_command("stop", timeout=2.0)
-                await asyncio.sleep(0.15)
+        busy_msg = f"Removing watched folder {target}... Press Esc to close."
+        async with self.busy_state(
+            busy_msg,
+            disable_selectors=self._BUSY_CONTROL_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            banner_selector="#lbl-daemon-busy",
+        ):
+            state = self._row_states.get(target) or await self._query_watcher_state(
+                target
+            )
+            if state.get("running"):
+                with contextlib.suppress(
+                    TimeoutError, OSError, RuntimeError, ValueError
+                ):
+                    await DaemonIPCClient(target).send_command("stop", timeout=2.0)
+                    await asyncio.sleep(0.15)
 
-        norm_key = os.path.normcase(target)
-        self._watch_dirs = [
-            p for p in self._watch_dirs if os.path.normcase(p) != norm_key
-        ]
-        self._persist_watch_dirs()
-        await self._refresh_watchers()
+            norm_key = os.path.normcase(target)
+            self._watch_dirs = [
+                p for p in self._watch_dirs if os.path.normcase(p) != norm_key
+            ]
+            self._persist_watch_dirs()
+            await self._refresh_watchers(busy_message=busy_msg)
         self.announce(f"Removed watched folder: {target}.", priority="assertive")
 
     @on(Button.Pressed, "#btn-close")
