@@ -1064,6 +1064,15 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Offline Secret Scanning Parity",
+        "ci_needle": "scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml",
+        "hook_ids": ("gitleaks-dir",),
+        "hook_needle": "scripts/run_secret_scan.py",
+        "agents_needle": "scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml",
+        "contributing_needle": "scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Workflow Linting",
         "ci_needle": "raven-actions/actionlint@",
         "hook_ids": ("actionlint",),
@@ -1218,7 +1227,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 16
+    assert len(_OFFLINE_CI_GATE_SPECS) == 17
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1277,7 +1286,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 16 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 17 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent
