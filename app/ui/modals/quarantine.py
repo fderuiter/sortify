@@ -428,6 +428,11 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     }
     """
 
+    _LOADING_TARGET_SELECTORS: tuple[str, ...] = (
+        "#quarantine-table",
+        "#quarantine-detail-content",
+    )
+
     def __init__(
         self,
         db: Any | None = None,
@@ -446,6 +451,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         self.selected_job_id: str | None = None
         self._updating_select_all: bool = False
         self.has_mutations: bool = False
+        self._refresh_busy_token: dict[str, Any] | None = None
 
     def compose(self) -> ComposeResult:
         """Compose quarantine vault modal widgets."""
@@ -509,7 +515,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                         lbl.tooltip = "Audit log and metadata details panel"
                         yield lbl
                         st = Static(
-                            "No quarantine item selected.",
+                            "Loading quarantine records...",
                             id="quarantine-detail-content",
                         )
                         st.tooltip = "Structured audit log timeline view"
@@ -599,6 +605,14 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     @on(Button.Pressed, "#btn-quarantine-refresh")
     def action_refresh_records(self) -> None:
         """Refresh quarantine records from database."""
+        if self.is_busy:
+            return
+        self._refresh_busy_token = self.set_busy(
+            True,
+            disable_selectors=("#btn-quarantine-refresh",),
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            announce_message="",
+        )
         self.fetch_records_async()
 
     @work(thread=True)
@@ -610,16 +624,30 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                     recs = db_inst.get_quarantine_records_by_base_dir(self.base_dir)
                 else:
                     recs = db_inst.get_all_quarantine_records()
-                self._call_ui(self._on_records_loaded, recs)
+                self.dispatch_to_ui(self._on_records_loaded, recs)
         except Exception as e:
             logger.exception(f"Failed to fetch quarantine records: {e}")
-            self._call_ui(self._on_records_loaded, [])
-            self._call_ui(self.announce, f"Error loading quarantine records: {e}")
+            self.dispatch_to_ui(self._on_records_loaded, [], str(e))
 
-    def _on_records_loaded(self, records: list[dict[str, Any]]) -> None:
+    def _on_records_loaded(
+        self,
+        records: list[dict[str, Any]],
+        error_message: str | None = None,
+    ) -> None:
+        token = self._refresh_busy_token
+        self._refresh_busy_token = None
+        self.set_busy(
+            False,
+            disable_selectors=("#btn-quarantine-refresh",),
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            token=token,
+        )
         self.records = records
         self._apply_filters()
-        self.announce(f"Loaded {len(records)} quarantine record(s).")
+        if error_message is not None:
+            self.announce(f"Error loading quarantine records: {error_message}")
+        else:
+            self.announce(f"Loaded {len(records)} quarantine record(s).")
 
     @on(Input.Changed, "#quarantine-search-input")
     @on(Select.Changed, "#quarantine-status-filter")

@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.ipc import (
     DaemonIPCClient,
     DaemonIPCServer,
@@ -131,7 +131,7 @@ async def test_ipc_requests_status_health_metrics_pause_resume(tmp_path):
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
     daemon._start_time = time.time() - 10.0
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     server = DaemonIPCServer(daemon)
     await server.start()
@@ -179,7 +179,7 @@ async def test_ipc_requests_status_health_metrics_pause_resume(tmp_path):
 async def test_ipc_stop_endpoint(tmp_path):
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     server = DaemonIPCServer(daemon)
     await server.start()
@@ -242,7 +242,7 @@ async def test_ipc_drop_endpoint(tmp_path):
     settings = DummySettings()
     settings.PROTECTED_PATHS = [str(tmp_path / "protected")]
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     server = DaemonIPCServer(daemon)
     await server.start()
@@ -304,7 +304,7 @@ async def test_ipc_drop_endpoint(tmp_path):
 async def test_ipc_token_authentication_rejection(tmp_path):
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     server = DaemonIPCServer(daemon)
     await server.start()
@@ -420,7 +420,7 @@ async def test_ipc_tcp_loopback_authentication(tmp_path):
     """Test TCP loopback server behavior (Windows path) including token verification."""
     settings = DummySettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     server = DaemonIPCServer(daemon)
     with mock.patch("sys.platform", "win32"):
@@ -516,7 +516,7 @@ def test_daemon_activity_records_skip_drop_and_defer(tmp_path):
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
     daemon.max_queue_capacity = 1
     daemon.dedup_window = 60.0
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._event_queue = asyncio.PriorityQueue(maxsize=1)
 
     file_a = tmp_path / "a.txt"
@@ -557,7 +557,7 @@ async def test_ipc_recent_events_dispatch_and_limit(tmp_path):
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     daemon._record_activity("triaged", str(tmp_path / "first.pdf"), "Fast-path moved")
     daemon._record_activity("quarantined", str(tmp_path / "second.pdf"), "QUARANTINED")
     daemon._record_activity("dropped", str(tmp_path / "third.pdf"), "Queue full")

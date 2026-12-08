@@ -8,7 +8,7 @@ import pytest
 
 from app.config import AppSettings
 from app.core.analyzer import IncrementalAnalyzer, SortingPlan
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.jev_classifier import JevClassificationResult, JevClassifierEngine
 from app.core.shared_registry import SharedModelRegistry
 
@@ -176,7 +176,7 @@ async def test_daemon_triage_file_path_jev_fast_path(tmp_path, monkeypatch):
     settings.AUTO_QUARANTINE_RATINGS = []
     monkeypatch.setattr(AppSettings, "load", lambda self: None)
     daemon = ContinuousWatchdogDaemon(settings, str(base_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     try:
         await daemon._triage_file_path(str(invoice_file))
@@ -203,7 +203,7 @@ async def test_daemon_triage_unclassified_fallback(tmp_path):
 
     settings = AppSettings()
     daemon = ContinuousWatchdogDaemon(settings, str(base_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     try:
         await daemon._triage_file_path(str(unclassified_file))
@@ -232,7 +232,7 @@ async def test_daemon_triage_leaves_no_duplicate(tmp_path):
     (base_dir / "random_file.dat").write_bytes(b"1234567890")
 
     daemon = ContinuousWatchdogDaemon(AppSettings(), str(base_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
     try:
         await daemon._triage_file_path(str(base_dir / "random_file.dat"))
     finally:

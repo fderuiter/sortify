@@ -4,7 +4,7 @@ import contextlib
 import os
 from typing import Any
 
-from textual import on
+from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -184,6 +184,13 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     """
 
+    _BUSY_ACTION_SELECTORS: tuple[str, ...] = (
+        "#btn-start",
+        "#btn-retry",
+        "#btn-hydrate",
+        "#btn-delete",
+    )
+
     def __init__(self, settings=None):
         super().__init__()
         self.settings = settings
@@ -193,6 +200,8 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._runtime_config_changed = False
         self._changed_fields: set[str] = set()
         self._pending_consent_switch_reverts = 0
+        self._last_poll_snapshot: tuple[Any, ...] | None = None
+        self._active_busy_token: dict[str, Any] | None = None
 
     def _resolve_model_dir(self) -> str:
         """Resolve primary model directory path."""
@@ -663,6 +672,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         else:
             btn_start.focus()
         self.announce("Opened Model Management dialog.")
+        self._last_poll_snapshot = self._snapshot_download_state()
         self.set_interval(0.2, self._poll_download_status)
 
     def _persist_settings_now(self) -> None:
@@ -950,11 +960,9 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         from app.core.downloader import (
             DownloadManager,
             _get_tracked_onnx_filenames,
-            _inspect_model_bundle,
             get_ai_runtime_state,
             inspect_generative_runtime_state,
             is_readonly_bundle_dir,
-            verify_downloaded_model,
         )
 
         dm = DownloadManager.get_instance()
@@ -1097,22 +1105,21 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             total_bytes = float(runtime.get("size_bytes", 0) or 0)
             size_mb = total_bytes / (1024 * 1024)
             lbl_size.update(f"Size on Disk: {size_mb:.2f} MB")
-            if verify_downloaded_model(model_dir):
+            verified = bool(runtime.get("verified", False))
+            bundle_state = str(runtime.get("disk_bundle_status") or "")
+            bundle_detail = str(runtime.get("detail") or "")
+            if verified:
                 status_suffix = "" if onnx_available else " ([AI: Fallback])"
                 lbl_status.update(f"Status: Downloaded & Present{status_suffix}")
                 lbl_hash.update(
                     "Verification: Valid (7 of 7 Valid, Cryptographically Verified)"
                 )
+            elif bundle_state == "incomplete":
+                lbl_status.update("Status: Incomplete Bundle")
+                lbl_hash.update(f"Verification: Incomplete Warning ({bundle_detail})")
             else:
-                bundle_state, bundle_detail = _inspect_model_bundle(model_dir)
-                if bundle_state == "incomplete":
-                    lbl_status.update("Status: Incomplete Bundle")
-                    lbl_hash.update(
-                        f"Verification: Incomplete Warning ({bundle_detail})"
-                    )
-                else:
-                    lbl_status.update("Status: Downloaded (Unverified)")
-                    lbl_hash.update("Verification: Corrupted or Unverified")
+                lbl_status.update("Status: Downloaded (Unverified)")
+                lbl_hash.update("Verification: Corrupted or Unverified")
         elif tmp_exists:
             size_mb = os.path.getsize(tmp_file) / (1024 * 1024)
             lbl_size.update(f"Size on Disk: {size_mb:.2f} MB (Incomplete)")
@@ -1124,12 +1131,45 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             lbl_hash.update("Verification: N/A")
 
         is_dl = dm.state["is_downloading"]
-        self.query_one("#btn-start", Button).disabled = is_dl
+        is_local_busy = self.is_busy
+        self.query_one("#btn-start", Button).disabled = is_dl or is_local_busy
         self.query_one("#btn-cancel-dl", Button).disabled = not is_dl
-        self.query_one("#btn-retry", Button).disabled = is_dl
-        self.query_one("#btn-hydrate", Button).disabled = is_dl
-        self.query_one("#btn-delete", Button).disabled = readonly_bundle or not (
-            has_tracked_or_tmp or tmp_exists or is_dl
+        self.query_one("#btn-retry", Button).disabled = is_dl or is_local_busy
+        self.query_one("#btn-hydrate", Button).disabled = is_dl or is_local_busy
+        self.query_one("#btn-delete", Button).disabled = (
+            is_local_busy
+            or readonly_bundle
+            or not (has_tracked_or_tmp or tmp_exists or is_dl)
+        )
+
+    def _snapshot_download_state(self) -> tuple[Any, ...]:
+        """Build a lightweight change-detection signature of the current download state."""
+        from app.core.downloader import DownloadManager, DownloadState
+
+        dm = DownloadManager.get_instance()
+        is_dl = bool(dm.state["is_downloading"])
+        prog = float(dm.state["progress"])
+        status_text = str(dm.state["status_text"] or "")
+        err = dm.state["error"]
+        succ = bool(dm.state["success"])
+        status = dm.state.get("status")
+        is_cancelled = (
+            status == DownloadState.CANCELLED
+            or "cancelled" in status_text.lower()
+            or (
+                getattr(dm, "cancel_event", None) is not None
+                and dm.cancel_event.is_set()
+            )
+        )
+        return (
+            is_dl,
+            round(prog, 4),
+            status_text,
+            str(err) if err is not None else None,
+            succ,
+            status,
+            is_cancelled,
+            self._last_block_reason,
         )
 
     def _refresh_app_status(self) -> None:
@@ -1147,16 +1187,12 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         dm = DownloadManager.get_instance()
 
-        is_dl = dm.state["is_downloading"]
+        is_dl = bool(dm.state["is_downloading"])
         prog = float(dm.state["progress"])
         status_text = str(dm.state["status_text"] or "")
         err = dm.state["error"]
-        succ = dm.state["success"]
+        succ = bool(dm.state["success"])
         status = dm.state.get("status")
-
-        pb = self.query_one("#progress-bar", ProgressBar)
-        pb.progress = min(100.0, max(0.0, prog * 100.0))
-
         is_cancelled = (
             status == DownloadState.CANCELLED
             or "cancelled" in status_text.lower()
@@ -1166,15 +1202,32 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
         )
 
-        lbl_prog = self.query_one("#lbl-progress-status", Label)
-        if is_cancelled:
-            lbl_prog.update("Download cancelled.")
-        elif err:
-            lbl_prog.update(f"Error: {err}")
-        elif succ:
-            lbl_prog.update("Download complete!")
-        else:
-            if is_dl:
+        poll_snapshot = (
+            is_dl,
+            round(prog, 4),
+            status_text,
+            str(err) if err is not None else None,
+            succ,
+            status,
+            is_cancelled,
+            self._last_block_reason,
+        )
+        if poll_snapshot == self._last_poll_snapshot:
+            return
+        self._last_poll_snapshot = poll_snapshot
+
+        pb = self.query_one("#progress-bar", ProgressBar)
+        pb.progress = min(100.0, max(0.0, prog * 100.0))
+
+        if not (self.is_busy and not is_dl):
+            lbl_prog = self.query_one("#lbl-progress-status", Label)
+            if is_cancelled:
+                lbl_prog.update("Download cancelled.")
+            elif err:
+                lbl_prog.update(f"Error: {err}")
+            elif succ:
+                lbl_prog.update("Download complete!")
+            elif is_dl:
                 lbl_prog.update(status_text or "Downloading...")
             elif self._last_block_reason and status_text in ("", "Idle"):
                 lbl_prog.update(self._last_block_reason)
@@ -1299,33 +1352,91 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-hydrate")
     def action_hydrate_offline_zip(self) -> None:
         """Hydrate verified ONNX weights from an offline bundle or sidecar zip archive."""
-        from app.core.offline_loader import OfflineModelLoader
-        from app.ui.notifications import notify
-
+        if self.is_busy:
+            return
         zip_path = self.query_one("#input-offline-zip", Input).value.strip() or None
+        self._active_busy_token = self.set_busy(
+            True,
+            message="Hydrating offline model archive...",
+            disable_selectors=self._BUSY_ACTION_SELECTORS,
+            banner_selector="#lbl-progress-status",
+            toggle_banner_visibility=False,
+            announce_message="Hydrating offline model archive...",
+        )
+        self._hydrate_offline_zip_worker(zip_path)
+
+    def _update_hydration_progress(
+        self, progress: float, stage: str | None = None
+    ) -> None:
+        """Apply offline zip hydration progress on the Textual main thread."""
+        if not self.is_mounted:
+            return
+        pb = self.query_one("#progress-bar", ProgressBar)
+        pb.progress = min(100.0, max(0.0, float(progress) * 100.0))
+        lbl_prog = self.query_one("#lbl-progress-status", Label)
+        lbl_prog.update(stage or "Hydrating offline model archive...")
+
+    @work(thread=True, exclusive=True)
+    def _hydrate_offline_zip_worker(self, zip_path: str | None) -> None:
+        """Run offline zip extraction and verification off the UI thread."""
+        from app.core.offline_loader import OfflineModelLoader
+
+        def _on_progress(progress: float, stage: str | None = None) -> None:
+            self.dispatch_to_ui(self._update_hydration_progress, progress, stage)
+
         try:
             hydrated = OfflineModelLoader.hydrate_sidecar_models(
-                sidecar_zip_path=zip_path
+                sidecar_zip_path=zip_path,
+                progress_callback=_on_progress,
             )
-            if hydrated:
-                self._refresh_ui_state()
-                self._refresh_app_status()
-                msg = "Offline model archive hydrated and verified."
-                notify(msg, type="info")
-                self.announce(msg, priority="polite")
-            else:
-                msg = "No offline model zip archive found to hydrate."
-                notify(msg, type="warning")
-                self.announce(msg, priority="assertive")
+            self.dispatch_to_ui(self._finish_hydrate_offline_zip, hydrated, None)
         except Exception as e:
-            msg = f"Offline zip hydration failed: {e}"
+            self.dispatch_to_ui(self._finish_hydrate_offline_zip, False, e)
+
+    def _finish_hydrate_offline_zip(
+        self, hydrated: bool, err: Exception | None
+    ) -> None:
+        """Finalize offline zip hydration on the Textual main thread."""
+        from app.ui.notifications import notify
+
+        token = self._active_busy_token
+        self._active_busy_token = None
+        self.set_busy(
+            False,
+            disable_selectors=self._BUSY_ACTION_SELECTORS,
+            banner_selector="#lbl-progress-status",
+            toggle_banner_visibility=False,
+            token=token,
+        )
+        lbl_prog = self.query_one("#lbl-progress-status", Label)
+        if err is not None:
+            msg = f"Offline zip hydration failed: {err}"
+            lbl_prog.update(msg)
+            self._refresh_ui_state()
             notify(msg, type="error", help_url=self.HELP_URL)
             self.announce(msg, priority="assertive", help_url=self.HELP_URL)
+        elif hydrated:
+            msg = "Offline model archive hydrated and verified."
+            self.query_one("#progress-bar", ProgressBar).progress = 100.0
+            lbl_prog.update(msg)
+            self._refresh_ui_state()
+            self._refresh_app_status()
+            notify(msg, type="info")
+            self.announce(msg, priority="polite")
+        else:
+            msg = "No offline model zip archive found to hydrate."
+            lbl_prog.update(msg)
+            self._refresh_ui_state()
+            notify(msg, type="warning")
+            self.announce(msg, priority="assertive")
 
     @on(Button.Pressed, "#btn-delete")
     def action_delete_model(self) -> None:
         """Asynchronously delete tracked local ONNX model files."""
         from app.core.downloader import DownloadManager, is_readonly_bundle_dir
+
+        if self.is_busy:
+            return
 
         model_dir = self._resolve_model_dir()
         if is_readonly_bundle_dir(model_dir):
@@ -1337,16 +1448,50 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
 
         dm = DownloadManager.get_instance()
+        token = self.set_busy(
+            True,
+            message="Deleting model weights...",
+            disable_selectors=self._BUSY_ACTION_SELECTORS,
+            banner_selector="#lbl-progress-status",
+            toggle_banner_visibility=False,
+            announce_message="Deleting model weights...",
+        )
+        self._active_busy_token = token
 
-        def _on_done(success: bool, err: Exception | None):
-            self._refresh_app_status()
-            if success:
-                self.announce("Model deleted successfully.", priority="polite")
-            else:
-                self.announce(f"Model deletion failed: {err}", priority="assertive")
+        def _on_done(success: bool, err: Exception | None) -> None:
+            self.dispatch_to_ui(self._finish_delete_model, success, err, token)
 
-        dm.delete_model_async(model_dir, on_done=_on_done)
-        self.announce("Deleting model weights...", priority="polite")
+        try:
+            dm.delete_model_async(model_dir, on_done=_on_done)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._finish_delete_model(False, exc, token)
+
+    def _finish_delete_model(
+        self,
+        success: bool,
+        err: Exception | None,
+        token: dict[str, Any] | None = None,
+    ) -> None:
+        """Finalize model deletion on the Textual main thread."""
+        if token is not None and token is self._active_busy_token:
+            self._active_busy_token = None
+        self.set_busy(
+            False,
+            disable_selectors=self._BUSY_ACTION_SELECTORS,
+            banner_selector="#lbl-progress-status",
+            toggle_banner_visibility=False,
+            token=token,
+        )
+        self._last_poll_snapshot = self._snapshot_download_state()
+        self._refresh_ui_state()
+        self._refresh_app_status()
+        lbl_prog = self.query_one("#lbl-progress-status", Label)
+        if success:
+            lbl_prog.update("Model deleted.")
+            self.announce("Model deleted successfully.", priority="polite")
+        else:
+            lbl_prog.update(f"Model deletion failed: {err}")
+            self.announce(f"Model deletion failed: {err}", priority="assertive")
 
     @on(Button.Pressed, "#btn-close")
     def action_close(self) -> None:

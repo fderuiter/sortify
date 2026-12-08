@@ -339,7 +339,7 @@ async def test_ipc_drop_validates_paths_once_and_daemon_emits_pipeline_telemetry
 
     import app.core.daemon as daemon_mod
     import app.core.pipeline as pipeline_mod
-    from app.core.daemon import ContinuousWatchdogDaemon
+    from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
     from app.core.db_conn import clear_connection_cache
     from app.core.ipc import DaemonIPCServer
 
@@ -398,7 +398,7 @@ async def test_ipc_drop_validates_paths_once_and_daemon_emits_pipeline_telemetry
 
         (src / "invoice_100.txt").write_text("Invoice total 100")
         settings.KEYWORD_RULES = {"invoice": "Invoices"}
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
         telemetry_events: list[dict] = []
         daemon.add_telemetry_hook(
             lambda evt, payload: (

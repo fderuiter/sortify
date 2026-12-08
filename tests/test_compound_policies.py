@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 import pytest
-from textual.widgets import DataTable, Input, Label, Select
+from textual.widgets import Checkbox, DataTable, Input, Label, Select
 
 from app.config import AppSettings, Settings
 from app.core.analyzer import IncrementalAnalyzer
@@ -1195,3 +1195,120 @@ async def test_compound_policy_coexistence_with_rename_templates_and_live_previe
     assert len(hz_reimp.policies) == 1
     assert hz_reimp.policies[0]["match_mode"] == "all"
     assert hz_reimp.policies[0]["rename_pattern"] == "{date}_{stem}{extension}"
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_clause_limit_errors_and_compound_to_simple_cleanup(
+    tmp_path, monkeypatch
+):
+    """RuleEditModal enforces clause count bounds via helper and strips stale keys when switching compound -> simple."""
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+
+    initial_compound_policy = {
+        "type": "pattern",
+        "expression": "invoice",
+        "target_path": "Finance/Invoices",
+        "priority": 30,
+        "halting": True,
+        "enabled": True,
+        "match_mode": "all",
+        "conditions": [
+            {"field": "name", "operator": "contains", "value": "invoice"},
+        ],
+        "action": "archive",
+        "rename_pattern": "{date}_{stem}{extension}",
+        "negate": True,
+        "regex": True,
+        "case_sensitive": True,
+    }
+
+    dismissed_payloads: list[dict] = []
+    announcements: list[tuple[str, str | None]] = []
+    notifications: list[tuple[str, str | None]] = []
+
+    async with app.run_test(size=(110, 38)) as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(
+            title="Edit Compound Policy",
+            pattern="invoice",
+            target_folder="Finance/Invoices",
+            rule_kind="policy",
+            policy=initial_compound_policy,
+            settings=settings,
+            base_dir=str(tmp_path),
+        )
+        app.push_screen(
+            editor,
+            callback=lambda res: (
+                dismissed_payloads.append(res) if isinstance(res, dict) else None
+            ),
+        )
+        await pilot.pause()
+
+        monkeypatch.setattr(
+            editor,
+            "announce",
+            lambda msg, priority=None, **_kw: announcements.append((msg, priority)),
+        )
+        monkeypatch.setattr(
+            app,
+            "notify",
+            lambda msg, severity=None, **_kw: notifications.append((msg, severity)),
+        )
+
+        err_lbl = editor.query_one("#lbl-rule-error", Label)
+
+        # 1. Removing the last remaining clause reports minimum clause error without toast
+        editor._on_remove_clause_pressed()
+        await pilot.pause()
+        assert (
+            str(err_lbl.render())
+            == "Compound rules require at least one condition clause."
+        )
+        assert err_lbl.has_class("visible")
+        assert announcements[-1] == (
+            "Compound rules require at least one condition clause.",
+            "assertive",
+        )
+        assert notifications == []
+
+        # 2. Exceeding MAX_CONDITION_CLAUSES reports max clause error without toast
+        while len(list(editor.query(_PolicyClauseRow))) < MAX_CONDITION_CLAUSES:
+            editor.add_clause_row(
+                {"field": "name", "operator": "contains", "value": "extra"}
+            )
+        await pilot.pause()
+        editor._on_add_clause_pressed()
+        await pilot.pause()
+        expected_max_msg = (
+            f"Cannot exceed {MAX_CONDITION_CLAUSES} condition clauses per rule."
+        )
+        assert str(err_lbl.render()) == expected_max_msg
+        assert err_lbl.has_class("visible")
+        assert announcements[-1] == (expected_max_msg, "assertive")
+        assert notifications == []
+
+        # 3. Switching compound policy back to simple mode strips stale compound & optional keys
+        editor.query_one("#sel-rule-match-mode", Select).value = "simple"
+        await pilot.pause()
+        editor.query_one("#input-rule-pattern", Input).value = "invoice"
+        editor.query_one("#input-policy-action", Input).value = ""
+        editor.query_one("#input-rule-rename-pattern", Input).value = ""
+        editor.query_one("#chk-rule-negate", Checkbox).value = False
+        editor.query_one("#chk-rule-regex", Checkbox).value = False
+        editor.query_one("#chk-rule-case", Checkbox).value = False
+        editor.action_save()
+        await pilot.pause()
+
+        assert len(dismissed_payloads) == 1
+        saved_pol = dismissed_payloads[0]["policy"]
+        assert "match_mode" not in saved_pol
+        assert "conditions" not in saved_pol
+        assert "action" not in saved_pol
+        assert "rename_pattern" not in saved_pol
+        assert "negate" not in saved_pol
+        assert "regex" not in saved_pol
+        assert "case_sensitive" not in saved_pol
+        assert saved_pol["expression"] == "invoice"
+        assert saved_pol["target_path"] == "Finance/Invoices"

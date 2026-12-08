@@ -6,7 +6,7 @@ import pytest
 
 from app.config import Settings
 from app.core.analyzer import IncrementalAnalyzer
-from app.core.daemon import ContinuousWatchdogDaemon
+from app.core.daemon import ContinuousWatchdogDaemon, DaemonState
 from app.core.db import Database
 from app.core.mover import AsyncMoveEngine
 from app.core.quarantine_interceptor import QuarantineInterceptorService
@@ -96,7 +96,7 @@ async def test_upstream_daemon_halts_on_sensitivity_hold(tmp_path: Path):
     settings = Settings()
     settings.AUTO_QUARANTINE_RATINGS = ["CRITICAL", "HIGH"]
     daemon = ContinuousWatchdogDaemon(settings, str(src_dir))
-    daemon._is_running = True
+    daemon.state = DaemonState.RUNNING
 
     try:
         await daemon._triage_file_path(str(sensitive_file))

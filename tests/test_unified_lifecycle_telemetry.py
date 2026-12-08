@@ -167,7 +167,7 @@ class TestWatchdogDaemonLifecycle:
         daemon = ContinuousWatchdogDaemon(DummySettings(), str(tmp_path))
         assert isinstance(daemon, LifecycleTelemetryMixin)
 
-    def test_daemon_validates_is_running_setter_transitions(self, tmp_path):
+    def test_daemon_validates_state_setter_transitions(self, tmp_path):
         daemon = ContinuousWatchdogDaemon(DummySettings(), str(tmp_path))
         assert daemon.state == DaemonState.STOPPED
 
@@ -175,7 +175,7 @@ class TestWatchdogDaemonLifecycle:
         daemon.add_transition_listener(lambda evt: events.append(evt))
 
         # STOPPED -> RUNNING via setter
-        daemon._is_running = True
+        daemon.state = DaemonState.RUNNING
         assert daemon.state == DaemonState.RUNNING
         assert daemon.is_running is True
         assert len(events) == 1
@@ -184,7 +184,7 @@ class TestWatchdogDaemonLifecycle:
         assert events[0]["event_type"] == "DAEMON_STATE_CHANGED"
 
         # RUNNING -> STOPPED via setter
-        daemon._is_running = False
+        daemon.state = DaemonState.STOPPED
         assert daemon.state == DaemonState.STOPPED
         assert daemon.is_running is False
         assert len(events) == 2

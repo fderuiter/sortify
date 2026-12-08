@@ -2980,6 +2980,108 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         if rows:
             rows[-1].remove()
 
+    def _show_validation_error(
+        self,
+        message: str,
+        *,
+        announce_message: str | None = None,
+        notify_message: str | None = None,
+    ) -> None:
+        """Display an inline validation error, announce it assertively, and optionally notify."""
+        err_lbl = self.query_one("#lbl-rule-error", Label)
+        err_lbl.update(message)
+        err_lbl.add_class("visible")
+        self.announce(
+            message if announce_message is None else announce_message,
+            priority="assertive",
+        )
+        if notify_message is not None and hasattr(self.app, "notify"):
+            self.app.notify(notify_message, severity="error")
+
+    def _save_policy_candidate(
+        self,
+        *,
+        pol_type: str,
+        expression: str,
+        target: str,
+        priority: int,
+        halting: bool,
+        normalized_action: str | None,
+        rename_pattern: str,
+        negate: bool,
+        is_regex: bool,
+        case_sensitive: bool,
+        match_mode: str | None = None,
+        conditions: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Assemble, validate, and dismiss with a simple or compound policy candidate."""
+        from app.config import Settings
+
+        candidate_pol: dict[str, Any] = (
+            copy.deepcopy(self.initial_policy)
+            if isinstance(self.initial_policy, dict)
+            else {}
+        )
+        candidate_pol.update(
+            {
+                "type": pol_type,
+                "expression": expression,
+                "target_path": target,
+                "priority": priority,
+                "halting": halting,
+                "enabled": self.initial_enabled,
+            }
+        )
+        if match_mode is not None and conditions is not None:
+            candidate_pol["match_mode"] = match_mode
+            candidate_pol["conditions"] = conditions
+        else:
+            candidate_pol.pop("match_mode", None)
+            candidate_pol.pop("conditions", None)
+
+        if normalized_action:
+            candidate_pol["action"] = normalized_action
+        else:
+            candidate_pol.pop("action", None)
+        if rename_pattern:
+            candidate_pol["rename_pattern"] = rename_pattern
+        else:
+            candidate_pol.pop("rename_pattern", None)
+        if negate:
+            candidate_pol["negate"] = True
+        else:
+            candidate_pol.pop("negate", None)
+        if is_regex:
+            candidate_pol["regex"] = True
+        else:
+            candidate_pol.pop("regex", None)
+        if case_sensitive:
+            candidate_pol["case_sensitive"] = True
+        else:
+            candidate_pol.pop("case_sensitive", None)
+
+        try:
+            validated_list = Settings.validate_policies([candidate_pol])
+            validated_pol = dict(validated_list[0])
+        except (ValueError, Exception) as exc:
+            self._show_validation_error(
+                f"Invalid policy: {exc}", notify_message=str(exc)
+            )
+            return
+
+        self.dismiss(
+            {
+                "kind": "policy",
+                "is_policy": True,
+                "type": str(validated_pol.get("type", pol_type)),
+                "pattern": str(validated_pol.get("expression", expression)),
+                "target": str(validated_pol.get("target_path", target)),
+                "rename_pattern": str(validated_pol.get("rename_pattern", "") or ""),
+                "priority": int(validated_pol.get("priority", priority)),
+                "policy": validated_pol,
+            }
+        )
+
     @on(Button.Pressed, "#btn-add-clause")
     def _on_add_clause_pressed(self) -> None:
         """Handle Add Clause button press."""
@@ -2987,11 +3089,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
         clauses_list = self.query_one("#compound-clauses-list", Vertical)
         if len(list(clauses_list.query(_PolicyClauseRow))) >= MAX_CONDITION_CLAUSES:
-            err_lbl = self.query_one("#lbl-rule-error", Label)
-            msg = f"Cannot exceed {MAX_CONDITION_CLAUSES} condition clauses per rule."
-            err_lbl.update(msg)
-            err_lbl.add_class("visible")
-            self.announce(msg, priority="assertive")
+            self._show_validation_error(
+                f"Cannot exceed {MAX_CONDITION_CLAUSES} condition clauses per rule."
+            )
             return
         self.add_clause_row()
         self.announce("Added condition clause row.")
@@ -3004,11 +3104,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         clauses_list = self.query_one("#compound-clauses-list", Vertical)
         rows = list(clauses_list.query(_PolicyClauseRow))
         if len(rows) <= 1 and not self._nested_groups:
-            err_lbl = self.query_one("#lbl-rule-error", Label)
-            msg = "Compound rules require at least one condition clause."
-            err_lbl.update(msg)
-            err_lbl.add_class("visible")
-            self.announce(msg, priority="assertive")
+            self._show_validation_error(
+                "Compound rules require at least one condition clause."
+            )
             return
         self.remove_last_clause_row()
         self.announce("Removed last condition clause row.")
@@ -3052,7 +3150,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     @on(Button.Pressed, "#btn-save-rule")
     def action_save(self) -> None:
         """Validate inputs and dismiss modal with keyword rule or policy definition."""
-        from app.config import Settings
         from app.core.path_utils import ILLEGAL_PATH_CHARS_SET, validate_target_path
         from app.core.pattern_formatter import PatternTokenFormatter
         from app.core.policy_engine import (
@@ -3071,7 +3168,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         pattern = draft["pattern"]
         target = draft["target"]
         rename_pat = draft["rename_pattern"]
-        err_lbl = self.query_one("#lbl-rule-error", Label)
 
         if rename_pat:
             if (
@@ -3085,11 +3181,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     "Rename template cannot contain path separators, '..', null bytes, "
                     "or illegal filename characters."
                 )
-                err_lbl.update(msg)
-                err_lbl.add_class("visible")
-                self.announce(msg, priority="assertive")
-                if hasattr(self.app, "notify"):
-                    self.app.notify(msg, severity="error")
+                self._show_validation_error(msg, notify_message=msg)
                 return
             preview_fn = PatternTokenFormatter.format_pattern(
                 rename_pat,
@@ -3107,11 +3199,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 msg = (
                     f"Rename template '{rename_pat}' does not produce a valid filename."
                 )
-                err_lbl.update(msg)
-                err_lbl.add_class("visible")
-                self.announce(msg, priority="assertive")
-                if hasattr(self.app, "notify"):
-                    self.app.notify(msg, severity="error")
+                self._show_validation_error(msg, notify_message=msg)
                 return
 
         is_compound = match_mode != "simple"
@@ -3128,23 +3216,15 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
         if not wants_policy:
             if not pattern:
-                err_lbl.update("Rule pattern/keyword cannot be empty.")
-                err_lbl.add_class("visible")
-                self.announce(
-                    "Rule pattern/keyword cannot be empty.", priority="assertive"
-                )
+                self._show_validation_error("Rule pattern/keyword cannot be empty.")
                 return
 
             if kind == "extension" and not self._parse_extension_patterns(pattern):
-                err_lbl.update("Extension list cannot be empty.")
-                err_lbl.add_class("visible")
-                self.announce("Extension list cannot be empty.", priority="assertive")
+                self._show_validation_error("Extension list cannot be empty.")
                 return
 
             if not target:
-                err_lbl.update("Target folder cannot be empty.")
-                err_lbl.add_class("visible")
-                self.announce("Target folder cannot be empty.", priority="assertive")
+                self._show_validation_error("Target folder cannot be empty.")
                 return
 
             try:
@@ -3167,11 +3247,11 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 else:
                     validate_target_path(target, keyword=pattern)
             except (ValueError, Exception) as exc:
-                err_lbl.update(f"Invalid path: {exc}")
-                err_lbl.add_class("visible")
-                self.announce(f"Invalid target path: {exc}", priority="assertive")
-                if hasattr(self.app, "notify"):
-                    self.app.notify(str(exc), severity="error")
+                self._show_validation_error(
+                    f"Invalid path: {exc}",
+                    announce_message=f"Invalid target path: {exc}",
+                    notify_message=str(exc),
+                )
                 return
 
             self.dismiss(
@@ -3200,11 +3280,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             else:
                 prio_int = int(draft["priority_raw"] or "0")
         except ValueError:
-            err_lbl.update("Policy priority must be a valid integer.")
-            err_lbl.add_class("visible")
-            self.announce(
-                "Policy priority must be a valid integer.", priority="assertive"
-            )
+            self._show_validation_error("Policy priority must be a valid integer.")
             return
 
         normalized_action: str | None = None
@@ -3212,17 +3288,15 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             if not PolicyEngine.validate_policy_action(action_raw):
                 supported = ", ".join(sorted(PolicyEngine.SUPPORTED_ACTIONS))
                 msg = f"Unsupported policy action '{action_raw}'. Supported actions: {supported}."
-                err_lbl.update(msg)
-                err_lbl.add_class("visible")
-                self.announce(msg, priority="assertive")
-                if hasattr(self.app, "notify"):
-                    self.app.notify(msg, severity="error")
+                self._show_validation_error(msg, notify_message=msg)
                 return
             normalized_action = str(action_raw).strip().lower()
         elif pol_type == "unarchive":
             normalized_action = "unarchive"
         elif pol_type == "duplicate" and not target:
             normalized_action = "trash"
+
+        halting = draft["halting"] if kind == "policy" else False
 
         if not is_compound:
             if not pattern and pol_type == "duplicate":
@@ -3238,18 +3312,14 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     if kind == "policy"
                     else "Rule pattern/keyword cannot be empty."
                 )
-                err_lbl.update(msg)
-                err_lbl.add_class("visible")
-                self.announce(msg, priority="assertive")
+                self._show_validation_error(msg)
                 return
 
             if is_regex and pattern:
                 try:
                     validate_safe_regex(pattern, case_sensitive=case_sensitive)
                 except ValueError as exc:
-                    err_lbl.update(f"Invalid regex: {exc}")
-                    err_lbl.add_class("visible")
-                    self.announce(f"Invalid regex: {exc}", priority="assertive")
+                    self._show_validation_error(f"Invalid regex: {exc}")
                     return
 
             if kind != "policy" and self.initial_policy is None:
@@ -3266,68 +3336,17 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             elif is_regex and pol_type == "keyword" and self.initial_policy is None:
                 pol_type = "pattern"
 
-            candidate_pol: dict[str, Any] = (
-                copy.deepcopy(self.initial_policy)
-                if isinstance(self.initial_policy, dict)
-                else {}
-            )
-            candidate_pol.update(
-                {
-                    "type": pol_type,
-                    "expression": pattern,
-                    "target_path": target,
-                    "priority": prio_int,
-                    "halting": draft["halting"] if kind == "policy" else False,
-                    "enabled": self.initial_enabled,
-                }
-            )
-            candidate_pol.pop("match_mode", None)
-            candidate_pol.pop("conditions", None)
-            if normalized_action:
-                candidate_pol["action"] = normalized_action
-            else:
-                candidate_pol.pop("action", None)
-            if rename_pat:
-                candidate_pol["rename_pattern"] = rename_pat
-            else:
-                candidate_pol.pop("rename_pattern", None)
-            if negate:
-                candidate_pol["negate"] = True
-            else:
-                candidate_pol.pop("negate", None)
-            if is_regex:
-                candidate_pol["regex"] = True
-            else:
-                candidate_pol.pop("regex", None)
-            if case_sensitive:
-                candidate_pol["case_sensitive"] = True
-            else:
-                candidate_pol.pop("case_sensitive", None)
-
-            try:
-                validated_list = Settings.validate_policies([candidate_pol])
-                validated_pol = dict(validated_list[0])
-            except (ValueError, Exception) as exc:
-                err_lbl.update(f"Invalid policy: {exc}")
-                err_lbl.add_class("visible")
-                self.announce(f"Invalid policy: {exc}", priority="assertive")
-                if hasattr(self.app, "notify"):
-                    self.app.notify(str(exc), severity="error")
-                return
-
-            self.dismiss(
-                {
-                    "kind": "policy",
-                    "is_policy": True,
-                    "type": str(validated_pol.get("type", pol_type)),
-                    "pattern": str(validated_pol.get("expression", pattern)),
-                    "target": str(validated_pol.get("target_path", target)),
-                    "rename_pattern": str(
-                        validated_pol.get("rename_pattern", "") or ""
-                    ),
-                    "priority": int(validated_pol.get("priority", prio_int)),
-                    "policy": validated_pol,
-                }
+            self._save_policy_candidate(
+                pol_type=pol_type,
+                expression=pattern,
+                target=target,
+                priority=prio_int,
+                halting=halting,
+                normalized_action=normalized_action,
+                rename_pattern=rename_pat,
+                negate=negate,
+                is_regex=is_regex,
+                case_sensitive=case_sensitive,
             )
             return
 
@@ -3339,20 +3358,15 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         ] + copy.deepcopy(self._nested_groups)
 
         if not raw_conditions:
-            err_lbl.update("Compound rules require at least one condition clause.")
-            err_lbl.add_class("visible")
-            self.announce(
-                "Compound rules require at least one condition clause.",
-                priority="assertive",
+            self._show_validation_error(
+                "Compound rules require at least one condition clause."
             )
             return
 
         try:
             validated_conditions = validate_policy_conditions(raw_conditions)
         except ValueError as exc:
-            err_lbl.update(f"Invalid condition: {exc}")
-            err_lbl.add_class("visible")
-            self.announce(f"Invalid condition: {exc}", priority="assertive")
+            self._show_validation_error(f"Invalid condition: {exc}")
             return
 
         auto_summary = summarize_policy_conditions(
@@ -3384,66 +3398,19 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             else pol_type
         )
 
-        candidate_compound: dict[str, Any] = (
-            copy.deepcopy(self.initial_policy)
-            if isinstance(self.initial_policy, dict)
-            else {}
-        )
-        candidate_compound.update(
-            {
-                "type": eff_pol_type,
-                "expression": effective_pattern,
-                "target_path": target,
-                "priority": prio_int,
-                "halting": draft["halting"] if kind == "policy" else False,
-                "enabled": self.initial_enabled,
-                "match_mode": match_mode,
-                "conditions": validated_conditions,
-            }
-        )
-        if normalized_action:
-            candidate_compound["action"] = normalized_action
-        else:
-            candidate_compound.pop("action", None)
-        if rename_pat:
-            candidate_compound["rename_pattern"] = rename_pat
-        else:
-            candidate_compound.pop("rename_pattern", None)
-        if negate:
-            candidate_compound["negate"] = True
-        else:
-            candidate_compound.pop("negate", None)
-        if is_regex:
-            candidate_compound["regex"] = True
-        else:
-            candidate_compound.pop("regex", None)
-        if case_sensitive:
-            candidate_compound["case_sensitive"] = True
-        else:
-            candidate_compound.pop("case_sensitive", None)
-
-        try:
-            validated_list = Settings.validate_policies([candidate_compound])
-            validated_pol = dict(validated_list[0])
-        except (ValueError, Exception) as exc:
-            err_lbl.update(f"Invalid policy: {exc}")
-            err_lbl.add_class("visible")
-            self.announce(f"Invalid policy: {exc}", priority="assertive")
-            if hasattr(self.app, "notify"):
-                self.app.notify(str(exc), severity="error")
-            return
-
-        self.dismiss(
-            {
-                "kind": "policy",
-                "is_policy": True,
-                "type": str(validated_pol.get("type", eff_pol_type)),
-                "pattern": str(validated_pol.get("expression", effective_pattern)),
-                "target": str(validated_pol.get("target_path", target)),
-                "rename_pattern": str(validated_pol.get("rename_pattern", "") or ""),
-                "priority": int(validated_pol.get("priority", prio_int)),
-                "policy": validated_pol,
-            }
+        self._save_policy_candidate(
+            pol_type=eff_pol_type,
+            expression=effective_pattern,
+            target=target,
+            priority=prio_int,
+            halting=halting,
+            normalized_action=normalized_action,
+            rename_pattern=rename_pat,
+            negate=negate,
+            is_regex=is_regex,
+            case_sensitive=case_sensitive,
+            match_mode=match_mode,
+            conditions=validated_conditions,
         )
 
     @on(Button.Pressed, "#btn-cancel-edit-rule")
