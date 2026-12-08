@@ -5,7 +5,7 @@ import os
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, ClassVar
 
 from textual import on, work
 from textual.app import ComposeResult
@@ -239,6 +239,15 @@ class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
 
 class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     """Interactive Modal Screen for Compliance Quarantine Vault & Audit Log Review."""
+
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "focus_search",
+            "release_selected",
+            "dismiss_selected",
+            "reinspect_selected",
+        }
+    )
 
     BINDINGS = [
         Binding("escape", "cancel", "Close quarantine vault", show=True),
