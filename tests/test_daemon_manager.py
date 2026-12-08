@@ -335,12 +335,37 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
                 return {"pid": os.getpid(), "socket_path": "/fake/sock"}
             return None
 
-        async def fake_send(cmd: str, timeout: float = 2.0):
+        async def fake_send(cmd: str, params: dict | None = None, timeout: float = 2.0):
             if cmd == "status":
                 return {
                     "status": "paused" if running_state["paused"] else "running",
                     "is_running": running_state["running"],
                     "is_paused": running_state["paused"],
+                }
+            if cmd == "health":
+                return {
+                    "status": "paused" if running_state["paused"] else "ok",
+                    "uptime_seconds": 42.0,
+                    "queue_full": False,
+                    "queue_depth": 0,
+                    "pid": os.getpid(),
+                    "last_error": None,
+                }
+            if cmd == "metrics":
+                return {
+                    "events_enqueued": 3,
+                    "events_processed": 3,
+                    "queue_depth": 0,
+                    "max_queue_capacity": 1000,
+                    "active_workers": 2,
+                    "uptime_seconds": 42.0,
+                }
+            if cmd == "recent_events":
+                return {
+                    "events": [],
+                    "count": 0,
+                    "total_buffered": 0,
+                    "capacity": 200,
                 }
             if cmd == "pause":
                 running_state["paused"] = True
@@ -481,3 +506,248 @@ def test_list_active_daemons_prunes_stale_entries(
     active = list_active_daemons(prune_stale=True)
     assert active == []
     assert not os.path.exists(stale_pid_file)
+
+
+def test_daemon_watch_manager_modal_telemetry_detail_pane_and_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Modal renders Active, Degraded, Unreachable, and Stopped states and updates detail pane on cursor move and Refresh."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    dir_active = tmp_path / "dir_active"
+    dir_degraded = tmp_path / "dir_degraded"
+    dir_unreachable = tmp_path / "dir_unreachable"
+    dir_stopped = tmp_path / "dir_stopped"
+    for d in (base_dir, dir_active, dir_degraded, dir_unreachable, dir_stopped):
+        d.mkdir()
+
+    active_norm = os.path.normcase(str(dir_active.resolve()))
+    degraded_norm = os.path.normcase(str(dir_degraded.resolve()))
+    unreachable_norm = os.path.normcase(str(dir_unreachable.resolve()))
+
+    refresh_counter = {"count": 0}
+
+    def fake_read_pid(path: str):
+        key = os.path.normcase(os.path.abspath(path))
+        if key in (active_norm, degraded_norm, unreachable_norm):
+            return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+        return None
+
+    async def fake_send(
+        self_client: DaemonIPCClient,
+        cmd: str,
+        params: dict | None = None,
+        timeout: float = 2.0,
+    ):
+        key = os.path.normcase(os.path.abspath(self_client.base_dir))
+        if key == unreachable_norm:
+            raise TimeoutError("IPC socket timed out")
+        if key == degraded_norm:
+            if cmd == "health":
+                return {
+                    "status": "degraded",
+                    "uptime_seconds": 125.0,
+                    "queue_full": True,
+                    "queue_depth": 100,
+                    "pid": os.getpid(),
+                    "last_error": "RuntimeError: Worker crashed",
+                }
+            if cmd == "metrics":
+                return {
+                    "events_enqueued": 150,
+                    "events_processed": 50,
+                    "queue_depth": 100,
+                    "max_queue_capacity": 100,
+                    "active_workers": 1,
+                    "uptime_seconds": 125.0,
+                }
+            if cmd == "recent_events":
+                return {
+                    "events": [
+                        {
+                            "timestamp": "2026-12-07T19:45:00+00:00",
+                            "outcome": "dropped",
+                            "file_path": str(dir_degraded / "overflow.pdf"),
+                            "reason": "Queue full (capacity 100)",
+                        }
+                    ],
+                    "count": 1,
+                    "total_buffered": 1,
+                    "capacity": 200,
+                }
+        if key == active_norm:
+            if cmd == "health":
+                refresh_counter["count"] += 1
+                return {
+                    "status": "ok",
+                    "uptime_seconds": 3661.0,
+                    "queue_full": False,
+                    "queue_depth": 2,
+                    "pid": os.getpid(),
+                    "last_error": None,
+                }
+            if cmd == "metrics":
+                return {
+                    "events_enqueued": 10 + refresh_counter["count"],
+                    "events_processed": 8 + refresh_counter["count"],
+                    "queue_depth": 2,
+                    "max_queue_capacity": 1000,
+                    "active_workers": 4,
+                    "uptime_seconds": 3661.0,
+                }
+            if cmd == "recent_events":
+                return {
+                    "events": [
+                        {
+                            "timestamp": "2026-12-07T19:46:00+00:00",
+                            "outcome": "triaged",
+                            "file_path": str(dir_active / "invoice.pdf"),
+                            "reason": "Fast-path: moved 1 file",
+                        }
+                    ],
+                    "count": 1,
+                    "total_buffered": 1,
+                    "capacity": 200,
+                }
+        return {}
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.WATCH_DIRECTORIES = [
+            str(dir_active.resolve()),
+            str(dir_degraded.resolve()),
+            str(dir_unreachable.resolve()),
+            str(dir_stopped.resolve()),
+        ]
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        with (
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                autospec=True,
+                side_effect=fake_send,
+            ),
+        ):
+            async with app.run_test(size=(100, 36)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app.screen, DaemonWatchManagerModal)
+                modal = app.screen
+
+                table = modal.query_one("#watch-dirs-table", DataTable)
+                assert table.row_count == 4
+                statuses = [str(table.get_row_at(i)[0]) for i in range(table.row_count)]
+                assert statuses == ["Active", "Degraded", "Unreachable", "Stopped"]
+
+                # Row 0: Active watcher telemetry + recent event
+                summary = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                activity = str(
+                    modal.query_one("#watcher-activity-log", Static).render()
+                )
+                assert "Active" in summary
+                assert "1h 01m 01s" in summary
+                assert "2/1000" in summary
+                assert "Processed: 9" in summary
+                assert "[TRIAGED]" in activity
+                assert "invoice.pdf" in activity
+
+                # Row 1: Degraded watcher with last_error and drop event
+                table.move_cursor(row=1)
+                await pilot.pause()
+                summary = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                activity = str(
+                    modal.query_one("#watcher-activity-log", Static).render()
+                )
+                assert "Degraded" in summary
+                assert "100/100 (FULL)" in summary
+                assert "RuntimeError: Worker crashed" in summary
+                assert "[DROPPED]" in activity
+                assert "overflow.pdf" in activity
+
+                # Row 2: Unreachable watcher reports IPC failure
+                table.move_cursor(row=2)
+                await pilot.pause()
+                summary = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                assert "Unreachable" in summary
+                assert "IPC socket timed out" in summary
+
+                # Row 3: Stopped watcher explains telemetry unavailable
+                table.move_cursor(row=3)
+                await pilot.pause()
+                summary = str(
+                    modal.query_one("#watcher-telemetry-summary", Static).render()
+                )
+                assert "Stopped" in summary
+                assert "unavailable until the daemon runs" in summary
+
+                # Refresh button re-queries telemetry for Active row
+                table.move_cursor(row=0)
+                await pilot.pause()
+                before = refresh_counter["count"]
+                await pilot.click("#btn-daemon-refresh")
+                await pilot.pause()
+                await pilot.pause()
+                assert refresh_counter["count"] > before
+
+    asyncio.run(_test())
+
+
+def test_daemon_watch_manager_modal_browse_button_selects_and_handles_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Browse button runs select_native_directory on a worker thread and populates #input-watch-dir."""
+    from app.core.native_dialog import NativeDialogError
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    chosen_dir = tmp_path / "picked_folder"
+    base_dir.mkdir()
+    chosen_dir.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+t")
+            await pilot.pause()
+            await pilot.pause()
+            assert isinstance(app.screen, DaemonWatchManagerModal)
+            modal = app.screen
+
+            with patch(
+                "app.core.native_dialog.select_native_directory",
+                return_value=str(chosen_dir),
+            ) as mock_pick:
+                await pilot.click("#btn-browse-watch")
+                await pilot.pause(0.1)
+                await pilot.pause(0.1)
+                mock_pick.assert_called_once()
+                assert modal.query_one("#input-watch-dir", Input).value == str(
+                    chosen_dir.resolve()
+                )
+
+            with patch(
+                "app.core.native_dialog.select_native_directory",
+                side_effect=NativeDialogError("No GUI available"),
+            ):
+                await pilot.click("#btn-browse-watch")
+                await pilot.pause(0.1)
+                await pilot.pause(0.1)
+                err_lbl = modal.query_one("#lbl-daemon-error", Static)
+                assert "No GUI available" in str(err_lbl.render())
+
+    asyncio.run(_test())

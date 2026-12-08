@@ -458,3 +458,140 @@ async def test_ipc_tcp_loopback_authentication(tmp_path):
 
     finally:
         server.stop()
+
+
+def test_daemon_activity_ring_buffer_eviction_and_ordering(tmp_path):
+    """Ring buffer evicts oldest entries at capacity (200) and returns newest-first records."""
+    from app.config import AppSettings
+
+    settings = AppSettings()
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+
+    total_written = 225
+    for idx in range(total_written):
+        daemon._record_activity(
+            "triaged",
+            str(tmp_path / f"doc_{idx}.txt"),
+            f"Fast-path rule #{idx}",
+        )
+
+    snapshot = daemon.get_recent_events()
+    assert snapshot["capacity"] == ContinuousWatchdogDaemon.ACTIVITY_BUFFER_CAPACITY
+    assert snapshot["total_buffered"] == 200
+    assert snapshot["count"] == 200
+
+    events = snapshot["events"]
+    assert events[0]["file_path"].endswith("doc_224.txt")
+    assert events[-1]["file_path"].endswith("doc_25.txt")
+    assert events[0]["outcome"] == "triaged"
+    assert events[0]["reason"] == "Fast-path rule #224"
+    assert "T" in events[0]["timestamp"]
+
+    limited = daemon.get_recent_events(limit=5)
+    assert limited["count"] == 5
+    assert limited["total_buffered"] == 200
+    assert [e["file_path"] for e in limited["events"]] == [
+        str(tmp_path / f"doc_{i}.txt") for i in range(224, 219, -1)
+    ]
+
+    empty = daemon.get_recent_events(limit=0)
+    assert empty["events"] == []
+    assert empty["count"] == 0
+
+    # Long multi-line reasons are sanitized and truncated
+    daemon._record_activity(
+        "error", str(tmp_path / "long.txt"), "line1\n" + ("x" * 400)
+    )
+    latest = daemon.get_recent_events(limit=1)["events"][0]
+    assert "\n" not in latest["reason"]
+    assert len(latest["reason"]) <= ContinuousWatchdogDaemon.MAX_ACTIVITY_REASON_LENGTH
+
+
+def test_daemon_activity_records_skip_drop_and_defer(tmp_path):
+    """Daemon records structured activity entries for skipped, dropped, and deferred events."""
+    from app.config import AppSettings
+    from app.core.daemon import FileChangeEvent
+
+    settings = AppSettings()
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.max_queue_capacity = 1
+    daemon.dedup_window = 60.0
+    daemon._is_running = True
+    daemon._event_queue = asyncio.PriorityQueue(maxsize=1)
+
+    file_a = tmp_path / "a.txt"
+    file_b = tmp_path / "b.txt"
+    file_a.write_text("hello", encoding="utf-8")
+    file_b.write_text("world", encoding="utf-8")
+
+    ev_a = FileChangeEvent(
+        event_type="created", file_path=str(file_a), timestamp=time.time()
+    )
+    assert daemon.enqueue_event(ev_a) is True
+
+    # Rapid duplicate should be skipped and recorded
+    ev_a_dup = FileChangeEvent(
+        event_type="modified", file_path=str(file_a), timestamp=time.time()
+    )
+    assert daemon.enqueue_event(ev_a_dup) is False
+
+    # Second distinct file exceeds queue capacity 1 -> dropped
+    ev_b = FileChangeEvent(
+        event_type="created", file_path=str(file_b), timestamp=time.time()
+    )
+    assert daemon.enqueue_event(ev_b) is False
+
+    # Quiescence retry exhaustion -> deferred
+    norm_b = os.path.normcase(str(file_b))
+    daemon._quiescence_retries[norm_b] = daemon.MAX_QUIESCENCE_RETRIES
+    assert daemon._schedule_quiescence_requeue(str(file_b)) is False
+
+    outcomes = [e["outcome"] for e in daemon.get_recent_events()["events"]]
+    assert outcomes == ["deferred", "dropped", "skipped"]
+
+
+@pytest.mark.anyio
+async def test_ipc_recent_events_dispatch_and_limit(tmp_path):
+    """DaemonIPCServer dispatches recent_events with optional limit and validates invalid limits."""
+    from app.config import AppSettings
+
+    settings = AppSettings()
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon._is_running = True
+    daemon._record_activity("triaged", str(tmp_path / "first.pdf"), "Fast-path moved")
+    daemon._record_activity("quarantined", str(tmp_path / "second.pdf"), "QUARANTINED")
+    daemon._record_activity("dropped", str(tmp_path / "third.pdf"), "Queue full")
+
+    server = DaemonIPCServer(daemon)
+    await server.start()
+    client = DaemonIPCClient(str(tmp_path))
+
+    try:
+        all_res = await client.send_command("recent_events")
+        assert all_res["count"] == 3
+        assert all_res["total_buffered"] == 3
+        assert [e["outcome"] for e in all_res["events"]] == [
+            "dropped",
+            "quarantined",
+            "triaged",
+        ]
+
+        lim_res = await client.send_command("recent_events", params={"limit": 2})
+        assert lim_res["count"] == 2
+        assert lim_res["total_buffered"] == 3
+        assert [e["outcome"] for e in lim_res["events"]] == ["dropped", "quarantined"]
+
+        zero_res = await client.send_command("recent_events", params={"limit": 0})
+        assert zero_res["count"] == 0
+        assert zero_res["events"] == []
+
+        with pytest.raises(RuntimeError, match="non-negative"):
+            await client.send_command("recent_events", params={"limit": -1})
+
+        with pytest.raises(RuntimeError, match="integer"):
+            await client.send_command("recent_events", params={"limit": "5"})
+
+        with pytest.raises(RuntimeError, match="integer"):
+            await client.send_command("recent_events", params={"limit": True})
+    finally:
+        server.stop()
