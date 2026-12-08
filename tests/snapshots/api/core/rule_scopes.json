@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "af9b82ff105440b454798e5cd6628eb55a47aeee49a974c75639b1873a951ce3"
+    "checksum": "e4fe5986bc11015ee8e13e4572341c7187aea24e055a7202035af18e5f5e293d"
   },
   "classes": [
     {
@@ -244,6 +244,34 @@
         }
       ],
       "returns": "Any"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "validate_cli_profile_exists",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "profile_name"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "resolved_path"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "create_profile"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "app_dir"
+        }
+      ],
+      "returns": "None"
     }
   ]
 }

@@ -309,6 +309,17 @@ class SharedModelRegistry:
         with self._lock:
             return {k: dict(v) for k, v in self._model_health.items()}
 
+    def rebind_settings(self, new_settings: Any) -> None:
+        """Rebind cached AppSettings in place and unload active models when AI consent is revoked."""
+        with self._lock:
+            self._cached_settings = new_settings
+
+        if (
+            new_settings is not None
+            and getattr(new_settings, "AI_CONSENT_GRANTED", None) is False
+        ):
+            self.unload_all_models()
+
     def get_thread_limit(self) -> int:
         """Get the current thread limit from configuration, falling back to 2."""
         try:

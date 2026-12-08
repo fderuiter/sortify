@@ -275,6 +275,43 @@ class DownloadManager(LifecycleTelemetryMixin):
                 exc_info=True,
             )
 
+    def rebind_settings(self, new_settings: Any) -> None:
+        """Detach old PROXY observers, bind new AppSettings, and refresh proxy and trusted hosts."""
+        old_settings = self._settings
+        if old_settings is not None and hasattr(old_settings, "remove_observer"):
+            try:
+                old_settings.remove_observer("PROXY", self._on_proxy_changed)
+            except Exception:
+                logger.debug(
+                    "Could not detach PROXY observer from previous settings",
+                    exc_info=True,
+                )
+        try:
+            from app.config import AppSettings
+
+            AppSettings.remove_observer("PROXY", self._on_proxy_changed)
+        except Exception:
+            logger.debug(
+                "Could not detach class PROXY observer on rebind", exc_info=True
+            )
+
+        self._settings = new_settings
+
+        if new_settings is not None and hasattr(new_settings, "add_observer"):
+            try:
+                new_settings.add_observer("PROXY", self._on_proxy_changed)
+            except Exception:
+                logger.warning(
+                    "Failed to attach PROXY observer to rebound settings",
+                    exc_info=True,
+                )
+
+        new_proxy = (
+            getattr(new_settings, "PROXY", "") if new_settings is not None else ""
+        )
+        self.update_proxy(new_proxy)
+        self._trusted_hosts = self._get_trusted_hosts()
+
     def _on_proxy_changed(self, new_proxy: str):
         """Observer callback executed synchronously when PROXY configuration mutates."""
         logger.info(

@@ -573,6 +573,7 @@ usage: smart-autosorter [-h] [-q] [--no-color] [--demo] [--smoke-test]
                         [--defer-model-download] [--prefetch-without-runtime]
                         [--skip-wizard] [--non-interactive]
                         [--settings-file SETTINGS_FILE | --profile PROFILE]
+                        [--create-profile]
                         [--duplicates {off,review,skip,stage,trash}]
                         [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
                         {sort,scan,config,daemon,undo,drop,ledger,model,quarantine,rules}
@@ -629,6 +630,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   --duplicates {off,review,skip,stage,trash}
                         Byte-identical duplicate handling mode (off, review,
                         skip, stage, trash; review requires --tui or
@@ -678,8 +681,8 @@ Automation pipelines invoking CLI commands with `--json` can rely on determinist
 ```text
 usage: smart-autosorter sort [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [-q] [--no-color] [--json] [--tui]
-                             [--interactive]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -708,6 +711,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -773,8 +778,8 @@ options:
 ```text
 usage: smart-autosorter scan [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [-q] [--no-color] [--json] [--tui]
-                             [--interactive]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -802,6 +807,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -862,12 +869,13 @@ options:
 ```text
 usage: smart-autosorter config [-h]
                                [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [-q] [--no-color] [--json] [--tui]
-                               [--interactive]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--tui] [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
                                [--non-interactive] [--show] [--set KEY VALUE]
+                               [--list-profiles]
 
 options:
   -h, --help            show this help message and exit
@@ -875,6 +883,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -896,14 +906,16 @@ options:
                         modal dialogs
   --show                Display current configuration settings (the default)
   --set KEY VALUE       Set configuration KEY to VALUE
+  --list-profiles       List available named configuration profiles under
+                        ~/.autosorter/profiles/
 ```
 
 ##### `daemon`
 ```text
 usage: smart-autosorter daemon [-h]
                                [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [-q] [--no-color] [--json] [--tui]
-                               [--interactive]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--tui] [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
@@ -933,6 +945,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -994,8 +1008,8 @@ options:
 ```text
 usage: smart-autosorter undo [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [-q] [--no-color] [--json] [--tui]
-                             [--interactive]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -1011,6 +1025,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1055,8 +1071,8 @@ options:
 ```text
 usage: smart-autosorter drop [-h]
                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                             [-q] [--no-color] [--json] [--tui]
-                             [--interactive]
+                             [--create-profile] [-q] [--no-color] [--json]
+                             [--tui] [--interactive]
                              [--accept-ai-consent | --decline-ai-consent]
                              [--defer-model-download]
                              [--prefetch-without-runtime] [--skip-wizard]
@@ -1084,6 +1100,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1146,8 +1164,8 @@ options:
 ```text
 usage: smart-autosorter ledger [-h]
                                [--settings-file SETTINGS_FILE | --profile PROFILE]
-                               [-q] [--no-color] [--json] [--tui]
-                               [--interactive]
+                               [--create-profile] [-q] [--no-color] [--json]
+                               [--tui] [--interactive]
                                [--accept-ai-consent | --decline-ai-consent]
                                [--defer-model-download]
                                [--prefetch-without-runtime] [--skip-wizard]
@@ -1173,6 +1191,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1200,8 +1220,8 @@ For comprehensive operational procedures, headless transaction reconciliation wo
 ```text
 usage: smart-autosorter ledger status [-h]
                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [-q] [--no-color] [--json] [--tui]
-                                      [--interactive]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json] [--tui] [--interactive]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download]
                                       [--prefetch-without-runtime]
@@ -1216,6 +1236,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1247,8 +1269,8 @@ options:
 ```text
 usage: smart-autosorter ledger reconcile [-h]
                                          [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                         [-q] [--no-color] [--json] [--tui]
-                                         [--interactive]
+                                         [--create-profile] [-q] [--no-color]
+                                         [--json] [--tui] [--interactive]
                                          [--accept-ai-consent | --decline-ai-consent]
                                          [--defer-model-download]
                                          [--prefetch-without-runtime]
@@ -1261,6 +1283,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1288,8 +1312,8 @@ options:
 ```text
 usage: smart-autosorter ledger retry [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1304,6 +1328,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1339,8 +1365,8 @@ options:
 ```text
 usage: smart-autosorter ledger purge [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1355,6 +1381,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1388,8 +1416,8 @@ options:
 ```text
 usage: smart-autosorter ledger export [-h]
                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [-q] [--no-color] [--json] [--tui]
-                                      [--interactive]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json] [--tui] [--interactive]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download]
                                       [--prefetch-without-runtime]
@@ -1404,6 +1432,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1438,8 +1468,8 @@ options:
 ```text
 usage: smart-autosorter model [-h]
                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                              [-q] [--no-color] [--json] [--tui]
-                              [--interactive]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--tui] [--interactive]
                               [--accept-ai-consent | --decline-ai-consent]
                               [--defer-model-download]
                               [--prefetch-without-runtime] [--skip-wizard]
@@ -1464,6 +1494,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1489,8 +1521,8 @@ options:
 ```text
 usage: smart-autosorter model status [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1503,6 +1535,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1530,8 +1564,8 @@ options:
 ```text
 usage: smart-autosorter model download [-h]
                                        [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                       [-q] [--no-color] [--json] [--tui]
-                                       [--interactive]
+                                       [--create-profile] [-q] [--no-color]
+                                       [--json] [--tui] [--interactive]
                                        [--accept-ai-consent | --decline-ai-consent]
                                        [--defer-model-download]
                                        [--prefetch-without-runtime]
@@ -1545,6 +1579,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1576,8 +1612,8 @@ options:
 ```text
 usage: smart-autosorter model verify [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1590,6 +1626,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1617,8 +1655,8 @@ options:
 ```text
 usage: smart-autosorter model remove [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1631,6 +1669,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1658,8 +1698,8 @@ options:
 ```text
 usage: smart-autosorter model remove [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -1672,6 +1712,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1699,8 +1741,8 @@ options:
 ```text
 usage: smart-autosorter quarantine [-h]
                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                   [-q] [--no-color] [--json] [--tui]
-                                   [--interactive]
+                                   [--create-profile] [-q] [--no-color]
+                                   [--json] [--tui] [--interactive]
                                    [--accept-ai-consent | --decline-ai-consent]
                                    [--defer-model-download]
                                    [--prefetch-without-runtime]
@@ -1725,6 +1767,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1750,8 +1794,8 @@ options:
 ```text
 usage: smart-autosorter quarantine list [-h]
                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                        [-q] [--no-color] [--json] [--tui]
-                                        [--interactive]
+                                        [--create-profile] [-q] [--no-color]
+                                        [--json] [--tui] [--interactive]
                                         [--accept-ai-consent | --decline-ai-consent]
                                         [--defer-model-download]
                                         [--prefetch-without-runtime]
@@ -1765,6 +1809,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1796,7 +1842,8 @@ options:
 ```text
 usage: smart-autosorter quarantine inspect [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [-q] [--no-color] [--json] [--tui]
+                                           [--create-profile] [-q]
+                                           [--no-color] [--json] [--tui]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
@@ -1815,6 +1862,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1842,7 +1891,8 @@ options:
 ```text
 usage: smart-autosorter quarantine process [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [-q] [--no-color] [--json] [--tui]
+                                           [--create-profile] [-q]
+                                           [--no-color] [--json] [--tui]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
@@ -1863,6 +1913,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1892,7 +1944,8 @@ options:
 ```text
 usage: smart-autosorter quarantine release [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [-q] [--no-color] [--json] [--tui]
+                                           [--create-profile] [-q]
+                                           [--no-color] [--json] [--tui]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
@@ -1915,6 +1968,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -1951,7 +2006,8 @@ options:
 ```text
 usage: smart-autosorter quarantine dismiss [-h]
                                            [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                           [-q] [--no-color] [--json] [--tui]
+                                           [--create-profile] [-q]
+                                           [--no-color] [--json] [--tui]
                                            [--interactive]
                                            [--accept-ai-consent | --decline-ai-consent]
                                            [--defer-model-download]
@@ -1973,6 +2029,8 @@ options:
                         Path to an explicit Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2005,8 +2063,8 @@ options:
 ```text
 usage: smart-autosorter rules [-h]
                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                              [-q] [--no-color] [--json] [--tui]
-                              [--interactive]
+                              [--create-profile] [-q] [--no-color] [--json]
+                              [--tui] [--interactive]
                               [--accept-ai-consent | --decline-ai-consent]
                               [--defer-model-download]
                               [--prefetch-without-runtime] [--skip-wizard]
@@ -2039,6 +2097,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2066,8 +2126,8 @@ options:
 ```text
 usage: smart-autosorter rules import [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2089,6 +2149,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2129,8 +2191,8 @@ options:
 ```text
 usage: smart-autosorter rules export [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2149,6 +2211,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2182,8 +2246,8 @@ options:
 ```text
 usage: smart-autosorter rules templates [-h]
                                         [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                        [-q] [--no-color] [--json] [--tui]
-                                        [--interactive]
+                                        [--create-profile] [-q] [--no-color]
+                                        [--json] [--tui] [--interactive]
                                         [--accept-ai-consent | --decline-ai-consent]
                                         [--defer-model-download]
                                         [--prefetch-without-runtime]
@@ -2203,6 +2267,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2229,8 +2295,9 @@ options:
 ```text
 usage: smart-autosorter rules templates list [-h]
                                              [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                             [-q] [--no-color] [--json]
-                                             [--tui] [--interactive]
+                                             [--create-profile] [-q]
+                                             [--no-color] [--json] [--tui]
+                                             [--interactive]
                                              [--accept-ai-consent | --decline-ai-consent]
                                              [--defer-model-download]
                                              [--prefetch-without-runtime]
@@ -2244,6 +2311,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2270,8 +2339,9 @@ options:
 ```text
 usage: smart-autosorter rules templates apply [-h]
                                               [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                              [-q] [--no-color] [--json]
-                                              [--tui] [--interactive]
+                                              [--create-profile] [-q]
+                                              [--no-color] [--json] [--tui]
+                                              [--interactive]
                                               [--accept-ai-consent | --decline-ai-consent]
                                               [--defer-model-download]
                                               [--prefetch-without-runtime]
@@ -2293,6 +2363,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2330,8 +2402,8 @@ options:
 ```text
 usage: smart-autosorter rules list [-h]
                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                   [-q] [--no-color] [--json] [--tui]
-                                   [--interactive]
+                                   [--create-profile] [-q] [--no-color]
+                                   [--json] [--tui] [--interactive]
                                    [--accept-ai-consent | --decline-ai-consent]
                                    [--defer-model-download]
                                    [--prefetch-without-runtime]
@@ -2346,6 +2418,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2377,8 +2451,8 @@ options:
 ```text
 usage: smart-autosorter rules add [-h]
                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                  [-q] [--no-color] [--json] [--tui]
-                                  [--interactive]
+                                  [--create-profile] [-q] [--no-color]
+                                  [--json] [--tui] [--interactive]
                                   [--accept-ai-consent | --decline-ai-consent]
                                   [--defer-model-download]
                                   [--prefetch-without-runtime] [--skip-wizard]
@@ -2405,6 +2479,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2448,8 +2524,8 @@ options:
 ```text
 usage: smart-autosorter rules remove [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2468,6 +2544,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2500,8 +2578,8 @@ options:
 ```text
 usage: smart-autosorter rules enable [-h]
                                      [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                     [-q] [--no-color] [--json] [--tui]
-                                     [--interactive]
+                                     [--create-profile] [-q] [--no-color]
+                                     [--json] [--tui] [--interactive]
                                      [--accept-ai-consent | --decline-ai-consent]
                                      [--defer-model-download]
                                      [--prefetch-without-runtime]
@@ -2521,6 +2599,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting
@@ -2553,8 +2633,8 @@ options:
 ```text
 usage: smart-autosorter rules disable [-h]
                                       [--settings-file SETTINGS_FILE | --profile PROFILE]
-                                      [-q] [--no-color] [--json] [--tui]
-                                      [--interactive]
+                                      [--create-profile] [-q] [--no-color]
+                                      [--json] [--tui] [--interactive]
                                       [--accept-ai-consent | --decline-ai-consent]
                                       [--defer-model-download]
                                       [--prefetch-without-runtime]
@@ -2574,6 +2654,8 @@ options:
                         Optional path to a specific Sortify settings.json file
   --profile PROFILE     Named configuration profile under
                         ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
   -q, --quiet           Suppress informational prints and non-essential
                         progress output
   --no-color            Disable ANSI color and style formatting

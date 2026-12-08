@@ -1695,12 +1695,36 @@ class AutoSorterTUI(
             on_selected,
         )
 
+    def _collect_active_daemons(self) -> list[str]:
+        """Return candidate watched directories that currently have a live daemon process."""
+        candidate_dirs = self._collect_watched_poll_dirs()
+        if not candidate_dirs:
+            return []
+        active: list[str] = []
+        try:
+            from app.core.ipc import is_process_alive, read_pid_file
+
+            for folder in candidate_dirs:
+                pid_info = read_pid_file(folder)
+                if pid_info and is_process_alive(pid_info.get("pid", 0)):
+                    active.append(folder)
+        except Exception:
+            logging.debug(
+                "Could not inspect active daemons during profile switch",
+                exc_info=True,
+            )
+        return active
+
     def _apply_switched_profile(self, target_filepath: str) -> None:
-        """Flush outgoing settings, load target profile settings, refresh status, and rescan."""
+        """Flush outgoing settings, load target profile settings, rebind singletons, refresh status, and rescan."""
         from app.config import AppSettings
+        from app.core.downloader import DownloadManager
+        from app.core.model_registry import SharedModelRegistry
         from app.core.rule_scopes import resolve_profile_display_label
 
         old_settings = getattr(self, "settings", None)
+        outgoing_label = resolve_profile_display_label(old_settings)
+        active_daemons = self._collect_active_daemons()
         old_root = getattr(old_settings, "root_settings", old_settings)
         if old_root is not None and hasattr(old_root, "flush"):
             old_root.flush()
@@ -1724,6 +1748,21 @@ class AutoSorterTUI(
         self._active_folder_settings = None
         self._last_ai_poll_token = None
 
+        try:
+            SharedModelRegistry.get_instance().rebind_settings(new_settings)
+        except Exception:
+            logging.debug(
+                "Could not rebind SharedModelRegistry on profile switch",
+                exc_info=True,
+            )
+        try:
+            DownloadManager.get_instance().rebind_settings(new_settings)
+        except Exception:
+            logging.debug(
+                "Could not rebind DownloadManager on profile switch",
+                exc_info=True,
+            )
+
         self.update_status()
         self._poll_ai_provisioning_status()
         self.run_worker(
@@ -1733,9 +1772,19 @@ class AutoSorterTUI(
             self.refresh_bindings()
 
         label = resolve_profile_display_label(self.settings)
-        self.announce(
-            f"Switched configuration profile to '{label}'.", priority="assertive"
-        )
+        if active_daemons:
+            daemon_warning = (
+                f"Switched configuration profile to '{label}'. "
+                f"Warning: {len(active_daemons)} active daemon(s) still use "
+                f"'{outgoing_label}' until restarted in Daemon Manager."
+            )
+            self.announce(daemon_warning, priority="assertive")
+            if hasattr(self, "notify"):
+                self.notify(daemon_warning, severity="warning")
+        else:
+            self.announce(
+                f"Switched configuration profile to '{label}'.", priority="assertive"
+            )
         if getattr(self, "base_dir", None):
             self.action_scan_directory()
 
@@ -1745,9 +1794,15 @@ class AutoSorterTUI(
             return
 
         from app.core.rule_scopes import resolve_profile_display_label
+        from app.ui.modals.profile import OPEN_DAEMON_MANAGER_SENTINEL
+
+        active_daemons = self._collect_active_daemons()
 
         def on_profile_selected(target_path: str | None) -> None:
             if not target_path:
+                return
+            if target_path == OPEN_DAEMON_MANAGER_SENTINEL:
+                self.action_open_daemon_manager()
                 return
             target_abs = os.path.abspath(os.path.expanduser(str(target_path)))
             curr_root = getattr(self.settings, "root_settings", self.settings)
@@ -1786,7 +1841,10 @@ class AutoSorterTUI(
             self._apply_switched_profile(target_abs)
 
         self.push_screen(
-            ProfileSwitcherModal(current_settings=self.settings),
+            ProfileSwitcherModal(
+                current_settings=self.settings,
+                active_daemons=active_daemons,
+            ),
             on_profile_selected,
         )
 

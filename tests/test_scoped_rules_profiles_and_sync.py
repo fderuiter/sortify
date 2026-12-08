@@ -368,7 +368,7 @@ def test_all_ten_cli_subcommands_and_tui_accept_profile_and_settings_file_sharin
         "both --settings-file and --profile" in json.loads(out_err)["message"].lower()
     )
 
-    # Configure "work" profile rules via `rules add --profile work`
+    # Configure "work" profile rules via `rules add --profile work --create-profile`
     env = {"AUTOSORTER_APP_DIR": str(app_dir)}
     code_add, _, stderr_add = run_cli(
         [
@@ -378,6 +378,7 @@ def test_all_ten_cli_subcommands_and_tui_accept_profile_and_settings_file_sharin
             "Work/Engineering",
             "--profile",
             "work",
+            "--create-profile",
             "--json",
         ],
         env=env,
@@ -819,6 +820,7 @@ def test_rules_cli_crud_subcommands_in_text_and_json_modes(
             str(folder_a),
             "--profile",
             "ops",
+            "--create-profile",
         ],
         env=env,
     )
