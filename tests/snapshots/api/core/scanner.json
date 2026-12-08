@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "023e47af25f3492137ab68032b26e53f967e39a1ff538a5c75c7453a012b8367"
+    "checksum": "329a5be33752a8f8041264ec8544b0c93781930a92349f4240ee17d607f67a83"
   },
   "classes": [
     {
@@ -377,6 +377,52 @@
         {
           "async": false,
           "decorators": [],
+          "name": "has_open_write_handle",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "is_actively_written",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "path_str"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "is_app_bundle",
           "parameters": [
             {
@@ -675,6 +721,19 @@
           "annotation": "bool",
           "default": "False",
           "name": "include_hidden"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "format_scan_diagnostics_items",
+      "parameters": [
+        {
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "name": "diag"
         }
       ],
       "returns": "list[str]"

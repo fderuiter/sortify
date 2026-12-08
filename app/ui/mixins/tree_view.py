@@ -1034,8 +1034,12 @@ class TreeViewMixin:
                 self.plan
             ):
                 scan_diag = self._get_active_scan_diagnostics()
-                from app.core.scanner import format_scan_diagnostics_summary
+                from app.core.scanner import (
+                    format_scan_diagnostics_items,
+                    format_scan_diagnostics_summary,
+                )
 
+                diag_items = format_scan_diagnostics_items(scan_diag)
                 diag_summary = format_scan_diagnostics_summary(scan_diag)
                 if diag_summary:
                     eff_depth = scan_diag.get("effective_max_depth")
@@ -1050,13 +1054,23 @@ class TreeViewMixin:
                         },
                     )
                     tree.root.add_leaf(
-                        f"   Skipped by scan filters: {diag_summary}",
+                        "   Skipped by scan filters:",
                         data={
                             "is_empty_state": True,
                             "action": "info",
                             "diag_summary": diag_summary,
                         },
                     )
+                    for idx, item_text in enumerate(diag_items):
+                        branch = "└──" if idx == len(diag_items) - 1 else "├──"
+                        tree.root.add_leaf(
+                            f"     {branch} {item_text}",
+                            data={
+                                "is_empty_state": True,
+                                "action": "info",
+                                "diag_summary": diag_summary,
+                            },
+                        )
                     if int(scan_diag.get("max_depth") or 0) > 0:
                         tree.root.add_leaf(
                             "▶ Press [D] to Scan Subfolders (Depth 5)",

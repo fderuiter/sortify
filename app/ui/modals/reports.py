@@ -732,13 +732,17 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         width: 100%;
         height: auto;
         margin-bottom: 1;
-        layout: horizontal;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-rows: auto;
+        grid-gutter: 0 1;
     }
     .stat-card {
-        width: 1fr;
+        width: 100%;
         min-width: 0;
+        height: auto;
         padding: 0 1;
-        margin-right: 1;
         border: solid $secondary;
         background: $surface;
     }

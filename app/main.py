@@ -782,6 +782,7 @@ def _prepare_cli_target_directory(
     settings: AppSettings,
     *,
     warn_if_ml_unavailable: bool = False,
+    block_project_root: bool = False,
 ):
     """Apply CLI overrides once, optionally launch TUI, and validate the target folder."""
     apply_config_overrides(settings, args)
@@ -822,6 +823,21 @@ def _prepare_cli_target_directory(
             json_mode=is_json,
             exit_code=1,
         )
+
+    if block_project_root:
+        from app.core.scanner import ScanFilter
+
+        root_filter = ScanFilter.from_settings(
+            settings=settings, base_dir=str(target_path)
+        )
+        if root_filter.is_project_dir(str(target_path), base_dir=str(target_path)):
+            emit_cli_error(
+                f"Error: Target directory '{target_path}' is a protected code repository "
+                "(PROTECT_PROJECT_DIRS is enabled). Disable Protect Code Repositories in "
+                "Settings or set PROTECT_PROJECT_DIRS=false to override.",
+                json_mode=is_json,
+                exit_code=1,
+            )
 
     args.directory = str(target_path)
     return target_path
@@ -872,7 +888,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
     from pathlib import Path
 
     target_path = _prepare_cli_target_directory(
-        args, settings, warn_if_ml_unavailable=True
+        args, settings, warn_if_ml_unavailable=True, block_project_root=True
     )
 
     session = None
@@ -1727,7 +1743,18 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
             (
                 i
                 for i in issues
-                if i.detail in ("app_bundle", "quarantine", "ignored_extension")
+                if i.detail
+                in (
+                    "app_bundle",
+                    "package_bundle",
+                    "project_dir",
+                    "ignored_dir",
+                    "sortifyignore",
+                    "active_write",
+                    "transient_lock",
+                    "quarantine",
+                    "ignored_extension",
+                )
             ),
             None,
         )
@@ -1735,6 +1762,24 @@ def handle_drop_command(args: argparse.Namespace, settings: AppSettings):
         if blocked_detail is not None:
             if blocked_detail.detail == "app_bundle":
                 reason_msg = f"Error: Application bundle '{blocked_detail.clean_path}' cannot be sorted."
+            elif blocked_detail.detail == "package_bundle":
+                reason_msg = f"Error: macOS document package '{blocked_detail.clean_path}' cannot be sorted."
+            elif blocked_detail.detail == "project_dir":
+                reason_msg = (
+                    f"Error: Code repository '{blocked_detail.clean_path}' cannot be sorted "
+                    "while PROTECT_PROJECT_DIRS is enabled."
+                )
+            elif blocked_detail.detail == "ignored_dir":
+                reason_msg = f"Error: Ignored directory '{blocked_detail.clean_path}' cannot be sorted."
+            elif blocked_detail.detail == "sortifyignore":
+                reason_msg = f"Error: Path '{blocked_detail.clean_path}' is excluded by .sortifyignore."
+            elif blocked_detail.detail == "active_write":
+                reason_msg = (
+                    f"Error: File '{blocked_detail.clean_path}' is currently being written to "
+                    "and cannot be sorted."
+                )
+            elif blocked_detail.detail == "transient_lock":
+                reason_msg = f"Error: Transient lock file '{blocked_detail.clean_path}' cannot be sorted."
             elif blocked_detail.detail == "quarantine":
                 reason_msg = f"Error: Quarantine folder '{blocked_detail.clean_path}' cannot be sorted."
             elif blocked_detail.detail == "ignored_extension":

@@ -172,9 +172,27 @@ def validate_drop_paths(
                 )
             )
             continue
-        if scan_filter.is_app_bundle(abs_path):
+        bundle_reason = scan_filter._bundle_exclusion_reason(abs_path)
+        if bundle_reason is not None:
             issues.append(
-                DropPathIssue(raw_path, clean_path, abs_path, "ignored", "app_bundle")
+                DropPathIssue(raw_path, clean_path, abs_path, "ignored", bundle_reason)
+            )
+            continue
+        if scan_filter.is_project_dir(abs_path):
+            issues.append(
+                DropPathIssue(raw_path, clean_path, abs_path, "ignored", "project_dir")
+            )
+            continue
+        if scan_filter.is_ignored_dir(abs_path):
+            issues.append(
+                DropPathIssue(raw_path, clean_path, abs_path, "ignored", "ignored_dir")
+            )
+            continue
+        if scan_filter.is_sortifyignored(abs_path):
+            issues.append(
+                DropPathIssue(
+                    raw_path, clean_path, abs_path, "ignored", "sortifyignore"
+                )
             )
             continue
         if scan_filter.is_quarantine(abs_path):
@@ -194,6 +212,11 @@ def validate_drop_paths(
                 DropPathIssue(
                     raw_path, clean_path, abs_path, "ignored", "transient_lock"
                 )
+            )
+            continue
+        if scan_filter.is_actively_written(abs_path):
+            issues.append(
+                DropPathIssue(raw_path, clean_path, abs_path, "ignored", "active_write")
             )
             continue
         validated_paths.append(abs_path)

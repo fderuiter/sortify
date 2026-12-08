@@ -1583,7 +1583,19 @@ class AutoSorterTUI(
             if not path:
                 return
             paths = [path] if isinstance(path, str) else list(path)
-            valid_paths = [os.path.abspath(p) for p in paths if p and os.path.exists(p)]
+            valid_paths: list[str] = []
+            rejection_err: str | None = None
+            for raw_p in paths:
+                if not raw_p:
+                    continue
+                err = DirectorySelectModal._validate_directory_path(
+                    raw_p, settings=self.settings
+                )
+                if err:
+                    if rejection_err is None:
+                        rejection_err = err
+                    continue
+                valid_paths.append(os.path.abspath(os.path.expanduser(raw_p)))
             if valid_paths:
                 from app.ui.ai_runtime import plan_has_manual_modifications
 
@@ -1614,7 +1626,7 @@ class AutoSorterTUI(
             else:
                 from app.ui.notifications import notify
 
-                err_msg = f"Target directory does not exist: {path}"
+                err_msg = rejection_err or f"Target directory does not exist: {path}"
                 self.announce(err_msg, priority="assertive")
                 notify(err_msg, type="error")
 
@@ -1784,7 +1796,10 @@ class AutoSorterTUI(
 
             settings_keys_list = [
                 "PROTECTED_PATHS",
+                "IGNORED_DIRS",
                 "IGNORED_EXTENSIONS",
+                "PROTECT_PROJECT_DIRS",
+                "RESPECT_SORTIFYIGNORE",
                 "WATCH_DIRECTORIES",
                 "MAX_WORKERS",
                 "MAX_FOLDERS",
