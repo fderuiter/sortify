@@ -845,8 +845,9 @@ class Database:
 
         self.worker.execute_write(_write)
 
-    def get_all_documents(self, base_dir, target_paths=None, source_dirs=None):
-        """Retrieve valid documents for a given base directory or list of source_dirs, optionally restricted by target_paths."""
+    @staticmethod
+    def _normalize_document_sources(base_dir, source_dirs=None):
+        """Normalize single-root or multi-root source directories into a deduplicated list."""
         multi_root = bool(source_dirs and len(source_dirs) > 1)
 
         sources = []
@@ -864,98 +865,255 @@ class Database:
             if norm_b not in sources:
                 sources.append(norm_b)
 
+        return multi_root, sources
+
+    @staticmethod
+    def _normalize_target_paths(target_paths, sources, multi_root):
+        """Normalize requested target_paths into match sets and SQLite filepath candidates."""
+        if target_paths is None:
+            return None, []
+
+        norm_targets = set()
+        cand_set = set()
+        candidate_filepaths = []
+
+        for p in target_paths:
+            if not p:
+                continue
+            if "::" in p:
+                s_root, rel = p.split("::", 1)
+                norm_s = os.path.normpath(os.path.abspath(s_root))
+                norm_rel = rel.replace("\\", "/")
+                norm_targets.add(p)
+                norm_targets.add(f"{s_root}::{norm_rel}")
+                norm_targets.add(f"{norm_s}::{norm_rel}")
+                norm_targets.add(
+                    f"{s_root}::{os.path.normpath(norm_rel).replace('\\', '/')}"
+                )
+                norm_targets.add(
+                    f"{norm_s}::{os.path.normpath(norm_rel).replace('\\', '/')}"
+                )
+
+                for fp_variant in (
+                    rel,
+                    norm_rel,
+                    os.path.normpath(norm_rel).replace("\\", "/"),
+                    rel.replace("/", "\\"),
+                    os.path.normpath(rel).replace("/", "\\"),
+                ):
+                    if fp_variant and fp_variant not in cand_set:
+                        cand_set.add(fp_variant)
+                        candidate_filepaths.append(fp_variant)
+            else:
+                norm_p = p.replace("\\", "/")
+                norm_targets.add(p)
+                norm_targets.add(norm_p)
+                norm_targets.add(os.path.normpath(norm_p).replace("\\", "/"))
+
+                if os.path.isabs(p):
+                    for s in sources:
+                        if s and p.startswith(s):
+                            try:
+                                from app.core.path_utils import safe_relpath
+
+                                rel_abs = safe_relpath(p, s).replace("\\", "/")
+                                norm_targets.add(rel_abs)
+                                norm_targets.add(
+                                    os.path.normpath(rel_abs).replace("\\", "/")
+                                )
+                                if multi_root:
+                                    norm_targets.add(f"{s}::{rel_abs}")
+                                    norm_s = os.path.normpath(os.path.abspath(s))
+                                    norm_targets.add(f"{norm_s}::{rel_abs}")
+                                for v in (
+                                    rel_abs,
+                                    os.path.normpath(rel_abs).replace("\\", "/"),
+                                ):
+                                    if v and v not in cand_set:
+                                        cand_set.add(v)
+                                        candidate_filepaths.append(v)
+                            except Exception:
+                                pass
+
+                if multi_root:
+                    for s in sources:
+                        norm_targets.add(f"{s}::{norm_p}")
+                        norm_targets.add(
+                            f"{s}::{os.path.normpath(norm_p).replace('\\', '/')}"
+                        )
+                        norm_s = os.path.normpath(os.path.abspath(s))
+                        norm_targets.add(f"{norm_s}::{norm_p}")
+                        norm_targets.add(
+                            f"{norm_s}::{os.path.normpath(norm_p).replace('\\', '/')}"
+                        )
+
+                for fp_variant in (
+                    p,
+                    norm_p,
+                    os.path.normpath(norm_p).replace("\\", "/"),
+                    p.replace("/", "\\"),
+                    os.path.normpath(p).replace("/", "\\"),
+                ):
+                    if fp_variant and fp_variant not in cand_set:
+                        cand_set.add(fp_variant)
+                        candidate_filepaths.append(fp_variant)
+
+        return norm_targets, candidate_filepaths
+
+    @staticmethod
+    def _format_document_item_key(doc_base, fp, multi_root):
+        """Format a document item key for single-root or multi-root queries."""
+        rel_p = fp.replace("\\", "/")
+        return f"{doc_base}::{rel_p}" if multi_root else rel_p
+
+    @classmethod
+    def _row_matches_target_guard(cls, doc_base, fp, norm_targets, multi_root):
+        """Verify whether a SQLite row matches the normalized target_paths guard."""
+        if norm_targets is None:
+            return True
+        rel_p = fp.replace("\\", "/")
+        item_key = cls._format_document_item_key(doc_base, fp, multi_root)
+        if item_key in norm_targets:
+            return True
+        if os.path.normpath(item_key).replace("\\", "/") in norm_targets:
+            return True
+        if multi_root:
+            norm_doc_base = os.path.normpath(doc_base)
+            if f"{norm_doc_base}::{rel_p}" in norm_targets:
+                return True
+            if (
+                f"{norm_doc_base}::{os.path.normpath(rel_p).replace('\\', '/')}"
+                in norm_targets
+            ):
+                return True
+            norm_abs_base = os.path.normpath(os.path.abspath(doc_base))
+            if f"{norm_abs_base}::{rel_p}" in norm_targets:
+                return True
+            if (
+                f"{norm_abs_base}::{os.path.normpath(rel_p).replace('\\', '/')}"
+                in norm_targets
+            ):
+                return True
+        else:
+            if (
+                rel_p in norm_targets
+                or os.path.normpath(rel_p).replace("\\", "/") in norm_targets
+            ):
+                return True
+        return False
+
+    def get_all_document_metadata(
+        self, base_dir, target_paths=None, source_dirs=None, verified_only=False
+    ):
+        """Retrieve document metadata without reading or decrypting extracted_text.
+
+        Returns tuples of ``(item_key, file_hash, user_verified_target_path, doc_base)``.
+        Serves single-root requests from ``_cached_documents`` when already populated,
+        and otherwise queries SQLite directly without populating the decrypted cache.
+        """
+        multi_root, sources = self._normalize_document_sources(base_dir, source_dirs)
         if not sources:
             return []
 
-        norm_targets = None
-        candidate_filepaths = []
-        if target_paths is not None:
-            norm_targets = set()
-            cand_set = set()
+        norm_targets, candidate_filepaths = self._normalize_target_paths(
+            target_paths, sources, multi_root
+        )
+        if norm_targets is not None and not norm_targets:
+            return []
 
-            for p in target_paths:
-                if not p:
-                    continue
-                if "::" in p:
-                    s_root, rel = p.split("::", 1)
-                    norm_s = os.path.normpath(os.path.abspath(s_root))
-                    norm_rel = rel.replace("\\", "/")
-                    norm_targets.add(p)
-                    norm_targets.add(f"{s_root}::{norm_rel}")
-                    norm_targets.add(f"{norm_s}::{norm_rel}")
-                    norm_targets.add(
-                        f"{s_root}::{os.path.normpath(norm_rel).replace('\\', '/')}"
+        if (
+            not multi_root
+            and base_dir
+            and (not source_dirs or source_dirs[0] == base_dir)
+        ):
+            with self._cache_lock:
+                if (
+                    self._cached_base_dir == base_dir
+                    and self._cached_documents is not None
+                ):
+                    cached = (
+                        self._cached_documents.values()
+                        if hasattr(self._cached_documents, "values")
+                        else self._cached_documents
                     )
-                    norm_targets.add(
-                        f"{norm_s}::{os.path.normpath(norm_rel).replace('\\', '/')}"
+                    results = []
+                    for d in cached:
+                        if norm_targets is not None and not (
+                            d[0] in norm_targets
+                            or os.path.normpath(d[0]).replace("\\", "/") in norm_targets
+                        ):
+                            continue
+                        if verified_only and not d[3]:
+                            continue
+                        results.append((d[0], d[2], d[3], base_dir))
+                    return results
+
+        verified_clause = (
+            " AND user_verified_target_path IS NOT NULL"
+            " AND user_verified_target_path != ''"
+            if verified_only
+            else ""
+        )
+
+        rows = []
+        conn = get_db_connection(self.db_path)
+        with conn:
+            if norm_targets is not None:
+                chunk_size = 500
+                seen_row_keys = set()
+                placeholders_sources = ",".join(["?"] * len(sources))
+                for i in range(0, len(candidate_filepaths), chunk_size):
+                    chunk = candidate_filepaths[i : i + chunk_size]
+                    placeholders_fps = ",".join(["?"] * len(chunk))
+                    query = (
+                        "SELECT base_dir, filepath, file_hash, user_verified_target_path "
+                        "FROM documents "
+                        f"WHERE base_dir IN ({placeholders_sources}) "
+                        f"AND filepath IN ({placeholders_fps}){verified_clause}"
                     )
+                    cursor = conn.execute(query, tuple(sources) + tuple(chunk))
+                    for r in cursor.fetchall():
+                        rk = (r[0], r[1])
+                        if rk not in seen_row_keys:
+                            seen_row_keys.add(rk)
+                            rows.append(r)
+            else:
+                placeholders = ",".join(["?"] * len(sources))
+                query = (
+                    "SELECT base_dir, filepath, file_hash, user_verified_target_path "
+                    "FROM documents "
+                    f"WHERE base_dir IN ({placeholders}){verified_clause}"
+                )
+                cursor = conn.execute(query, tuple(sources))
+                rows = cursor.fetchall()
 
-                    for fp_variant in (
-                        rel,
-                        norm_rel,
-                        os.path.normpath(norm_rel).replace("\\", "/"),
-                        rel.replace("/", "\\"),
-                        os.path.normpath(rel).replace("/", "\\"),
-                    ):
-                        if fp_variant and fp_variant not in cand_set:
-                            cand_set.add(fp_variant)
-                            candidate_filepaths.append(fp_variant)
-                else:
-                    norm_p = p.replace("\\", "/")
-                    norm_targets.add(p)
-                    norm_targets.add(norm_p)
-                    norm_targets.add(os.path.normpath(norm_p).replace("\\", "/"))
+        results = []
+        for doc_base, fp, f_hash, verified_target in rows:
+            if not self._row_matches_target_guard(
+                doc_base, fp, norm_targets, multi_root
+            ):
+                continue
+            item_key = self._format_document_item_key(doc_base, fp, multi_root)
+            if norm_targets is not None and not (
+                item_key in norm_targets
+                or os.path.normpath(item_key).replace("\\", "/") in norm_targets
+            ):
+                continue
+            results.append((item_key, f_hash, verified_target, doc_base))
 
-                    if os.path.isabs(p):
-                        for s in sources:
-                            if s and p.startswith(s):
-                                try:
-                                    from app.core.path_utils import safe_relpath
+        return results
 
-                                    rel_abs = safe_relpath(p, s).replace("\\", "/")
-                                    norm_targets.add(rel_abs)
-                                    norm_targets.add(
-                                        os.path.normpath(rel_abs).replace("\\", "/")
-                                    )
-                                    if multi_root:
-                                        norm_targets.add(f"{s}::{rel_abs}")
-                                        norm_s = os.path.normpath(os.path.abspath(s))
-                                        norm_targets.add(f"{norm_s}::{rel_abs}")
-                                    for v in (
-                                        rel_abs,
-                                        os.path.normpath(rel_abs).replace("\\", "/"),
-                                    ):
-                                        if v and v not in cand_set:
-                                            cand_set.add(v)
-                                            candidate_filepaths.append(v)
-                                except Exception:
-                                    pass
+    def get_all_documents(self, base_dir, target_paths=None, source_dirs=None):
+        """Retrieve valid documents for a given base directory or list of source_dirs, optionally restricted by target_paths."""
+        multi_root, sources = self._normalize_document_sources(base_dir, source_dirs)
+        if not sources:
+            return []
 
-                    if multi_root:
-                        for s in sources:
-                            norm_targets.add(f"{s}::{norm_p}")
-                            norm_targets.add(
-                                f"{s}::{os.path.normpath(norm_p).replace('\\', '/')}"
-                            )
-                            norm_s = os.path.normpath(os.path.abspath(s))
-                            norm_targets.add(f"{norm_s}::{norm_p}")
-                            norm_targets.add(
-                                f"{norm_s}::{os.path.normpath(norm_p).replace('\\', '/')}"
-                            )
-
-                    for fp_variant in (
-                        p,
-                        norm_p,
-                        os.path.normpath(norm_p).replace("\\", "/"),
-                        p.replace("/", "\\"),
-                        os.path.normpath(p).replace("/", "\\"),
-                    ):
-                        if fp_variant and fp_variant not in cand_set:
-                            cand_set.add(fp_variant)
-                            candidate_filepaths.append(fp_variant)
-
-            if not norm_targets:
-                return []
+        norm_targets, candidate_filepaths = self._normalize_target_paths(
+            target_paths, sources, multi_root
+        )
+        if norm_targets is not None and not norm_targets:
+            return []
 
         if not multi_root and base_dir:
             with self._cache_lock:
@@ -991,41 +1149,6 @@ class Database:
                         )
                         return list(cached)
 
-        def _row_matches_guard(row):
-            if norm_targets is None:
-                return True
-            doc_base, fp = row[0], row[1]
-            rel_p = fp.replace("\\", "/")
-            item_key = f"{doc_base}::{rel_p}" if multi_root else rel_p
-            if item_key in norm_targets:
-                return True
-            if os.path.normpath(item_key).replace("\\", "/") in norm_targets:
-                return True
-            if multi_root:
-                norm_doc_base = os.path.normpath(doc_base)
-                if f"{norm_doc_base}::{rel_p}" in norm_targets:
-                    return True
-                if (
-                    f"{norm_doc_base}::{os.path.normpath(rel_p).replace('\\', '/')}"
-                    in norm_targets
-                ):
-                    return True
-                norm_abs_base = os.path.normpath(os.path.abspath(doc_base))
-                if f"{norm_abs_base}::{rel_p}" in norm_targets:
-                    return True
-                if (
-                    f"{norm_abs_base}::{os.path.normpath(rel_p).replace('\\', '/')}"
-                    in norm_targets
-                ):
-                    return True
-            else:
-                if (
-                    rel_p in norm_targets
-                    or os.path.normpath(rel_p).replace("\\", "/") in norm_targets
-                ):
-                    return True
-            return False
-
         rows = []
         conn = get_db_connection(self.db_path)
         with conn:
@@ -1057,7 +1180,11 @@ class Database:
                 rows = cursor.fetchall()
 
         # In-memory pre-decryption guard: decrypt only rows confirmed to match target criteria
-        confirmed_rows = [row for row in rows if _row_matches_guard(row)]
+        confirmed_rows = [
+            row
+            for row in rows
+            if self._row_matches_target_guard(row[0], row[1], norm_targets, multi_root)
+        ]
 
         from app.core.shared_registry import SharedWorkerPool
 
@@ -1066,8 +1193,7 @@ class Database:
             decrypted_text = (
                 self.crypto.decrypt_text(text_enc) if text_enc is not None else None
             )
-            rel_p = fp.replace("\\", "/")
-            item_key = f"{doc_base}::{rel_p}" if multi_root else rel_p
+            item_key = self._format_document_item_key(doc_base, fp, multi_root)
             return (item_key, decrypted_text, f_hash, verified_target, doc_base)
 
         results = []

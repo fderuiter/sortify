@@ -681,7 +681,19 @@ class MetadataPass:
                     with contextlib.suppress(RuntimeError, OSError):
                         db.worker.execute_write(lambda: None)
 
-        docs = db.get_all_documents(base_dir, source_dirs=source_dirs) if db else []
+        use_metadata_query = False
+        docs = []
+        if db:
+            meta_fn = getattr(db, "get_all_document_metadata", None)
+            if callable(meta_fn):
+                candidate_docs = meta_fn(
+                    base_dir, source_dirs=source_dirs, verified_only=True
+                )
+                if isinstance(candidate_docs, (list, tuple)):
+                    docs = candidate_docs
+                    use_metadata_query = True
+            if not use_metadata_query:
+                docs = db.get_all_documents(base_dir, source_dirs=source_dirs)
         doc_ratings = (
             db.get_all_document_ratings(base_dir)
             if db and hasattr(db, "get_all_document_ratings")
@@ -692,27 +704,34 @@ class MetadataPass:
         hash_to_target = {}
         rejected_by_doc: dict[str, set[str]] = {}
         for d in docs:
-            if len(d) >= 4:
-                fp_key = str(d[0]).replace("\\", "/")
-                raw_t = str(d[3]) if d[3] else ""
-                is_neg = (
-                    str(doc_ratings.get(fp_key, doc_ratings.get(d[0], "")))
-                    .lower()
-                    .startswith("negative")
-                )
-                if raw_t.startswith("!"):
-                    rej = raw_t[1:].strip().replace("\\", "/").strip("/").lower()
+            if use_metadata_query:
+                if len(d) < 3:
+                    continue
+                fp_raw, f_hash, verified_target = d[0], d[1], d[2]
+            else:
+                if len(d) < 4:
+                    continue
+                fp_raw, f_hash, verified_target = d[0], d[2], d[3]
+            fp_key = str(fp_raw).replace("\\", "/")
+            raw_t = str(verified_target) if verified_target else ""
+            is_neg = (
+                str(doc_ratings.get(fp_key, doc_ratings.get(fp_raw, "")))
+                .lower()
+                .startswith("negative")
+            )
+            if raw_t.startswith("!"):
+                rej = raw_t[1:].strip().replace("\\", "/").strip("/").lower()
+                if rej:
+                    rejected_by_doc.setdefault(fp_key, set()).add(rej)
+                continue
+            if is_neg:
+                if raw_t:
+                    rej = raw_t.strip().replace("\\", "/").strip("/").lower()
                     if rej:
                         rejected_by_doc.setdefault(fp_key, set()).add(rej)
-                    continue
-                if is_neg:
-                    if raw_t:
-                        rej = raw_t.strip().replace("\\", "/").strip("/").lower()
-                        if rej:
-                            rejected_by_doc.setdefault(fp_key, set()).add(rej)
-                    continue
-                if d[2] and d[3]:
-                    hash_to_target[d[2]] = d[3]
+                continue
+            if f_hash and verified_target:
+                hash_to_target[f_hash] = verified_target
 
         bypassed_files = []
         docs_to_upsert = []
