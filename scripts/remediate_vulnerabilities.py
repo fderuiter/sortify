@@ -2290,18 +2290,34 @@ def run_license_audit(
     return True, "All package licenses compatible with GPL-3.0."
 
 
+REMEDIATION_PR_PUBLISH_PERMISSIONS: dict[str, str] = {
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+}
+REMEDIATION_ISSUE_ONLY_PERMISSIONS: dict[str, str] = {
+    "issues": "write",
+}
+
+
 def _mint_remediation_app_token(
     app_id: str,
     private_key_pem: str,
     owner: str,
     repo: str,
+    *,
+    permissions: dict[str, str] | None = None,
 ) -> str:
-    """Mint a short-lived installation token (<app>[bot]) scoped to owner/repo."""
+    """Mint a short-lived installation token (<app>[bot]) scoped to owner/repo and explicit permissions."""
+    effective_permissions = (
+        REMEDIATION_PR_PUBLISH_PERMISSIONS if permissions is None else permissions
+    )
     return _mint_github_app_installation_token(
         app_id,
         private_key_pem,
         owner,
         repo,
+        permissions=effective_permissions,
         session=requests,
     )
 
@@ -2316,8 +2332,13 @@ def resolve_publish_token(
     app_private_key: str | None = None,
     fallback_token: str | None = None,
     require_app_token: bool = False,
+    *,
+    permissions: dict[str, str] | None = None,
 ) -> str:
-    """Resolve publishing token, preferring a short-lived GitHub App installation token."""
+    """Resolve publishing token, preferring a scoped short-lived GitHub App installation token."""
+    effective_permissions = (
+        REMEDIATION_PR_PUBLISH_PERMISSIONS if permissions is None else permissions
+    )
     return resolve_github_app_token(
         owner,
         repo,
@@ -2325,6 +2346,7 @@ def resolve_publish_token(
         app_private_key=app_private_key,
         fallback_token=fallback_token,
         require_app_token=require_app_token,
+        permissions=effective_permissions,
         session=requests,
         app_id_env="REMEDIATION_APP_ID",
         app_private_key_env="REMEDIATION_APP_PRIVATE_KEY",
@@ -3428,20 +3450,24 @@ def publish_staged_remediations(
             and normalized_job_status in ("success", "")
         ):
             clean_token: str | None = None
-            try:
-                clean_token = resolve_publish_token(
-                    owner=owner,
-                    repo=repo,
-                    app_id=app_id,
-                    app_private_key=app_private_key,
-                    fallback_token=token,
-                    require_app_token=False,
-                )
-            except Exception as e:
-                logger.debug(
-                    f"Skipping stale alert auto-close without publish credentials: "
-                    f"{sanitize_sensitive_info(str(e), token=token)}"
-                )
+            if token and token.strip():
+                clean_token = token.strip()
+            else:
+                try:
+                    clean_token = resolve_publish_token(
+                        owner=owner,
+                        repo=repo,
+                        app_id=app_id,
+                        app_private_key=app_private_key,
+                        fallback_token=None,
+                        require_app_token=False,
+                        permissions=REMEDIATION_ISSUE_ONLY_PERMISSIONS,
+                    )
+                except Exception as e:
+                    logger.debug(
+                        f"Skipping stale alert auto-close without publish credentials: "
+                        f"{sanitize_sensitive_info(str(e), token=token)}"
+                    )
             if clean_token:
                 clean_client = GitHubRemediationClient(clean_token, owner, repo)
                 if not clean_client.close_resolved_security_issues():
@@ -3457,28 +3483,36 @@ def publish_staged_remediations(
     publish_token: str | None = None
     publish_failed = False
 
-    try:
-        publish_token = resolve_publish_token(
-            owner=owner,
-            repo=repo,
-            app_id=app_id,
-            app_private_key=app_private_key,
-            fallback_token=token,
-            require_app_token=require_app_token and bool(staged_entries),
-        )
-    except Exception as e:
-        err_msg = sanitize_sensitive_info(str(e), token=token)
-        logger.error(f"Failed to resolve GitHub publish credentials: {err_msg}")
-        publish_failed = True
-        if staged_entries:
-            for entry in staged_entries:
-                entry["status"] = "failed"
-                entry["failure_stage"] = "auth"
-                entry["failure_reason"] = err_msg
-                failed_entries.append(entry)
-            staged_entries = []
-        if token and token.strip():
-            publish_token = token.strip()
+    if not staged_entries and token and token.strip():
+        publish_token = token.strip()
+    else:
+        try:
+            publish_token = resolve_publish_token(
+                owner=owner,
+                repo=repo,
+                app_id=app_id,
+                app_private_key=app_private_key,
+                fallback_token=token if staged_entries else None,
+                require_app_token=require_app_token and bool(staged_entries),
+                permissions=(
+                    REMEDIATION_PR_PUBLISH_PERMISSIONS
+                    if staged_entries
+                    else REMEDIATION_ISSUE_ONLY_PERMISSIONS
+                ),
+            )
+        except Exception as e:
+            err_msg = sanitize_sensitive_info(str(e), token=token)
+            logger.error(f"Failed to resolve GitHub publish credentials: {err_msg}")
+            publish_failed = True
+            if staged_entries:
+                for entry in staged_entries:
+                    entry["status"] = "failed"
+                    entry["failure_stage"] = "auth"
+                    entry["failure_reason"] = err_msg
+                    failed_entries.append(entry)
+                staged_entries = []
+            if token and token.strip():
+                publish_token = token.strip()
 
     if not publish_token:
         logger.error("Cannot publish PRs or update issues without any GitHub token.")

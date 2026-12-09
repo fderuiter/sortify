@@ -107,7 +107,7 @@ def test_mint_github_app_installation_token_with_permissions_and_masking(
     assert "::add-mask::ghs_test_scoped_token" in captured.out
 
 
-def test_mint_github_app_installation_token_defaults_to_requests_without_permissions(
+def test_mint_github_app_installation_token_defaults_to_requests_with_permissions(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
     _, pem = _generate_rsa_pem()
@@ -121,28 +121,67 @@ def test_mint_github_app_installation_token_defaults_to_requests_without_permiss
         mock_post.return_value = MagicMock(
             status_code=200, json=lambda: {"token": "ghs_test_default_token"}
         )
-        token = mint_github_app_installation_token("12345", pem, "fderuiter", "sortify")
+        token = mint_github_app_installation_token(
+            "12345",
+            pem,
+            "fderuiter",
+            "sortify",
+            permissions={"issues": "write"},
+        )
 
     assert token == "ghs_test_default_token"
-    assert mock_post.call_args.kwargs["json"] == {"repositories": ["sortify"]}
+    assert mock_post.call_args.kwargs["json"] == {
+        "repositories": ["sortify"],
+        "permissions": {"issues": "write"},
+    }
     assert "::add-mask::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "bad_permissions",
+    [
+        None,
+        {},
+        {"": "write"},
+        {"issues": "  "},
+    ],
+)
+def test_mint_github_app_installation_token_rejects_missing_or_empty_permissions(
+    bad_permissions: dict[str, str] | None,
+):
+    _, pem = _generate_rsa_pem()
+    session = MagicMock()
+
+    with pytest.raises(ValueError, match="permissions"):
+        mint_github_app_installation_token(
+            "12345",
+            pem,
+            "fderuiter",
+            "sortify",
+            permissions=bad_permissions,
+            session=session,
+        )
+
+    session.get.assert_not_called()
+    session.post.assert_not_called()
 
 
 def test_mint_github_app_installation_token_error_paths():
     _, pem = _generate_rsa_pem()
+    perms = {"issues": "write"}
 
     bad_install = MagicMock()
     bad_install.get.return_value = MagicMock(status_code=404)
     with pytest.raises(RuntimeError, match="Failed to look up GitHub App installation"):
         mint_github_app_installation_token(
-            "123", pem, "fderuiter", "sortify", session=bad_install
+            "123", pem, "fderuiter", "sortify", permissions=perms, session=bad_install
         )
 
     missing_id = MagicMock()
     missing_id.get.return_value = MagicMock(status_code=200, json=lambda: {})
     with pytest.raises(RuntimeError, match="missing 'id'"):
         mint_github_app_installation_token(
-            "123", pem, "fderuiter", "sortify", session=missing_id
+            "123", pem, "fderuiter", "sortify", permissions=perms, session=missing_id
         )
 
     bad_mint = MagicMock()
@@ -150,7 +189,7 @@ def test_mint_github_app_installation_token_error_paths():
     bad_mint.post.return_value = MagicMock(status_code=403)
     with pytest.raises(RuntimeError, match="Failed to mint GitHub App installation"):
         mint_github_app_installation_token(
-            "123", pem, "fderuiter", "sortify", session=bad_mint
+            "123", pem, "fderuiter", "sortify", permissions=perms, session=bad_mint
         )
 
     missing_tok = MagicMock()
@@ -158,7 +197,7 @@ def test_mint_github_app_installation_token_error_paths():
     missing_tok.post.return_value = MagicMock(status_code=201, json=lambda: {})
     with pytest.raises(RuntimeError, match="did not include a token"):
         mint_github_app_installation_token(
-            "123", pem, "fderuiter", "sortify", session=missing_tok
+            "123", pem, "fderuiter", "sortify", permissions=perms, session=missing_tok
         )
 
 
@@ -176,10 +215,30 @@ def test_resolve_github_app_token_contracts():
             "sortify",
             app_id="123",
             app_private_key=pem,
+            permissions={"contents": "write", "pull_requests": "write"},
             session=session,
         )
         == "ghs_resolved_tok"
     )
+    assert session.post.call_args.kwargs["json"] == {
+        "repositories": ["sortify"],
+        "permissions": {"contents": "write", "pull_requests": "write"},
+    }
+
+    for bad_permissions in (None, {}):
+        strict_session = MagicMock()
+        with pytest.raises(ValueError, match="permissions"):
+            resolve_github_app_token(
+                "fderuiter",
+                "sortify",
+                app_id="123",
+                app_private_key=pem,
+                permissions=bad_permissions,
+                session=strict_session,
+                error_cls=RuntimeError,
+            )
+        strict_session.get.assert_not_called()
+        strict_session.post.assert_not_called()
 
     assert (
         resolve_github_app_token(

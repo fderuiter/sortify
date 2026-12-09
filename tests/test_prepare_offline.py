@@ -104,7 +104,7 @@ def _default_app_wheel(payload: bytes = b"mock-smart-autosorter-wheel") -> Magic
 )
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_cpu_success(
@@ -132,7 +132,7 @@ def test_prepare_offline_cpu_success(
 
                 mock_exit.assert_not_called()
                 mock_archive.assert_called_once_with(
-                    "offline_bundle", "zip", "offline_bundle"
+                    Path("offline_bundle"), Path("offline_bundle.zip")
                 )
 
                 # Verify subprocess.run invocations (export, venv, download, uv build)
@@ -164,7 +164,7 @@ def test_prepare_offline_cpu_success(
 )
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_frozen_skips_compile_and_succeeds(
@@ -213,7 +213,7 @@ def test_prepare_offline_frozen_skips_compile_and_succeeds(
 )
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_frozen_fails_on_invalid_manifest(
@@ -247,7 +247,7 @@ def test_prepare_offline_frozen_fails_on_invalid_manifest(
 
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_cpu_fails_on_zero_torch_wheels(
@@ -278,7 +278,7 @@ def test_prepare_offline_cpu_fails_on_zero_torch_wheels(
 
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_cpu_fails_on_cuda_req(
@@ -309,7 +309,7 @@ def test_prepare_offline_cpu_fails_on_cuda_req(
 
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_cpu_fails_on_cuda_wheel(
@@ -346,7 +346,7 @@ def test_prepare_offline_cpu_fails_on_cuda_wheel(
 )
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("builtins.print")
 def test_prepare_offline_downloads_pep517_build_wheels_for_sdist(
     mock_print,
@@ -405,7 +405,7 @@ def test_prepare_offline_downloads_pep517_build_wheels_for_sdist(
 )
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_preserves_models(
@@ -630,3 +630,73 @@ def test_stage_verified_onnx_model_delegates_to_uv_on_import_error(tmp_path):
         with pytest.raises(ModuleNotFoundError, match="pydantic"):
             stage_verified_onnx_model(bundle_dir, _allow_uv_delegate=False)
         mock_run.assert_not_called()
+
+
+def test_create_deterministic_zip_single_pass_sorted_and_atomic(tmp_path):
+    """_create_deterministic_zip writes sorted, timestamp-normalized, byte-identical archives atomically."""
+    import os
+    import zipfile
+
+    from scripts.install_offline import safe_extract_zip
+    from scripts.prepare_offline import (
+        NORMALIZED_ARCHIVE_DATE_TIME,
+        NORMALIZED_ARCHIVE_EPOCH,
+        _create_deterministic_zip,
+    )
+
+    bundle_dir = tmp_path / "offline_bundle"
+    (bundle_dir / "wheels").mkdir(parents=True)
+    (bundle_dir / "model").mkdir(parents=True)
+
+    f_reqs = bundle_dir / "requirements.txt"
+    f_wheel = bundle_dir / "wheels" / "z_pkg-1.0.0-py3-none-any.whl"
+    f_model = bundle_dir / "model" / "config.json"
+    f_reqs.write_text("pkg==1.0.0\n", encoding="utf-8")
+    f_wheel.write_bytes(b"wheel-payload")
+    f_model.write_text("{}", encoding="utf-8")
+
+    os.utime(f_reqs, (1710000111, 1710000111))
+    os.utime(f_wheel, (1710000222, 1710000222))
+    os.utime(f_model, (1710000333, 1710000333))
+
+    zip_a = tmp_path / "bundle_a.zip"
+    _create_deterministic_zip(bundle_dir, zip_a)
+    assert zip_a.is_file()
+    assert not zip_a.with_suffix(".zip.tmp").exists()
+    assert int(zip_a.stat().st_mtime) == NORMALIZED_ARCHIVE_EPOCH
+
+    with zipfile.ZipFile(zip_a, "r") as zf:
+        names = zf.namelist()
+        assert names == sorted(names)
+        assert "requirements.txt" in names
+        assert "wheels/z_pkg-1.0.0-py3-none-any.whl" in names
+        assert "model/config.json" in names
+        for info in zf.infolist():
+            assert info.date_time == NORMALIZED_ARCHIVE_DATE_TIME
+
+    # Mutating source mtimes must still yield byte-for-byte identical archives
+    os.utime(f_reqs, (1720000444, 1720000444))
+    os.utime(f_wheel, (1720000555, 1720000555))
+    zip_b = tmp_path / "bundle_b.zip"
+    _create_deterministic_zip(bundle_dir, zip_b)
+    assert zip_a.read_bytes() == zip_b.read_bytes()
+
+    # Round-trip extraction via safe_extract_zip preserves content and normalized mtime
+    extracted = tmp_path / "extracted"
+    safe_extract_zip(zip_a, extracted)
+    extracted_wheel = extracted / "wheels" / "z_pkg-1.0.0-py3-none-any.whl"
+    assert extracted_wheel.read_bytes() == b"wheel-payload"
+    assert int(extracted_wheel.stat().st_mtime) == NORMALIZED_ARCHIVE_EPOCH
+
+    # Atomic failure cleans up .zip.tmp without leaving a partial output archive
+    zip_fail = tmp_path / "bundle_fail.zip"
+    with (
+        patch(
+            "scripts.prepare_offline.shutil.copyfileobj",
+            side_effect=OSError("disk full"),
+        ),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        _create_deterministic_zip(bundle_dir, zip_fail)
+    assert not zip_fail.exists()
+    assert not zip_fail.with_suffix(".zip.tmp").exists()
