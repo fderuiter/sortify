@@ -138,7 +138,8 @@ def test_onboarding_cta_card_scan_dir_button(tmp_path):
 
 
 def test_onboarding_cta_card_sample_data_button(tmp_path):
-    """Verify clicking #btn-cta-sample-data generates sample corpus files."""
+    """Verify clicking #btn-cta-sample-data opens SamplePlaygroundModal without writing files first."""
+    from app.ui.modals.sample_playground import SamplePlaygroundModal
 
     async def _test():
         settings = AppSettings()
@@ -154,8 +155,24 @@ def test_onboarding_cta_card_sample_data_button(tmp_path):
                 await pilot.pause(0.05)
 
             btn_sample = app.query_one("#btn-cta-sample-data", Button)
+            assert str(btn_sample.label) == "Open Sample Playground [G]"
+            assert "playground" in str(btn_sample.tooltip).lower()
             btn_sample.press()
 
+            assert await _wait_for_screen(app, SamplePlaygroundModal, pilot)
+            for _ in range(50):
+                if app.screen.query("#btn-commit-playground"):
+                    break
+                await pilot.pause(0.05)
+
+            # Opening the playground must NOT write sample files before explicit commit
+            assert not os.path.exists(os.path.join(workspace, "demo_finance.txt"))
+            assert not os.path.exists(
+                os.path.join(workspace, "sortify-sample-dataset", "demo_finance.txt")
+            )
+
+            # Committing inside SamplePlaygroundModal writes sample files to workspace
+            app.screen.query_one("#btn-commit-playground", Button).press()
             sample_dir = os.path.join(workspace, "sortify-sample-dataset")
             target_file = os.path.join(sample_dir, "demo_finance.txt")
             alt_file = os.path.join(workspace, "demo_finance.txt")
@@ -164,7 +181,6 @@ def test_onboarding_cta_card_sample_data_button(tmp_path):
                     break
                 await pilot.pause(0.1)
 
-            # Sample dataset generated
             if not os.path.exists(sample_dir):
                 sample_dir = workspace
             assert os.path.exists(os.path.join(sample_dir, "demo_finance.txt"))

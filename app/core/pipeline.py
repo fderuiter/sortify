@@ -411,13 +411,6 @@ def expand_drop_scope_files(
     scope_dir, scope_files = drop_scope(path)
     if scope_files is None:
         drop_filter = ScanFilter.from_settings(settings=settings, base_dir=scope_dir)
-        root_cfg = getattr(settings, "root_settings", settings)
-        transient_vals = getattr(root_cfg, "_transient_values", None)
-        has_transient_depth = (
-            isinstance(transient_vals, dict) and "SCAN_MAX_DEPTH" in transient_vals
-        )
-        if not has_transient_depth:
-            drop_filter.max_depth = None
         files = get_files_recursively(
             scope_dir, settings=settings, scan_filter=drop_filter
         )

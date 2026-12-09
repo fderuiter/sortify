@@ -1,9 +1,60 @@
 {
   "_metadata": {
-    "checksum": "4bf0e6c37e5b6ccb7d654e0174fec33ed9884e47d46de4888621020da4e31bf1"
+    "checksum": "6f291e6a4f86abf449024b569dd2758105593a5bbc9003f278de34992048bc85"
   },
-  "classes": [],
+  "classes": [
+    {
+      "class_name": "SampleWorkspaceCommitResult",
+      "decorators": [
+        "@dataclass(frozen=True)"
+      ],
+      "methods": []
+    }
+  ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "commit_sample_workspace",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "target_dir"
+        },
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "list[str] | None",
+          "default": "None",
+          "name": "selected_packs"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "stage_disabled"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "generate_files"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "save_settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "validate_path"
+        }
+      ],
+      "returns": "SampleWorkspaceCommitResult"
+    },
     {
       "async": false,
       "decorators": [],
@@ -43,6 +94,11 @@
           "annotation": "Any | None",
           "default": "None",
           "name": "settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "stage_disabled"
         }
       ],
       "returns": "dict[str, dict[str, Any]]"

@@ -2159,6 +2159,7 @@ class DirectorySelectModal(
         self.current_dir = current_dir
         self.settings = settings
         self._source_row_seq: int = 0
+        self._pending_demo_paths: set[str] = set()
         self._configured_scopes: list[str] = (
             sorted((getattr(settings, "FOLDER_RULE_SCOPES", {}) or {}).keys())
             if settings is not None
@@ -2447,6 +2448,7 @@ class DirectorySelectModal(
         if not target_src or target_src not in self.selected_sources:
             return
         self.selected_sources = [s for s in self.selected_sources if s != target_src]
+        self._pending_demo_paths.discard(target_src)
         with contextlib.suppress(Exception):
             inp = self.query_one("#input-dir", Input)
             raw_val = inp.value.strip()
@@ -2479,6 +2481,7 @@ class DirectorySelectModal(
     def action_clear_sources(self) -> None:
         """Clear staged source directories and clear #input-dir."""
         self.selected_sources.clear()
+        self._pending_demo_paths.clear()
         self._clear_input_dir()
         self._update_sources_widget()
         with contextlib.suppress(Exception):
@@ -2487,39 +2490,14 @@ class DirectorySelectModal(
 
     @on(Button.Pressed, "#preset-demo")
     def action_demo(self) -> None:
-        """Stage sandbox demo workspace preset without auto-dismissing."""
-        from app.core.sample_corpus import generate_sample_corpus
-        from app.ui.notifications import notify
-
+        """Stage sandbox demo workspace preset in memory without writing to disk."""
         path = os.path.abspath("sandbox/demo_workspace")
-        if not os.path.exists(path):
-            try:
-                os.makedirs(path, exist_ok=True)
-                created_msg = f"Created demo workspace directory: {path}"
-                self.announce(created_msg)
-                notify(created_msg, type="info")
-            except Exception as exc:
-                err_msg = f"Failed to create directory '{path}': {exc}"
-                self.announce(err_msg, priority="assertive")
-                notify(err_msg, type="error")
+        if os.path.exists(path):
+            err = self._validate_directory_path(path, settings=self.settings)
+            if err:
+                self._show_error(err)
                 return
-
-        err = self._validate_directory_path(path, settings=self.settings)
-        if err:
-            self._show_error(err)
-            return
-
-        try:
-            generate_sample_corpus(path, overwrite=True)
-            sample_msg = f"Generated sample corpus documents in '{path}'."
-            self.announce(sample_msg)
-            notify(sample_msg, type="info")
-        except Exception as exc:
-            logger.error(f"Failed to generate sample corpus in '{path}': {exc}")
-            err_msg = f"Failed to generate sample corpus: {exc}"
-            self.announce(err_msg, priority="assertive")
-            notify(err_msg, type="error")
-
+        self._pending_demo_paths.add(path)
         self._stage_source_path(path, "demo workspace preset")
 
     @on(Button.Pressed, "#preset-downloads")
@@ -2573,11 +2551,66 @@ class DirectorySelectModal(
             self._update_sources_widget()
 
         if self.selected_sources:
-            for source in self.selected_sources:
-                err = self._validate_directory_path(source, settings=self.settings)
-                if err:
-                    self._show_error(err)
-                    return
+            from app.core.sample_corpus import generate_sample_corpus
+            from app.ui.notifications import notify
+
+            for source in list(self.selected_sources):
+                if source in self._pending_demo_paths:
+                    if not os.path.exists(source):
+                        try:
+                            os.makedirs(source, exist_ok=True)
+                            created_msg = f"Created demo workspace directory: {source}"
+                            self.announce(created_msg)
+                            notify(created_msg, type="info")
+                        except Exception as exc:
+                            err_msg = f"Failed to create directory '{source}': {exc}"
+                            self.selected_sources = [
+                                s for s in self.selected_sources if s != source
+                            ]
+                            self._pending_demo_paths.discard(source)
+                            self._update_sources_widget()
+                            self._show_error(err_msg)
+                            notify(err_msg, type="error")
+                            return
+
+                    err = self._validate_directory_path(source, settings=self.settings)
+                    if err:
+                        self.selected_sources = [
+                            s for s in self.selected_sources if s != source
+                        ]
+                        self._pending_demo_paths.discard(source)
+                        self._update_sources_widget()
+                        self._show_error(err)
+                        return
+
+                    try:
+                        generate_sample_corpus(source, overwrite=False)
+                        sample_msg = f"Generated sample corpus documents in '{source}'."
+                        self.announce(sample_msg)
+                        notify(sample_msg, type="info")
+                    except FileExistsError:
+                        reuse_msg = f"Using the existing sample dataset in '{source}'."
+                        self.announce(reuse_msg)
+                        notify(reuse_msg, type="info")
+                    except Exception as exc:
+                        logger.error(
+                            f"Failed to generate sample corpus in '{source}': {exc}"
+                        )
+                        err_msg = f"Failed to generate sample corpus: {exc}"
+                        self.selected_sources = [
+                            s for s in self.selected_sources if s != source
+                        ]
+                        self._pending_demo_paths.discard(source)
+                        self._update_sources_widget()
+                        self._show_error(err_msg)
+                        notify(err_msg, type="error")
+                        return
+                    self._pending_demo_paths.discard(source)
+                else:
+                    err = self._validate_directory_path(source, settings=self.settings)
+                    if err:
+                        self._show_error(err)
+                        return
 
             formatted_sources = (
                 self.selected_sources[0]

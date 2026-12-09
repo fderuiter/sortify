@@ -176,6 +176,8 @@ async def test_rule_editor_live_sample_file_preview_and_workspace_counts(
         )
         app.push_screen(editor)
         await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
         sel_sample = editor.query_one("#select-sample-file", Select)
         lbl_preview = editor.query_one("#lbl-rule-preview", Label)
@@ -187,6 +189,8 @@ async def test_rule_editor_live_sample_file_preview_and_workspace_counts(
 
         # Type 'invoice' -> matches both invoice_march.txt (filename+body) and vendor_bill.txt (body) = 2 of 3 files
         inp_pattern.value = "invoice"
+        await pilot.pause(0.25)
+        await app.workers.wait_for_complete()
         await pilot.pause()
         preview_text = str(lbl_preview.render())
         assert "MATCH" in preview_text
@@ -198,6 +202,8 @@ async def test_rule_editor_live_sample_file_preview_and_workspace_counts(
         # Switch sample file to meeting_notes.txt -> NO MATCH on sample, still 2 of 3 workspace matches
         sel_sample.value = "meeting_notes.txt"
         await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
         preview_text = str(lbl_preview.render())
         assert "NO MATCH" in preview_text
         assert "2 of 3" in preview_text
@@ -206,6 +212,8 @@ async def test_rule_editor_live_sample_file_preview_and_workspace_counts(
         editor.query_one("#select-rule-kind", Select).value = "policy"
         editor.query_one("#select-policy-type", Select).value = "pattern"
         inp_pattern.value = "meeting_*.txt"
+        await pilot.pause(0.25)
+        await app.workers.wait_for_complete()
         await pilot.pause()
         preview_text = str(lbl_preview.render())
         assert "✓ MATCH" in preview_text
@@ -214,6 +222,8 @@ async def test_rule_editor_live_sample_file_preview_and_workspace_counts(
         # Switch to compliance policy matching document body phrase -> MATCH, 1 of 3 workspace matches
         editor.query_one("#select-policy-type", Select).value = "compliance"
         inp_pattern.value = "sprint retrospective"
+        await pilot.pause(0.25)
+        await app.workers.wait_for_complete()
         await pilot.pause()
         preview_text = str(lbl_preview.render())
         assert "✓ MATCH" in preview_text
@@ -617,3 +627,309 @@ async def test_extraction_preview_supports_non_pdf_and_pdf_with_cached_sanitized
             await pilot.pause()
     finally:
         worker.stop(stop_embeddings=False)
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_async_discovery_non_blocking_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Opening RuleEditModal runs workspace discovery off the UI thread and disables sample picker until ready."""
+    import threading
+
+    from app.core import extractor as extractor_mod
+
+    ws = tmp_path / "async_ws"
+    ws.mkdir()
+    (ws / "alpha_invoice.txt").write_text("alpha invoice body", encoding="utf-8")
+    (ws / "beta_notes.txt").write_text("beta meeting notes", encoding="utf-8")
+
+    discovery_started = threading.Event()
+    release_discovery = threading.Event()
+    discovery_threads: list[int] = []
+    extract_threads: list[int] = []
+
+    orig_discover = RuleEditModal._discover_workspace_files
+    orig_read = extractor_mod._read_preview_text_offline
+
+    def _gated_discover(self: RuleEditModal, **kwargs):
+        discovery_threads.append(threading.get_ident())
+        discovery_started.set()
+        release_discovery.wait(timeout=5.0)
+        return orig_discover(self, **kwargs)
+
+    def _spy_read(file_path: str, *args, **kwargs):
+        extract_threads.append(threading.get_ident())
+        return orig_read(file_path, *args, **kwargs)
+
+    monkeypatch.setattr(RuleEditModal, "_discover_workspace_files", _gated_discover)
+    monkeypatch.setattr(extractor_mod, "_read_preview_text_offline", _spy_read)
+
+    main_thread_id = threading.get_ident()
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(
+            title="Edit Rule",
+            pattern="invoice",
+            settings=settings,
+            base_dir=str(ws),
+        )
+        app.push_screen(editor)
+        await pilot.pause()
+
+        # Discovery must NOT have run synchronously on the UI thread during compose or on_mount
+        assert discovery_started.wait(timeout=3.0)
+        assert discovery_threads == [
+            t for t in discovery_threads if t != main_thread_id
+        ]
+        assert extract_threads == []
+
+        # Sample dropdown is disabled with inline scanning status, while pattern input & Save stay interactive
+        sel_sample = editor.query_one("#select-sample-file", Select)
+        lbl_preview = editor.query_one("#lbl-rule-preview", Label)
+        assert sel_sample.disabled is True
+        assert lbl_preview.has_class("loading")
+        assert "scanning" in str(lbl_preview.render()).lower()
+        assert editor.query_one("#input-rule-pattern", Input).disabled is False
+        assert editor.query_one("#btn-save-rule").disabled is False
+
+        # Release background discovery and verify sample options + initial preview populate cleanly
+        release_discovery.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert sel_sample.disabled is False
+        assert len(editor._workspace_items) == 2
+        assert not lbl_preview.has_class("loading")
+        assert "Workspace matches: 1 of 2 file(s)" in str(lbl_preview.render())
+        assert all(tid != main_thread_id for tid in extract_threads)
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_single_preview_trigger_across_all_12_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Changing any of the 12 form controls triggers _refresh_preview once instead of twice."""
+    ws = tmp_path / "single_trigger_ws"
+    ws.mkdir()
+    (ws / "sample.txt").write_text("invoice alpha", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(
+            title="Edit Rule",
+            settings=settings,
+            base_dir=str(ws),
+        )
+        app.push_screen(editor)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        refresh_calls: list[dict[str, bool]] = []
+        orig_refresh = editor._refresh_preview
+
+        def _spy_refresh(announce_change: bool = False, *, debounce: bool = False):
+            refresh_calls.append(
+                {"announce_change": announce_change, "debounce": debounce}
+            )
+            return orig_refresh(announce_change=announce_change, debounce=debounce)
+
+        monkeypatch.setattr(editor, "_refresh_preview", _spy_refresh)
+
+        mutations: list[tuple[str, object, bool]] = [
+            ("#select-rule-kind", "policy", False),
+            ("#sel-rule-match-mode", "all", False),
+            ("#chk-rule-negate", True, False),
+            ("#chk-rule-regex", True, False),
+            ("#chk-rule-case", True, False),
+            ("#input-rule-pattern", "invoice", True),
+            ("#input-rule-target", "Finance/Invoices", True),
+            ("#select-policy-type", "pattern", False),
+            ("#input-policy-priority", "15", True),
+            ("#input-policy-action", "archive", True),
+            ("#chk-policy-halting", True, False),
+            ("#select-sample-file", "sample.txt", False),
+        ]
+
+        for selector, new_value, expected_debounce in mutations:
+            refresh_calls.clear()
+            widget = editor.query_one(selector)
+            if isinstance(widget, Checkbox):
+                assert isinstance(new_value, bool)
+                widget.value = new_value
+            elif isinstance(widget, Input):
+                assert isinstance(new_value, str)
+                widget.value = new_value
+            elif isinstance(widget, Select):
+                widget.value = new_value
+            else:
+                raise AssertionError(f"Unexpected widget type for {selector}: {widget}")
+            await pilot.pause()
+            assert len(refresh_calls) == 1, (
+                f"Expected 1 _refresh_preview call for {selector}, got {len(refresh_calls)}"
+            )
+            assert refresh_calls[0]["debounce"] is expected_debounce
+
+        await pilot.pause(0.25)
+        await app.workers.wait_for_complete()
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_debounces_cancels_stale_workers_and_validates_syntax_synchronously(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Syntax errors display synchronously; rapid edits show loading state and discard stale worker results."""
+    import threading
+
+    ws = tmp_path / "debounce_ws"
+    ws.mkdir()
+    (ws / "invoice_march.txt").write_text("invoice march total", encoding="utf-8")
+    (ws / "receipt_april.txt").write_text("receipt april coffee", encoding="utf-8")
+    (ws / "notes_may.txt").write_text("notes may roadmap", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(
+            title="Edit Rule",
+            settings=settings,
+            base_dir=str(ws),
+        )
+        app.push_screen(editor)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        lbl_preview = editor.query_one("#lbl-rule-preview", Label)
+        inp_pattern = editor.query_one("#input-rule-pattern", Input)
+
+        # 1. Invalid regex displays synchronously without launching a background worker
+        worker_launches: list[int] = []
+        orig_launch = editor._launch_preview_worker
+
+        def _spy_launch(**kwargs):
+            worker_launches.append(kwargs["generation"])
+            return orig_launch(**kwargs)
+
+        monkeypatch.setattr(editor, "_launch_preview_worker", _spy_launch)
+
+        editor.query_one("#chk-rule-regex", Checkbox).value = True
+        await pilot.pause()
+        worker_launches.clear()
+        inp_pattern.value = "[unterminated"
+        await pilot.pause()
+        assert "invalid regex expression" in str(lbl_preview.render()).lower()
+        assert lbl_preview.has_class("no-match")
+        assert worker_launches == []
+
+        # 2. Rapid edits coalesce via debounce and cancel superseded in-flight worker
+        editor.query_one("#chk-rule-regex", Checkbox).value = False
+        await pilot.pause()
+
+        first_worker_entered = threading.Event()
+        release_first_worker = threading.Event()
+        orig_matches = editor._matches_draft
+
+        def _slow_first_match(draft, s_root, rel_p, **kwargs):
+            if draft["pattern"] == "invoice":
+                first_worker_entered.set()
+                release_first_worker.wait(timeout=5.0)
+            return orig_matches(draft, s_root, rel_p, **kwargs)
+
+        monkeypatch.setattr(editor, "_matches_draft", _slow_first_match)
+
+        # Trigger first debounced edit and wait for its worker to start
+        inp_pattern.value = "invoice"
+        await pilot.pause()
+        assert lbl_preview.has_class("loading")
+        assert "Evaluating preview across 3 workspace files..." in str(
+            lbl_preview.render()
+        )
+        await pilot.pause(0.2)
+        assert first_worker_entered.wait(timeout=3.0)
+
+        # Type two rapid edits while generation 1 is still blocked in-flight
+        worker_launches.clear()
+        inp_pattern.value = "rec"
+        await pilot.pause(0.03)
+        inp_pattern.value = "receipt"
+        await pilot.pause(0.03)
+        assert lbl_preview.has_class("loading")
+
+        # Release the stale first worker; its result must be discarded
+        release_first_worker.set()
+        await pilot.pause(0.25)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # Only the final 'receipt' pattern should have launched a worker after debounce
+        assert len(worker_launches) == 1
+        final_text = str(lbl_preview.render())
+        assert not lbl_preview.has_class("loading")
+        assert "Workspace matches: 1 of 3 file(s)" in final_text
+
+        # Confirm selecting receipt_april.txt matches the latest draft
+        editor.query_one("#select-sample-file", Select).value = "receipt_april.txt"
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "✓ MATCH on 'receipt_april.txt'" in str(lbl_preview.render())
+
+
+def test_read_preview_text_offline_fast_preview_caps_pdf_pages_and_uses_fast_triage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """fast_preview=True caps PDF extraction to 5 pages and passes fast_triage=True; default preserves full text."""
+    from app.core import extractor as extractor_mod
+
+    # 1. Create an 8-page PDF with distinct tokens per page
+    pdf_path = tmp_path / "multipage.pdf"
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    for page_num in range(1, 9):
+        c.drawString(50, 720, f"UNIQUE_PAGE_{page_num}_MARKER")
+        c.showPage()
+    c.save()
+    pdf_path.write_bytes(buf.getvalue())
+
+    fast_text, fast_src = extractor_mod._read_preview_text_offline(
+        str(pdf_path), fast_preview=True
+    )
+    assert fast_src == "local"
+    assert "UNIQUE_PAGE_1_MARKER" in fast_text
+    assert "UNIQUE_PAGE_5_MARKER" in fast_text
+    assert "UNIQUE_PAGE_6_MARKER" not in fast_text
+    assert "UNIQUE_PAGE_8_MARKER" not in fast_text
+
+    full_text, full_src = extractor_mod._read_preview_text_offline(str(pdf_path))
+    assert full_src == "local"
+    assert "UNIQUE_PAGE_1_MARKER" in full_text
+    assert "UNIQUE_PAGE_5_MARKER" in full_text
+    assert "UNIQUE_PAGE_6_MARKER" in full_text
+    assert "UNIQUE_PAGE_8_MARKER" in full_text
+
+    # 2. Verify fast_triage forwarding for non-PDF documents
+    txt_path = tmp_path / "sample.txt"
+    txt_path.write_text("quarterly financial summary", encoding="utf-8")
+    triage_flags: list[bool] = []
+    orig_extract = extractor_mod.extract_file_text
+
+    def _spy_extract(file_path: str, *args, **kwargs):
+        triage_flags.append(bool(kwargs.get("fast_triage", False)))
+        return orig_extract(file_path, *args, **kwargs)
+
+    monkeypatch.setattr(extractor_mod, "extract_file_text", _spy_extract)
+
+    extractor_mod._read_preview_text_offline(str(txt_path), fast_preview=True)
+    extractor_mod._read_preview_text_offline(str(txt_path), fast_preview=False)
+    assert triage_flags == [True, False]

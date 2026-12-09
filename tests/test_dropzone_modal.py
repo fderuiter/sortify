@@ -1101,3 +1101,376 @@ async def test_dropzone_queue_priority_preview_overrides_workspace_sync_and_ctrl
         await _wait_for(tui, pilot, lambda: f_a.exists() and f_b.exists())
         assert f_a.read_text() == "one"
         assert f_b.read_text() == "two"
+
+
+@pytest.mark.anyio
+async def test_drop_plan_confirm_modal_live_trash_stage_summary_and_exclusion_recalc(
+    tmp_path,
+):
+    """DropPlanConfirmModal renders Trash/Stage states, live warning counts, and recalculates on exclusion."""
+    from types import SimpleNamespace
+
+    from textual.coordinate import Coordinate
+    from textual.widgets import DataTable, Label, Static
+
+    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+
+    items = [
+        DropBatchPlanItem(
+            item_id="1",
+            queue_priority=0,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "old_invoice_dup.pdf"),
+            dest_base_dir=str(tmp_path),
+            target_folder="Finance",
+            target_filename="old_invoice_dup.pdf",
+            dest_path=str(tmp_path / "Finance" / "old_invoice_dup.pdf"),
+            conflict_policy="rename",
+            is_excluded=False,
+            has_collision=False,
+            node_ref={"duplicate_action": "trash"},
+        ),
+        DropBatchPlanItem(
+            item_id="2",
+            queue_priority=1,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "notes_dup.md"),
+            dest_base_dir=str(tmp_path),
+            target_folder="Notes",
+            target_filename="notes_dup.md",
+            dest_path=str(tmp_path / "Notes" / "notes_dup.md"),
+            conflict_policy="rename",
+            is_excluded=False,
+            has_collision=False,
+            node_ref={"duplicate_action": "stage"},
+        ),
+        DropBatchPlanItem(
+            item_id="3",
+            queue_priority=2,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "q4_report.pdf"),
+            dest_base_dir=str(tmp_path),
+            target_folder="Finance",
+            target_filename="q4_report.pdf",
+            dest_path=str(tmp_path / "Finance" / "q4_report.pdf"),
+            conflict_policy="rename",
+            is_excluded=False,
+            has_collision=True,
+            node_ref={},
+        ),
+    ]
+    batch_plan = DropBatchPlan(
+        validated_paths=[it.source_path for it in items],
+        issues=[],
+        resolved_dest=str(tmp_path),
+        conflict_policy="rename",
+        groups=[],
+        items=items,
+        warnings=["Destination collision on q4_report.pdf (policy: rename)."],
+        plan_lines=[
+            "[DUPLICATE: trash] old_invoice_dup.pdf -> OS Trash",
+            "[DUPLICATE: stage] notes_dup.md -> .sortify_duplicates/",
+            "q4_report.pdf -> Finance/q4_report.pdf [COLLISION: rename]",
+        ],
+    )
+
+    class _StubCoordinator:
+        def apply_user_overrides(
+            self,
+            plan: DropBatchPlan,
+            *,
+            conflict_policy: str | None = None,
+            item_overrides: dict | None = None,
+        ) -> DropBatchPlan:
+            if conflict_policy is not None:
+                plan.conflict_policy = conflict_policy
+                for it in plan.items:
+                    it.conflict_policy = conflict_policy
+            if item_overrides:
+                for it in plan.items:
+                    ov = item_overrides.get(it.item_id)
+                    if ov and "is_excluded" in ov:
+                        it.is_excluded = bool(ov["is_excluded"])
+            return plan
+
+    modal = DropPlanConfirmModal(
+        summary="initial",
+        plan_lines=list(batch_plan.plan_lines),
+        warnings=list(batch_plan.warnings),
+        batch_plan=batch_plan,
+        coordinator=_StubCoordinator(),
+        flush_trash=True,
+        hidden_staged_count=2,
+    )
+
+    class _ConfirmApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(modal)
+
+    app = _ConfirmApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        summary_text = str(modal.query_one("#lbl-drop-plan-summary", Label).render())
+        assert "Move 1 file(s) into 1 folder(s)" in summary_text
+        assert "1 staged" in summary_text
+        assert "1 trashed" in summary_text
+        assert "2 warning(s) detected" in summary_text
+
+        warn_widget = modal.query_one("#drop-plan-warnings", Static)
+        assert not warn_widget.has_class("hidden")
+        warn_text = str(warn_widget.render())
+        assert "1 file(s) will be sent to Trash on confirmation." in warn_text
+        assert "Destination collision on q4_report.pdf" in warn_text
+
+        confirm_btn = modal.query_one("#btn-confirm-drop-plan", Button)
+        assert str(confirm_btn.label) == "Move & Trash Files"
+        assert confirm_btn.variant == "warning"
+
+        hidden_note = modal.query_one("#lbl-drop-plan-hidden-note", Label)
+        assert not hidden_note.has_class("hidden")
+        assert "2 hidden staged item(s)" in str(hidden_note.render())
+
+        table = modal.query_one("#drop-plan-items-table", DataTable)
+        assert str(table.get_cell_at(Coordinate(0, 0))) == "Trash"
+        assert str(table.get_cell_at(Coordinate(0, 2))) == "Trash"
+        assert str(table.get_cell_at(Coordinate(1, 0))) == "Stage"
+        assert str(table.get_cell_at(Coordinate(1, 2))) == "Staged"
+        assert str(table.get_cell_at(Coordinate(2, 0))) == "Collision"
+
+        # Exclude row 0 (the trashed item): trash count drops to 0 and button reverts
+        table.move_cursor(row=0)
+        await pilot.pause()
+        modal.toggle_selected_exclusion()
+        await pilot.pause()
+
+        updated_summary = str(modal.query_one("#lbl-drop-plan-summary", Label).render())
+        assert "trashed" not in updated_summary
+        assert "1 staged" in updated_summary
+        assert "1 warning(s) detected" in updated_summary
+        assert str(confirm_btn.label) == "Move Files"
+        assert confirm_btn.variant == "success"
+        assert str(table.get_cell_at(Coordinate(0, 0))) == "Excluded"
+
+        # Re-include row 0 restores trash count and warning button
+        modal.toggle_selected_exclusion()
+        await pilot.pause()
+        assert str(confirm_btn.label) == "Move & Trash Files"
+        assert confirm_btn.variant == "warning"
+
+        # Also test policy_action == 'trash' detection
+        assert (
+            DropPlanConfirmModal._item_action_kind(
+                SimpleNamespace(is_excluded=False, node_ref={"policy_action": "trash"})
+            )
+            == "trash"
+        )
+
+
+@pytest.mark.anyio
+async def test_dropzone_filtered_triage_retains_hidden_items_and_syncs_on_close(
+    tmp_path, monkeypatch
+):
+    """Filtered triage sorts only visible items, retains hidden items, updates button label, and syncs TUI on close."""
+    from textual.widgets import DataTable, Input, Label
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    settings = DummySettings(tmp_path)
+    settings.AI_CONSENT_GRANTED = True
+    work = tmp_path / "filtered_work"
+    work.mkdir()
+    dest = tmp_path / "filtered_dest"
+    dest.mkdir()
+
+    pdf1 = work / "report_a.pdf"
+    pdf2 = work / "report_b.pdf"
+    txt1 = work / "notes_c.txt"
+    tmp_ignored = work / "scratch.tmp"
+    pdf1.write_text("PDF A")
+    pdf2.write_text("PDF B")
+    txt1.write_text("Notes C")
+    tmp_ignored.write_text("temp")
+
+    tui = AutoSorterTUI(settings=settings, base_dir=str(dest), skip_wizard=True)
+    scan_calls: list[str] = []
+    orig_scan = tui.action_scan_directory
+
+    def _spy_scan():
+        scan_calls.append(tui.base_dir)
+        return orig_scan()
+
+    monkeypatch.setattr(tui, "action_scan_directory", _spy_scan)
+
+    async with tui.run_test(size=(120, 45)) as pilot:
+        await pilot.pause()
+        tui.action_open_dropzone()
+        await _wait_for(tui, pilot, lambda: isinstance(tui.screen, DropZoneModal))
+        dropzone = tui.screen
+        assert isinstance(dropzone, DropZoneModal)
+
+        dropzone.query_one("#input-dest-dir", Input).value = str(dest)
+        dropzone.stage_paths("\n".join(str(p) for p in (pdf1, pdf2, txt1, tmp_ignored)))
+        await _wait_for(tui, pilot, lambda: len(dropzone.staged_items) == 4)
+
+        # Activate filter for ".pdf"
+        filter_inp = dropzone.query_one("#input-queue-filter", Input)
+        filter_inp.value = ".pdf"
+        await pilot.pause()
+
+        btn_process = dropzone.query_one("#btn-process", Button)
+        assert str(btn_process.label) == "Sort Visible (2/4)"
+
+        # Filtering unsupported items reports hidden items clearly
+        dropzone.filter_unsupported_items()
+        await pilot.pause()
+        assert len(dropzone.staged_items) == 3
+        status_after_filter = str(
+            dropzone.query_one("#dropzone-status", Label).render()
+        )
+        assert "hidden by filter" in status_after_filter
+        assert str(btn_process.label) == "Sort Visible (2/3)"
+
+        # Run triage on visible PDFs only
+        dropzone.trigger_drop_triage()
+        await _wait_for(
+            tui, pilot, lambda: isinstance(tui.screen, DropPlanConfirmModal)
+        )
+        confirm = tui.screen
+        assert isinstance(confirm, DropPlanConfirmModal)
+        assert confirm.hidden_staged_count == 1
+        confirm.query_one("#btn-confirm-drop-plan", Button).press()
+
+        await _wait_for(
+            tui,
+            pilot,
+            lambda: (
+                isinstance(tui.screen, DropZoneModal)
+                and dropzone.processed_result is not None
+            ),
+        )
+
+        # DropZoneModal stayed open with the hidden txt item retained
+        assert isinstance(tui.screen, DropZoneModal)
+        assert len(dropzone.staged_items) == 1
+        assert dropzone.staged_items[0]["filename"] == "notes_c.txt"
+        assert txt1.exists()
+        moved_names = {p.name for p in dest.rglob("*") if p.is_file()}
+        assert moved_names == {"report_a.pdf", "report_b.pdf"}
+
+        # Clear filter: hidden item becomes visible and button label resets
+        filter_inp.value = ""
+        await pilot.pause()
+        table = dropzone.query_one("#dropzone-staging-table", DataTable)
+        assert table.row_count == 1
+        assert str(btn_process.label) == "Sort Items"
+
+        # Closing DropZoneModal via Escape still triggers on_drop_done with last session_id
+        await pilot.press("escape")
+        await _wait_for(tui, pilot, lambda: not isinstance(tui.screen, DropZoneModal))
+        assert dropzone.processed_result is not None
+        assert (
+            getattr(tui, "_last_drop_session_id", None)
+            == dropzone.processed_result["session_id"]
+        )
+        assert str(dest) in scan_calls
+
+
+@pytest.mark.anyio
+async def test_dropzone_async_directory_staging_enforces_max_depth_and_cancel(
+    tmp_path, mocker
+):
+    """Nested folder drop stages in a worker thread, honors SCAN_MAX_DEPTH, defers content inspection, and cancels on Escape."""
+    import threading
+    import time
+
+    from textual.widgets import Label
+
+    from app.core.metadata import evaluate_static_file_routing
+
+    settings = DummySettings(tmp_path)
+    setattr(settings, "SCAN_MAX_DEPTH", 1)
+    settings.KEYWORD_RULES = {"secret_body_token": "SecretFolder"}
+
+    nested_root = tmp_path / "deep_drop"
+    (nested_root / "level1" / "level2").mkdir(parents=True)
+    top_file = nested_root / "top.pdf"
+    l1_file = nested_root / "level1" / "mid.pdf"
+    l2_file = nested_root / "level1" / "level2" / "too_deep.pdf"
+    top_file.write_text("top")
+    l1_file.write_text("mid")
+    l2_file.write_text("deep")
+
+    worker_threads: set[int] = set()
+    main_thread_id = threading.get_ident()
+    defer_flags: list[bool] = []
+
+    orig_eval = evaluate_static_file_routing
+
+    def _spy_eval(*args, **kwargs):
+        worker_threads.add(threading.get_ident())
+        defer_flags.append(bool(kwargs.get("defer_content_inspection")))
+        return orig_eval(*args, **kwargs)
+
+    mocker.patch(
+        "app.core.metadata.evaluate_static_file_routing", side_effect=_spy_eval
+    )
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test(size=(110, 45)) as pilot:
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+
+        modal.stage_paths(str(nested_root))
+        await _wait_for(
+            app,
+            pilot,
+            lambda: not modal._staging_active and len(modal.staged_items) == 2,
+        )
+
+        # Ran off the UI thread and passed defer_content_inspection=True
+        assert any(tid != main_thread_id for tid in worker_threads)
+        assert defer_flags and all(defer_flags)
+
+        staged_names = {item["filename"] for item in modal.staged_items}
+        assert staged_names == {"top.pdf", "mid.pdf"}
+        assert "too_deep.pdf" not in staged_names
+        assert all(item["status"] == "Ready" for item in modal.staged_items)
+
+        status_text = str(modal.query_one("#dropzone-status", Label).render())
+        assert "SCAN_MAX_DEPTH=1" in status_text
+        assert "skipped 1 deeper folder(s)" in status_text
+
+    # Verify Escape cancels an in-flight directory staging cleanly
+    slow_dir = tmp_path / "slow_drop"
+    slow_dir.mkdir()
+    for i in range(10):
+        (slow_dir / f"item_{i}.txt").write_text(f"payload {i}")
+
+    started = threading.Event()
+    orig_expand = __import__(
+        "app.core.pipeline", fromlist=["expand_drop_scope_files"]
+    ).expand_drop_scope_files
+
+    def _slow_expand(path, *, settings=None, group_root=None):
+        started.set()
+        time.sleep(0.2)
+        return orig_expand(path, settings=settings, group_root=group_root)
+
+    mocker.patch("app.core.pipeline.expand_drop_scope_files", side_effect=_slow_expand)
+
+    cancel_app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with cancel_app.run_test(size=(110, 45)) as pilot:
+        await pilot.pause()
+        cancel_modal = cancel_app.screen
+        assert isinstance(cancel_modal, DropZoneModal)
+
+        cancel_modal.stage_paths(str(slow_dir))
+        await _wait_for(
+            cancel_app,
+            pilot,
+            lambda: started.is_set() or not cancel_modal._staging_active,
+        )
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(cancel_app.screen, DropZoneModal)
+        assert cancel_modal._staging_cancel_event.is_set()

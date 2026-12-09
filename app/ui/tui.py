@@ -848,12 +848,13 @@ class AutoSorterTUI(
                             yield btn_scan_dir
 
                             btn_sample_data = Button(
-                                "Load Sample Dataset \\[G]",
+                                "Open Sample Playground \\[G]",
                                 id="btn-cta-sample-data",
                                 variant="default",
                             )
                             btn_sample_data.tooltip = (
-                                "Generate interactive sample dataset in workspace [G]"
+                                "Open interactive Sample Playground to preview rules "
+                                "and sample files [G]"
                             )
                             yield btn_sample_data
                     with Vertical(id="inspector-container"):
@@ -3116,8 +3117,8 @@ class AutoSorterTUI(
 
     @on(Button.Pressed, "#btn-cta-sample-data")
     def on_btn_cta_sample_data_pressed(self) -> None:
-        """Handle Load Sample Dataset CTA button press."""
-        self.action_generate_sample_corpus()
+        """Handle Open Sample Playground CTA button press."""
+        self.action_generate_sample_corpus(open_modal=True)
 
     @on(Button.Pressed, "#btn-tree-clear-selection")
     def on_btn_tree_clear_selection_pressed(self) -> None:
@@ -3170,7 +3171,7 @@ class AutoSorterTUI(
             if event.node.data.get("is_empty_state"):
                 action = event.node.data.get("action")
                 if action == "generate_sample_corpus":
-                    self.action_generate_sample_corpus()
+                    self.action_generate_sample_corpus(open_modal=True)
                 elif action == "scan_subfolders":
                     self.action_scan_subfolders()
                 elif action == "open_quarantine_vault":
