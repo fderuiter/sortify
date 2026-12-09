@@ -421,3 +421,244 @@ async def test_rollback_confirm_modal_action_toggle_current_row(
         await pilot.pause()
         assert len(modal.selected_step_ids) == 3
         assert str(dt.get_cell_at(Coordinate(0, 0))) == "[X]"
+
+
+@pytest.mark.anyio
+async def test_rollback_search_skips_preview_session_rollback(
+    selective_env, monkeypatch
+):
+    """Typing in #rollback-search-input filters table rows without invoking preview_session_rollback."""
+    from app.core import session_catalog
+
+    session_id = selective_env["session_id"]
+    history_mgr = selective_env["history_mgr"]
+    real_preview = session_catalog.preview_session_rollback
+    call_count = 0
+
+    def spy_preview(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return real_preview(*args, **kwargs)
+
+    monkeypatch.setattr(session_catalog, "preview_session_rollback", spy_preview)
+
+    session_info = {
+        "session_id": session_id,
+        "base_dir": str(selective_env["base_dir"]),
+        "timestamp": 1234567890,
+        "items": history_mgr.get_session_moves(session_id),
+    }
+
+    app = AutoSorterTUI(settings=AppSettings())
+    async with app.run_test() as pilot:
+        modal = RollbackConfirmModal(session_info=session_info)
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        dt = modal.query_one("#rollback-items-table", DataTable)
+        await wait_for_rows(pilot, dt, 3)
+        initial_calls = call_count
+        assert initial_calls >= 1
+
+        search_inp = modal.query_one("#rollback-search-input", Input)
+        search_inp.value = "file1"
+        await wait_for_rows(pilot, dt, 1)
+
+        search_inp.value = "file2"
+        await wait_for_rows(pilot, dt, 1)
+
+        search_inp.value = ""
+        await wait_for_rows(pilot, dt, 3)
+
+        assert call_count == initial_calls
+
+
+@pytest.mark.anyio
+async def test_rollback_empty_selection_disables_confirm_and_blocks_action_confirm(
+    selective_env,
+):
+    """Zero selection disables #btn-confirm-rollback and action_confirm blocks empty or loading undo."""
+    session_id = selective_env["session_id"]
+    history_mgr = selective_env["history_mgr"]
+
+    session_info = {
+        "session_id": session_id,
+        "base_dir": str(selective_env["base_dir"]),
+        "timestamp": 1234567890,
+        "items": history_mgr.get_session_moves(session_id),
+    }
+
+    app = AutoSorterTUI(settings=AppSettings())
+    async with app.run_test() as pilot:
+        dismiss_result = None
+
+        def handle_dismiss(result):
+            nonlocal dismiss_result
+            dismiss_result = result
+
+        modal = RollbackConfirmModal(session_info=session_info)
+        app.push_screen(modal, handle_dismiss)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        btn_confirm = modal.query_one("#btn-confirm-rollback", Button)
+        count_lbl = modal.query_one("#lbl-selection-count", Label)
+        assert btn_confirm.disabled is False
+
+        # Deselect all items -> confirm button disabled and action_confirm blocked
+        modal.query_one("#btn-deselect-all", Button).press()
+        await wait_for_count(pilot, count_lbl, "0 / 3")
+        assert btn_confirm.disabled is True
+        assert "Select at least one step" in str(btn_confirm.tooltip)
+
+        modal.action_confirm()
+        await pilot.pause()
+        assert dismiss_result is None
+        assert app.screen is modal
+
+        # Re-selecting an item re-enables confirm button
+        modal.query_one("#btn-select-all", Button).press()
+        await wait_for_count(pilot, count_lbl, "3 / 3")
+        assert btn_confirm.disabled is False
+
+        # While pre-flight is loading, action_confirm must also return early
+        modal._preflight_loading = True
+        modal.action_confirm()
+        await pilot.pause()
+        assert dismiss_result is None
+        assert app.screen is modal
+
+
+@pytest.mark.anyio
+async def test_rollback_plain_status_badges_and_search_matching(selective_env):
+    """Pre-flight status badges display plain labels and search matches both labels and raw keys."""
+    from textual.coordinate import Coordinate
+
+    assert "Modified" in RollbackConfirmModal._format_status_badge("HASH_MISMATCH")
+    assert "Collision" in RollbackConfirmModal._format_status_badge("COLLISION")
+    assert "Missing" in RollbackConfirmModal._format_status_badge("MISSING_TARGET")
+    assert "Identical" in RollbackConfirmModal._format_status_badge("IDENTICAL_EXISTS")
+    assert "Ready" in RollbackConfirmModal._format_status_badge("CLEAN")
+
+    session_id = selective_env["session_id"]
+    history_mgr = selective_env["history_mgr"]
+
+    # Create mixed pre-flight states:
+    # file1 -> HASH_MISMATCH (Modified), file2 -> MISSING_TARGET (Missing), file3 -> COLLISION (Collision)
+    selective_env["target1"].write_text("tampered content")
+    selective_env["target2"].unlink()
+    selective_env["file3"].write_text("different blocking content")
+
+    session_info = {
+        "session_id": session_id,
+        "base_dir": str(selective_env["base_dir"]),
+        "timestamp": 1234567890,
+        "items": history_mgr.get_session_moves(session_id),
+    }
+
+    app = AutoSorterTUI(settings=AppSettings())
+    async with app.run_test() as pilot:
+        modal = RollbackConfirmModal(session_info=session_info)
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        dt = modal.query_one("#rollback-items-table", DataTable)
+        await wait_for_rows(pilot, dt, 3)
+
+        rendered_badges = [str(dt.get_cell_at(Coordinate(r, 2))) for r in range(3)]
+        joined_badges = " ".join(rendered_badges)
+        assert "Modified" in joined_badges
+        assert "Missing" in joined_badges
+        assert "Collision" in joined_badges
+        assert "HASH_MISMATCH" not in joined_badges
+        assert "MISSING_TARGET" not in joined_badges
+
+        search_inp = modal.query_one("#rollback-search-input", Input)
+        # Match by plain-language label
+        search_inp.value = "Modified"
+        await wait_for_rows(pilot, dt, 1)
+        assert "Modified" in str(dt.get_cell_at(Coordinate(0, 2)))
+
+        # Match by raw uppercase status key
+        search_inp.value = "MISSING_TARGET"
+        await pilot.pause(0.25)
+        await wait_for_rows(pilot, dt, 1)
+        assert "Missing" in str(dt.get_cell_at(Coordinate(0, 2)))
+
+
+@pytest.mark.anyio
+async def test_rollback_trash_only_session_keeps_confirm_enabled():
+    """Trash-only sessions with empty all_items keep #btn-confirm-rollback enabled after pre-flight."""
+    session_info = {
+        "session_id": "sess_trash_only_confirm",
+        "base_dir": "/tmp/workspace",
+        "timestamp": 1700000000,
+        "step_count": 0,
+        "trashed_count": 2,
+        "items": [],
+    }
+
+    app = AutoSorterTUI(settings=AppSettings())
+    async with app.run_test() as pilot:
+        dismiss_result = None
+
+        def handle_dismiss(result):
+            nonlocal dismiss_result
+            dismiss_result = result
+
+        modal = RollbackConfirmModal(session_info=session_info)
+        app.push_screen(modal, handle_dismiss)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        btn_confirm = modal.query_one("#btn-confirm-rollback", Button)
+        assert btn_confirm.disabled is False
+
+        btn_confirm.press()
+        await pilot.pause()
+        assert dismiss_result is not None
+        assert dismiss_result["confirmed"] is True
+
+
+@pytest.mark.anyio
+async def test_rollback_stale_preflight_generation_is_ignored(selective_env):
+    """Outdated pre-flight worker results with stale generation tokens are discarded."""
+    session_id = selective_env["session_id"]
+    history_mgr = selective_env["history_mgr"]
+
+    session_info = {
+        "session_id": session_id,
+        "base_dir": str(selective_env["base_dir"]),
+        "timestamp": 1234567890,
+        "items": history_mgr.get_session_moves(session_id),
+    }
+
+    app = AutoSorterTUI(settings=AppSettings())
+    async with app.run_test() as pilot:
+        modal = RollbackConfirmModal(session_info=session_info)
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        original_preview = dict(modal._step_preview_by_id)
+        stale_gen = modal._preflight_generation - 1
+
+        modal._apply_preflight_result(
+            generation=stale_gen,
+            loaded_items=[],
+            step_map={},
+            history_error="stale error",
+            load_moves=True,
+            is_initial_load=False,
+        )
+
+        assert modal.history_error is None
+        assert modal._step_preview_by_id == original_preview
+        assert len(modal.all_items) == 3
