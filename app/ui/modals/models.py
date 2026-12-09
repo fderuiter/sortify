@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import urllib.parse
 from typing import Any
 
 from textual import on, work
@@ -23,6 +24,12 @@ from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
+_WHISPER_STATUS_LABELS: dict[str, str] = {
+    "MISSING_WHISPER_AND_FFMPEG": "Whisper and FFmpeg missing",
+    "MISSING_WHISPER": "Whisper CLI missing",
+    "MISSING_FFMPEG": "FFmpeg missing",
+}
+
 
 def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
     """Parse a comma- or whitespace-separated trusted mirror hosts string into a clean list."""
@@ -32,6 +39,54 @@ def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
         if cleaned and cleaned not in parts:
             parts.append(cleaned)
     return parts
+
+
+def _validate_trusted_host_token(token: str) -> str:
+    """Validate a single trusted mirror hostname token."""
+    from app.core.downloader import DownloadError, _validate_url
+
+    cleaned = token.strip().lower().rstrip(".")
+    if not cleaned:
+        raise ValueError("Trusted host cannot be empty.")
+    if "://" in cleaned or any(
+        ch in cleaned for ch in ("/", "?", "#", "@", ":", " ", "\t", "\r", "\n")
+    ):
+        raise ValueError(
+            f"Trusted host '{token}' must be a bare hostname without scheme, port, or path."
+        )
+    if cleaned.startswith(".") or ".." in cleaned:
+        raise ValueError(f"Invalid trusted host: {token}")
+    try:
+        probe_url = urllib.parse.urlunsplit(("https", cleaned, "", "", ""))
+        _validate_url(probe_url, trusted_hosts=[cleaned])
+    except DownloadError as exc:
+        raise ValueError(str(exc)) from exc
+    return cleaned
+
+
+def _validate_proxy_url(proxy_val: str) -> str:
+    """Validate an optional HTTP/HTTPS proxy URL without exposing credentials in errors."""
+    cleaned = proxy_val.strip()
+    if not cleaned:
+        return ""
+    if "<DECRYPTION_FAILED>" in cleaned:
+        raise ValueError(
+            "Proxy setting failed decryption; re-enter or clear the proxy URL."
+        )
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError as exc:
+        raise ValueError("Invalid proxy URL format.") from exc
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Proxy URL must use an HTTP or HTTPS scheme.")
+    if not parsed.hostname or not parsed.hostname.strip():
+        raise ValueError("Proxy URL hostname is missing or empty.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Proxy URL port is invalid.") from exc
+    return cleaned
 
 
 class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
@@ -214,6 +269,14 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         from app.core.downloader import DEFAULT_MODEL_URL
         from app.core.security_advisory import DEFAULT_ADVISORY_ENDPOINT
 
+        model_url_val = (
+            str(
+                getattr(self.settings, "MODEL_URL", DEFAULT_MODEL_URL)
+                or DEFAULT_MODEL_URL
+            )
+            if self.settings
+            else DEFAULT_MODEL_URL
+        )
         proxy_val = (
             str(getattr(self.settings, "PROXY", "") or "") if self.settings else ""
         )
@@ -531,12 +594,18 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             markup=False,
                         )
                         inp_url = Input(
-                            value=DEFAULT_MODEL_URL,
+                            value=model_url_val,
                             placeholder="https://models.corp.internal/.../onnx/model.onnx",
                             id="input-model-url",
                         )
                         inp_url.tooltip = "HTTPS model source URL on Hugging Face or an allowlisted mirror"
                         yield inp_url
+                        yield Label(
+                            "",
+                            id="lbl-model-url-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
 
                         yield Label(
                             "Trusted Mirror Hosts (comma-separated):",
@@ -550,6 +619,12 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         )
                         inp_hosts.tooltip = "Allowlisted HTTPS mirror hostnames (IP literals and loopback blocked)"
                         yield inp_hosts
+                        yield Label(
+                            "",
+                            id="lbl-trusted-hosts-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
 
                         yield Label(
                             "Security Advisory Endpoint:",
@@ -563,6 +638,12 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         )
                         inp_adv.tooltip = "HTTPS security advisory endpoint (skipped on HF for allowlisted mirrors unless overridden)"
                         yield inp_adv
+                        yield Label(
+                            "",
+                            id="lbl-advisory-endpoint-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
 
                         yield Label(
                             "Advisory Fallback Policy:",
@@ -602,6 +683,29 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             "HTTP/HTTPS proxy URL for model weight transfers"
                         )
                         yield inp_proxy
+                        yield Label(
+                            "",
+                            id="lbl-proxy-validation",
+                            classes="validation-label",
+                            markup=False,
+                        )
+                        btn_save_provisioning = Button(
+                            "Save Provisioning Settings",
+                            id="btn-save-provisioning",
+                            variant="primary",
+                            classes="path-save-btn",
+                        )
+                        btn_save_provisioning.tooltip = (
+                            "Validate and persist model URL, trusted hosts, advisory endpoint, "
+                            "policy, and proxy to settings.json"
+                        )
+                        yield btn_save_provisioning
+                        yield Label(
+                            "",
+                            id="lbl-provisioning-status",
+                            classes="validation-label",
+                            markup=False,
+                        )
 
                         yield Label(
                             "Offline Bundle / Sidecar Zip Path:",
@@ -658,6 +762,11 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "#lbl-easyocr-validation",
             "#lbl-whisper-validation",
             "#lbl-ffmpeg-validation",
+            "#lbl-model-url-validation",
+            "#lbl-trusted-hosts-validation",
+            "#lbl-advisory-endpoint-validation",
+            "#lbl-proxy-validation",
+            "#lbl-provisioning-status",
         ):
             self.query_one(val_id, Label).display = False
         self._refresh_ui_state()
@@ -907,51 +1016,184 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         notify(msg, type="info")
         self.announce(msg, priority="polite")
 
-    def _apply_provisioning_settings(self) -> tuple[str, str]:
-        """Validate, persist, and apply mirror, advisory, and proxy controls."""
-        from app.core.downloader import DEFAULT_MODEL_URL, DownloadManager
+    @on(Input.Submitted, "#input-model-url")
+    @on(Input.Submitted, "#input-trusted-hosts")
+    @on(Input.Submitted, "#input-advisory-endpoint")
+    @on(Input.Submitted, "#input-proxy")
+    @on(Button.Pressed, "#btn-save-provisioning")
+    def action_save_provisioning_settings(self) -> None:
+        """Validate, persist, and apply mirror, advisory, proxy, and model URL settings."""
+        self._apply_provisioning_settings(announce_success=True)
+
+    def _apply_provisioning_settings(
+        self, *, announce_success: bool = False
+    ) -> tuple[str, str] | None:
+        """Validate, persist, and apply mirror, advisory, proxy, and model URL controls."""
+        from app.core.downloader import (
+            DEFAULT_MODEL_URL,
+            DownloadError,
+            DownloadManager,
+            _validate_url,
+        )
+        from app.core.exceptions import ModelVerificationError
         from app.core.security_advisory import (
             DEFAULT_ADVISORY_ENDPOINT,
             SecurityAdvisoryClient,
+            _validate_advisory_url,
         )
+        from app.core.text_utils import redact_proxy_url, sanitize_secret_patterns
+        from app.ui.notifications import notify
+
+        self._set_validation_label("#lbl-provisioning-status", "", level="ok")
+
+        raw_hosts = _parse_trusted_hosts_csv(
+            self.query_one("#input-trusted-hosts", Input).value
+        )
+        trusted_hosts: list[str] = []
+        host_errors: list[str] = []
+        for token in raw_hosts:
+            try:
+                trusted_hosts.append(_validate_trusted_host_token(token))
+            except ValueError as exc:
+                host_errors.append(str(exc))
+
+        errors: list[str] = []
+        if host_errors:
+            host_err = "; ".join(host_errors)
+            self._set_validation_label(
+                "#lbl-trusted-hosts-validation", f"Invalid: {host_err}", level="error"
+            )
+            errors.append(f"TRUSTED_MODEL_HOSTS: {host_err}")
+        else:
+            self._set_validation_label("#lbl-trusted-hosts-validation", "", level="ok")
 
         model_url = (
             self.query_one("#input-model-url", Input).value.strip() or DEFAULT_MODEL_URL
         )
-        trusted_hosts = _parse_trusted_hosts_csv(
-            self.query_one("#input-trusted-hosts", Input).value
-        )
+        try:
+            _validate_url(model_url, trusted_hosts=trusted_hosts)
+            self._set_validation_label("#lbl-model-url-validation", "", level="ok")
+        except (DownloadError, ValueError) as exc:
+            err_msg = str(exc)
+            self._set_validation_label(
+                "#lbl-model-url-validation", f"Invalid: {err_msg}", level="error"
+            )
+            errors.append(f"MODEL_URL: {err_msg}")
+
         advisory_endpoint = (
             self.query_one("#input-advisory-endpoint", Input).value.strip()
             or DEFAULT_ADVISORY_ENDPOINT
         )
+        try:
+            _validate_advisory_url(advisory_endpoint, trusted_hosts=trusted_hosts)
+            self._set_validation_label(
+                "#lbl-advisory-endpoint-validation", "", level="ok"
+            )
+        except (ModelVerificationError, ValueError) as exc:
+            err_msg = str(exc)
+            self._set_validation_label(
+                "#lbl-advisory-endpoint-validation",
+                f"Invalid: {err_msg}",
+                level="error",
+            )
+            errors.append(f"SECURITY_ADVISORY_ENDPOINT: {err_msg}")
+
         raw_policy = self.query_one("#select-advisory-policy", Select).value
         policy_val = (
             str(raw_policy).strip().lower()
             if isinstance(raw_policy, str) and raw_policy.strip()
-            else "strict"
+            else ""
         )
         if policy_val not in ("strict", "permissive"):
-            policy_val = "strict"
-        proxy_val = self.query_one("#input-proxy", Input).value.strip()
+            errors.append(
+                "SECURITY_ADVISORY_FALLBACK_POLICY: Must be 'strict' or 'permissive'."
+            )
+
+        raw_proxy = self.query_one("#input-proxy", Input).value
+        proxy_val = ""
+        try:
+            proxy_val = _validate_proxy_url(raw_proxy)
+            self._set_validation_label("#lbl-proxy-validation", "", level="ok")
+        except ValueError as exc:
+            err_msg = str(exc)
+            self._set_validation_label(
+                "#lbl-proxy-validation", f"Invalid: {err_msg}", level="error"
+            )
+            errors.append(f"PROXY: {err_msg}")
+
+        if errors:
+            summary = f"Invalid provisioning setting(s): {'; '.join(errors)}"
+            self._set_validation_label(
+                "#lbl-provisioning-status", summary, level="error"
+            )
+            notify(summary, type="error")
+            self.announce(summary, priority="assertive")
+            return None
+
+        new_values: dict[str, Any] = {
+            "MODEL_URL": model_url,
+            "TRUSTED_MODEL_HOSTS": trusted_hosts,
+            "SECURITY_ADVISORY_ENDPOINT": advisory_endpoint,
+            "SECURITY_ADVISORY_FALLBACK_POLICY": policy_val,
+            "PROXY": proxy_val,
+        }
+        changed_provisioning_fields: set[str] = set()
+        prior_values: dict[str, Any] = {}
 
         if self.settings is not None:
-            setattr(self.settings, "TRUSTED_MODEL_HOSTS", trusted_hosts)
-            setattr(self.settings, "SECURITY_ADVISORY_ENDPOINT", advisory_endpoint)
-            setattr(self.settings, "SECURITY_ADVISORY_FALLBACK_POLICY", policy_val)
-            setattr(self.settings, "PROXY", proxy_val)
-            if hasattr(self.settings, "_save"):
-                with contextlib.suppress(Exception):
-                    self.settings._save()
+            for field_name, new_val in new_values.items():
+                prior_val = getattr(self.settings, field_name, None)
+                prior_values[field_name] = (
+                    list(prior_val) if isinstance(prior_val, list) else prior_val
+                )
+                if prior_values[field_name] != new_val:
+                    changed_provisioning_fields.add(field_name)
+                setattr(self.settings, field_name, new_val)
+
+            save_fn = getattr(self.settings, "_save", None)
+            if callable(save_fn):
+                try:
+                    save_fn()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    settings_model = getattr(self.settings, "_settings_model", None)
+                    for field_name, prior_val in prior_values.items():
+                        if prior_val is None:
+                            continue
+                        if settings_model is not None:
+                            setattr(settings_model, field_name, prior_val)
+                        else:
+                            setattr(self.settings, field_name, prior_val)
+                    safe_err = sanitize_secret_patterns(
+                        redact_proxy_url(str(exc)), replacement="[REDACTED]"
+                    )
+                    err_msg = f"Failed to save provisioning settings: {safe_err}"
+                    self._set_validation_label(
+                        "#lbl-provisioning-status", err_msg, level="error"
+                    )
+                    notify(err_msg, type="error")
+                    self.announce(err_msg, priority="assertive")
+                    return None
+        else:
+            changed_provisioning_fields.update(new_values.keys())
+
+        if changed_provisioning_fields:
+            self._runtime_config_changed = True
+            self._changed_fields.update(changed_provisioning_fields)
+
+        adv_client = SecurityAdvisoryClient.get_instance()
+        if self.settings is not None:
+            adv_client._settings = self.settings
 
         dm = DownloadManager.get_instance()
         if self.settings is not None:
             dm._settings = self.settings
         dm.update_proxy(proxy_val)
 
-        adv_client = SecurityAdvisoryClient.get_instance()
-        if self.settings is not None:
-            adv_client._settings = self.settings
+        if announce_success:
+            msg = "Saved provisioning settings."
+            self._set_validation_label("#lbl-provisioning-status", msg, level="ok")
+            notify(msg, type="info")
+            self.announce(msg, priority="polite")
 
         return model_url, proxy_val
 
@@ -1084,9 +1326,11 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             lbl_whisper_guidance.update("")
             lbl_whisper_guidance.display = False
         else:
-            lbl_whisper_status.update(
-                f"Whisper Audio Status: Unavailable ({whisper_state.get('status')})"
+            whisper_status_code = str(whisper_state.get("status") or "")
+            whisper_label = _WHISPER_STATUS_LABELS.get(
+                whisper_status_code, "Unavailable"
             )
+            lbl_whisper_status.update(f"Whisper Audio Status: {whisper_label}")
             lbl_whisper_guidance.update(str(whisper_state.get("detail") or ""))
             lbl_whisper_guidance.display = True
 
@@ -1297,7 +1541,10 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         self._last_block_reason = ""
         try:
-            url, p_val = self._apply_provisioning_settings()
+            applied = self._apply_provisioning_settings()
+            if applied is None:
+                return
+            url, p_val = applied
             dm = DownloadManager.get_instance()
             model_dir = get_user_model_dir()
             dm.start_download(url, model_dir, proxy=p_val, settings=self.settings)
@@ -1335,7 +1582,10 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         self._last_block_reason = ""
         try:
-            url, p_val = self._apply_provisioning_settings()
+            applied = self._apply_provisioning_settings()
+            if applied is None:
+                return
+            url, p_val = applied
             dm = DownloadManager.get_instance()
             if dm.state["is_downloading"]:
                 dm.cancel_download()

@@ -547,3 +547,365 @@ def test_model_manager_proxy_input_is_masked(temp_workspace):
                 assert DownloadManager.get_instance()._proxy == raw_proxy
 
     asyncio.run(_test())
+
+
+def test_model_manager_save_provisioning_persists_all_fields_without_download(
+    tmp_path,
+) -> None:
+    """Saving provisioning settings persists all five fields without downloading and reloads them on reopen."""
+    from textual.widgets import Button, Select
+
+    from app.core.security_advisory import SecurityAdvisoryClient
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    mirror_url = "https://models.corp.internal/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx"
+    advisory_url = "https://models.corp.internal/api/advisories"
+    proxy_url = "http://alice:proxy-pass@proxy.corp.internal:8080"
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        dismissed_results: list[object] = []
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            modal = ModelManagerModal(settings=settings)
+            app.push_screen(modal, dismissed_results.append)
+            await pilot.pause(0.1)
+
+            btn_save = modal.query_one("#btn-save-provisioning", Button)
+            assert btn_save.display is True
+
+            modal.query_one("#input-model-url", Input).value = mirror_url
+            modal.query_one(
+                "#input-trusted-hosts", Input
+            ).value = "models.corp.internal, artifacts.corp.internal"
+            modal.query_one("#input-advisory-endpoint", Input).value = advisory_url
+            modal.query_one("#select-advisory-policy", Select).value = "permissive"
+            modal.query_one("#input-proxy", Input).value = proxy_url
+
+            with patch.object(DownloadManager, "start_download") as mock_start:
+                modal.action_save_provisioning_settings()
+                await pilot.pause(0.05)
+
+                mock_start.assert_not_called()
+                status_lbl = modal.query_one("#lbl-provisioning-status", Label)
+                assert status_lbl.display is True
+                assert "saved" in str(status_lbl.content).lower()
+
+            assert settings.MODEL_URL == mirror_url
+            assert settings.TRUSTED_MODEL_HOSTS == [
+                "models.corp.internal",
+                "artifacts.corp.internal",
+            ]
+            assert settings.SECURITY_ADVISORY_ENDPOINT == advisory_url
+            assert settings.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
+            assert settings.PROXY == proxy_url
+            assert DownloadManager.get_instance()._proxy == proxy_url
+            assert SecurityAdvisoryClient.get_instance()._settings is settings
+
+            modal.action_close()
+            await pilot.pause(0.05)
+            assert len(dismissed_results) == 1
+            result = dismissed_results[0]
+            assert isinstance(result, dict)
+            assert result["changed"] is True
+            assert set(result["fields"]) == {
+                "MODEL_URL",
+                "TRUSTED_MODEL_HOSTS",
+                "SECURITY_ADVISORY_ENDPOINT",
+                "SECURITY_ADVISORY_FALLBACK_POLICY",
+                "PROXY",
+            }
+
+        # Reopen after restart with reloaded AppSettings
+        reloaded = AppSettings(filepath=settings_path)
+        assert reloaded.MODEL_URL == mirror_url
+        assert reloaded.TRUSTED_MODEL_HOSTS == [
+            "models.corp.internal",
+            "artifacts.corp.internal",
+        ]
+        assert reloaded.SECURITY_ADVISORY_ENDPOINT == advisory_url
+        assert reloaded.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
+        assert reloaded.PROXY == proxy_url
+
+        app2 = AutoSorterTUI(
+            settings=reloaded, base_dir=str(workspace), skip_wizard=True
+        )
+        async with app2.run_test(size=(100, 34)) as pilot:
+            app2.action_open_model_manager()
+            await pilot.pause(0.1)
+            reopened = app2.screen
+            assert isinstance(reopened, ModelManagerModal)
+            assert reopened.query_one("#input-model-url", Input).value == mirror_url
+            assert (
+                reopened.query_one("#input-trusted-hosts", Input).value
+                == "models.corp.internal, artifacts.corp.internal"
+            )
+            assert (
+                reopened.query_one("#input-advisory-endpoint", Input).value
+                == advisory_url
+            )
+            assert (
+                reopened.query_one("#select-advisory-policy", Select).value
+                == "permissive"
+            )
+            assert reopened.query_one("#input-proxy", Input).value == proxy_url
+
+    asyncio.run(_test())
+
+
+def test_model_manager_provisioning_enter_submission_saves_without_download(
+    tmp_path,
+) -> None:
+    """Pressing Enter on a provisioning input triggers save without starting a download."""
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    mirror_url = "https://models.corp.internal/model.onnx"
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 34)) as pilot:
+            app.action_open_model_manager()
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            modal.query_one(
+                "#input-trusted-hosts", Input
+            ).value = "models.corp.internal"
+            inp_url = modal.query_one("#input-model-url", Input)
+            inp_url.value = mirror_url
+            inp_url.focus()
+            await pilot.pause(0.05)
+
+            with patch.object(DownloadManager, "start_download") as mock_start:
+                await pilot.press("enter")
+                await pilot.pause(0.1)
+                mock_start.assert_not_called()
+
+            assert settings.MODEL_URL == mirror_url
+            assert AppSettings(filepath=settings_path).MODEL_URL == mirror_url
+
+    asyncio.run(_test())
+
+
+def test_model_manager_provisioning_validation_rejects_invalid_and_redacts_proxy(
+    tmp_path,
+) -> None:
+    """Invalid mirror URLs, hosts, advisory endpoints, or proxies fail inline with no partial writes or credential leaks."""
+    from app.core.downloader import DEFAULT_MODEL_URL
+    from app.core.security_advisory import DEFAULT_ADVISORY_ENDPOINT
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings._save()
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        notifications: list[tuple[str, str]] = []
+
+        async with app.run_test(size=(100, 34)) as pilot:
+            app.action_open_model_manager()
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            modal.query_one("#input-trusted-hosts", Input).value = "127.0.0.1"
+            modal.query_one(
+                "#input-model-url", Input
+            ).value = "http://untrusted.example.com/model.onnx"
+            modal.query_one(
+                "#input-advisory-endpoint", Input
+            ).value = "https://untrusted.example.com/api/advisories"
+            modal.query_one(
+                "#input-proxy", Input
+            ).value = "ftp://alice:proxy-pass@proxy.example.com:8080"
+
+            with patch(
+                "app.ui.notifications.notify",
+                side_effect=lambda msg, type="info", **_kw: notifications.append(
+                    (msg, type)
+                ),
+            ):
+                modal.action_save_provisioning_settings()
+                await pilot.pause(0.05)
+
+            assert modal.query_one("#lbl-trusted-hosts-validation", Label).display
+            assert modal.query_one("#lbl-model-url-validation", Label).display
+            assert modal.query_one("#lbl-advisory-endpoint-validation", Label).display
+            assert modal.query_one("#lbl-proxy-validation", Label).display
+            assert modal.query_one("#lbl-provisioning-status", Label).display
+
+            # Never leak proxy credentials in inline labels, toasts, or announcements
+            combined_ui_text = " ".join(
+                [
+                    str(modal.query_one("#lbl-proxy-validation", Label).content),
+                    str(modal.query_one("#lbl-provisioning-status", Label).content),
+                    modal.get_last_announcement(),
+                    *(msg for msg, _ in notifications),
+                ]
+            )
+            assert "proxy-pass" not in combined_ui_text
+            assert any(t == "error" for _, t in notifications)
+
+            # No partial updates written to memory or disk
+            assert settings.MODEL_URL == DEFAULT_MODEL_URL
+            assert settings.TRUSTED_MODEL_HOSTS == []
+            assert settings.SECURITY_ADVISORY_ENDPOINT == DEFAULT_ADVISORY_ENDPOINT
+            assert settings.PROXY == ""
+
+            reloaded = AppSettings(filepath=settings_path)
+            assert reloaded.MODEL_URL == DEFAULT_MODEL_URL
+            assert reloaded.TRUSTED_MODEL_HOSTS == []
+            assert reloaded.SECURITY_ADVISORY_ENDPOINT == DEFAULT_ADVISORY_ENDPOINT
+            assert reloaded.PROXY == ""
+
+    asyncio.run(_test())
+
+
+def test_model_manager_provisioning_save_oserror_reports_failure(tmp_path) -> None:
+    """Simulating OSError in settings._save() keeps modal open and surfaces inline, toast, and SR errors."""
+    from app.core.downloader import DEFAULT_MODEL_URL
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        notifications: list[tuple[str, str]] = []
+
+        async with app.run_test(size=(100, 34)) as pilot:
+            app.action_open_model_manager()
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            modal.query_one(
+                "#input-trusted-hosts", Input
+            ).value = "models.corp.internal"
+            modal.query_one(
+                "#input-model-url", Input
+            ).value = "https://models.corp.internal/model.onnx"
+
+            with (
+                patch.object(
+                    AppSettings, "_save", side_effect=OSError("Read-only file system")
+                ),
+                patch(
+                    "app.ui.notifications.notify",
+                    side_effect=lambda msg, type="info", **_kw: notifications.append(
+                        (msg, type)
+                    ),
+                ),
+            ):
+                modal.action_save_provisioning_settings()
+                await pilot.pause(0.05)
+
+            assert isinstance(app.screen, ModelManagerModal)
+            status_lbl = modal.query_one("#lbl-provisioning-status", Label)
+            assert status_lbl.display is True
+            assert "read-only file system" in str(status_lbl.content).lower()
+            assert any(
+                t == "error" and "read-only file system" in m.lower()
+                for m, t in notifications
+            )
+            assert "read-only file system" in modal.get_last_announcement().lower()
+            assert settings.MODEL_URL == DEFAULT_MODEL_URL
+            assert settings.TRUSTED_MODEL_HOSTS == []
+
+    asyncio.run(_test())
+
+
+def test_model_manager_whisper_status_plain_language_labels(tmp_path) -> None:
+    """#lbl-whisper-status maps all Whisper runtime status codes to plain English without raw enums."""
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    cases = [
+        (
+            {
+                "ready": True,
+                "status": "READY",
+                "detail": "Ready (whisper CLI and ffmpeg available).",
+            },
+            "Ready (whisper + ffmpeg)",
+        ),
+        (
+            {
+                "ready": False,
+                "status": "MISSING_WHISPER_AND_FFMPEG",
+                "detail": "Whisper CLI and FFmpeg not found.",
+            },
+            "Whisper and FFmpeg missing",
+        ),
+        (
+            {
+                "ready": False,
+                "status": "MISSING_WHISPER",
+                "detail": "Whisper CLI not found.",
+            },
+            "Whisper CLI missing",
+        ),
+        (
+            {
+                "ready": False,
+                "status": "MISSING_FFMPEG",
+                "detail": "FFmpeg binary not found.",
+            },
+            "FFmpeg missing",
+        ),
+        (
+            {
+                "ready": False,
+                "status": "UNKNOWN_INTERNAL_STATE",
+                "detail": "Unknown state.",
+            },
+            "Unavailable",
+        ),
+    ]
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 34)) as pilot:
+            app.action_open_model_manager()
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            for state_payload, expected_label in cases:
+                with patch(
+                    "app.core.model_registry.inspect_whisper_runtime_state",
+                    return_value=state_payload,
+                ):
+                    modal._refresh_ui_state()
+                    await pilot.pause(0.05)
+
+                rendered = str(modal.query_one("#lbl-whisper-status", Label).render())
+                assert expected_label in rendered
+                raw_status = str(state_payload["status"])
+                assert raw_status not in rendered
+
+    asyncio.run(_test())
