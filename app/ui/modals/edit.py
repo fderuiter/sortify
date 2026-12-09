@@ -2612,7 +2612,12 @@ class DirectorySelectModal(
                         self._show_error(err)
                         return
 
-            self.announce(f"Confirmed directory selection: '{self.selected_sources}'")
+            formatted_sources = (
+                self.selected_sources[0]
+                if len(self.selected_sources) == 1
+                else ", ".join(self.selected_sources)
+            )
+            self.announce(f"Confirmed directory selection: {formatted_sources}")
             res = (
                 list(self.selected_sources)
                 if len(self.selected_sources) > 1

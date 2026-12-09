@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 from textual.containers import Vertical
-from textual.widgets import Label, Switch
+from textual.widgets import Label, Log, Switch
 
 from app.config import AppSettings
 from app.ui.a11y import inspect_tui_component
@@ -149,28 +149,39 @@ def test_wizard_modal_screen_reader_announcements_on_toggle(tmp_path):
             await pilot.pause(0.1)
 
             sw_consent = modal.query_one("#switch-consent", Switch)
+            log_w = app.query_one("#tui-log", Log)
 
             # Toggle enabled
+            before_enable_ann = len(modal.announcements)
+            before_enable_lines = len(log_w.lines)
             sw_consent.value = True
             await pilot.pause(0.05)
+            enable_anns = [
+                a["message"] for a in modal.announcements[before_enable_ann:]
+            ]
+            enable_lines = list(log_w.lines[before_enable_lines:])
+            assert len(enable_anns) == 1
+            assert enable_anns[0] == (
+                f"AI consent enabled. {PRIVACY_GUARANTEE_ANNOUNCEMENT}"
+            )
+            assert len(enable_lines) == 1
+            assert enable_anns[0] in enable_lines[0]
 
             # Toggle disabled
+            before_disable_ann = len(modal.announcements)
+            before_disable_lines = len(log_w.lines)
             sw_consent.value = False
             await pilot.pause(0.05)
-
-            messages = [a["message"] for a in modal.announcements]
-            assert "AI consent enabled." in messages
-            assert "AI consent disabled." in messages
-            assert any(
-                "ai consent enabled" in m.lower()
-                and "100% on-device & offline" in m.lower()
-                for m in messages
+            disable_anns = [
+                a["message"] for a in modal.announcements[before_disable_ann:]
+            ]
+            disable_lines = list(log_w.lines[before_disable_lines:])
+            assert len(disable_anns) == 1
+            assert disable_anns[0] == (
+                f"AI consent disabled. {PRIVACY_GUARANTEE_ANNOUNCEMENT}"
             )
-            assert any(
-                "ai consent disabled" in m.lower()
-                and "100% on-device & offline" in m.lower()
-                for m in messages
-            )
+            assert len(disable_lines) == 1
+            assert disable_anns[0] in disable_lines[0]
 
     asyncio.run(_test())
 
