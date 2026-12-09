@@ -10,7 +10,17 @@ from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    Input,
+    Label,
+    Select,
+    Static,
+    TabbedContent,
+    TabPane,
+)
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
@@ -1090,13 +1100,13 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
 
     MODAL_CSS = """
     .modal-box {
-        max-width: 88;
+        max-width: 112;
         min-width: 35;
         max-height: 92%;
     }
     .input-row {
         width: 100%;
-        margin-top: 1;
+        margin-top: 0;
         margin-bottom: 1;
         height: auto;
         align: left middle;
@@ -1115,8 +1125,18 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         min-width: 12;
     }
     #chk-import-disabled {
+        height: auto;
+        border: none;
+        padding: 0;
         margin-top: 0;
         margin-bottom: 0;
+    }
+    #row-bulk-strategy {
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    #lbl-conflict-header {
+        margin-top: 0;
     }
     #select-bulk-conflict-strategy {
         width: 1fr;
@@ -1128,7 +1148,22 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         border: solid $accent;
         height: auto;
     }
-    #dt-imported-keywords, #dt-imported-policies, #dt-rule-conflicts {
+    RuleImportModal TabbedContent {
+        height: auto;
+        min-height: 8;
+    }
+    RuleImportModal ContentSwitcher {
+        height: auto;
+    }
+    RuleImportModal TabPane {
+        height: auto;
+        padding: 0 1;
+    }
+    #dt-imported-keywords,
+    #dt-imported-policies,
+    #dt-imported-extensions,
+    #dt-imported-scopes,
+    #dt-rule-conflicts {
         width: 100%;
         height: auto;
         min-height: 5;
@@ -1162,6 +1197,9 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         &.compact .preview-card {
             margin-top: 0;
             margin-bottom: 0;
+        }
+        &.compact TabPane {
+            padding: 0;
         }
         &.compact .status-text, &.compact .warning-text {
             margin-top: 0;
@@ -1237,41 +1275,48 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 )
 
                 with Vertical(id="container-rule-preview", classes="preview-card"):
-                    yield Label(
-                        "Imported Keywords:",
-                        classes="status-text",
-                        id="lbl-imported-keywords",
-                    )
-                    yield DataTable(id="dt-imported-keywords")
-                    yield Label(
-                        "Imported Policies:",
-                        classes="status-text",
-                        id="lbl-imported-policies",
-                    )
-                    yield DataTable(id="dt-imported-policies")
-
-                    with Vertical(id="container-conflicts-section"):
-                        yield Label(
-                            "⚠️ Detected Rule Conflicts:",
-                            classes="warning-text",
-                            id="lbl-conflict-header",
-                        )
-                        with Horizontal(classes="input-row", id="row-bulk-strategy"):
-                            yield Label("Bulk Resolution Strategy: ")
-                            yield Select(
-                                [
-                                    ("Keep Existing (Skip Conflicts)", "keep_existing"),
-                                    ("Overwrite Existing Rules", "overwrite"),
-                                    ("Skip Conflicting Rules", "skip_conflicting"),
-                                ],
-                                value="keep_existing",
-                                id="select-bulk-conflict-strategy",
-                                allow_blank=False,
-                            )
-                        yield Label(
-                            "Conflict Resolution Table (Click or press Space/Enter on a row to cycle individual resolution):"
-                        )
-                        yield DataTable(id="dt-rule-conflicts")
+                    with TabbedContent(
+                        initial="tab-import-keywords", id="tabs-rule-preview"
+                    ):
+                        with TabPane("Keywords (0)", id="tab-import-keywords"):
+                            yield DataTable(id="dt-imported-keywords")
+                        with TabPane("Policies (0)", id="tab-import-policies"):
+                            yield DataTable(id="dt-imported-policies")
+                        with TabPane("Extensions (0)", id="tab-import-extensions"):
+                            yield DataTable(id="dt-imported-extensions")
+                        with TabPane("Folder Scopes (0)", id="tab-import-scopes"):
+                            yield DataTable(id="dt-imported-scopes")
+                        with TabPane("Conflicts (0)", id="tab-import-conflicts"):
+                            with Vertical(id="container-conflicts-section"):
+                                yield Label(
+                                    "Detected Rule Conflicts",
+                                    classes="warning-text",
+                                    id="lbl-conflict-header",
+                                )
+                                with Horizontal(
+                                    classes="input-row", id="row-bulk-strategy"
+                                ):
+                                    yield Label("Bulk Resolution Strategy: ")
+                                    yield Select(
+                                        [
+                                            (
+                                                "Keep Existing (Skip Conflicts)",
+                                                "keep_existing",
+                                            ),
+                                            ("Overwrite Existing Rules", "overwrite"),
+                                            (
+                                                "Skip Conflicting Rules",
+                                                "skip_conflicting",
+                                            ),
+                                        ],
+                                        value="keep_existing",
+                                        id="select-bulk-conflict-strategy",
+                                        allow_blank=False,
+                                    )
+                                yield Label(
+                                    "Click or press Space/Enter on a row to cycle individual resolution."
+                                )
+                                yield DataTable(id="dt-rule-conflicts")
 
                     yield Vertical(id="container-import-warnings")
 
@@ -1306,6 +1351,18 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 "Priority",
             )
 
+            dt_ext = self.query_one("#dt-imported-extensions", DataTable)
+            dt_ext.add_columns("Extension", "Target Folder", "Status")
+
+            dt_scopes = self.query_one("#dt-imported-scopes", DataTable)
+            dt_scopes.add_columns(
+                "Scope Path",
+                "Keywords",
+                "Policies",
+                "Extensions",
+                "Learned",
+            )
+
             dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
             dt_conf.add_columns(
                 "Rule Type",
@@ -1328,28 +1385,36 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
 
     def _rebuild_conflict_table(self, *, bulk_strategy: str | None = None) -> None:
         """Optionally apply a bulk strategy and rebuild the conflict resolution table."""
+        from app.core.rule_importers import conflict_resolution_key
+
         if bulk_strategy is not None:
             for conflict in self.conflicts:
                 conflict.resolution = bulk_strategy
-                self.conflict_resolutions[conflict.identifier] = bulk_strategy
+                comp_key = conflict_resolution_key(
+                    conflict.rule_type, conflict.identifier
+                )
+                self.conflict_resolutions[comp_key] = bulk_strategy
 
         try:
             dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
-            dt_conf.clear()
-            for conflict in self.conflicts:
-                res_strategy = self.conflict_resolutions.get(
-                    conflict.identifier, conflict.resolution
-                )
-                dt_conf.add_row(
-                    conflict.rule_type.capitalize(),
-                    conflict.identifier,
-                    conflict.existing_target,
-                    conflict.imported_target,
-                    self._format_resolution_label(res_strategy),
-                    key=conflict.identifier,
-                )
-        except Exception:
-            pass
+        except NoMatches:
+            return
+
+        dt_conf.clear()
+        for conflict in self.conflicts:
+            comp_key = conflict_resolution_key(conflict.rule_type, conflict.identifier)
+            res_strategy = self.conflict_resolutions.get(
+                comp_key,
+                self.conflict_resolutions.get(conflict.identifier, conflict.resolution),
+            )
+            dt_conf.add_row(
+                conflict.rule_type.capitalize(),
+                conflict.identifier,
+                conflict.existing_target,
+                conflict.imported_target,
+                self._format_resolution_label(res_strategy),
+                key=comp_key,
+            )
 
     @on(Checkbox.Changed, "#chk-import-disabled")
     def _on_import_disabled_changed(self, event: Checkbox.Changed) -> None:
@@ -1450,7 +1515,11 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             return
 
         try:
-            from app.core.rule_importers import RuleConflictAnalyzer, get_rule_importer
+            from app.core.rule_importers import (
+                RuleConflictAnalyzer,
+                conflict_resolution_key,
+                get_rule_importer,
+            )
 
             importer = get_rule_importer(p)
             self.current_result = importer.parse_file(p)
@@ -1458,7 +1527,8 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 self.current_result, self.settings
             )
             self.conflict_resolutions = {
-                c.identifier: c.resolution for c in self.conflicts
+                conflict_resolution_key(c.rule_type, c.identifier): c.resolution
+                for c in self.conflicts
             }
         except Exception as exc:
             lbl_status.update(f"Error parsing rule package: {exc}")
@@ -1479,10 +1549,14 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
 
         dt_kw = self.query_one("#dt-imported-keywords", DataTable)
         dt_pol = self.query_one("#dt-imported-policies", DataTable)
+        dt_ext = self.query_one("#dt-imported-extensions", DataTable)
+        dt_scopes = self.query_one("#dt-imported-scopes", DataTable)
         btn_merge = self.query_one("#btn-merge-imported-rules", Button)
 
         dt_kw.clear()
         dt_pol.clear()
+        dt_ext.clear()
+        dt_scopes.clear()
 
         for kw, target_dir in res.keyword_rules.items():
             dt_kw.add_row(kw, target_dir)
@@ -1507,6 +1581,71 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 str(pol.get("priority", 75)),
             )
 
+        def _append_ext_rows(ext_map: Any, status_label: str) -> None:
+            if not isinstance(ext_map, dict):
+                return
+            for raw_k, raw_v in ext_map.items():
+                k_clean = str(raw_k).strip()
+                if not k_clean:
+                    continue
+                if isinstance(raw_v, (list, tuple, set)):
+                    for item in raw_v:
+                        ext_clean = str(item).strip().lstrip("*.").lstrip(".").lower()
+                        if ext_clean:
+                            dt_ext.add_row(f".{ext_clean}", k_clean, status_label)
+                elif isinstance(raw_v, str):
+                    target_clean = raw_v.strip()
+                    ext_clean = k_clean.lstrip("*.").lstrip(".").lower()
+                    if target_clean and ext_clean:
+                        dt_ext.add_row(f".{ext_clean}", target_clean, status_label)
+
+        _append_ext_rows(getattr(res, "extension_categories", {}) or {}, "Enabled")
+        _append_ext_rows(
+            getattr(res, "disabled_extension_categories", {}) or {}, "Disabled"
+        )
+
+        def _count_ext_entries(ext_map: Any) -> int:
+            if not isinstance(ext_map, dict):
+                return 0
+            count = 0
+            for raw_k, raw_v in ext_map.items():
+                if not str(raw_k).strip():
+                    continue
+                if isinstance(raw_v, (list, tuple, set)):
+                    count += sum(
+                        1
+                        for item in raw_v
+                        if str(item).strip().lstrip("*.").lstrip(".")
+                    )
+                elif isinstance(raw_v, str) and raw_v.strip():
+                    count += 1
+            return count
+
+        for scope_dir, scope_payload in (
+            getattr(res, "folder_rule_scopes", {}) or {}
+        ).items():
+            if not isinstance(scope_payload, dict):
+                continue
+            s_kw_cnt = len(scope_payload.get("KEYWORD_RULES") or {}) + len(
+                scope_payload.get("DISABLED_KEYWORD_RULES") or {}
+            )
+            s_pol_cnt = len(scope_payload.get("POLICIES") or [])
+            s_ext_cnt = _count_ext_entries(
+                scope_payload.get("EXTENSION_CATEGORIES") or {}
+            ) + _count_ext_entries(
+                scope_payload.get("DISABLED_EXTENSION_CATEGORIES") or {}
+            )
+            s_learned_cnt = len(scope_payload.get("LEARNED_RULES") or {}) + len(
+                scope_payload.get("DISABLED_LEARNED_RULES") or {}
+            )
+            dt_scopes.add_row(
+                str(scope_dir),
+                str(s_kw_cnt),
+                str(s_pol_cnt),
+                str(s_ext_cnt),
+                str(s_learned_cnt),
+            )
+
         bulk_strategy = "keep_existing"
         try:
             val = self.query_one("#select-bulk-conflict-strategy", Select).value
@@ -1522,18 +1661,38 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         for warn in res.warnings:
             warn_container.mount(Label(f"⚠️ {warn}", classes="warning-text"))
 
-        extra_count = (
-            len(getattr(res, "disabled_keyword_rules", {}) or {})
-            + len(getattr(res, "learned_rules", {}) or {})
-            + len(getattr(res, "disabled_learned_rules", {}) or {})
-            + len(getattr(res, "extension_categories", {}) or {})
-            + len(getattr(res, "folder_rule_scopes", {}) or {})
-        )
-        total_rules = len(res.keyword_rules) + len(res.policies) + extra_count
+        kw_count = dt_kw.row_count
+        pol_count = dt_pol.row_count
+        ext_count = dt_ext.row_count
+        scope_count = dt_scopes.row_count
+        conflict_count = len(self.conflicts)
+        warning_count = len(res.warnings)
+
+        try:
+            tabs = self.query_one("#tabs-rule-preview", TabbedContent)
+            tabs.get_tab("tab-import-keywords").label = f"Keywords ({kw_count})"
+            tabs.get_tab("tab-import-policies").label = f"Policies ({pol_count})"
+            tabs.get_tab("tab-import-extensions").label = f"Extensions ({ext_count})"
+            tabs.get_tab("tab-import-scopes").label = f"Folder Scopes ({scope_count})"
+            tabs.get_tab("tab-import-conflicts").label = f"Conflicts ({conflict_count})"
+            tabs.active = (
+                "tab-import-conflicts" if self.conflicts else "tab-import-keywords"
+            )
+        except NoMatches:
+            pass
+
+        def _plural(count: int, singular: str, plural: str) -> str:
+            return f"{count} {singular if count == 1 else plural}"
+
+        total_rules = kw_count + pol_count + ext_count + scope_count
         lbl_status.update(
-            f"Parsed {res.source_format}: {len(res.keyword_rules)} keyword rules, "
-            f"{len(res.policies)} policies, {len(self.conflicts)} conflict(s), "
-            f"{len(res.warnings)} warning(s)."
+            f"Parsed {res.source_format}: "
+            f"{_plural(kw_count, 'keyword rule', 'keyword rules')}, "
+            f"{_plural(pol_count, 'policy', 'policies')}, "
+            f"{_plural(ext_count, 'extension category', 'extension categories')}, "
+            f"{_plural(scope_count, 'folder scope', 'folder scopes')}, "
+            f"{_plural(conflict_count, 'conflict', 'conflicts')}, "
+            f"{_plural(warning_count, 'warning', 'warnings')}."
         )
 
         if total_rules > 0:
@@ -1579,27 +1738,42 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         if not row_key:
             return
 
-        conflict = next((c for c in self.conflicts if c.identifier == row_key), None)
+        from app.core.rule_importers import conflict_resolution_key
+
+        conflict = next(
+            (
+                c
+                for c in self.conflicts
+                if conflict_resolution_key(c.rule_type, c.identifier) == row_key
+            ),
+            None,
+        )
+        if not conflict:
+            conflict = next(
+                (c for c in self.conflicts if c.identifier == row_key), None
+            )
         if not conflict:
             return
 
+        comp_key = conflict_resolution_key(conflict.rule_type, conflict.identifier)
         cycle_map = {
             "keep_existing": "overwrite",
             "overwrite": "skip_conflicting",
             "skip_conflicting": "keep_existing",
         }
         current_res = self.conflict_resolutions.get(
-            conflict.identifier, conflict.resolution
+            comp_key,
+            self.conflict_resolutions.get(conflict.identifier, conflict.resolution),
         )
         new_res = cycle_map.get(current_res, "keep_existing")
 
         conflict.resolution = new_res
-        self.conflict_resolutions[conflict.identifier] = new_res
+        self.conflict_resolutions[comp_key] = new_res
 
         self._rebuild_conflict_table()
 
         self.announce(
-            f"Set resolution for '{conflict.identifier}' to {self._format_resolution_label(new_res)}."
+            f"Set resolution for {conflict.rule_type} '{conflict.identifier}' to {self._format_resolution_label(new_res)}."
         )
 
     @on(Button.Pressed, "#btn-merge-imported-rules")

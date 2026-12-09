@@ -1782,3 +1782,169 @@ def test_merge_extension_categories_per_extension_resolutions_and_dual_shapes(tm
         ".svg": "Vectors",
     }
     assert settings_dual.DISABLED_EXTENSION_CATEGORIES == {}
+
+
+def test_conflict_resolution_key_normalization():
+    """Verify conflict_resolution_key builds normalized composite keys."""
+    from app.core.rule_importers import conflict_resolution_key
+
+    assert (
+        conflict_resolution_key("Keyword", " Tax_Statement ") == "keyword:tax_statement"
+    )
+    assert (
+        conflict_resolution_key("learned", "tax_statement") == "learned:tax_statement"
+    )
+    assert (
+        conflict_resolution_key("POLICY", "*.XPS (pattern)") == "policy:*.xps (pattern)"
+    )
+    assert conflict_resolution_key("extension", ".PDF") == "extension:.pdf"
+
+
+def test_cross_type_keyword_collision_with_learned_rules_honors_resolutions(tmp_path):
+    """Keyword rules colliding with LEARNED_RULES or DISABLED_LEARNED_RULES honor keep_existing, skip_conflicting, and overwrite."""
+    from app.core.rule_importers import conflict_resolution_key
+
+    # 1. keep_existing and skip_conflicting prevent silent insertion even when default_strategy='overwrite'
+    settings = AppSettings(filepath=str(tmp_path / "kw_vs_learned.json"))
+    settings.LEARNED_RULES = {"tax_statement": "Finance/Taxes"}
+    settings.DISABLED_LEARNED_RULES = {"legacy_memo": "Archive/Memos"}
+
+    import_res = ImportResult(
+        keyword_rules={
+            "tax_statement": "Other/Taxes",
+            "legacy_memo": "Other/Memos",
+            "fresh_kw": "Inbox/Fresh",
+        },
+        preserve_states=True,
+    )
+    import_res.merge_into_settings(
+        settings,
+        resolutions={
+            conflict_resolution_key("keyword", "tax_statement"): "keep_existing",
+            conflict_resolution_key("keyword", "legacy_memo"): "skip_conflicting",
+        },
+        default_strategy="overwrite",
+        import_disabled=False,
+    )
+    assert settings.KEYWORD_RULES == {"fresh_kw": "Inbox/Fresh"}
+    assert settings.DISABLED_KEYWORD_RULES == {}
+
+    # 2. overwrite explicitly inserts colliding keyword rules
+    import_res.merge_into_settings(
+        settings,
+        resolutions={
+            conflict_resolution_key("keyword", "tax_statement"): "overwrite",
+            conflict_resolution_key("keyword", "legacy_memo"): "overwrite",
+        },
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings.KEYWORD_RULES == {
+        "fresh_kw": "Inbox/Fresh",
+        "tax_statement": "Other/Taxes",
+        "legacy_memo": "Other/Memos",
+    }
+
+
+def test_cross_type_policy_collision_with_extension_categories_honors_resolutions(
+    tmp_path,
+):
+    """*.ext pattern policies colliding with EXTENSION_CATEGORIES or DISABLED_EXTENSION_CATEGORIES honor resolutions."""
+    from app.core.rule_importers import conflict_resolution_key
+
+    settings = AppSettings(filepath=str(tmp_path / "pol_vs_ext.json"))
+    settings.EXTENSION_CATEGORIES = {"Documents/PDFs": [".xps"]}
+    settings.DISABLED_EXTENSION_CATEGORIES = {"OldBooks": [".mobi"]}
+
+    import_res = ImportResult(
+        policies=[
+            {
+                "type": "pattern",
+                "expression": "*.xps",
+                "target_path": "Imported/XPS",
+                "priority": 75,
+            },
+            {
+                "type": "pattern",
+                "expression": "*.mobi",
+                "target_path": "Imported/Books",
+                "priority": 75,
+            },
+            {
+                "type": "pattern",
+                "expression": "*.log",
+                "target_path": "Logs",
+                "priority": 70,
+            },
+        ],
+        preserve_states=True,
+    )
+
+    # 1. keep_existing and skip_conflicting prevent silent policy append
+    import_res.merge_into_settings(
+        settings,
+        resolutions={
+            conflict_resolution_key("policy", "*.xps (pattern)"): "keep_existing",
+            conflict_resolution_key("policy", "*.mobi (pattern)"): "skip_conflicting",
+        },
+        default_strategy="overwrite",
+        import_disabled=False,
+    )
+    exprs = [p.get("expression") for p in settings.POLICIES]
+    assert "*.xps" not in exprs
+    assert "*.mobi" not in exprs
+    assert "*.log" in exprs
+
+    # 2. overwrite appends the colliding policy
+    import_res.merge_into_settings(
+        settings,
+        resolutions={
+            conflict_resolution_key("policy", "*.xps (pattern)"): "overwrite",
+            conflict_resolution_key("policy", "*.mobi (pattern)"): "keep_existing",
+        },
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    exprs_after = [p.get("expression") for p in settings.POLICIES]
+    assert "*.xps" in exprs_after
+    assert "*.mobi" not in exprs_after
+
+
+def test_composite_key_independent_resolutions_and_bare_key_fallback(tmp_path):
+    """Same-identifier keyword and learned conflicts resolve independently via composite keys, with bare-key fallback."""
+    from app.core.rule_importers import conflict_resolution_key
+
+    settings = AppSettings(filepath=str(tmp_path / "composite_keys.json"))
+    settings.LEARNED_RULES = {"tax_statement": "Finance/Taxes"}
+
+    import_res = ImportResult(
+        keyword_rules={"tax_statement": "Other/Taxes"},
+        learned_rules={"tax_statement": "Imported/Taxes"},
+        preserve_states=True,
+    )
+
+    # Composite keys: keep keyword skipped, overwrite learned; composite takes precedence over bare fallback
+    import_res.merge_into_settings(
+        settings,
+        resolutions={
+            "tax_statement": "overwrite",
+            conflict_resolution_key("keyword", "tax_statement"): "keep_existing",
+            conflict_resolution_key("learned", "tax_statement"): "overwrite",
+        },
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert "tax_statement" not in settings.KEYWORD_RULES
+    assert settings.LEARNED_RULES["tax_statement"] == "Imported/Taxes"
+
+    # Backward compatibility: bare identifier alone applies when composite key is absent
+    settings_bare = AppSettings(filepath=str(tmp_path / "bare_fallback.json"))
+    settings_bare.LEARNED_RULES = {"tax_statement": "Finance/Taxes"}
+    import_res.merge_into_settings(
+        settings_bare,
+        resolutions={"tax_statement": "overwrite"},
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings_bare.KEYWORD_RULES["tax_statement"] == "Other/Taxes"
+    assert settings_bare.LEARNED_RULES["tax_statement"] == "Imported/Taxes"
