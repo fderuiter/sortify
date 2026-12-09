@@ -39,6 +39,9 @@ RELEASE_PACKAGING_PATHS = frozenset(
     }
 )
 
+# Non-pyproject globs that always require running the release binary build.
+RELEASE_PACKAGING_GLOBS: tuple[str, ...] = (".github/actions/setup-python-uv/**",)
+
 # Bundled documentation and diagram asset globs verified by scripts/build.py
 # and smart-autosorter.spec. Adding, deleting, or renaming matching files
 # triggers the release build; in-place content edits ("M") skip it.
@@ -243,6 +246,12 @@ def should_run_release_build(
     """Return True when the changed files in a PR require running build-binaries."""
     normalized = {norm for path in changed_files if (norm := _normalize_rel_path(path))}
     if normalized & RELEASE_PACKAGING_PATHS:
+        return True
+    if any(
+        _matches_glob(path, pattern)
+        for path in normalized
+        for pattern in RELEASE_PACKAGING_GLOBS
+    ):
         return True
 
     normalized_statuses: dict[str, str] | None = None

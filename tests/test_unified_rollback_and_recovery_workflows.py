@@ -40,19 +40,13 @@ def _sha256(data: bytes) -> str:
 
 
 @pytest.fixture
-def isolated_store_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, Any]:
+def isolated_store_env(isolated_app_dir: Path, tmp_path: Path) -> dict[str, Any]:
     """Create an isolated workspace + app store redirected via AUTOSORTER_APP_DIR."""
-    app_dir = tmp_path / "app_dir"
+    app_dir = isolated_app_dir
     sess_root = tmp_path / "legacy_sessions"
     workspace = tmp_path / "workspace"
-    app_dir.mkdir(parents=True)
     sess_root.mkdir(parents=True)
     workspace.mkdir(parents=True)
-
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setattr("app.config.get_app_dir", lambda: app_dir)
 
     store = open_store(app_dir, legacy_session_root=sess_root)
     settings = AppSettings()

@@ -1284,7 +1284,15 @@ def classify_cli_paths(
                 targeted_diagram_specs.add("core_architecture")
             if os.path.exists(rel):
                 staged_app_files.add(rel)
-        elif rel.startswith("scripts/") and rel.endswith(".py"):
+        elif (
+            rel.startswith("scripts/")
+            and rel.endswith(".py")
+            or (
+                rel.startswith("tests/")
+                and rel.endswith(".py")
+                and rel != "tests/conftest.py"
+            )
+        ):
             if os.path.exists(rel):
                 staged_app_files.add(rel)
 
@@ -1461,6 +1469,126 @@ def _discover_scripts_py_files(scripts_root: str = "scripts") -> list[str]:
     return _discover_py_files(scripts_root)
 
 
+def _is_pytest_fixture_decorator(dec: ast.expr) -> bool:
+    """Return True if decorator is @pytest.fixture or @fixture (with or without call args)."""
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Name):
+        return target.id == "fixture"
+    if isinstance(target, ast.Attribute):
+        return target.attr == "fixture"
+    return False
+
+
+def _call_target_name(func: ast.expr) -> str | None:
+    """Return terminal function or attribute name for a Call node."""
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _call_has_string_arg(call: ast.Call, needle: str, *, exact: bool = False) -> bool:
+    """Return True if any positional or keyword constant string argument matches needle."""
+    values: list[ast.expr] = list(call.args) + [kw.value for kw in call.keywords]
+    for val in values:
+        if isinstance(val, ast.Constant) and isinstance(val.value, str):
+            if exact and val.value == needle:
+                return True
+            if not exact and needle in val.value:
+                return True
+    return False
+
+
+def _iter_ast_nodes(root: ast.AST) -> Iterable[ast.AST]:
+    """Yield root and all descendant AST nodes iteratively without calling ast.walk."""
+    stack: list[ast.AST] = [root]
+    while stack:
+        curr = stack.pop()
+        yield curr
+        stack.extend(ast.iter_child_nodes(curr))
+
+
+def _check_test_fixture_guardrails_in_tree(
+    filepath: str, tree: ast.Module, errors: list[str]
+) -> None:
+    """Flag test fixtures outside tests/conftest.py that duplicate session-mock or AUTOSORTER_APP_DIR isolation."""
+    norm_path = filepath.replace("\\", "/")
+    for node in _iter_ast_nodes(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not any(_is_pytest_fixture_decorator(d) for d in node.decorator_list):
+            continue
+
+        patches_abandoned = False
+        sets_app_dir = False
+
+        for sub in _iter_ast_nodes(node):
+            if isinstance(sub, ast.Call):
+                callee = _call_target_name(sub.func)
+                if callee in {"setattr", "patch", "object"} and _call_has_string_arg(
+                    sub, "find_abandoned_sessions"
+                ):
+                    patches_abandoned = True
+                if callee in {"setenv", "setitem"} and _call_has_string_arg(
+                    sub, "AUTOSORTER_APP_DIR", exact=True
+                ):
+                    sets_app_dir = True
+            elif isinstance(sub, ast.Assign):
+                for tgt in sub.targets:
+                    if (
+                        isinstance(tgt, ast.Subscript)
+                        and isinstance(tgt.slice, ast.Constant)
+                        and tgt.slice.value == "AUTOSORTER_APP_DIR"
+                    ):
+                        sets_app_dir = True
+
+        if patches_abandoned:
+            errors.append(
+                f"{norm_path}:{node.lineno}: Test fixture '{node.name}' monkeypatches 'find_abandoned_sessions'. "
+                "Rely on the autouse 'suppress_abandoned_sessions' fixture in 'tests/conftest.py' "
+                "(or mark tests with '@pytest.mark.real_abandoned_sessions' to opt out)."
+            )
+        if sets_app_dir:
+            errors.append(
+                f"{norm_path}:{node.lineno}: Test fixture '{node.name}' sets 'AUTOSORTER_APP_DIR' directly. "
+                "Use or compose with 'isolated_app_dir' or 'isolated_tui_env' from 'tests/conftest.py' instead."
+            )
+
+
+def validate_test_fixture_guardrails(
+    errors: list[str],
+    *,
+    target_files: set[str] | None = None,
+    tests_root: str = "tests",
+) -> None:
+    """Check Python files under tests_root (excluding conftest.py) for duplicated isolation/session-mock fixtures."""
+    tests_prefix = f"{tests_root.rstrip('/')}/"
+    conftest_path = f"{tests_prefix}conftest.py"
+    if target_files is None:
+        candidates = _discover_py_files(tests_root)
+    else:
+        candidates = sorted(
+            f for f in target_files if f.startswith(tests_prefix) and os.path.isfile(f)
+        )
+
+    for filepath in candidates:
+        norm = filepath.replace("\\", "/")
+        if norm == conftest_path:
+            continue
+        try:
+            content = Path(filepath).read_text(encoding="utf-8")
+            if "fixture" not in content or (
+                "find_abandoned_sessions" not in content
+                and "AUTOSORTER_APP_DIR" not in content
+            ):
+                continue
+            tree = ast.parse(content, filename=filepath)
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+            continue
+        _check_test_fixture_guardrails_in_tree(norm, tree, errors)
+
+
 def _run_ast_validation(
     errors: list[str],
     *,
@@ -1468,6 +1596,7 @@ def _run_ast_validation(
     use_cache: bool = True,
     app_root: str = "app",
     scripts_root: str = "scripts",
+    tests_root: str = "tests",
     cache_path: Path = ARCHITECTURE_AST_CACHE_REL_PATH,
 ) -> None:
     """Run architectural AST checks using cached function-hash indexes for unchanged files."""
@@ -1478,6 +1607,7 @@ def _run_ast_validation(
 
     app_prefix = f"{app_root.rstrip('/')}/"
     scripts_prefix = f"{scripts_root.rstrip('/')}/"
+    tests_prefix = f"{tests_root.rstrip('/')}/"
     app_targets: set[str] | None = (
         None
         if target_files is None
@@ -1488,9 +1618,17 @@ def _run_ast_validation(
         if target_files is None
         else {f for f in target_files if f.startswith(scripts_prefix)}
     )
+    test_targets: set[str] | None = (
+        None
+        if target_files is None
+        else {f for f in target_files if f.startswith(tests_prefix)}
+    )
     scan_app = app_targets is None or bool(app_targets)
     scan_scripts = (script_targets is None or bool(script_targets)) and os.path.isdir(
         scripts_root
+    )
+    scan_tests = (test_targets is None or bool(test_targets)) and os.path.isdir(
+        tests_root
     )
 
     updated_settings_cache: tuple[str, set[str]] | None = cached_settings
@@ -1653,6 +1791,11 @@ def _run_ast_validation(
 
         _report_duplicate_function_hashes(
             errors, script_function_hashes, target_files=script_targets
+        )
+
+    if scan_tests:
+        validate_test_fixture_guardrails(
+            errors, target_files=test_targets, tests_root=tests_root
         )
 
     if use_cache:

@@ -22,7 +22,10 @@ from app.ui.modals.models import ModelManagerModal
 from app.ui.modals.settings import ConsentRevocationModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_onboarding_models"),
+    pytest.mark.usefixtures("isolated_app_dir"),
+]
 
 
 def _write_valid_gguf(path: Path, version: int = 3) -> Path:
@@ -38,17 +41,6 @@ async def _wait_for_screen(app, screen_cls, *, pilot, max_steps: int = 40):
             return app.screen
         await pilot.pause(0.05)
     return app.screen
-
-
-@pytest.fixture(autouse=True)
-def _isolate_registry_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    SharedModelRegistry._instance = None
-    registry = SharedModelRegistry.get_instance()
-    registry.unload_all_models()
-    yield
-    registry.unload_all_models()
-    SharedModelRegistry._instance = None
 
 
 def test_model_manager_consent_toggle_off_cancel_preserves_state_and_skips_rescan(

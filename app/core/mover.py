@@ -11,6 +11,7 @@ import os
 import threading
 import unicodedata
 import uuid
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -527,6 +528,48 @@ def _safe_replace_link(shadow_name: str, dest_path: str):
         os.replace(shadow_name, dest_path)
 
 
+def _replace_shadow_link(
+    shadow_name: str,
+    dest_path: str,
+    source_path: str,
+    create_shadow: Callable[[str], None],
+    link_label: str,
+    validation_error: str = "Shadow link creation failed validation.",
+    check_junction: bool = False,
+) -> None:
+    """Create a shadow link, atomically replace dest_path, and clean up on failure."""
+
+    def _shadow_exists() -> bool:
+        return os.path.lexists(shadow_name) or (
+            check_junction and is_junction_path(shadow_name)
+        )
+
+    try:
+        create_shadow(shadow_name)
+        if not _shadow_exists():
+            raise RuntimeError(validation_error)
+        _safe_replace_link(shadow_name, dest_path)
+        if not _is_same_path(dest_path, source_path) and os.path.lexists(source_path):
+            from app.core.resilient_file_ops import resilient_remove
+
+            resilient_remove(source_path)
+    except Exception as e:
+        if _shadow_exists():
+            from app.core.resilient_file_ops import resilient_remove
+
+            resilient_remove(shadow_name)
+        if os.path.lexists(dest_path) and not _is_same_path(dest_path, source_path):
+            from app.core.resilient_file_ops import resilient_remove
+
+            with contextlib.suppress(OSError):
+                resilient_remove(dest_path)
+        logging.error(
+            f"Failed to atomically update {link_label} {dest_path}: {e}",
+            exc_info=True,
+        )
+        raise
+
+
 def resolve_new_target(abs_target: str, path_map: dict) -> str:
     """Resolve the updated target path if the target file or directory moved."""
     if not abs_target or not path_map:
@@ -655,75 +698,29 @@ def _resolve_pending_links(
                 else:
                     final_target = new_abs_target
 
-                try:
-                    os.symlink(final_target, shadow_name)
-                    if not os.path.lexists(shadow_name):
-                        raise RuntimeError("Shadow link creation failed validation.")
-                    _safe_replace_link(shadow_name, dest_path)
-                    if not _is_same_path(dest_path, source_path) and os.path.lexists(
-                        source_path
-                    ):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        resilient_remove(source_path)
-                except Exception as e:
-                    if os.path.lexists(shadow_name):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        resilient_remove(shadow_name)
-                    if os.path.lexists(dest_path) and not _is_same_path(
-                        dest_path, source_path
-                    ):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        try:
-                            resilient_remove(dest_path)
-                        except OSError:
-                            pass
-                    logging.error(
-                        f"Failed to atomically update symlink {dest_path}: {e}",
-                        exc_info=True,
-                    )
-                    raise
+                _replace_shadow_link(
+                    shadow_name,
+                    dest_path,
+                    source_path,
+                    lambda shadow: os.symlink(final_target, shadow),
+                    "symlink",
+                )
 
             elif link_info["type"] == "junction":
-                try:
-                    _create_junction(new_abs_target, shadow_name)
-                    if not (
-                        os.path.lexists(shadow_name) or is_junction_path(shadow_name)
-                    ):
-                        raise RuntimeError(
-                            "Shadow junction creation failed validation."
-                        )
-                    _safe_replace_link(shadow_name, dest_path)
-                    if not _is_same_path(dest_path, source_path) and os.path.lexists(
-                        source_path
-                    ):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        resilient_remove(source_path)
-                except Exception as e:
-                    if os.path.lexists(shadow_name) or is_junction_path(shadow_name):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        resilient_remove(shadow_name)
-                    if os.path.lexists(dest_path) and not _is_same_path(
-                        dest_path, source_path
-                    ):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        try:
-                            resilient_remove(dest_path)
-                        except OSError:
-                            pass
-                    logging.error(
-                        f"Failed to atomically update junction {dest_path}: {e}",
-                        exc_info=True,
-                    )
-                    raise
+                _replace_shadow_link(
+                    shadow_name,
+                    dest_path,
+                    source_path,
+                    lambda shadow: _create_junction(new_abs_target, shadow),
+                    "junction",
+                    validation_error="Shadow junction creation failed validation.",
+                    check_junction=True,
+                )
 
             elif link_info["type"] == "lnk" and pylnk3:
-                try:
+                lnk_module = pylnk3
+
+                def _create_lnk_shadow(shadow: str) -> None:
                     parsed = None
                     lnk_candidate = (
                         dest_path
@@ -731,7 +728,7 @@ def _resolve_pending_links(
                         else source_path
                     )
                     if lnk_candidate and os.path.exists(lnk_candidate):
-                        parsed = pylnk3.parse(lnk_candidate)
+                        parsed = lnk_module.parse(lnk_candidate)
                     kwargs = {}
                     if parsed:
                         kwargs = {
@@ -743,35 +740,15 @@ def _resolve_pending_links(
                             "window_mode": getattr(parsed, "window_mode", None),
                         }
 
-                    pylnk3.for_file(new_abs_target, lnk_name=shadow_name, **kwargs)
-                    if not os.path.lexists(shadow_name):
-                        raise RuntimeError("Shadow link creation failed validation.")
-                    _safe_replace_link(shadow_name, dest_path)
-                    if not _is_same_path(dest_path, source_path) and os.path.lexists(
-                        source_path
-                    ):
-                        from app.core.resilient_file_ops import resilient_remove
+                    lnk_module.for_file(new_abs_target, lnk_name=shadow, **kwargs)
 
-                        resilient_remove(source_path)
-                except Exception as e:
-                    if os.path.lexists(shadow_name):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        resilient_remove(shadow_name)
-                    if os.path.lexists(dest_path) and not _is_same_path(
-                        dest_path, source_path
-                    ):
-                        from app.core.resilient_file_ops import resilient_remove
-
-                        try:
-                            resilient_remove(dest_path)
-                        except OSError:
-                            pass
-                    logging.error(
-                        f"Failed to atomically update Windows shortcut {dest_path}: {e}",
-                        exc_info=True,
-                    )
-                    raise
+                _replace_shadow_link(
+                    shadow_name,
+                    dest_path,
+                    source_path,
+                    _create_lnk_shadow,
+                    "Windows shortcut",
+                )
 
 
 OVERWRITE_BACKUP_DIR = ".sortify_overwritten"

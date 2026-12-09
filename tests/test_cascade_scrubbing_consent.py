@@ -17,15 +17,7 @@ from app.ui.tui import (
     _get_vector_count,
 )
 
-
-@pytest.fixture(autouse=True)
-def clean_registry_and_env(tmp_path, monkeypatch):
-    """Ensure SharedModelRegistry is cleared and AUTOSORTER_APP_DIR is isolated before each test."""
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    registry = SharedModelRegistry.get_instance()
-    registry.unload_all_models()
-    yield
-    registry.unload_all_models()
+pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 
 
 def test_db_get_document_vectors_count_and_clear_all(tmp_path):
