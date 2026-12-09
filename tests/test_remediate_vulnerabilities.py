@@ -26,6 +26,8 @@ from scripts.remediate_vulnerabilities import (
     ALLOWED_BASE_BRANCHES,
     ALLOWED_STAGED_REPO_PATHS,
     MANIFEST_FILENAME,
+    REMEDIATION_ISSUE_ONLY_PERMISSIONS,
+    REMEDIATION_PR_PUBLISH_PERMISSIONS,
     GitHubRemediationClient,
     PackageVulnerability,
     VulnerabilityDetail,
@@ -47,6 +49,7 @@ from scripts.remediate_vulnerabilities import (
     parse_cvss_vector_score,
     publish_staged_remediations,
     remediate_vulnerabilities,
+    resolve_publish_token,
     run_license_audit,
     run_local_tests,
     run_uv_audit,
@@ -1458,7 +1461,40 @@ def test_create_github_app_jwt_and_mint_installation_token(mock_get, mock_post):
         "123456", escaped_pem, "fderuiter", "sortify"
     )
     assert token == "ghs_app_bot_token_abc"
-    assert mock_post.call_args.kwargs["json"] == {"repositories": ["sortify"]}
+    assert mock_post.call_args.kwargs["json"] == {
+        "repositories": ["sortify"],
+        "permissions": REMEDIATION_PR_PUBLISH_PERMISSIONS,
+    }
+
+    issue_token = mint_github_app_installation_token(
+        "123456",
+        escaped_pem,
+        "fderuiter",
+        "sortify",
+        permissions=REMEDIATION_ISSUE_ONLY_PERMISSIONS,
+    )
+    assert issue_token == "ghs_app_bot_token_abc"
+    assert mock_post.call_args.kwargs["json"] == {
+        "repositories": ["sortify"],
+        "permissions": {"issues": "write"},
+    }
+
+    mock_get.reset_mock()
+    mock_post.reset_mock()
+    with pytest.raises(ValueError, match="permissions"):
+        mint_github_app_installation_token(
+            "123456", escaped_pem, "fderuiter", "sortify", permissions={}
+        )
+    with pytest.raises(ValueError, match="permissions"):
+        resolve_publish_token(
+            "fderuiter",
+            "sortify",
+            app_id="123456",
+            app_private_key=escaped_pem,
+            permissions={},
+        )
+    mock_get.assert_not_called()
+    mock_post.assert_not_called()
 
 
 @patch("scripts.remediate_vulnerabilities.requests.post")
@@ -1571,6 +1607,18 @@ def test_git_data_api_signed_branch_and_publish_verifies_http_responses(
     )
     assert ok is True
 
+    token_calls = [p for url, p in post_payloads if url.endswith("/access_tokens")]
+    assert token_calls == [
+        {
+            "repositories": ["sortify"],
+            "permissions": {
+                "contents": "write",
+                "pull_requests": "write",
+                "issues": "write",
+            },
+        }
+    ]
+
     commit_calls = [p for url, p in post_payloads if url.endswith("/git/commits")]
     assert len(commit_calls) == 1
     assert "author" not in commit_calls[0]
@@ -1587,6 +1635,225 @@ def test_git_data_api_signed_branch_and_publish_verifies_http_responses(
         (stage_dir / MANIFEST_FILENAME).read_text(encoding="utf-8")
     )
     assert saved_manifest["packages"][0]["status"] == "patched"
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_clean_audit_uses_github_token_without_minting_app_token(
+    mock_get, mock_post, mock_patch, tmp_path: Path
+):
+    _, pem = _generate_test_rsa_pem()
+    stage_dir = tmp_path / "clean_stage_github_token"
+    stage_dir.mkdir()
+    clean_manifest = {
+        "schema_version": 1,
+        "base_branch": "main",
+        "audit_clean": True,
+        "audit_output": '{"vulnerabilities": []}',
+        "packages": [],
+    }
+    (stage_dir / MANIFEST_FILENAME).write_text(
+        json.dumps(clean_manifest), encoding="utf-8"
+    )
+
+    existing_issue = {
+        "number": 944,
+        "title": "[Security] Automated Dependency Audit Failure",
+        "labels": [{"name": "security"}, {"name": "severity:high"}],
+    }
+    get_urls: list[str] = []
+    post_urls: list[str] = []
+
+    def fake_get(url: str, **kwargs):
+        get_urls.append(url)
+        assert kwargs["headers"]["Authorization"] == "Bearer ghp_issue_only_token"
+        if "/issues?" in url or url.endswith("/issues"):
+            return MagicMock(
+                status_code=200,
+                json=lambda: [existing_issue],
+                raise_for_status=lambda: None,
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    def fake_post(url: str, **kwargs):
+        post_urls.append(url)
+        assert kwargs["headers"]["Authorization"] == "Bearer ghp_issue_only_token"
+        if url.endswith("/issues/944/comments"):
+            return MagicMock(status_code=201, json=lambda: {"id": 1})
+        raise AssertionError(f"Unexpected POST {url}")
+
+    mock_get.side_effect = fake_get
+    mock_post.side_effect = fake_post
+    mock_patch.return_value = MagicMock(status_code=200, json=lambda: {"number": 944})
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token="ghp_issue_only_token",
+        audit_job_status="success",
+        app_id="12345",
+        app_private_key=pem,
+        require_app_token=True,
+    )
+    assert ok is True
+    assert not any(url.endswith("/installation") for url in get_urls)
+    assert not any(url.endswith("/access_tokens") for url in post_urls)
+    mock_patch.assert_called_once()
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_clean_audit_falls_back_to_issue_only_app_token_when_github_token_absent(
+    mock_get, mock_post, mock_patch, tmp_path: Path
+):
+    _, pem = _generate_test_rsa_pem()
+    stage_dir = tmp_path / "clean_stage_app_fallback"
+    stage_dir.mkdir()
+    clean_manifest = {
+        "schema_version": 1,
+        "base_branch": "main",
+        "audit_clean": True,
+        "audit_output": '{"vulnerabilities": []}',
+        "packages": [],
+    }
+    (stage_dir / MANIFEST_FILENAME).write_text(
+        json.dumps(clean_manifest), encoding="utf-8"
+    )
+
+    token_payloads: list[dict] = []
+
+    def fake_get(url: str, **kwargs):
+        if url.endswith("/installation"):
+            return MagicMock(status_code=200, json=lambda: {"id": 222})
+        if "/issues" in url:
+            return MagicMock(
+                status_code=200, json=lambda: [], raise_for_status=lambda: None
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    def fake_post(url: str, **kwargs):
+        if url.endswith("/access_tokens"):
+            token_payloads.append(kwargs.get("json") or {})
+            return MagicMock(status_code=201, json=lambda: {"token": "ghs_issues_only"})
+        raise AssertionError(f"Unexpected POST {url}")
+
+    mock_get.side_effect = fake_get
+    mock_post.side_effect = fake_post
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token=None,
+        audit_job_status="success",
+        app_id="12345",
+        app_private_key=pem,
+        require_app_token=True,
+    )
+    assert ok is True
+    assert token_payloads == [
+        {"repositories": ["sortify"], "permissions": {"issues": "write"}}
+    ]
+    mock_patch.assert_not_called()
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_failure_only_triage_uses_github_token_without_minting_app_token(
+    mock_get, mock_post, mock_patch, tmp_path: Path
+):
+    _, pem = _generate_test_rsa_pem()
+    stage_dir = tmp_path / "missing_stage_dir"
+    existing_issue = {
+        "number": 944,
+        "title": "[Security] Automated Dependency Audit Failure",
+        "labels": [{"name": "security"}],
+    }
+    get_urls: list[str] = []
+
+    def fake_get(url: str, **kwargs):
+        get_urls.append(url)
+        assert kwargs["headers"]["Authorization"] == "Bearer ghp_triage_token"
+        if "/issues" in url:
+            return MagicMock(
+                status_code=200,
+                json=lambda: [existing_issue],
+                raise_for_status=lambda: None,
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    mock_get.side_effect = fake_get
+    mock_patch.return_value = MagicMock(status_code=200, json=lambda: {"number": 944})
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token="ghp_triage_token",
+        audit_job_status="failure",
+        app_id="12345",
+        app_private_key=pem,
+        require_app_token=True,
+    )
+    assert ok is False
+    assert not any(url.endswith("/installation") for url in get_urls)
+    mock_post.assert_not_called()
+    mock_patch.assert_called_once()
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_failure_only_triage_falls_back_to_issue_only_app_token_when_github_token_absent(
+    mock_get, mock_post, mock_patch, tmp_path: Path
+):
+    _, pem = _generate_test_rsa_pem()
+    stage_dir = tmp_path / "missing_stage_dir_no_token"
+    existing_issue = {
+        "number": 944,
+        "title": "[Security] Automated Dependency Audit Failure",
+        "labels": [{"name": "security"}],
+    }
+    token_payloads: list[dict] = []
+
+    def fake_get(url: str, **kwargs):
+        if url.endswith("/installation"):
+            return MagicMock(status_code=200, json=lambda: {"id": 333})
+        if "/issues" in url:
+            return MagicMock(
+                status_code=200,
+                json=lambda: [existing_issue],
+                raise_for_status=lambda: None,
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    def fake_post(url: str, **kwargs):
+        if url.endswith("/access_tokens"):
+            token_payloads.append(kwargs.get("json") or {})
+            return MagicMock(
+                status_code=201, json=lambda: {"token": "ghs_triage_issues_only"}
+            )
+        raise AssertionError(f"Unexpected POST {url}")
+
+    mock_get.side_effect = fake_get
+    mock_post.side_effect = fake_post
+    mock_patch.return_value = MagicMock(status_code=200, json=lambda: {"number": 944})
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token=None,
+        audit_job_status="failure",
+        app_id="12345",
+        app_private_key=pem,
+        require_app_token=True,
+    )
+    assert ok is False
+    assert token_payloads == [
+        {"repositories": ["sortify"], "permissions": {"issues": "write"}}
+    ]
+    mock_patch.assert_called_once()
 
 
 @pytest.mark.parametrize("failing_endpoint", ["/git/refs", "/pulls"])

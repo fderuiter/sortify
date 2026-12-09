@@ -139,7 +139,7 @@ repos:
         exclude: '^tests/conftest\.py$'
       - id: deptry
         name: Check dependency declarations
-        entry: uv run --no-sync deptry .
+        entry: uv run --no-sync python scripts/check_dependencies.py
         language: system
         pass_filenames: false
         files: '^((app|scripts)/.*\.py|sandbox_cli\.py|pyproject\.toml|uv\.lock)$'

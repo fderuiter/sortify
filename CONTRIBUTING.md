@@ -34,6 +34,7 @@ uv run ruff check . && uv run ruff format .
 uv run python scripts/check_ruff_exception_ceilings.py  # enforce [tool.sortify.ruff-exception-ceilings] ratchets
 uv run ty check                         # type check app/, scripts/, .agents/ and sandbox_cli.py (config in pyproject.toml)
 uv run python scripts/check_ty_warnings.py  # 3-OS type check including tests/ against tests/ty_baseline.json ceilings
+uv run python scripts/check_dependencies.py  # dual-pass deptry audit (strict runtime pass + scripts/ tooling pass)
 SKIP=no-commit-to-branch uv run --no-sync pre-commit run --all-files  # every hook offline without re-syncing .venv, including on main
 uv run python scripts/validate_ruleset.py --check                # verify .github/rulesets/main.json branch-protection invariants
 uv run python scripts/validate_config.py --check                 # verify config schema and pyproject.toml bounds read-only
@@ -65,7 +66,7 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 | `validate-ruleset` | `uv run --no-sync python scripts/validate_ruleset.py --check` | `.github/rulesets/main.json` drops active enforcement, adds `bypass_actors`, disables `do_not_enforce_on_create: false`, or omits required PR/status rules |
 | `validate-signatures` | `uv run --no-sync python scripts/validate_signatures.py` | a public API or CLI signature changed without updating its baseline in `tests/snapshots/api/`, or an orphaned snapshot exists under `tests/snapshots/` |
 | `validate-architecture` | `uv run --no-sync python scripts/validate_architecture.py` | a centralized helper, `Settings` usage, `tests/` fixture guardrail, or architecture diagram inventory drifts across `app/`, `scripts/`, `tests/` (excluding `tests/conftest.py`), or `docs/assets/diagrams/` (uses `.cache/sortify-hooks/` AST hash cache; pass `--no-cache` for clean runs) |
-| `deptry` | `uv run --no-sync deptry .` | a declared dependency is unused, an import comes only in transitively, or runtime code imports a dev-only package (exceptions are in `[tool.deptry]` in `pyproject.toml`) |
+| `deptry` | `uv run --no-sync python scripts/check_dependencies.py` | a declared dependency is unused, an import comes only in transitively, or runtime code imports a dev-only package (exceptions are in `[tool.deptry]` in `pyproject.toml`) |
 | `verify-offline-lockfile` | `uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile` | `uv.lock` fails to export a complete hash-pinned runtime + `ml` manifest with CPU PyTorch wheels, or drifts from `pyproject.toml` |
 | `validate-lockfile-contracts` | `uv run --no-sync python scripts/validate_lockfile_contracts.py --check` | `pyproject.toml` or `uv.lock` drifts from CPU-only PyTorch routing / GPU exclusions (`triton`, `nvidia-*`, `cuda-*`), or `.github/dependabot.yml` omits locked 0.x packages |
 | `audit-tui-catalog` | `uv run --no-sync python -m app.ui.catalog --audit-only` | a registered Textual screen or modal in `app/ui/catalog.py` fails parallel headless accessibility checks (`inspect_tui_component`) |

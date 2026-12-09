@@ -225,3 +225,160 @@ def test_select_native_file_platform_dispatch():
     with patch("sys.platform", "freebsd14"):
         with pytest.raises(NativeDialogError, match="not supported on platform"):
             select_native_file()
+
+
+def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
+    tmp_path, monkeypatch
+):
+    """Verify macOS select_native_directory handles success, cancel, errors, initial_dir, and cleaned env."""
+    monkeypatch.setenv("_MEIPASS", "/tmp/pyinstaller_bundle")
+    quoted_dir = tmp_path / 'folder "with" quotes'
+    quoted_dir.mkdir()
+
+    with patch("sys.platform", "darwin"):
+        mock_ok = MagicMock(returncode=0, stdout="/Users/alice/Projects/\n", stderr="")
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert select_native_directory(str(quoted_dir)) == "/Users/alice/Projects/"
+            cmd = mock_run.call_args.args[0]
+            kwargs = mock_run.call_args.kwargs
+            assert cmd[0] == "osascript"
+            assert "on run argv" in cmd[2]
+            assert "default location (POSIX file (item 1 of argv))" in cmd[2]
+            assert str(quoted_dir) not in cmd[2]
+            assert cmd[-2:] == ["--", str(quoted_dir.resolve())]
+            assert "_MEIPASS" not in kwargs["env"]
+
+        # Non-existent initial_dir should be omitted from osascript command
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert select_native_directory(str(tmp_path / "missing_dir")) == (
+                "/Users/alice/Projects/"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert cmd == [
+                "osascript",
+                "-e",
+                'POSIX path of (choose folder with prompt "Select Target Directory")',
+            ]
+            assert "_MEIPASS" not in mock_run.call_args.kwargs["env"]
+
+        # Confirmed user cancellation returns None
+        for cancel_stderr in ("User canceled.", "execution error: (-128)"):
+            mock_cancel = MagicMock(returncode=1, stdout="", stderr=cancel_stderr)
+            with patch(
+                "app.core.native_dialog.run_background_process",
+                return_value=mock_cancel,
+            ):
+                assert select_native_directory() is None
+
+        # Non-cancellation non-zero exit raises NativeDialogError
+        mock_err = MagicMock(
+            returncode=1, stdout="", stderr="WindowServer session unavailable"
+        )
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_err
+        ):
+            with pytest.raises(
+                NativeDialogError,
+                match="macOS native folder dialog failed: WindowServer session unavailable",
+            ):
+                select_native_directory()
+
+        # Non-zero exit with empty stderr includes exit code
+        mock_err_empty = MagicMock(returncode=2, stdout="", stderr="")
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_err_empty
+        ):
+            with pytest.raises(
+                NativeDialogError,
+                match="macOS native folder dialog failed: Exit code 2",
+            ):
+                select_native_directory()
+
+
+def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
+    tmp_path, monkeypatch
+):
+    """Verify Linux select_native_directory handles success, cancel, errors, initial_dir, and cleaned env."""
+    monkeypatch.setenv("_MEIPASS", "/tmp/pyinstaller_bundle")
+    start_dir = tmp_path / "Inbox"
+    start_dir.mkdir()
+
+    with patch("sys.platform", "linux"):
+        mock_ok = MagicMock(returncode=0, stdout="/home/alice/Sorted\n", stderr="")
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert select_native_directory(str(start_dir)) == "/home/alice/Sorted"
+            cmd = mock_run.call_args.args[0]
+            kwargs = mock_run.call_args.kwargs
+            assert cmd[:4] == [
+                "zenity",
+                "--file-selection",
+                "--directory",
+                "--title=Select Target Directory",
+            ]
+            assert f"--filename={str(start_dir.resolve())}/" in cmd
+            assert "_MEIPASS" not in kwargs["env"]
+
+        # Non-existent initial_dir should not be forwarded to zenity
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_ok
+        ) as mock_run:
+            assert select_native_directory(str(tmp_path / "does_not_exist")) == (
+                "/home/alice/Sorted"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert not any(arg.startswith("--filename=") for arg in cmd)
+            assert "_MEIPASS" not in mock_run.call_args.kwargs["env"]
+
+        # Exit code 1 without display error is user cancellation
+        mock_cancel = MagicMock(returncode=1, stdout="", stderr="")
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_cancel
+        ):
+            assert select_native_directory() is None
+
+        # Exit code 1 with display error raises NativeDialogError
+        mock_display_err = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr="Gtk-WARNING **: cannot open display: :0",
+        )
+        with patch(
+            "app.core.native_dialog.run_background_process",
+            return_value=mock_display_err,
+        ):
+            with pytest.raises(
+                NativeDialogError,
+                match="Linux native folder dialog failed: Gtk-WARNING",
+            ):
+                select_native_directory()
+
+        # Other non-zero exit codes raise NativeDialogError
+        mock_crash = MagicMock(returncode=255, stdout="", stderr="")
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_crash
+        ):
+            with pytest.raises(
+                NativeDialogError,
+                match="Linux native folder dialog failed: Exit code 255",
+            ):
+                select_native_directory()
+
+        # Missing zenity binary raises NativeDialogError
+        with patch(
+            "app.core.native_dialog.run_background_process",
+            side_effect=FileNotFoundError("zenity not found"),
+        ):
+            with pytest.raises(
+                NativeDialogError, match="Linux native folder dialog failed"
+            ):
+                select_native_directory()
+
+    with patch("sys.platform", "freebsd14"):
+        with pytest.raises(NativeDialogError, match="not supported on platform"):
+            select_native_directory()

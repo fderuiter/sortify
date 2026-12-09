@@ -274,82 +274,41 @@ if (platform.system().lower() == "windows" or sys.platform == "win32") and "pyte
             search_dirs.append(path_dir)
             
     # Also add common/standard Windows OpenSSL, MSVC Redist, and UCRT installation directories
-    common_redist_dirs = [
-        "C:\\Program Files\\OpenSSL-Win64\\bin",
-        "C:\\Program Files\\OpenSSL\\bin",
-        "C:\\Program Files\\OpenSSL-Win64",
-        "C:\\Program Files\\OpenSSL",
-        "C:\\OpenSSL-Win64\\bin",
-        "C:\\OpenSSL-Win64",
-        "C:\\Program Files\\Common Files\\SSL",
-        "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\Redist\\MSVC",
-        "C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Redist\\MSVC",
-        "C:\\Program Files\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Redist\\MSVC",
-        "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\Enterprise\\VC\\Redist\\MSVC",
-        "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\Community\\VC\\Redist\\MSVC",
-        "C:\\Program Files (x86)\\Microsoft Visual Studio\\2019\\BuildTools\\VC\\Redist\\MSVC",
-        "C:\\Program Files (x86)\\Windows Kits\\10\\Redist",
-        "C:\\Program Files\\Windows Kits\\10\\Redist",
-        "C:\\Windows\\System32",
-        "C:\\Windows\\SysWOW64",
-    ]
+    _spec_repo_root = (
+        os.path.dirname(os.path.abspath(SPEC))
+        if 'SPEC' in locals()
+        else os.getcwd()
+    )
+    if _spec_repo_root not in sys.path:
+        sys.path.insert(0, _spec_repo_root)
+
+    from scripts.windows_pe_utils import (
+        COMMON_REDIST_DIRS,
+        collect_redist_search_dirs,
+        harvest_windows_dlls,
+    )
+
+    common_redist_dirs = list(COMMON_REDIST_DIRS)
     vc_redist_env = os.environ.get("VCToolsRedistDir")
     if vc_redist_env and os.path.isdir(vc_redist_env):
         common_redist_dirs.append(vc_redist_env)
 
-    for cod in common_redist_dirs:
-        if os.path.isdir(cod):
-            if cod not in search_dirs:
-                search_dirs.append(cod)
-            # Recursively append candidate CRT subdirectories (e.g. x64, ucrt/DLLs)
-            for root, dirs, files in os.walk(cod):
-                if any(f.lower().endswith(".dll") for f in files):
-                    if root not in search_dirs:
-                        search_dirs.append(root)
+    for redist_dir in collect_redist_search_dirs(common_redist_dirs):
+        if redist_dir not in search_dirs:
+            search_dirs.append(redist_dir)
 
-    found_dll_names = set()
-    found_dlls = set()
-    dll_patterns = [
-        "libcrypto", "libssl", "sqlcipher", "libsqlcipher", "sqlite3",
-        "msvcp140", "vcruntime140", "vcruntime140_1", "concrt140", "vcomp140",
-        "ucrtbase", "api-ms-win-crt-"
-    ]
-    
-    # 1. Check recursively inside the installed sqlcipher3 package directory itself for any DLLs
-    if sqlcipher_spec and sqlcipher_spec.submodule_search_locations:
-        sqlcipher_dir = sqlcipher_spec.submodule_search_locations[0]
-        for root, dirs, files in os.walk(sqlcipher_dir):
-            for file in files:
-                file_lower = file.lower()
-                if file_lower.endswith(".dll"):
-                    dll_path = os.path.abspath(os.path.join(root, file))
-                    if file_lower not in found_dll_names:
-                        found_dll_names.add(file_lower)
-                        found_dlls.add(dll_path)
-                        print(f"Bundling required Windows dependency DLL from sqlcipher3 package: {dll_path}")
-                        binaries.append((dll_path, '.'))
-                        binaries.append((dll_path, 'sqlcipher3'))
-
-    # 2. Check the standard search directories for matching DLL patterns
-    for s_dir in search_dirs:
-        if not s_dir or not os.path.isdir(s_dir):
-            continue
-        try:
-            files_in_dir = os.listdir(s_dir)
-        except Exception as scan_err:
-            print(f"Warning: Could not list directory {s_dir} during DLL discovery: {scan_err}")
-            continue
-        for file in files_in_dir:
-            file_lower = file.lower()
-            if file_lower.endswith(".dll") and any(pat in file_lower for pat in dll_patterns):
-                dll_path = os.path.abspath(os.path.join(s_dir, file))
-                if file_lower not in found_dll_names:
-                    found_dll_names.add(file_lower)
-                    found_dlls.add(dll_path)
-                    print(f"Bundling required Windows dependency DLL: {dll_path}")
-                    # Place in root and sqlcipher3 to be absolutely certain it's resolved
-                    binaries.append((dll_path, '.'))
-                    binaries.append((dll_path, 'sqlcipher3'))
+    sqlcipher_dir = (
+        sqlcipher_spec.submodule_search_locations[0]
+        if sqlcipher_spec and sqlcipher_spec.submodule_search_locations
+        else None
+    )
+    binaries.extend(
+        harvest_windows_dlls(
+            search_dirs,
+            sqlcipher_dir=sqlcipher_dir,
+            expected_arch="x64",
+        )
+    )
 
 # Path normalization and inline path assertion helpers for executable packaging
 def normalize_dest_path(path_str):

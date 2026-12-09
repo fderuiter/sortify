@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -16,6 +17,8 @@ from app.core.env_helper import get_cleaned_env, get_subprocess_startupinfo
 WhichFn = Callable[..., str | None]
 PopenFn = Callable[..., Any]
 StartfileFn = Callable[[str], Any]
+
+_LINUX_DBUS_REVEAL_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -120,6 +123,93 @@ def _spawn_detached(
         message=success_message,
         target_path=resolved_path,
         command=tuple(cmd),
+    )
+
+
+def _run_dbus_reveal(
+    *,
+    resolved_path: str,
+    display_name: str,
+    cleaned_env: dict[str, str],
+    popen_fn: PopenFn,
+) -> LaunchResult:
+    """Invoke org.freedesktop.FileManager1.ShowItems and verify reply within a short timeout."""
+    file_uri = Path(resolved_path).as_uri().replace(",", "%2C")
+    dbus_cmd = [
+        "dbus-send",
+        "--session",
+        "--print-reply",
+        "--dest=org.freedesktop.FileManager1",
+        "--type=method_call",
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1.ShowItems",
+        f"array:string:{file_uri}",
+        "string:",
+    ]
+    try:
+        proc = popen_fn(
+            dbus_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=cleaned_env,
+            close_fds=True,
+        )
+    except (OSError, ValueError) as exc:
+        return LaunchResult(
+            ok=False,
+            error_code="launch_failed",
+            message=f"Failed to launch 'dbus-send': {exc}",
+            target_path=resolved_path,
+            command=tuple(dbus_cmd),
+        )
+
+    try:
+        _, stderr_data = proc.communicate(timeout=_LINUX_DBUS_REVEAL_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.communicate(timeout=0.5)
+        return LaunchResult(
+            ok=False,
+            error_code="dbus_timeout",
+            message=(
+                "Timed out waiting for D-Bus file manager reply after "
+                f"{_LINUX_DBUS_REVEAL_TIMEOUT_SECONDS:g}s."
+            ),
+            target_path=resolved_path,
+            command=tuple(dbus_cmd),
+        )
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return LaunchResult(
+            ok=False,
+            error_code="launch_failed",
+            message=f"D-Bus file manager reveal failed: {exc}",
+            target_path=resolved_path,
+            command=tuple(dbus_cmd),
+        )
+
+    if proc.returncode == 0:
+        return LaunchResult(
+            ok=True,
+            message=f"Revealed '{display_name}' in file manager.",
+            target_path=resolved_path,
+            command=tuple(dbus_cmd),
+        )
+
+    detail = ""
+    if isinstance(stderr_data, bytes):
+        detail = stderr_data.decode("utf-8", errors="replace").strip()
+    elif isinstance(stderr_data, str):
+        detail = stderr_data.strip()
+    reason = detail or f"exit code {proc.returncode}"
+    return LaunchResult(
+        ok=False,
+        error_code="dbus_failed",
+        message=f"D-Bus file manager reveal failed ({reason}).",
+        target_path=resolved_path,
+        command=tuple(dbus_cmd),
     )
 
 
@@ -336,30 +426,30 @@ def reveal_path_in_file_manager(
                 target_path=resolved_path,
             )
 
+        dbus_error: LaunchResult | None = None
         if which_fn("dbus-send", path=search_path) is not None:
-            file_uri = Path(resolved_path).as_uri().replace(",", "%2C")
-            dbus_cmd = [
-                "dbus-send",
-                "--session",
-                "--dest=org.freedesktop.FileManager1",
-                "--type=method_call",
-                "/org/freedesktop/FileManager1",
-                "org.freedesktop.FileManager1.ShowItems",
-                f"array:string:{file_uri}",
-                "string:",
-            ]
-            dbus_result = _spawn_detached(
-                dbus_cmd,
-                target_platform=target_platform,
-                cleaned_env=cleaned_env,
+            dbus_result = _run_dbus_reveal(
                 resolved_path=resolved_path,
-                success_message=f"Revealed '{display_name}' in file manager.",
+                display_name=display_name,
+                cleaned_env=cleaned_env,
                 popen_fn=popen_fn,
             )
             if dbus_result.ok:
                 return dbus_result
+            dbus_error = dbus_result
 
         if which_fn("xdg-open", path=search_path) is None:
+            if dbus_error is not None:
+                return LaunchResult(
+                    ok=False,
+                    error_code="launch_failed",
+                    message=(
+                        f"Cannot reveal '{display_name}': {dbus_error.message} "
+                        "Fallback 'xdg-open' launcher was not found on PATH."
+                    ),
+                    target_path=resolved_path,
+                    command=dbus_error.command,
+                )
             return LaunchResult(
                 ok=False,
                 error_code="missing_launcher",
@@ -375,13 +465,25 @@ def reveal_path_in_file_manager(
             if os.path.isdir(resolved_path)
             else (os.path.dirname(resolved_path) or resolved_path)
         )
-        return _spawn_detached(
+        xdg_result = _spawn_detached(
             ["xdg-open", parent_dir],
             target_platform=target_platform,
             cleaned_env=cleaned_env,
             resolved_path=parent_dir,
             success_message=f"Opened folder for '{display_name}' in file manager.",
             popen_fn=popen_fn,
+        )
+        if xdg_result.ok or dbus_error is None:
+            return xdg_result
+        return LaunchResult(
+            ok=False,
+            error_code=xdg_result.error_code or "launch_failed",
+            message=(
+                f"Cannot reveal '{display_name}': {dbus_error.message} "
+                f"{xdg_result.message}"
+            ),
+            target_path=resolved_path,
+            command=xdg_result.command,
         )
 
     return LaunchResult(

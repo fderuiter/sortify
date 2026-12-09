@@ -10,11 +10,12 @@ on:
   workflow_dispatch:
 
 # A new push or workflow_dispatch cancels superseded in-progress runs on pull
-# requests and feature branches. On main (refs/heads/main), active runs finish
-# intact while only the newest pending run stays queued in ci-main (documentation
-# deployment runs independently in .github/workflows/docs.yml).
+# requests and feature branches. On main (refs/heads/main), each run gets a
+# unique per-run group (ci-main-<run_id>) and executes concurrently without
+# cancelling or queuing behind earlier main runs (documentation deployment
+# runs independently in .github/workflows/docs.yml).
 concurrency:
-  group: ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
+  group: ci-${{ (github.ref == 'refs/heads/main' && format('main-{0}', github.run_id)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege: deny all permissions at workflow level; each job requests only what it needs.
@@ -251,7 +252,7 @@ jobs:
 
     - name: Check dependency declarations
       run: |
-        uv run deptry .
+        uv run python scripts/check_dependencies.py
 
     - name: Validate Agent Prompts Manifest
       run: |
@@ -289,7 +290,6 @@ jobs:
 
   build-and-test:
     name: Build & Test
-    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -366,7 +366,6 @@ jobs:
 
   heavy-tests:
     name: Heavy Tests
-    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -401,7 +400,6 @@ jobs:
 
   verify-offline-bundle:
     name: Verify Offline Bundle
-    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -420,10 +418,21 @@ jobs:
         restore-keys: |
           offline-wheels-${{ runner.os }}-
 
+    - name: Cache ONNX Model Weights
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.autosorter/model
+          ~/.smart-autosorter/model
+        # No restore-keys: weights saved for another manifest must not be
+        # restored and packaged as if they were the pinned ones.
+        key: model-weights-offline-bundle-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/prepare_offline.py') }}
+
     - name: Set up Python and uv
       uses: ./.github/actions/setup-python-uv
       with:
         cache-suffix: "offline-bundle"
+        sync-args: "--no-dev"
         cache-dependency-glob: |
           pyproject.toml
           uv.lock
@@ -435,7 +444,7 @@ jobs:
 
     - name: Prepare Offline Bundle
       run: |
-        uv run --no-project python scripts/prepare_offline.py --cpu
+        uv run --frozen --no-dev python scripts/prepare_offline.py --cpu
 
     - name: Verify Tracked Manifest Unmodified
       run: |
