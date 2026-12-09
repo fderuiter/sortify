@@ -249,7 +249,7 @@ def test_main_screen_onboarding_and_sticky_execute_geometry(
             btn_sample = app.query_one("#btn-cta-sample-data", Button)
             btn_exec = app.query_one("#btn-execute", Button)
 
-            assert btn_sample.label.plain == "Load Sample Dataset [G]"
+            assert btn_sample.label.plain == "Open Sample Playground [G]"
             assert btn_exec.label.plain == "Execute Plan [Ctrl+E]"
 
             for btn in (btn_select, btn_scan, btn_sample, btn_exec):
