@@ -682,7 +682,7 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
 
 
 def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
-    """Verify build-binaries model-weights cache hashes uv.lock and scripts/build.py without pyproject.toml or restore-keys."""
+    """Verify build-binaries model-weights cache hashes app/core/hashes_registry.py and scripts/build.py without unrelated files or restore-keys."""
     workflow = _load_release_workflow()
     build_steps = workflow["jobs"]["build-binaries"]["steps"]
     cache_steps = _steps_using(build_steps, "actions/cache")
@@ -697,8 +697,13 @@ def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
     assert model_cache is not None, "Missing model-weights cache step in build-binaries"
     cache_with = model_cache["with"]
     key = cache_with["key"]
-    assert "'uv.lock'" in key
+    assert key.startswith("model-weights-${{ runner.os }}-")
+    assert "'app/core/hashes_registry.py'" in key
     assert "'scripts/build.py'" in key
+    assert "uv.lock" not in key
+    assert "offline_bundle/**" not in key
+    assert "scripts/prompt_manifest.py" not in key
+    assert ".github/AGENTS/manifest.json" not in key
     assert "pyproject.toml" not in key
     assert "restore-keys" not in cache_with
 
