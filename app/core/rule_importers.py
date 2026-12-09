@@ -1066,6 +1066,13 @@ class RuleConflict:
     )
 
 
+def conflict_resolution_key(rule_type: str, identifier: str) -> str:
+    """Build a normalized composite conflict resolution key from rule type and identifier."""
+    norm_type = str(rule_type).strip().lower()
+    norm_ident = str(identifier).strip().lower()
+    return f"{norm_type}:{norm_ident}"
+
+
 def normalize_rule_path(path_str: str | None) -> str:
     """Normalize target folder path strings for rule conflict comparison."""
     if not path_str:
@@ -1382,6 +1389,31 @@ class ImportResult:
             c.identifier.lower(): c for c in conflicts if c.rule_type == "extension"
         }
 
+        def _resolve_conflict_strategy(
+            rule_type: str,
+            conflict_obj: RuleConflict | None,
+            *fallback_identifiers: str | None,
+        ) -> str:
+            if conflict_obj is None:
+                return default_strategy
+            candidates: list[str] = [conflict_obj.identifier]
+            for ident in fallback_identifiers:
+                if ident is not None and str(ident).strip():
+                    candidates.append(str(ident))
+            for ident in candidates:
+                comp_key = conflict_resolution_key(rule_type, ident)
+                if comp_key in resolutions:
+                    return resolutions[comp_key]
+                if comp_key in resolutions_lower:
+                    return resolutions_lower[comp_key]
+            for ident in candidates:
+                if ident in resolutions:
+                    return resolutions[ident]
+                ident_lower = ident.strip().lower()
+                if ident_lower in resolutions_lower:
+                    return resolutions_lower[ident_lower]
+            return default_strategy
+
         existing_keywords = dict(getattr(settings, "KEYWORD_RULES", {}) or {})
         existing_disabled = dict(getattr(settings, "DISABLED_KEYWORD_RULES", {}) or {})
         existing_policies = list(getattr(settings, "POLICIES", []) or [])
@@ -1421,12 +1453,8 @@ class ImportResult:
             if kw_lower in existing_kw_lower:
                 ex_kw = existing_kw_lower[kw_lower]
                 if kw_lower in kw_conflicts:
-                    conflict_obj = kw_conflicts[kw_lower]
-                    res = resolutions.get(
-                        conflict_obj.identifier,
-                        resolutions.get(
-                            kw_clean, resolutions.get(ex_kw, default_strategy)
-                        ),
+                    res = _resolve_conflict_strategy(
+                        "keyword", kw_conflicts[kw_lower], kw_clean, ex_kw
                     )
                     if res == "overwrite":
                         if from_disabled_source and as_disabled:
@@ -1444,12 +1472,8 @@ class ImportResult:
             elif kw_lower in existing_dis_lower:
                 ex_dis_kw = existing_dis_lower[kw_lower]
                 if kw_lower in kw_conflicts:
-                    conflict_obj = kw_conflicts[kw_lower]
-                    res = resolutions.get(
-                        conflict_obj.identifier,
-                        resolutions.get(
-                            kw_clean, resolutions.get(ex_dis_kw, default_strategy)
-                        ),
+                    res = _resolve_conflict_strategy(
+                        "keyword", kw_conflicts[kw_lower], kw_clean, ex_dis_kw
                     )
                     if res == "overwrite":
                         if as_disabled:
@@ -1461,6 +1485,12 @@ class ImportResult:
                     new_disabled.pop(ex_dis_kw, None)
                     new_keywords[ex_dis_kw] = norm_target
             else:
+                if kw_lower in kw_conflicts:
+                    res = _resolve_conflict_strategy(
+                        "keyword", kw_conflicts[kw_lower], kw_clean
+                    )
+                    if res != "overwrite":
+                        return
                 if as_disabled:
                     new_disabled[kw_clean] = norm_target
                 else:
@@ -1554,16 +1584,12 @@ class ImportResult:
                 ident = _format_policy_conflict_identifier(new_policies[matching_idx])
                 ident_lower = ident.lower()
                 if ident_lower in policy_conflicts:
-                    conflict_obj = policy_conflicts[ident_lower]
-                    res = resolutions.get(
-                        conflict_obj.identifier,
-                        resolutions.get(
-                            ident,
-                            resolutions.get(
-                                p_expr,
-                                resolutions.get(p_expr_lower, default_strategy),
-                            ),
-                        ),
+                    res = _resolve_conflict_strategy(
+                        "policy",
+                        policy_conflicts[ident_lower],
+                        ident,
+                        p_expr,
+                        p_expr_lower,
                     )
                     if res == "overwrite":
                         if force_enable:
@@ -1588,6 +1614,18 @@ class ImportResult:
                     ):
                         new_policies[matching_idx]["enabled"] = True
             else:
+                ident = _format_policy_conflict_identifier(pol_entry)
+                ident_lower = ident.lower()
+                if ident_lower in policy_conflicts:
+                    res = _resolve_conflict_strategy(
+                        "policy",
+                        policy_conflicts[ident_lower],
+                        ident,
+                        p_expr,
+                        p_expr_lower,
+                    )
+                    if res != "overwrite":
+                        continue
                 if stage_disabled:
                     pol_entry["enabled"] = False
                 elif force_enable:
@@ -1619,21 +1657,9 @@ class ImportResult:
             def _resolve_learned_strategy(
                 pat_lower: str, pat_clean: str, ex_pat: str | None = None
             ) -> str:
-                conflict_obj = learned_conflicts.get(pat_lower)
-                if conflict_obj is None:
-                    return default_strategy
-                if conflict_obj.identifier in resolutions:
-                    return resolutions[conflict_obj.identifier]
-                if pat_clean in resolutions:
-                    return resolutions[pat_clean]
-                if ex_pat is not None and ex_pat in resolutions:
-                    return resolutions[ex_pat]
-                ident_lower = conflict_obj.identifier.strip().lower()
-                if ident_lower in resolutions_lower:
-                    return resolutions_lower[ident_lower]
-                if pat_lower in resolutions_lower:
-                    return resolutions_lower[pat_lower]
-                return default_strategy
+                return _resolve_conflict_strategy(
+                    "learned", learned_conflicts.get(pat_lower), pat_clean, ex_pat
+                )
 
             def _merge_learned_entry(
                 raw_pat: str,
@@ -1742,19 +1768,9 @@ class ImportResult:
                 return f".{ext_clean}" if ext_clean else ""
 
             def _resolve_ext_strategy(ext_norm: str) -> str:
-                conflict_obj = ext_conflicts.get(ext_norm)
-                if conflict_obj is None:
-                    return default_strategy
-                if conflict_obj.identifier in resolutions:
-                    return resolutions[conflict_obj.identifier]
-                if ext_norm in resolutions:
-                    return resolutions[ext_norm]
-                ident_lower = conflict_obj.identifier.strip().lower()
-                if ident_lower in resolutions_lower:
-                    return resolutions_lower[ident_lower]
-                if ext_norm in resolutions_lower:
-                    return resolutions_lower[ext_norm]
-                return default_strategy
+                return _resolve_conflict_strategy(
+                    "extension", ext_conflicts.get(ext_norm), ext_norm
+                )
 
             def _remove_ext_from_map(ext_map: dict[str, Any], ext_norm: str) -> None:
                 keys_to_delete: list[str] = []

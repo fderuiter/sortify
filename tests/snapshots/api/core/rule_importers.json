@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7206f4112fddf1b468d22d61df2bfd96ce7edfd2ed1c2a3875c8b2fce81e1c20"
+    "checksum": "95c9c1d66c02d0c08bd7a180b5d07603a57c91b41432ac2b33713731bb49bba3"
   },
   "classes": [
     {
@@ -298,6 +298,24 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "conflict_resolution_key",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "rule_type"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "identifier"
+        }
+      ],
+      "returns": "str"
+    },
     {
       "async": false,
       "decorators": [],

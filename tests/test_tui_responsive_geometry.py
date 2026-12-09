@@ -404,16 +404,25 @@ def test_rule_import_modal_geometry_and_sticky_footer(
             assert btn_parse.region.x >= inp_path.region.right
             _assert_button_visible_and_hittestable(modal, btn_parse, box.region)
 
-            # Trigger real rule parsing to populate all 3 preview DataTables
+            # Trigger real rule parsing to populate preview DataTables inside tabs
             inp_path.value = str(rules_json)
             modal.action_parse_file()
             await pilot.pause()
 
-            for dt_id in (
-                "#dt-imported-keywords",
-                "#dt-imported-policies",
-                "#dt-rule-conflicts",
+            from textual.widgets import TabbedContent
+
+            tabs = modal.query_one("#tabs-rule-preview", TabbedContent)
+            assert tabs.active == "tab-import-conflicts"
+
+            for pane_id, dt_id in (
+                ("tab-import-conflicts", "#dt-rule-conflicts"),
+                ("tab-import-keywords", "#dt-imported-keywords"),
+                ("tab-import-policies", "#dt-imported-policies"),
+                ("tab-import-extensions", "#dt-imported-extensions"),
+                ("tab-import-scopes", "#dt-imported-scopes"),
             ):
+                tabs.active = pane_id
+                await pilot.pause()
                 dt = modal.query_one(dt_id, DataTable)
                 _assert_datatable_min_rows(dt, min_rows=3)
 
