@@ -1,8 +1,30 @@
 {
   "_metadata": {
-    "checksum": "8e435d65c8aba013ad0fff15a0d30339201ed12b87ee29467c4793747e8c3f16"
+    "checksum": "634fa7b90faa3aec91afc9ff80d7d803cf32cd2d8d759b4068900b6a7e208733"
   },
-  "classes": [],
+  "classes": [
+    {
+      "class_name": "SortOverrideFlagSpec",
+      "decorators": [
+        "@dataclass(frozen=True)"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "option_strings",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "tuple[str, ...]"
+        }
+      ]
+    }
+  ],
   "cli": [
     {
       "args": [
@@ -400,6 +422,32 @@
       "name": "build_sort_override_parent",
       "parameters": [],
       "returns": "argparse.ArgumentParser"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "collect_non_daemon_override_flags",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "serialize_daemon_override_args",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        }
+      ],
+      "returns": "list[str]"
     },
     {
       "async": false,
