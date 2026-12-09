@@ -17,15 +17,6 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def mock_find_abandoned_sessions(monkeypatch):
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 def test_autosorter_tui_compose_contains_progress_bar(tmp_path):
     """Verify AutoSorterTUI.compose contains a ProgressBar widget."""
 

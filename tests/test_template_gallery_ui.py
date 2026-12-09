@@ -13,15 +13,6 @@ from app.ui.tui import AutoSorterTUI, SettingsModal, TemplateGalleryModal, Wizar
 pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
 
 
-@pytest.fixture(autouse=True)
-def mock_find_abandoned_sessions(monkeypatch):
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 async def _wait_for_mounted_screen(pilot, screen_cls, *, max_pauses: int = 10):
     """Drain pilot cycles until ``screen_cls`` is active and fully mounted."""
     for _ in range(max_pauses):

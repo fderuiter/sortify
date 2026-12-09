@@ -25,16 +25,10 @@ from app.ui.modals.edit import RenameModal
 from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
-
-
-@pytest.fixture(autouse=True)
-def _isolate_app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate per-test app directory and session catalog."""
-    app_dir = tmp_path / "_app_dir"
-    app_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setattr("app.core.session_catalog.find_abandoned_sessions", lambda: [])
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_modals_rules"),
+    pytest.mark.usefixtures("isolated_app_dir"),
+]
 
 
 def _set_mtime(path: Path, year: int, month: int, day: int) -> None:

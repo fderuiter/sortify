@@ -264,6 +264,7 @@ markers = [
     "ml: marks machine learning model tests",
     "real_db_worker: run against the real asynchronous DBWorker write queue instead of the synchronous test stand-in",
     "subprocess_clustering: run RecursiveKMeansStrategy in its spawned child process instead of inline",
+    "real_abandoned_sessions: run against real abandoned-session discovery instead of the autouse empty-list stand-in",
 ]
 
 [tool.coverage.run]

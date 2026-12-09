@@ -1211,3 +1211,72 @@ def test_validate_architecture_enforces_canonical_registry_on_scripts_without_ap
         "Re-definition of canonical utility 'mint_github_app_installation_token'" in out
     )
     assert "scripts._github_app_auth.mint_github_app_installation_token" in out
+
+
+def test_validate_architecture_flags_duplicated_test_isolation_and_session_fixtures(
+    monkeypatch, tmp_path, capsys
+):
+    """Guardrail flags local find_abandoned_sessions or AUTOSORTER_APP_DIR fixtures under tests/ outside conftest.py."""
+    monkeypatch.chdir(tmp_path)
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir(parents=True, exist_ok=True)
+
+    # conftest.py is allowed to define the canonical shared fixtures
+    (tests_dir / "conftest.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def suppress_abandoned_sessions(monkeypatch):\n"
+        "    monkeypatch.setattr('app.core.session_catalog.find_abandoned_sessions', lambda *a, **k: [])\n\n"
+        "@pytest.fixture\n"
+        "def isolated_app_dir(monkeypatch, tmp_path):\n"
+        "    monkeypatch.setenv('AUTOSORTER_APP_DIR', str(tmp_path))\n"
+        "    return tmp_path\n",
+        encoding="utf-8",
+    )
+
+    # A clean test module composing isolated_app_dir or patching inside a test function must pass
+    (tests_dir / "test_clean_module.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture\n"
+        "def custom_env(isolated_app_dir):\n"
+        "    return isolated_app_dir\n\n"
+        "def test_inline_override(monkeypatch, custom_env):\n"
+        "    monkeypatch.setattr('app.core.session_catalog.find_abandoned_sessions', lambda *a, **k: ['x'])\n"
+        "    monkeypatch.setenv('AUTOSORTER_APP_DIR', str(custom_env))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["validate_architecture.py", "--no-cache", "tests/test_clean_module.py"],
+    )
+    with pytest.raises(SystemExit) as clean_exc:
+        main()
+    assert clean_exc.value.code == 0
+    capsys.readouterr()
+
+    # A test module re-introducing duplicated autouse fixtures must fail
+    (tests_dir / "test_rogue_fixtures.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def mock_find_abandoned_sessions(monkeypatch):\n"
+        "    monkeypatch.setattr('app.core.session_catalog.find_abandoned_sessions', lambda *a, **k: [])\n\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def local_isolated_dir(monkeypatch, tmp_path):\n"
+        "    monkeypatch.setenv('AUTOSORTER_APP_DIR', str(tmp_path))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["validate_architecture.py", "--no-cache", "tests/test_rogue_fixtures.py"],
+    )
+    with pytest.raises(SystemExit) as fail_exc:
+        main()
+    assert fail_exc.value.code == 1
+    out = capsys.readouterr().out
+    assert (
+        "Test fixture 'mock_find_abandoned_sessions' monkeypatches 'find_abandoned_sessions'"
+        in out
+    )
+    assert "Test fixture 'local_isolated_dir' sets 'AUTOSORTER_APP_DIR' directly" in out
