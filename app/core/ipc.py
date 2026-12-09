@@ -14,8 +14,6 @@ from typing import Any
 
 logger = logging.getLogger("app.ipc")
 
-PID_FILE_NAME = ".autosorter.pid"
-SOCKET_FILE_NAME = ".autosorter.sock"
 DAEMONS_DIR_NAME = "daemons"
 REGISTRY_FILE_NAME = "registry.json"
 

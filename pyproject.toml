@@ -303,7 +303,7 @@ show_missing = true
 # scripts/check_ruff_exception_ceilings.py. Unlisted files must have 0 violations.
 [tool.sortify.ruff-exception-ceilings]
 ".agents/skills/run-sortify/driver.py" = 1
-"app/core/analyzer_strategies.py" = 72
+"app/core/analyzer_strategies.py" = 61
 "app/core/db.py" = 53
 "app/core/db_conn.py" = 32
 "app/core/db_worker.py" = 12
@@ -324,7 +324,7 @@ show_missing = true
 "app/ui/modals/rules.py" = 75
 "app/ui/modals/sample_playground.py" = 13
 "app/ui/modals/session.py" = 20
-"app/ui/modals/settings.py" = 20
+"app/ui/modals/settings.py" = 6
 "app/ui/modals/wizard.py" = 62
 "app/ui/tui.py" = 67
 "scripts/auto_merge_controller.py" = 4

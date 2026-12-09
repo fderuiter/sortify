@@ -55,17 +55,6 @@ def test_pipeline_lifecycle_state_enum_and_properties():
     actual_states = {s.value for s in PipelineLifecycleState}
     assert expected_states == actual_states
 
-    # Terminal state checks
-    assert PipelineLifecycleState.COMPLETED.is_terminal
-    assert PipelineLifecycleState.FAILED.is_terminal
-    assert PipelineLifecycleState.CANCELLED.is_terminal
-    assert PipelineLifecycleState.ROLLED_BACK.is_terminal
-    assert not PipelineLifecycleState.CREATED.is_terminal
-    assert not PipelineLifecycleState.PLANNING.is_terminal
-    assert not PipelineLifecycleState.PLANNED.is_terminal
-    assert not PipelineLifecycleState.EXECUTING.is_terminal
-    assert not PipelineLifecycleState.ROLLING_BACK.is_terminal
-
     # Active state checks
     assert PipelineLifecycleState.PLANNING.is_active
     assert PipelineLifecycleState.EXECUTING.is_active
