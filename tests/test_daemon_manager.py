@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from app.config import AppSettings
 from app.core.daemon import start_daemon, validate_watch_directory
@@ -636,16 +636,31 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
                 assert isinstance(app.screen, DaemonWatchManagerModal)
                 modal = app.screen
 
+                async def _wait_for_idle_controls() -> None:
+                    deadline = time.monotonic() + 5.0
+                    buttons = [
+                        modal.query_one(selector, Button)
+                        for selector in modal._BUSY_CONTROL_SELECTORS
+                    ]
+                    while time.monotonic() < deadline:
+                        await pilot.pause(0.05)
+                        await pilot.pause()
+                        if not modal.is_busy and all(
+                            not btn.disabled and not btn.has_class("-active")
+                            for btn in buttons
+                        ):
+                            return
+
                 # Reject protected folder
                 modal.query_one("#input-watch-dir", Input).value = str(protected_dir)
                 await pilot.click("#btn-add-watch")
-                await pilot.pause()
+                await _wait_for_idle_controls()
                 assert str(protected_dir) not in settings.WATCH_DIRECTORIES
 
                 # Add valid folder
                 modal.query_one("#input-watch-dir", Input).value = str(watch_dir)
                 await pilot.click("#btn-add-watch")
-                await pilot.pause()
+                await _wait_for_idle_controls()
                 assert str(watch_dir.resolve()) in settings.WATCH_DIRECTORIES
                 table = modal.query_one("#watch-dirs-table", DataTable)
                 assert table.row_count == 1
@@ -660,26 +675,23 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
 
                 # Start, pause, resume, stop, remove
                 await pilot.click("#btn-daemon-start")
-                await pilot.pause()
-                await pilot.pause()
+                await _wait_for_idle_controls()
                 assert running_state["running"] is True
 
                 await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _wait_for_idle_controls()
                 assert running_state["paused"] is True
 
                 await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _wait_for_idle_controls()
                 assert running_state["paused"] is False
 
                 await pilot.click("#btn-daemon-stop")
-                await pilot.pause()
-                await pilot.pause()
+                await _wait_for_idle_controls()
                 assert running_state["running"] is False
 
                 await pilot.click("#btn-daemon-remove")
-                await pilot.pause()
-                await pilot.pause()
+                await _wait_for_idle_controls()
                 assert str(watch_dir.resolve()) not in settings.WATCH_DIRECTORIES
                 assert table.row_count == 0
 
