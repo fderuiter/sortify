@@ -236,9 +236,11 @@ build = [
 ]
 
 [tool.deptry]
-# The `docs` group and the scripts in scripts/ are contributor tooling, so their
-# imports may come from dev-only groups.
-known_first_party = ["app", "scripts"]
+# Runtime pass (`deptry .`) audits `app/` and `sandbox_cli.py` strictly.
+# Contributor tooling under `scripts/` is audited separately by
+# `scripts/check_dependencies.py` with `dev`, `docs`, and `build` allowed.
+known_first_party = ["app", "scripts", "sandbox_cli"]
+extend_exclude = ["^scripts/"]
 
 [tool.deptry.package_module_name_map]
 llama-cpp-python = "llama_cpp"
@@ -246,10 +248,8 @@ openai-whisper = "whisper"
 pyinstaller = "PyInstaller"
 
 [tool.deptry.per_rule_ignores]
-# Dev-only tools imported by scripts/ and by the repo-only docs generator.
-DEP001 = ["PyInstaller", "requests"]
+# Optional ML dependency imported lazily only when the `ml` extra is installed.
 DEP002 = ["openai-whisper"]
-DEP004 = ["mkdocs", "pefile", "PyInstaller", "requests", "yaml"]
 
 [tool.pytest.ini_options]
 pythonpath = [

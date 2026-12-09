@@ -252,7 +252,7 @@ jobs:
 
     - name: Check dependency declarations
       run: |
-        uv run deptry .
+        uv run python scripts/check_dependencies.py
 
     - name: Validate Agent Prompts Manifest
       run: |

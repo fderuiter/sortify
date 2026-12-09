@@ -1068,6 +1068,7 @@ def test_precommit_hooks_full_repo_readonly_parity():
 
     for path in (
         "app/main.py",
+        "scripts/check_dependencies.py",
         "scripts/validate_architecture.py",
         "sandbox_cli.py",
         "pyproject.toml",
@@ -1076,6 +1077,19 @@ def test_precommit_hooks_full_repo_readonly_parity():
         assert re.search(hooks["deptry"]["files"], path)
 
     assert not re.search(hooks["deptry"]["files"], "tests/test_analyzer.py")
+
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    deptry_cfg = pyproject["tool"]["deptry"]
+    assert "sandbox_cli" in deptry_cfg.get("known_first_party", [])
+    assert "^scripts/" in deptry_cfg.get("extend_exclude", [])
+    per_rule_ignores = deptry_cfg.get("per_rule_ignores", {})
+    assert "DEP001" not in per_rule_ignores, (
+        "[tool.deptry.per_rule_ignores] must not globally suppress DEP001"
+    )
+    assert "DEP004" not in per_rule_ignores, (
+        "[tool.deptry.per_rule_ignores] must not globally suppress DEP004"
+    )
+    assert per_rule_ignores == {"DEP002": ["openai-whisper"]}
 
     for path in (
         "app/config.py",
@@ -1220,11 +1234,11 @@ _OFFLINE_CI_GATE_SPECS = (
     {
         "job": "static-checks",
         "step_name": "Check dependency declarations",
-        "ci_needle": "uv run deptry .",
+        "ci_needle": "uv run python scripts/check_dependencies.py",
         "hook_ids": ("deptry",),
-        "hook_needle": "uv run --no-sync deptry .",
-        "agents_needle": "uv run deptry .",
-        "contributing_needle": "uv run --no-sync deptry .",
+        "hook_needle": "uv run --no-sync python scripts/check_dependencies.py",
+        "agents_needle": "uv run python scripts/check_dependencies.py",
+        "contributing_needle": "uv run --no-sync python scripts/check_dependencies.py",
     },
     {
         "job": "static-checks",
@@ -1559,7 +1573,7 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
     assert "scripts/validate_links.py --local-only" in static_runs
     assert "scripts/generate_docs.py --check --local-only" in static_runs
     assert "validate_imports.py" not in static_runs
-    assert "deptry" in static_runs
+    assert "scripts/check_dependencies.py" in static_runs
     assert not Path("scripts/validate_imports.py").exists()
 
     precommit_cfg = yaml.safe_load(
