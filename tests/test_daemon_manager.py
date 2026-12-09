@@ -1638,3 +1638,442 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
                 }
 
     asyncio.run(_test())
+
+
+def test_sort_override_registry_parity_with_parent_parser() -> None:
+    """Every action on build_sort_override_parent() is covered by SORT_OVERRIDE_FLAG_REGISTRY."""
+    from app.cli.settings_args import (
+        SORT_OVERRIDE_FLAG_REGISTRY,
+        build_sort_override_parent,
+    )
+
+    parent = build_sort_override_parent()
+    parser_opts_by_dest: dict[str, set[str]] = {}
+    for action in parent._actions:
+        if not action.option_strings:
+            continue
+        parser_opts_by_dest.setdefault(action.dest, set()).update(action.option_strings)
+
+    registry_by_attr = {spec.attr: spec for spec in SORT_OVERRIDE_FLAG_REGISTRY}
+    assert len(registry_by_attr) == len(SORT_OVERRIDE_FLAG_REGISTRY), (
+        "Duplicate attr entries in SORT_OVERRIDE_FLAG_REGISTRY"
+    )
+
+    # Every action registered on build_sort_override_parent() must be declared in the registry
+    # with all of its option strings accounted for.
+    for dest, option_strings in parser_opts_by_dest.items():
+        assert dest in registry_by_attr, (
+            f"CLI override dest '{dest}' ({sorted(option_strings)}) is missing from "
+            "SORT_OVERRIDE_FLAG_REGISTRY; mark it daemon_forward=True or daemon_forward=False."
+        )
+        spec = registry_by_attr[dest]
+        assert spec.in_sort_override_parent is True
+        covered = set(spec.option_strings())
+        missing_opts = option_strings - covered
+        assert not missing_opts, (
+            f"Option strings {sorted(missing_opts)} for dest '{dest}' are not listed in "
+            "SORT_OVERRIDE_FLAG_REGISTRY."
+        )
+
+    # Every registry entry claiming membership in build_sort_override_parent() must exist there.
+    parent_registry_attrs = {
+        spec.attr
+        for spec in SORT_OVERRIDE_FLAG_REGISTRY
+        if spec.in_sort_override_parent
+    }
+    assert parent_registry_attrs == set(parser_opts_by_dest.keys())
+
+    # Dry-run report flags must be explicitly marked non-daemon.
+    assert registry_by_attr["export_report"].daemon_forward is False
+    assert registry_by_attr["report_format"].daemon_forward is False
+
+
+def test_collect_daemon_forward_args_tri_state_and_existing_flags() -> None:
+    """_collect_daemon_forward_args serializes tri-state booleans and preserves existing flags."""
+    import argparse
+
+    from app.main import _collect_daemon_forward_args
+
+    # Empty / None namespace produces no flags
+    empty_ns = argparse.Namespace(
+        log_file=None,
+        conflict_policy=None,
+        strategy=None,
+        duplicates=None,
+        detect_original_by=None,
+        max_folders=None,
+        max_workers=None,
+        max_depth=None,
+        recursive=False,
+        no_recursive=False,
+        preserve_hierarchy=None,
+        contextual_renaming=None,
+        export_report=None,
+        report_format=None,
+    )
+    assert _collect_daemon_forward_args(empty_ns) == []
+
+    # Full positive override set (plus non-daemon report flags that must be excluded)
+    full_ns = argparse.Namespace(
+        log_file="/tmp/sortify.log",
+        conflict_policy="rename",
+        strategy="generative",
+        duplicates="skip",
+        detect_original_by="created",
+        max_folders=12,
+        max_workers=4,
+        max_depth=0,
+        recursive=True,
+        no_recursive=False,
+        preserve_hierarchy=True,
+        contextual_renaming=True,
+        export_report="/tmp/report.html",
+        report_format="html",
+    )
+    forwarded = _collect_daemon_forward_args(full_ns)
+    assert forwarded == [
+        "--log-file",
+        "/tmp/sortify.log",
+        "--conflict-policy",
+        "rename",
+        "--strategy",
+        "generative",
+        "--duplicates",
+        "skip",
+        "--detect-original-by",
+        "created",
+        "--max-folders",
+        "12",
+        "--max-workers",
+        "4",
+        "--max-depth",
+        "0",
+        "--recursive",
+        "--preserve-hierarchy",
+        "--contextual-renaming",
+    ]
+
+    # Negated tri-state flags and --no-recursive
+    negated_ns = argparse.Namespace(
+        no_recursive=True,
+        preserve_hierarchy=False,
+        contextual_renaming=False,
+    )
+    assert _collect_daemon_forward_args(negated_ns) == [
+        "--no-recursive",
+        "--no-preserve-hierarchy",
+        "--no-contextual-renaming",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cli_flags", "expected_in", "expected_absent"),
+    [
+        (
+            ["--preserve-hierarchy"],
+            ["--preserve-hierarchy"],
+            [
+                "--no-preserve-hierarchy",
+                "--contextual-renaming",
+                "--no-contextual-renaming",
+            ],
+        ),
+        (
+            ["--no-preserve-hierarchy"],
+            ["--no-preserve-hierarchy"],
+            [
+                "--preserve-hierarchy",
+                "--contextual-renaming",
+                "--no-contextual-renaming",
+            ],
+        ),
+        (
+            ["--contextual-renaming"],
+            ["--contextual-renaming"],
+            [
+                "--no-contextual-renaming",
+                "--preserve-hierarchy",
+                "--no-preserve-hierarchy",
+            ],
+        ),
+        (
+            ["--no-contextual-renaming"],
+            ["--no-contextual-renaming"],
+            [
+                "--contextual-renaming",
+                "--preserve-hierarchy",
+                "--no-preserve-hierarchy",
+            ],
+        ),
+        (
+            [],
+            [],
+            [
+                "--preserve-hierarchy",
+                "--no-preserve-hierarchy",
+                "--contextual-renaming",
+                "--no-contextual-renaming",
+            ],
+        ),
+    ],
+)
+def test_handle_daemon_command_forwards_hierarchy_and_renaming_without_mutating_disk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_flags: list[str],
+    expected_in: list[str],
+    expected_absent: list[str],
+) -> None:
+    """Detached daemon start forwards hierarchy/renaming overrides and leaves settings.json untouched."""
+    import json
+
+    from app.config import AppSettings
+    from app.main import build_parser, handle_daemon_command
+
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    settings_path = tmp_path / "settings.json"
+    initial_disk = {
+        "PRESERVE_HIERARCHY": False,
+        "CONTEXTUAL_RENAMING": True,
+        "SCAN_MAX_DEPTH": 0,
+    }
+    settings_path.write_text(json.dumps(initial_disk), encoding="utf-8")
+    settings = AppSettings(str(settings_path))
+
+    captured_extra_args: list[list[str] | None] = []
+
+    def _fake_spawn(
+        target_dir: str,
+        _settings: object = None,
+        *,
+        extra_args: list[str] | None = None,
+        startup_timeout: float = 10.0,
+    ) -> dict[str, object]:
+        captured_extra_args.append(list(extra_args) if extra_args is not None else None)
+        return {
+            "status": "started",
+            "pid": 54321,
+            "base_dir": target_dir,
+            "socket_path": "/tmp/fake.sock",
+        }
+
+    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+
+    parser = build_parser()
+    args = parser.parse_args(["daemon", "start", str(watch_dir), *cli_flags])
+    handle_daemon_command(args, settings)
+
+    assert len(captured_extra_args) == 1
+    extra = captured_extra_args[0] or []
+    for flag in expected_in:
+        assert flag in extra
+    for flag in expected_absent:
+        assert flag not in extra
+
+    # Persisted settings.json on disk must remain unmodified.
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == initial_disk
+
+
+@pytest.mark.parametrize(
+    (
+        "disk_config",
+        "cli_flags",
+        "expected_preserve",
+        "expected_renaming",
+        "expected_depth",
+    ),
+    [
+        (
+            {
+                "PRESERVE_HIERARCHY": False,
+                "CONTEXTUAL_RENAMING": False,
+                "SCAN_MAX_DEPTH": 0,
+            },
+            ["--preserve-hierarchy"],
+            True,
+            False,
+            5,
+        ),
+        (
+            {
+                "PRESERVE_HIERARCHY": False,
+                "CONTEXTUAL_RENAMING": False,
+                "SCAN_MAX_DEPTH": 0,
+            },
+            ["--preserve-hierarchy", "--max-depth", "2"],
+            True,
+            False,
+            2,
+        ),
+        (
+            {
+                "PRESERVE_HIERARCHY": False,
+                "CONTEXTUAL_RENAMING": True,
+                "SCAN_MAX_DEPTH": 0,
+            },
+            ["--no-contextual-renaming"],
+            False,
+            False,
+            0,
+        ),
+        (
+            {
+                "PRESERVE_HIERARCHY": True,
+                "CONTEXTUAL_RENAMING": False,
+                "SCAN_MAX_DEPTH": 4,
+            },
+            ["--no-preserve-hierarchy", "--contextual-renaming"],
+            False,
+            True,
+            4,
+        ),
+        (
+            {
+                "PRESERVE_HIERARCHY": True,
+                "CONTEXTUAL_RENAMING": True,
+                "SCAN_MAX_DEPTH": 3,
+            },
+            [],
+            True,
+            True,
+            3,
+        ),
+    ],
+)
+def test_detached_daemon_forwarded_args_roundtrip_matches_foreground(
+    tmp_path: Path,
+    disk_config: dict[str, object],
+    cli_flags: list[str],
+    expected_preserve: bool,
+    expected_renaming: bool,
+    expected_depth: int,
+) -> None:
+    """Parsing forwarded child args and applying overrides matches foreground mode identically."""
+    import json
+
+    from app.config import AppSettings
+    from app.main import (
+        _collect_daemon_forward_args,
+        apply_config_overrides,
+        build_parser,
+    )
+
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(json.dumps(disk_config), encoding="utf-8")
+
+    parser = build_parser()
+
+    # Foreground invocation
+    fg_args = parser.parse_args(
+        [
+            "daemon",
+            "start",
+            "--foreground",
+            str(watch_dir),
+            "--settings-file",
+            str(settings_path),
+            *cli_flags,
+        ]
+    )
+    fg_settings = AppSettings(str(settings_path))
+    apply_config_overrides(fg_settings, fg_args)
+
+    # Detached parent -> child roundtrip
+    parent_args = parser.parse_args(
+        [
+            "daemon",
+            "start",
+            str(watch_dir),
+            "--settings-file",
+            str(settings_path),
+            *cli_flags,
+        ]
+    )
+    forwarded = _collect_daemon_forward_args(parent_args)
+    child_args = parser.parse_args(
+        [
+            "daemon",
+            "start",
+            "--foreground",
+            str(watch_dir),
+            "--settings-file",
+            str(settings_path),
+            *forwarded,
+        ]
+    )
+    child_settings = AppSettings(str(settings_path))
+    apply_config_overrides(child_settings, child_args)
+
+    assert child_settings.PRESERVE_HIERARCHY is expected_preserve
+    assert child_settings.CONTEXTUAL_RENAMING is expected_renaming
+    assert child_settings.SCAN_MAX_DEPTH == expected_depth
+
+    assert child_settings.PRESERVE_HIERARCHY == fg_settings.PRESERVE_HIERARCHY
+    assert child_settings.CONTEXTUAL_RENAMING == fg_settings.CONTEXTUAL_RENAMING
+    assert child_settings.SCAN_MAX_DEPTH == fg_settings.SCAN_MAX_DEPTH
+
+    # Disk settings file remains unchanged.
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == disk_config
+
+
+def test_daemon_start_warns_on_non_daemon_report_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing --export-report or --report-format to daemon start emits a stderr warning and omits them."""
+    from app.config import AppSettings
+    from app.main import build_parser, handle_daemon_command
+
+    watch_dir = tmp_path / "watched"
+    watch_dir.mkdir()
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text("{}", encoding="utf-8")
+    settings = AppSettings(str(settings_path))
+
+    captured_extra_args: list[list[str]] = []
+
+    def _fake_spawn(
+        target_dir: str,
+        _settings: object = None,
+        *,
+        extra_args: list[str] | None = None,
+        startup_timeout: float = 10.0,
+    ) -> dict[str, object]:
+        captured_extra_args.append(list(extra_args or []))
+        return {
+            "status": "started",
+            "pid": 54322,
+            "base_dir": target_dir,
+            "socket_path": "/tmp/fake.sock",
+        }
+
+    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "daemon",
+            "start",
+            str(watch_dir),
+            "--export-report",
+            str(tmp_path / "sim.html"),
+            "--report-format",
+            "html",
+            "--preserve-hierarchy",
+        ]
+    )
+    handle_daemon_command(args, settings)
+
+    captured = capsys.readouterr()
+    assert "Warning:" in captured.err
+    assert "--export-report" in captured.err
+    assert "--report-format" in captured.err
+
+    assert len(captured_extra_args) == 1
+    assert "--export-report" not in captured_extra_args[0]
+    assert "--report-format" not in captured_extra_args[0]
+    assert "--preserve-hierarchy" in captured_extra_args[0]

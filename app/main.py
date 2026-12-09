@@ -25,6 +25,8 @@ from app.cli.settings_args import (
     add_settings_source_args,
     build_global_subparser_parent,
     build_sort_override_parent,
+    collect_non_daemon_override_flags,
+    serialize_daemon_override_args,
     should_apply_sort_overrides,
     validate_cross_level_cli_flags,
 )
@@ -1551,35 +1553,7 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
 
 def _collect_daemon_forward_args(args: argparse.Namespace) -> list[str]:
     """Build CLI override flags to forward to a detached daemon child process."""
-    forwarded: list[str] = []
-    str_flags = (
-        ("log_file", "--log-file"),
-        ("conflict_policy", "--conflict-policy"),
-        ("strategy", "--strategy"),
-        ("duplicates", "--duplicates"),
-        ("detect_original_by", "--detect-original-by"),
-    )
-    for attr, flag in str_flags:
-        val = getattr(args, attr, None)
-        if val is not None and str(val).strip():
-            forwarded.extend([flag, str(val)])
-
-    int_flags = (
-        ("max_folders", "--max-folders"),
-        ("max_workers", "--max-workers"),
-        ("max_depth", "--max-depth"),
-    )
-    for attr, flag in int_flags:
-        val = getattr(args, attr, None)
-        if val is not None:
-            forwarded.extend([flag, str(val)])
-
-    if getattr(args, "recursive", False):
-        forwarded.append("--recursive")
-    elif getattr(args, "no_recursive", False):
-        forwarded.append("--no-recursive")
-
-    return forwarded
+    return serialize_daemon_override_args(args)
 
 
 def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
@@ -1727,6 +1701,15 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 exit_code=1,
             )
             return
+
+        ignored_flags = collect_non_daemon_override_flags(args)
+        if ignored_flags:
+            joined = ", ".join(ignored_flags)
+            verb = "has" if len(ignored_flags) == 1 else "have"
+            print(
+                f"Warning: {joined} {verb} no effect with 'daemon start' and will be ignored.",
+                file=sys.stderr,
+            )
 
         if bool(getattr(args, "foreground", False)):
             if json_output:

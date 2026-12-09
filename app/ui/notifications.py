@@ -45,6 +45,11 @@ def _sanitize_notification_text(val: Any) -> str | None:
             return ""
 
 
+def sanitize_notification_text(val: Any) -> str:
+    """Return a sanitized string safe for TUI toasts, alerts, and announcements."""
+    return _sanitize_notification_text(val) or ""
+
+
 class NotificationManager:
     """Central dispatcher for environment-aware notifications."""
 
