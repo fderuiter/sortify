@@ -9,7 +9,12 @@ from app.core.db import Database
 from app.core.db_worker import DBWorker
 from app.core.history import HistoryManager
 from app.core.link_manager import LinkManager
-from app.core.mover import _create_junction, execute_moves, resolve_new_target
+from app.core.mover import (
+    _create_junction,
+    _resolve_pending_links,
+    execute_moves,
+    resolve_new_target,
+)
 from app.core.path_utils import is_junction_entry, is_junction_path
 from app.core.resilient_file_ops import resilient_remove, resilient_rmtree
 from app.core.scanner import get_files_recursively
@@ -304,3 +309,132 @@ def test_relocate_target_directory_handles_osreplace_error(
 
         execute_moves(base_dir, plan, db, history_manager)
         assert replace_calls >= 2
+
+
+def test_junction_rollback_cleans_up_shadow_via_is_junction_path_and_distinct_dest(
+    tmp_path, caplog
+):
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    source_junc = str(tmp_path / "source_junc")
+    dest_dir = tmp_path / "moved"
+    dest_dir.mkdir()
+    dest_junc = str(dest_dir / "dest_junc")
+
+    created_shadows: list[str] = []
+
+    def fake_create_junction(_target: str, shadow: str) -> None:
+        created_shadows.append(shadow)
+
+    orig_lexists = os.path.lexists
+
+    def mock_lexists(path: str) -> bool:
+        if str(path) in created_shadows:
+            return False
+        if os.path.abspath(str(path)) in (
+            os.path.abspath(source_junc),
+            os.path.abspath(dest_junc),
+        ):
+            return True
+        return orig_lexists(path)
+
+    removed_paths: list[str] = []
+    pending_links = [
+        {
+            "source_path": source_junc,
+            "dest_path": dest_junc,
+            "link_info": {"type": "junction", "target": str(target_dir)},
+        }
+    ]
+
+    with (
+        patch("app.core.mover._create_junction", side_effect=fake_create_junction),
+        patch("app.core.mover.os.path.lexists", side_effect=mock_lexists),
+        patch(
+            "app.core.mover.is_junction_path",
+            side_effect=lambda p: str(p) in created_shadows,
+        ),
+        patch(
+            "app.core.mover._safe_replace_link",
+            side_effect=OSError("simulated junction replace failure"),
+        ),
+        patch(
+            "app.core.resilient_file_ops.resilient_remove",
+            side_effect=removed_paths.append,
+        ),
+        pytest.raises(OSError, match="simulated junction replace failure"),
+    ):
+        _resolve_pending_links(pending_links, {})
+
+    assert len(created_shadows) == 1
+    assert removed_paths == [created_shadows[0], dest_junc]
+    assert f"Failed to atomically update junction {dest_junc}" in caplog.text
+
+
+def test_junction_validation_failure_logs_and_rolls_back_distinct_dest(
+    tmp_path, caplog
+):
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    source_junc = tmp_path / "source_junc"
+    _create_junction(str(target_dir), str(source_junc))
+
+    dest_dir = tmp_path / "moved"
+    dest_dir.mkdir()
+    dest_junc = dest_dir / "dest_junc"
+    _create_junction(str(target_dir), str(dest_junc))
+
+    pending_links = [
+        {
+            "source_path": str(source_junc),
+            "dest_path": str(dest_junc),
+            "link_info": {"type": "junction", "target": str(target_dir)},
+        }
+    ]
+
+    with (
+        patch("app.core.mover._create_junction", return_value=None),
+        patch("app.core.mover.is_junction_path", return_value=False),
+        pytest.raises(RuntimeError, match="Shadow junction creation failed validation"),
+    ):
+        _resolve_pending_links(pending_links, {})
+
+    assert not os.path.lexists(dest_junc)
+    assert os.path.lexists(source_junc)
+    assert f"Failed to atomically update junction {dest_junc}" in caplog.text
+
+
+def test_junction_rollback_preserves_in_place_dest(tmp_path, caplog):
+    old_target = tmp_path / "old_target"
+    new_target = tmp_path / "new_target"
+    old_target.mkdir()
+    new_target.mkdir()
+
+    junc_path = tmp_path / "in_place_junc"
+    _create_junction(str(old_target), str(junc_path))
+
+    path_map = {
+        os.path.normcase(os.path.abspath(str(old_target))): os.path.abspath(
+            str(new_target)
+        )
+    }
+    pending_links = [
+        {
+            "source_path": str(junc_path),
+            "dest_path": str(junc_path),
+            "link_info": {"type": "junction", "target": str(old_target)},
+        }
+    ]
+
+    with (
+        patch(
+            "app.core.mover._safe_replace_link",
+            side_effect=OSError("simulated in-place junction failure"),
+        ),
+        pytest.raises(OSError, match="simulated in-place junction failure"),
+    ):
+        _resolve_pending_links(pending_links, path_map)
+
+    assert os.path.lexists(junc_path)
+    assert not any(".shadow_" in p.name for p in tmp_path.iterdir())
+    assert f"Failed to atomically update junction {junc_path}" in caplog.text
