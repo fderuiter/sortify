@@ -629,6 +629,20 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
     ),
     # --- System ---
     CommandSpec(
+        id="cancel_active_operation",
+        title="Cancel Active Operation",
+        category="Workspace",
+        description="Stop an active directory scan or file move execution",
+        action_name="action_cancel_active_operation",
+        bindings=(
+            KeyBindingSpec(
+                "escape", "cancel_active_operation", "Cancel Operation", show=False
+            ),
+        ),
+        cheat_sheet_section="Application Operations",
+        cheat_sheet_description="Cancel active scan or move operation",
+    ),
+    CommandSpec(
         id="toggle_daemon",
         title="Toggle Background Daemon",
         category="System",
