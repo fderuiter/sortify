@@ -21,23 +21,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def __getattr__(name: str) -> Any:
-    """Lazily expose core ledger symbols for backward-compatible patching."""
-    if name == "MoveLedger":
-        from app.core.moves import MoveLedger
-
-        return MoveLedger
-    if name == "AuditExportError":
-        from app.core.exceptions import AuditExportError
-
-        return AuditExportError
-    if name == "AppSettings":
-        from app.config import AppSettings
-
-        return AppSettings
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 def _norm_path(path: str) -> str:
     """Normalize a filesystem path for cross-entry ledger matching."""
     return os.path.normcase(os.path.abspath(path)) if path else ""
@@ -307,11 +290,9 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
             db = lease.db
             ledger = lease.history.moves
         else:
-            move_ledger_cls = globals().get("MoveLedger")
-            if move_ledger_cls is None:
-                from app.core.moves import MoveLedger as move_ledger_cls
+            from app.core.moves import MoveLedger
 
-            ledger = move_ledger_cls(
+            ledger = MoveLedger(
                 db_path=ledger_db_path, auto_init=(ledger_cmd != "status")
             )
 
@@ -430,11 +411,9 @@ def handle_ledger_command(args: argparse.Namespace, settings: AppSettings) -> bo
                     ro_db_path = ledger_db_path
 
                 if os.path.exists(ro_db_path):
-                    move_ledger_cls = globals().get("MoveLedger")
-                    if move_ledger_cls is None:
-                        from app.core.moves import MoveLedger as move_ledger_cls
+                    from app.core.moves import MoveLedger
 
-                    ro_ledger = move_ledger_cls(db_path=ro_db_path, auto_init=False)
+                    ro_ledger = MoveLedger(db_path=ro_db_path, auto_init=False)
                     raw_failed = ro_ledger.get_pending_entries(
                         session_id=session_id,
                         failed_only=True,

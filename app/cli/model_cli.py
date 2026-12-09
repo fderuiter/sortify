@@ -27,29 +27,18 @@ _DAEMON_IPC_CONTROL_ACTIONS: frozenset[str] = frozenset(
 
 _LAZY_DOWNLOADER_EXPORTS: frozenset[str] = frozenset(
     {
-        "get_ai_runtime_state",
-        "inspect_local_model_bundle",
         "is_onnxruntime_available",
         "provision_model_cli",
-        "remove_local_model_bundle",
     }
 )
 
 
 def __getattr__(name: str) -> Any:
-    """Lazily expose downloader and config attributes for backward-compatible patching."""
+    """Lazily expose downloader attributes for backward-compatible patching."""
     if name in _LAZY_DOWNLOADER_EXPORTS:
         from app.core import downloader
 
         return getattr(downloader, name)
-    if name == "DownloaderError":
-        from app.core.exceptions import DownloaderError
-
-        return DownloaderError
-    if name == "AppSettings":
-        from app.config import AppSettings
-
-        return AppSettings
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
