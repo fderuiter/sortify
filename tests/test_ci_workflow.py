@@ -183,14 +183,27 @@ def test_static_checks_validates_docs_without_artifact_upload_or_doc_deploy():
     assert (checkout_step.get("with") or {}).get("persist-credentials") is False
     assert (checkout_step.get("with") or {}).get("fetch-depth") == 0
 
-    sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
-    assert sync_step is not None, "Missing uv sync step in static-checks"
-    sync_run = sync_step.get("run", "")
-    assert sync_run.count("uv sync") == 1
-    assert "--frozen" in sync_run
-    assert "--group dev" in sync_run
-    assert "--group docs" in sync_run
-    assert "SYNC_ARGS+=(--group docs)" in sync_run
+    profile_step = next((s for s in steps if s.get("id") == "docs-profile"), None)
+    assert profile_step is not None, "Missing docs-profile step in static-checks"
+    profile_run = profile_step.get("run", "")
+    assert 'SYNC_ARGS="--group dev"' in profile_run
+    assert 'SYNC_ARGS="--group dev --group docs"' in profile_run
+    assert 'CACHE_SUFFIX="dev"' in profile_run
+    assert 'CACHE_SUFFIX="dev-docs"' in profile_run
+
+    setup_step = next(
+        (s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"),
+        None,
+    )
+    assert setup_step is not None, "Missing setup-python-uv step in static-checks"
+    assert steps.index(profile_step) < steps.index(setup_step)
+    setup_with = setup_step.get("with") or {}
+    assert (
+        setup_with.get("cache-suffix")
+        == "${{ steps.docs-profile.outputs.cache_suffix }}"
+    )
+    assert setup_with.get("sync-args") == "${{ steps.docs-profile.outputs.sync_args }}"
+    assert not any("uv sync" in s.get("run", "") for s in steps)
 
     assert not any("actions/setup-node@" in s.get("uses", "") for s in steps), (
         "Dead actions/setup-node step must be removed from static-checks"
@@ -220,7 +233,7 @@ def test_static_checks_validates_docs_without_artifact_upload_or_doc_deploy():
         for s in steps
     ), "Upload Documentation Site Artifact must be removed from ci.yml static-checks"
 
-    assert steps.index(sync_step) < steps.index(compile_step), (
+    assert steps.index(setup_step) < steps.index(compile_step), (
         "uv sync must run before doc validation"
     )
 
@@ -472,8 +485,13 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
         s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"
     ]
     assert len(setup_steps) == 1
-    assert not (setup_steps[0].get("with") or {}).get("sync-args")
-    assert sum(s.get("run", "").count("uv sync") for s in steps) == 1
+    setup_with = setup_steps[0].get("with") or {}
+    assert (
+        setup_with.get("cache-suffix")
+        == "${{ steps.docs-profile.outputs.cache_suffix }}"
+    )
+    assert setup_with.get("sync-args") == "${{ steps.docs-profile.outputs.sync_args }}"
+    assert sum(s.get("run", "").count("uv sync") for s in steps) == 0
 
     pr_read_jobs = [
         name
@@ -640,14 +658,24 @@ def test_type_check_job_installs_all_groups_emits_annotations_and_enforces_ratch
     assert job.get("name") == "Static Checks"
     steps = job.get("steps", [])
 
-    sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
-    assert sync_step is not None, "Missing uv sync step in static-checks"
-    sync_run = sync_step.get("run", "")
-    assert sync_run.count("uv sync") == 1
-    assert "--frozen" in sync_run
-    assert "--group dev" in sync_run
-    assert "SYNC_ARGS+=(--group docs)" in sync_run
-    assert 'uv sync --frozen "${SYNC_ARGS[@]}"' in sync_run
+    profile_step = next((s for s in steps if s.get("id") == "docs-profile"), None)
+    assert profile_step is not None, "Missing docs-profile step in static-checks"
+    profile_run = profile_step.get("run", "")
+    assert 'SYNC_ARGS="--group dev"' in profile_run
+    assert 'SYNC_ARGS="--group dev --group docs"' in profile_run
+
+    setup_step = next(
+        (s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"),
+        None,
+    )
+    assert setup_step is not None, "Missing setup-python-uv step in static-checks"
+    setup_with = setup_step.get("with") or {}
+    assert (
+        setup_with.get("cache-suffix")
+        == "${{ steps.docs-profile.outputs.cache_suffix }}"
+    )
+    assert setup_with.get("sync-args") == "${{ steps.docs-profile.outputs.sync_args }}"
+    assert not any("uv sync" in s.get("run", "") for s in steps)
 
     ratchet_step = next(
         (s for s in steps if "scripts/check_ty_warnings.py" in s.get("run", "")),
@@ -658,7 +686,9 @@ def test_type_check_job_installs_all_groups_emits_annotations_and_enforces_ratch
     )
     assert "--github-annotations" in ratchet_step.get("run", "")
     assert set(PLATFORMS) == {"linux", "darwin", "win32"}
-    assert steps.index(sync_step) < steps.index(ratchet_step)
+    assert (
+        steps.index(profile_step) < steps.index(setup_step) < steps.index(ratchet_step)
+    )
 
 
 def test_pre_commit_ty_check_triggers_on_app_scripts_pyproject_and_lockfile():
@@ -1284,8 +1314,8 @@ _OFFLINE_CI_GATE_SPECS = (
 
 _NON_OFFLINE_OR_SETUP_STEPS = frozenset(
     {
+        ("static-checks", "Resolve dependency profile"),
         ("static-checks", "Set up Python and uv"),
-        ("static-checks", "Install dependencies"),
         ("static-checks", "Run Dependency Audit"),
         ("static-checks", "Scope Secret Scan Commits"),
         ("static-checks", "Verify Branch Freshness Against origin/main"),
@@ -1879,6 +1909,7 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     build_setup = next(
         s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
     )
+    assert (build_setup.get("with") or {}).get("cache-suffix") == "dev-build"
     assert (build_setup.get("with") or {}).get(
         "sync-args"
     ) == "--group dev --group build"
@@ -1950,21 +1981,104 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     }
 
 
+def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
+    """Verify every setup-python-uv caller uses a profile-specific cache-suffix and distinct sync-args never collide."""
+    expected_job_suffixes = {
+        ("ci.yml", "static-checks"): {"dev", "dev-docs"},
+        ("ci.yml", "build-and-test"): {"dev-build"},
+        ("ci.yml", "heavy-tests"): {"ml"},
+        ("ci.yml", "verify-offline-bundle"): {"offline-bundle"},
+        ("docs.yml", "build-docs"): {"docs"},
+        ("release.yml", "build-binaries"): {"ml-build"},
+        ("ruleset-sync.yml", "audit-live-ruleset"): {"dev"},
+        ("ruleset-sync.yml", "sync-main-ruleset"): {"dev"},
+        ("scheduled-audit.yml", "audit-and-stage"): {"dev"},
+        ("scheduled-audit.yml", "publish-remediation"): {"dev"},
+        ("scheduled-cross-os-tests.yml", "cross-os-full-tests"): {"dev"},
+        ("scheduled-link-audit.yml", "link-audit"): {"dev"},
+    }
+
+    suffix_to_profiles: dict[str, set[str]] = {}
+    observed_job_suffixes: dict[tuple[str, str], set[str]] = {}
+
+    for wf_path in sorted(Path(".github/workflows").glob("*.yml")):
+        workflow = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            for step in steps:
+                if step.get("uses") != "./.github/actions/setup-python-uv":
+                    continue
+                step_with = step.get("with") or {}
+                raw_suffix = str(step_with.get("cache-suffix", "")).strip()
+                raw_sync_args = " ".join(str(step_with.get("sync-args", "")).split())
+                assert raw_suffix, (
+                    f"{wf_path.name}:{job_name} omits cache-suffix on setup-python-uv"
+                )
+
+                if raw_suffix == "${{ steps.docs-profile.outputs.cache_suffix }}":
+                    assert (
+                        raw_sync_args == "${{ steps.docs-profile.outputs.sync_args }}"
+                    )
+                    profile_step = next(
+                        (s for s in steps if s.get("id") == "docs-profile"), None
+                    )
+                    assert profile_step is not None
+                    profile_run = profile_step.get("run", "")
+                    assert 'CACHE_SUFFIX="dev-docs"' in profile_run
+                    assert 'SYNC_ARGS="--group dev --group docs"' in profile_run
+                    assert 'CACHE_SUFFIX="dev"' in profile_run
+                    assert 'SYNC_ARGS="--group dev"' in profile_run
+                    resolved_pairs = [
+                        ("dev", "--group dev"),
+                        ("dev-docs", "--group dev --group docs"),
+                    ]
+                else:
+                    resolved_pairs = [(raw_suffix, raw_sync_args)]
+
+                job_key = (wf_path.name, job_name)
+                for suffix, sync_profile in resolved_pairs:
+                    observed_job_suffixes.setdefault(job_key, set()).add(suffix)
+                    suffix_to_profiles.setdefault(suffix, set()).add(sync_profile)
+
+    assert observed_job_suffixes == expected_job_suffixes
+    for suffix, profiles in suffix_to_profiles.items():
+        assert len(profiles) == 1, (
+            f"cache-suffix {suffix!r} is shared by incompatible sync-args profiles: {sorted(profiles)}"
+        )
+
+
 def test_static_checks_doc_build_flag_gating(tmp_path: Path):
-    """Execute static-checks Install dependencies and Validate Documentation and Integrity scripts across PR, dispatch, and main scenarios."""
+    """Execute static-checks Resolve dependency profile and Validate Documentation and Integrity scripts across PR, dispatch, and main scenarios."""
     workflow = _load_ci_workflow()
     static_steps = workflow["jobs"]["static-checks"]["steps"]
-    sync_step = next(s for s in static_steps if s.get("name") == "Install dependencies")
+    profile_step = next(
+        s for s in static_steps if s.get("name") == "Resolve dependency profile"
+    )
+    setup_step = next(
+        s for s in static_steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    )
     compile_step = next(
         s
         for s in static_steps
         if s.get("name") == "Validate Documentation and Integrity"
     )
-    sync_script = sync_step["run"]
+    assert profile_step.get("id") == "docs-profile"
+    assert static_steps.index(profile_step) < static_steps.index(setup_step), (
+        "Resolve dependency profile must run before setup-python-uv"
+    )
+    setup_with = setup_step.get("with") or {}
+    assert (
+        setup_with.get("cache-suffix")
+        == "${{ steps.docs-profile.outputs.cache_suffix }}"
+    )
+    assert setup_with.get("sync-args") == "${{ steps.docs-profile.outputs.sync_args }}"
+    assert not any("uv sync" in s.get("run", "") for s in static_steps)
+
+    profile_script = profile_step["run"]
     compile_script = compile_step["run"]
-    assert "python scripts/detect_docs_build_flag.py" in sync_script
+    assert "python3 scripts/detect_docs_build_flag.py" in profile_script
     assert "python scripts/detect_docs_build_flag.py" in compile_script
-    for script_body in (sync_script, compile_script):
+    for script_body in (profile_script, compile_script):
         assert "git diff" not in script_body
         assert "git merge-base" not in script_body
     bash_exe = _find_git_bash()
@@ -2000,6 +2114,13 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         encoding="utf-8",
     )
     uv_stub.chmod(0o755)
+
+    py3_stub = stub_bin / "python3"
+    py3_stub.write_text(
+        f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n',
+        encoding="utf-8",
+    )
+    py3_stub.chmod(0o755)
 
     def _make_base_env(
         event_name: str,
@@ -2044,19 +2165,34 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         b_sha: str,
         h_sha: str,
         mg_b_sha: str = "",
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, str]:
         args_log.write_text("", encoding="utf-8")
         gh_env = tmp_path / "github_env.txt"
         gh_env.write_text("", encoding="utf-8")
+        gh_output = tmp_path / "github_output.txt"
+        gh_output.write_text("", encoding="utf-8")
 
         base_env = _make_base_env(event_name, git_ref, b_sha, h_sha, mg_b_sha)
-        sync_env = {**base_env, "GITHUB_ENV": str(gh_env)}
+        profile_env = {
+            **base_env,
+            "GITHUB_ENV": str(gh_env),
+            "GITHUB_OUTPUT": str(gh_output),
+        }
         subprocess.run(
-            [bash_exe, "-e", "-c", sync_script],
+            [bash_exe, "-e", "-c", profile_script],
             cwd=repo_dir,
-            env=sync_env,
+            env=profile_env,
             check=True,
         )
+        outputs: dict[str, str] = {}
+        for line in gh_output.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                outputs[k] = v
+        assert set(outputs) == {"cache_suffix", "sync_args"}, (
+            f"Unexpected docs-profile outputs: {outputs!r}"
+        )
+
         compile_env = dict(base_env)
         for line in gh_env.read_text(encoding="utf-8").splitlines():
             if "=" in line:
@@ -2073,8 +2209,8 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
             for line in args_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        assert len(calls) == 2, f"Expected sync + generate_docs uv calls, got {calls!r}"
-        return calls[0], calls[1]
+        assert len(calls) == 1, f"Expected generate_docs uv call, got {calls!r}"
+        return outputs["cache_suffix"], outputs["sync_args"], calls[0]
 
     # 1. PRs and non-main workflow_dispatch runs touching doc/code/CLI/dependency/workflow inputs run --group docs and --build
     doc_input_paths = (
@@ -2101,11 +2237,14 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         _run_git(repo_dir, "commit", "--quiet", "-m", f"touch {rel_path}")
         head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
 
-        sync_cmd, doc_cmd = run_static_doc_pipeline(
+        cache_suffix, sync_args, doc_cmd = run_static_doc_pipeline(
             "pull_request", f"refs/pull/{idx + 1}/merge", base_sha, head_sha
         )
-        assert sync_cmd == "sync --frozen --group dev --group docs", (
-            f"Expected --group docs on PR for {rel_path}, got {sync_cmd!r}"
+        assert cache_suffix == "dev-docs", (
+            f"Expected dev-docs cache-suffix on PR for {rel_path}, got {cache_suffix!r}"
+        )
+        assert sync_args == "--group dev --group docs", (
+            f"Expected --group docs on PR for {rel_path}, got {sync_args!r}"
         )
         assert doc_cmd.endswith("--check --local-only --build"), (
             f"Expected --build on PR for {rel_path}, got {doc_cmd!r}"
@@ -2123,10 +2262,13 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
             cwd=repo_dir,
             check=False,
         )
-        disp_sync, disp_doc = run_static_doc_pipeline(
+        disp_suffix, disp_sync, disp_doc = run_static_doc_pipeline(
             "workflow_dispatch", f"refs/heads/{branch}", "", ""
         )
-        assert disp_sync == "sync --frozen --group dev --group docs", (
+        assert disp_suffix == "dev-docs", (
+            f"Expected dev-docs cache-suffix on workflow_dispatch for {rel_path}"
+        )
+        assert disp_sync == "--group dev --group docs", (
             f"Expected --group docs on workflow_dispatch for {rel_path}"
         )
         assert disp_doc.endswith("--check --local-only --build"), (
@@ -2146,10 +2288,11 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         _run_git(repo_dir, "commit", "--quiet", "-m", f"touch {rel_path}")
         head_sha = _run_git(repo_dir, "rev-parse", "HEAD")
 
-        sync_cmd, doc_cmd = run_static_doc_pipeline(
+        cache_suffix, sync_args, doc_cmd = run_static_doc_pipeline(
             "pull_request", f"refs/pull/{idx + 50}/merge", base_sha, head_sha
         )
-        assert sync_cmd == "sync --frozen --group dev"
+        assert cache_suffix == "dev"
+        assert sync_args == "--group dev"
         assert doc_cmd.endswith("--check --local-only --no-build")
 
         subprocess.run(
@@ -2157,29 +2300,32 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
             cwd=repo_dir,
             check=False,
         )
-        disp_sync, disp_doc = run_static_doc_pipeline(
+        disp_suffix, disp_sync, disp_doc = run_static_doc_pipeline(
             "workflow_dispatch", f"refs/heads/{branch}", "", ""
         )
-        assert disp_sync == "sync --frozen --group dev"
+        assert disp_suffix == "dev"
+        assert disp_sync == "--group dev"
         assert disp_doc.endswith("--check --local-only --no-build")
 
-        mg_sync, mg_doc = run_static_doc_pipeline(
+        mg_suffix, mg_sync, mg_doc = run_static_doc_pipeline(
             "merge_group",
             f"refs/heads/gh-readonly-queue/main/pr-{idx + 50}-{base_sha[:8]}",
             "",
             "",
             base_sha,
         )
-        assert mg_sync == "sync --frozen --group dev"
+        assert mg_suffix == "dev"
+        assert mg_sync == "--group dev"
         assert mg_doc.endswith("--check --local-only --no-build")
 
     # 3. ci.yml runs on refs/heads/main skip --group docs and pass --no-build (docs.yml owns main HTML builds)
     _run_git(repo_dir, "checkout", "--quiet", "main")
     for event_name in ("push", "workflow_dispatch"):
-        main_sync, main_doc = run_static_doc_pipeline(
+        main_suffix, main_sync, main_doc = run_static_doc_pipeline(
             event_name, "refs/heads/main", "", ""
         )
-        assert main_sync == "sync --frozen --group dev"
+        assert main_suffix == "dev"
+        assert main_sync == "--group dev"
         assert main_doc.endswith("--check --local-only --no-build")
         assert run_standalone_compile(event_name, "refs/heads/main", "", "").endswith(
             "--check --local-only --no-build"
@@ -2187,10 +2333,11 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
 
     # 4. Fail closed to --build on non-main runs when base SHA or origin fetch cannot be resolved
     _run_git(repo_dir, "checkout", "--quiet", "feat/non-doc-0")
-    missing_sha_sync, missing_sha_doc = run_static_doc_pipeline(
+    missing_sha_suffix, missing_sha_sync, missing_sha_doc = run_static_doc_pipeline(
         "pull_request", "refs/pull/99/merge", "deadbeef" * 5, base_sha
     )
-    assert missing_sha_sync == "sync --frozen --group dev --group docs"
+    assert missing_sha_suffix == "dev-docs"
+    assert missing_sha_sync == "--group dev --group docs"
     assert missing_sha_doc.endswith("--check --local-only --build")
 
     subprocess.run(
@@ -2199,10 +2346,11 @@ def test_static_checks_doc_build_flag_gating(tmp_path: Path):
         check=False,
     )
     _run_git(repo_dir, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
-    failed_fetch_sync, failed_fetch_doc = run_static_doc_pipeline(
+    failed_fetch_suffix, failed_fetch_sync, failed_fetch_doc = run_static_doc_pipeline(
         "workflow_dispatch", "refs/heads/feat/non-doc-0", "", ""
     )
-    assert failed_fetch_sync == "sync --frozen --group dev --group docs"
+    assert failed_fetch_suffix == "dev-docs"
+    assert failed_fetch_sync == "--group dev --group docs"
     assert failed_fetch_doc.endswith("--check --local-only --build")
 
 

@@ -34,10 +34,8 @@ jobs:
         persist-credentials: false
         fetch-depth: 0
 
-    - name: Set up Python and uv
-      uses: ./.github/actions/setup-python-uv
-
-    - name: Install dependencies
+    - name: Resolve dependency profile
+      id: docs-profile
       env:
         EVENT_NAME: ${{ github.event_name }}
         GITHUB_REF_FULL: ${{ github.ref }}
@@ -45,15 +43,27 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
       run: |
-        BUILD_FLAG="$(python scripts/detect_docs_build_flag.py)"
+        BUILD_FLAG="$(python3 scripts/detect_docs_build_flag.py)"
         if [ -n "${GITHUB_ENV:-}" ]; then
           printf 'DOCS_BUILD_FLAG=%s\n' "$BUILD_FLAG" >> "$GITHUB_ENV"
         fi
-        SYNC_ARGS=(--group dev)
         if [ "$BUILD_FLAG" = "--build" ]; then
-          SYNC_ARGS+=(--group docs)
+          CACHE_SUFFIX="dev-docs"
+          SYNC_ARGS="--group dev --group docs"
+        else
+          CACHE_SUFFIX="dev"
+          SYNC_ARGS="--group dev"
         fi
-        uv sync --frozen "${SYNC_ARGS[@]}"
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          printf 'cache_suffix=%s\n' "$CACHE_SUFFIX" >> "$GITHUB_OUTPUT"
+          printf 'sync_args=%s\n' "$SYNC_ARGS" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup-python-uv
+      with:
+        cache-suffix: ${{ steps.docs-profile.outputs.cache_suffix }}
+        sync-args: ${{ steps.docs-profile.outputs.sync_args }}
 
     - name: Run Dependency Audit
       run: |
@@ -307,6 +317,7 @@ jobs:
     - name: Set up Python and uv
       uses: ./.github/actions/setup-python-uv
       with:
+        cache-suffix: "dev-build"
         sync-args: "--group dev --group build"
 
     - name: CLI Smoke Tests
