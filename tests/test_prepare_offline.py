@@ -520,6 +520,23 @@ def test_validate_manifest_fails_closed_on_uv_lock_divergence(mutation: str):
     assert exc_info.value.code == 1
 
 
+def test_validate_manifest_rejects_triton_in_cpu_mode(tmp_path, capsys):
+    """_validate_manifest must exit(1) when triton appears in a CPU manifest."""
+    manifest_with_triton = (
+        _build_mock_requirements() + f"triton==3.9.0 --hash={DUMMY_HASH}\n"
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        _validate_manifest(
+            manifest_with_triton,
+            is_cpu=True,
+            uv_lock_path=tmp_path / "missing.lock",
+        )
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "CUDA/GPU dependency found" in captured.out
+    assert "triton" in captured.out
+
+
 def test_normalize_archive_timestamps_and_extract_preserves_mtime(tmp_path):
     """Verify prepare_offline normalizes wheel/zip timestamps and install_offline preserves them."""
     import os

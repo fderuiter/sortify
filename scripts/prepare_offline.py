@@ -466,7 +466,8 @@ def _validate_manifest(
             name = str(item["name"])
             spec = str(item["spec"])
             if (
-                name.startswith(("nvidia-", "cuda-"))
+                name == "triton"
+                or name.startswith(("nvidia-", "cuda-"))
                 or "+cu" in spec
                 or "cuda" in spec.lower()
             ):

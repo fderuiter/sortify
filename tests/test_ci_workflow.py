@@ -1228,6 +1228,15 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Validate Lockfile and Dependabot Contracts",
+        "ci_needle": "scripts/validate_lockfile_contracts.py --check",
+        "hook_ids": ("validate-lockfile-contracts",),
+        "hook_needle": "scripts/validate_lockfile_contracts.py --check",
+        "agents_needle": "scripts/validate_lockfile_contracts.py --check",
+        "contributing_needle": "scripts/validate_lockfile_contracts.py --check",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Audit TUI Component Catalog Accessibility",
         "ci_needle": "python -m app.ui.catalog --audit-only",
         "hook_ids": ("audit-tui-catalog",),
@@ -1274,7 +1283,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 18
+    assert len(_OFFLINE_CI_GATE_SPECS) == 19
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -1333,7 +1342,7 @@ def _validate_offline_ci_gate_parity(
 
 
 def test_offline_ci_gates_precommit_and_docs_parity():
-    """Verify all 18 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
+    """Verify all 19 offline CI gates stay synchronized across ci.yml, .pre-commit-config.yaml, AGENTS.md, and CONTRIBUTING.md."""
     import copy
 
     repo_root = Path(__file__).resolve().parent.parent

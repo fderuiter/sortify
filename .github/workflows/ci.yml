@@ -269,6 +269,10 @@ jobs:
       run: |
         uv run python scripts/validate_config.py --check
 
+    - name: Validate Lockfile and Dependabot Contracts
+      run: |
+        uv run python scripts/validate_lockfile_contracts.py --check
+
     - name: Audit TUI Component Catalog Accessibility
       env:
         PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
