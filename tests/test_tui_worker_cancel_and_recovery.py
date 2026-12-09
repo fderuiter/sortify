@@ -18,6 +18,7 @@ from app.core.pipeline import PipelineLifecycleState, SortPipeline
 from app.ui.modals.command_palette import CommandPaletteModal
 from app.ui.notifications import NotificationManager
 from app.ui.tui import AutoSorterTUI
+from tests.synthetic_secrets import make_github_pat
 
 pytestmark = [
     pytest.mark.xdist_group(name="tui_snapshots_layout"),
@@ -289,7 +290,7 @@ def test_scan_worker_failure_shows_sanitized_toast_and_recovery_banner_with_retr
         nm.register_handler(captured_events.append)
 
         home_dir = os.path.expanduser("~")
-        leaked_secret = "ghp_1234567890abcdef1234567890abcdef1234"
+        leaked_secret = make_github_pat("1234567890abcdef1234567890abcdef1234")
         raw_err = PermissionError(
             f"Access denied reading {home_dir}/private.txt token={leaked_secret}"
         )
