@@ -10,11 +10,12 @@ on:
   workflow_dispatch:
 
 # A new push or workflow_dispatch cancels superseded in-progress runs on pull
-# requests and feature branches. On main (refs/heads/main), active runs finish
-# intact while only the newest pending run stays queued in ci-main (documentation
-# deployment runs independently in .github/workflows/docs.yml).
+# requests and feature branches. On main (refs/heads/main), each run gets a
+# unique per-run group (ci-main-<run_id>) and executes concurrently without
+# cancelling or queuing behind earlier main runs (documentation deployment
+# runs independently in .github/workflows/docs.yml).
 concurrency:
-  group: ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
+  group: ci-${{ (github.ref == 'refs/heads/main' && format('main-{0}', github.run_id)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref)) || github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege: deny all permissions at workflow level; each job requests only what it needs.

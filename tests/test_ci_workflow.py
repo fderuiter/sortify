@@ -1587,13 +1587,16 @@ def test_ci_and_precommit_isolate_live_link_checks_and_retire_validate_imports()
 
 
 def test_ci_workflow_branch_concurrency_and_main_protection():
-    """Verify pull_request, push, and workflow_dispatch share branch concurrency and cancel superseded runs only off main."""
+    """Verify main runs use per-run concurrency groups while feature branches share groups and cancel superseded runs."""
     workflow = _load_ci_workflow()
     concurrency = workflow.get("concurrency")
     assert isinstance(concurrency, dict), "Missing top-level concurrency in ci.yml"
 
     group = str(concurrency.get("group", ""))
     assert group.startswith("ci-${{"), f"Unexpected concurrency group: {group!r}"
+    # Main runs get unique per-run groups so rapid merges execute concurrently without queued cancellations
+    assert "github.ref == 'refs/heads/main'" in group
+    assert "format('main-{0}', github.run_id)" in group
     # Feature branches share the branch name across pull_request (github.head_ref) and workflow_dispatch (github.ref_name)
     assert "github.head_ref" in group
     assert "github.ref_name" in group
