@@ -1787,6 +1787,16 @@ class IncrementalAnalyzer:
                     pol_action = (
                         str(pol_action_raw).strip().lower() if pol_action_raw else None
                     )
+                    pol_regex = bool(
+                        matched_pol.get("regex", False)
+                        if isinstance(matched_pol, dict)
+                        else getattr(matched_pol, "regex", False)
+                    )
+                    pol_case_sensitive = bool(
+                        matched_pol.get("case_sensitive", False)
+                        if isinstance(matched_pol, dict)
+                        else getattr(matched_pol, "case_sensitive", False)
+                    )
                     pol_priority = _extract_policy_priority(matched_pol)
                     post_unarchive_act = (
                         getattr(matched_pol, "post_unarchive_action", None)
@@ -1877,12 +1887,16 @@ class IncrementalAnalyzer:
                             if post_unarchive_act
                             else None,
                             resolved_post_unarchive_tgt,
+                            pol_regex,
+                            pol_case_sensitive,
                         )
                     )
                     matched_policies_map[f_key] = {
                         "rule": matched_pol,
                         "type": pol_type,
                         "expression": pol_expr,
+                        "regex": pol_regex,
+                        "case_sensitive": pol_case_sensitive,
                         "target_path": resolved_pol_target,
                         "rename_pattern": pol_rename_pat,
                         "resolved_date": f_date,
@@ -2941,6 +2955,8 @@ class IncrementalAnalyzer:
                 pol_action,
                 post_unarchive_act,
                 post_unarchive_tgt,
+                pol_regex,
+                pol_case_sensitive,
             ) in policy_plan_files:
                 if cancel_check and cancel_check():
                     return SortingPlan()
@@ -2950,6 +2966,8 @@ class IncrementalAnalyzer:
                     "routed_by": rule_type,
                     "keyword": expression,
                     "extraction_status": ext_status,
+                    "policy_regex": bool(pol_regex),
+                    "policy_case_sensitive": bool(pol_case_sensitive),
                 }
                 f_date = resolved_dates_map.get(f)
                 if f_date:
@@ -3111,6 +3129,8 @@ class IncrementalAnalyzer:
                 _pol_action,
                 _post_act,
                 _post_tgt,
+                _pol_regex,
+                _pol_case_sensitive,
             ) in policy_plan_files:
                 compliance_targets[f] = target_folder
                 compliance_targets[f.replace("\\", "/")] = target_folder
@@ -3142,6 +3162,8 @@ class IncrementalAnalyzer:
                 pol_action,
                 post_unarchive_act,
                 post_unarchive_tgt,
+                pol_regex,
+                pol_case_sensitive,
             ) in policy_plan_files:
                 if cancel_check and cancel_check():
                     return SortingPlan()
@@ -3153,6 +3175,8 @@ class IncrementalAnalyzer:
                     "routed_by": rule_type,
                     "match": expression,
                     "extraction_status": status,
+                    "policy_regex": bool(pol_regex),
+                    "policy_case_sensitive": bool(pol_case_sensitive),
                 }
                 f_date = resolved_dates_map.get(f)
                 if f_date:
@@ -3269,6 +3293,16 @@ class IncrementalAnalyzer:
                         matched_pol.get("expression")
                         if isinstance(matched_pol, dict)
                         else None
+                    )
+                    info["policy_regex"] = bool(
+                        matched_pol.get("regex", False)
+                        if isinstance(matched_pol, dict)
+                        else getattr(matched_pol, "regex", False)
+                    )
+                    info["policy_case_sensitive"] = bool(
+                        matched_pol.get("case_sensitive", False)
+                        if isinstance(matched_pol, dict)
+                        else getattr(matched_pol, "case_sensitive", False)
                     )
                     pol_priority = _extract_policy_priority(matched_pol)
                     if pol_priority is not None:
