@@ -5,15 +5,22 @@ import pytest
 import yaml
 
 WORKFLOWS = sorted(Path(".github/workflows").glob("*.yml"))
+ACTIONS = sorted(Path(".github/actions").glob("**/action.yml"))
+WORKFLOWS_AND_ACTIONS = [*WORKFLOWS, *ACTIONS]
 FULL_SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
 def _steps(workflow):
     for job in (workflow.get("jobs") or {}).values():
         yield from job.get("steps") or []
+    runs = workflow.get("runs")
+    if isinstance(runs, dict):
+        yield from runs.get("steps") or []
 
 
-@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path", WORKFLOWS_AND_ACTIONS, ids=lambda p: p.relative_to(".github").as_posix()
+)
 def test_third_party_actions_are_pinned_to_commit_shas(path):
     """A tag can be moved to new code; a full commit SHA cannot."""
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -25,19 +32,56 @@ def test_third_party_actions_are_pinned_to_commit_shas(path):
         and not FULL_SHA.match(step["uses"])
     ]
     assert not unpinned, (
-        f"{path.name} uses actions not pinned to a commit SHA: {unpinned}"
+        f"{path.as_posix()} uses actions not pinned to a commit SHA: {unpinned}"
     )
 
 
-@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path", WORKFLOWS_AND_ACTIONS, ids=lambda p: p.relative_to(".github").as_posix()
+)
 def test_setup_uv_pins_an_exact_uv_version(path):
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     for step in _steps(workflow):
         if "astral-sh/setup-uv@" in step.get("uses", ""):
             version = (step.get("with") or {}).get("version", "")
             assert re.fullmatch(r"\d+\.\d+\.\d+", version), (
-                f"{path.name}: setup-uv must pin an exact uv version, got {version!r}"
+                f"{path.as_posix()}: setup-uv must pin an exact uv version, got {version!r}"
             )
+
+
+def test_setup_python_uv_composite_action_centralizes_setup_uv():
+    """All uv workflows must delegate to ./.github/actions/setup-python-uv with pinned toolchain versions."""
+    action_path = Path(".github/actions/setup-python-uv/action.yml")
+    assert action_path.is_file(), "Missing .github/actions/setup-python-uv/action.yml"
+    action = yaml.safe_load(action_path.read_text(encoding="utf-8"))
+    steps = list(_steps(action))
+
+    setup_uv = next(
+        (s for s in steps if "astral-sh/setup-uv@" in s.get("uses", "")), None
+    )
+    assert setup_uv is not None, "Composite action missing astral-sh/setup-uv step"
+    assert FULL_SHA.match(setup_uv["uses"])
+    setup_uv_with = setup_uv.get("with") or {}
+    assert setup_uv_with.get("version") == "0.13.1"
+    assert setup_uv_with.get("enable-cache") is True
+
+    setup_py = next(
+        (s for s in steps if "actions/setup-python@" in s.get("uses", "")), None
+    )
+    assert setup_py is not None, "Composite action missing actions/setup-python step"
+    assert FULL_SHA.match(setup_py["uses"])
+    assert (setup_py.get("with") or {}).get("python-version") == "3.12"
+
+    for wf_path in WORKFLOWS:
+        workflow = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        direct_uv = [
+            s["uses"]
+            for s in _steps(workflow)
+            if "astral-sh/setup-uv@" in s.get("uses", "")
+        ]
+        assert not direct_uv, (
+            f"{wf_path.name} must use ./.github/actions/setup-python-uv instead of direct {direct_uv}"
+        )
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
@@ -187,31 +231,35 @@ def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_mai
     assert "pull_request.head" not in str(checkout_with)
 
 
-@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path", WORKFLOWS_AND_ACTIONS, ids=lambda p: p.relative_to(".github").as_posix()
+)
 def test_uv_sync_enforces_frozen_lockfile(path):
-    """Every uv sync in CI workflows must pass --frozen so uv.lock hashes are enforced."""
+    """Every uv sync in CI workflows and composite actions must pass --frozen so uv.lock hashes are enforced."""
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     for step in _steps(workflow):
         run_script = step.get("run") or ""
         for match in re.finditer(r"(?:^|[;&|\n])\s*uv\s+sync\b([^\n;|&]*)", run_script):
             args = match.group(1)
             assert "--frozen" in args.split(), (
-                f"{path.name}: {step.get('name')!r} runs 'uv sync' without --frozen: {match.group(0).strip()!r}"
+                f"{path.as_posix()}: {step.get('name')!r} runs 'uv sync' without --frozen: {match.group(0).strip()!r}"
             )
 
 
-@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "path", WORKFLOWS_AND_ACTIONS, ids=lambda p: p.relative_to(".github").as_posix()
+)
 def test_workflows_never_use_uv_run_with_unpinned_packages(path):
-    """uv run --with bypasses uv.lock SHA-256 hashes and must never appear in workflows."""
+    """uv run --with bypasses uv.lock SHA-256 hashes and must never appear in workflows or composite actions."""
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     for step in _steps(workflow):
         run_script = step.get("run") or ""
         assert not re.search(
             r"\buv\s+run\b[^\n]*\s--with(?:=|\s|-editable\b|-requirements\b)",
             run_script,
-        ), f"{path.name}: {step.get('name')!r} invokes unpinned 'uv run --with'"
+        ), f"{path.as_posix()}: {step.get('name')!r} invokes unpinned 'uv run --with'"
         assert not re.search(r"\buvx\b", run_script), (
-            f"{path.name}: {step.get('name')!r} invokes unpinned 'uvx'"
+            f"{path.as_posix()}: {step.get('name')!r} invokes unpinned 'uvx'"
         )
 
 
@@ -239,6 +287,7 @@ def test_workflows_declare_readonly_default_permissions(path):
                 "actions/checkout@",
                 "actions/setup-python@",
                 "astral-sh/setup-uv@",
+                "./.github/actions/setup-python-uv",
             )
         )
         for step in _steps(workflow)

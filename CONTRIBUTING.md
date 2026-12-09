@@ -37,6 +37,7 @@ uv run python scripts/check_ty_warnings.py  # 3-OS type check including tests/ a
 SKIP=no-commit-to-branch uv run --no-sync pre-commit run --all-files  # every hook offline without re-syncing .venv, including on main
 uv run python scripts/validate_ruleset.py --check                # verify .github/rulesets/main.json branch-protection invariants
 uv run python scripts/validate_config.py --check                 # verify config schema and pyproject.toml bounds read-only
+uv run python scripts/validate_lockfile_contracts.py --check     # verify CPU PyTorch lockfile routing and Dependabot 0.x isolation read-only
 uv run python scripts/prompt_manifest.py verify --strict         # verify Ed25519-signed .github/AGENTS/ prompt manifest
 uv run python -m app.ui.catalog --audit-only                     # headless accessibility scan of registered TUI screens/modals
 uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile  # verify uv.lock exports a valid hash-pinned offline manifest
@@ -66,6 +67,7 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 | `validate-architecture` | `uv run --no-sync python scripts/validate_architecture.py` | a centralized helper, `Settings` usage, or architecture diagram inventory drifts across `app/`, `scripts/diagram_schema.py`, or `docs/assets/diagrams/` (uses `.cache/sortify-hooks/` AST hash cache; pass `--no-cache` for clean runs) |
 | `deptry` | `uv run --no-sync deptry .` | a declared dependency is unused, an import comes only in transitively, or runtime code imports a dev-only package (exceptions are in `[tool.deptry]` in `pyproject.toml`) |
 | `verify-offline-lockfile` | `uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile` | `uv.lock` fails to export a complete hash-pinned runtime + `ml` manifest with CPU PyTorch wheels, or drifts from `pyproject.toml` |
+| `validate-lockfile-contracts` | `uv run --no-sync python scripts/validate_lockfile_contracts.py --check` | `pyproject.toml` or `uv.lock` drifts from CPU-only PyTorch routing / GPU exclusions (`triton`, `nvidia-*`, `cuda-*`), or `.github/dependabot.yml` omits locked 0.x packages |
 | `audit-tui-catalog` | `uv run --no-sync python -m app.ui.catalog --audit-only` | a registered Textual screen or modal in `app/ui/catalog.py` fails parallel headless accessibility checks (`inspect_tui_component`) |
 
 CI (`.github/workflows/ci.yml`) runs the same checks, a dependency audit and secret scan, then the test suite on Linux (`ubuntu-latest`); cross-OS full test coverage on Windows and macOS runs nightly in `.github/workflows/scheduled-cross-os-tests.yml`, and cross-OS packaging runs in `.github/workflows/release.yml`. The fast suite must keep coverage of `app/` at 70% or above (`--cov-fail-under` in `ci.yml`, including branch coverage). The modules that move, undo and encrypt files must also stay above their own floors in `[tool.sortify.coverage-floors]` in `pyproject.toml`, checked by `scripts/check_coverage_floors.py`. Raise a floor when your tests raise its module. Tests run with a synchronous stand-in for the database write queue; mark a test `@pytest.mark.real_db_worker` to run it against the real asynchronous queue. The aggregate `Required CI` job is the merge gate.
@@ -75,6 +77,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks, a dependency audit and sec
 Read-only `--check` and `--verify` commands never overwrite tracked files on disk. When you change a baseline on purpose, run the explicit sync command and commit the result so reviewers can see the diff:
 
 - **Configuration schema:** `uv run python scripts/validate_config.py --sync` rewrites `app/config_schema.json` from `app/config.py`.
+- **Dependabot 0.x isolation groups:** `uv run python scripts/validate_lockfile_contracts.py --sync-dependabot` updates sorted 0.x package lists in `.github/dependabot.yml` from `uv.lock`.
 - **Generated docs:** `uv run python scripts/generate_docs.py` rewrites the generated pages, `SECURITY.md`, and synchronizes `app/config_schema.json` offline without building `site/` (pass `--build` to also build the MkDocs HTML site and `--live-links` to probe external URLs).
 - **API and CLI signatures:** `uv run python scripts/validate_signatures.py --update`.
 - **TUI snapshots:** `UPDATE_SNAPSHOTS=1 uv run pytest tests/test_visual_snapshots.py -n 0` (rewrites baselines and removes any stale `.svg.actual` files; TUI snapshots run in `uv run pytest -m "not slow"`), then commit `tests/snapshots/tui_svg/`.
