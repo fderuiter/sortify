@@ -18,16 +18,6 @@ from app.ui.modals.rules import ActiveRuleManagerModal, RuleEditModal, RuleImpor
 from app.ui.tui import AutoSorterTUI
 
 
-@pytest.fixture(autouse=True)
-def mock_abandoned_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prevent session recovery modals from interrupting TUI tests."""
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 def _run_cli(args: list[str]) -> tuple[int, str, str]:
     """Run smart-autosorter CLI in a subprocess with keyring disabled."""
     env = dict(os.environ)

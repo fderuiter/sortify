@@ -12,7 +12,6 @@ import pytest
 from textual.widgets import Checkbox, DataTable, Input, Label, Tree
 
 from app.config import AppSettings
-from app.core.db_conn import clear_connection_cache
 from app.core.metadata import (
     MetadataPass,
     derive_learned_pattern_for_files,
@@ -28,19 +27,7 @@ from app.ui.modals.edit import ReassignModal, RenameModal
 from app.ui.modals.rules import ActiveRuleManagerModal
 from app.ui.tui import AutoSorterTUI
 
-
-@pytest.fixture(autouse=True)
-def _clean_env_and_sessions(monkeypatch, tmp_path):
-    """Isolate AUTOSORTER_APP_DIR and suppress abandoned-session prompts."""
-    app_dir = tmp_path / "_autosorter_app"
-    app_dir.mkdir(exist_ok=True)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
-    )
-    yield
-    clear_connection_cache(only_current_and_inactive=False)
+pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 
 
 def _run_cli(

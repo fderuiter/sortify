@@ -18,16 +18,6 @@ from app.ui.tui import AutoSorterTUI
 from tests.synthetic_secrets import make_openai_key
 
 
-@pytest.fixture(autouse=True)
-def _no_abandoned_sessions(monkeypatch):
-    """Prevent session recovery modals from interrupting TUI tests."""
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 def _make_sample_pdf(path: Path, text: str) -> str:
     """Create a 1-page PDF containing embedded text."""
     buf = io.BytesIO()

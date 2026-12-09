@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +51,10 @@ from app.ui.modals.settings import (
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui_snapshots_layout")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_snapshots_layout"),
+    pytest.mark.usefixtures("isolated_tui_env"),
+]
 
 
 class _ModalHostApp(App[None]):
@@ -62,33 +64,6 @@ class _ModalHostApp(App[None]):
         super().__init__()
         self.settings = settings
         self.base_dir = base_dir
-
-
-@pytest.fixture(autouse=True)
-def isolated_tui_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Isolate AppSettings and keyring side effects during headless geometry tests."""
-    import app.config
-    import app.core.session_catalog
-    from app.core.plugin_registry import PluginRegistry
-    from tests.conftest import reset_app_settings_observers
-
-    PluginRegistry.reset_instance()
-    reset_app_settings_observers()
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setattr(app.config, "get_app_dir", lambda: tmp_path)
-    monkeypatch.setattr(
-        app.config.AppSettings, "_trigger_save", lambda self: self._save()
-    )
-    monkeypatch.setattr(app.core.session_catalog, "find_abandoned_sessions", lambda: [])
-    monkeypatch.setattr(Input, "cursor_blink", False)
-
-    for key in list(os.environ.keys()):
-        if key.startswith("AUTOSORTER_") and key != "AUTOSORTER_APP_DIR":
-            monkeypatch.delenv(key, raising=False)
-
-    if hasattr(app.config, "settings"):
-        monkeypatch.delattr(app.config, "settings", raising=False)
 
 
 def _is_visible(widget: Any) -> bool:

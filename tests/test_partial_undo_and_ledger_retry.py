@@ -35,14 +35,11 @@ from app.ui.tui import AutoSorterTUI
 
 @pytest.fixture
 def isolated_app_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_app_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Path]:
     """Isolate AUTOSORTER_APP_DIR and SORTIFY_KEYS_DIR per test."""
-    app_dir = tmp_path / "app_store"
     keys_dir = tmp_path / "keys_store"
-    app_dir.mkdir(parents=True, exist_ok=True)
     keys_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
     monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
     clear_connection_cache()
     yield tmp_path
@@ -183,6 +180,7 @@ def test_selective_undo_settled_on_restart_and_final_move_rolls_back(
     assert rem_cnt == 0
 
 
+@pytest.mark.real_abandoned_sessions
 def test_tui_ctrl_z_after_selective_undo_opens_rollback_modal_without_crash_prompt(
     isolated_app_store: Path,
 ):

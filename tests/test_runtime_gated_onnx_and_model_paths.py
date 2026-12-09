@@ -75,15 +75,9 @@ def _populate_verified_onnx_bundle(model_dir: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+def _isolate_env(isolated_app_dir: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("GENERATIVE_NAMING_PATH", raising=False)
     monkeypatch.delenv("EASYOCR_MODULE_PATH", raising=False)
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
     DownloadManager.reset_instance()
     _VERIFICATION_CACHE.clear()
     yield
