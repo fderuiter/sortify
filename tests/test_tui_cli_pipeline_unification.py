@@ -21,7 +21,7 @@ from app.core.pipeline import (
     PipelineLifecycleState,
     SortPipeline,
     apply_drop_reroot,
-    group_drop_targets,
+    expand_drop_scope_files,
     restore_rerooted_source_dir,
     validate_drop_destination,
 )
@@ -248,14 +248,16 @@ def test_shared_drop_helpers_validation_grouping_and_reroot_restore(
     nested.mkdir(parents=True)
     (nested / "invoice_1.txt").write_text("Invoice billing statement 100")
 
-    groups = group_drop_targets([str(incoming_dir)], settings=settings)
-    assert list(groups.keys()) == [str(incoming_dir)]
-    assert groups[str(incoming_dir)] == [os.path.join("sub", "invoice_1.txt")]
+    group_root, rel_files = expand_drop_scope_files(
+        str(incoming_dir), settings=settings
+    )
+    assert group_root == str(incoming_dir)
+    assert rel_files == [os.path.join("sub", "invoice_1.txt")]
 
     session = AppSession(settings, base_dir=str(incoming_dir))
     try:
         pipeline = SortPipeline(session)
-        plan = pipeline.plan(groups[str(incoming_dir)], dest_dir=resolved_dest)
+        plan = pipeline.plan(rel_files, dest_dir=resolved_dest)
         plan, re_rooted = apply_drop_reroot(
             session, plan, str(incoming_dir), resolved_dest
         )

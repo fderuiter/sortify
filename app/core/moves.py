@@ -29,7 +29,6 @@ DONE = "done"
 VERIFIED = "verified"
 FAILED = "failed"
 EXPORTED_TO_TRASH = "exported_to_trash"
-MOVE_STATES = (INTENT, DONE, VERIFIED, FAILED, EXPORTED_TO_TRASH)
 
 STATUS_PENDING = "PENDING"
 STATUS_ABORTED = "ABORTED"
@@ -762,21 +761,10 @@ def _build_summary_dicts(
     ]
 
 
-def query_session_summaries(db_path: str) -> list[SessionSummaryRow]:
-    """Return ``SessionSummaryRow`` items newest first, counting reversible moves separately from OS Trash exports."""
-    with _gc_disabled():
-        entry = _load_session_summary_entry(db_path)
-        if entry is not None:
-            return list(entry[0])
-        return list(
-            map(SessionSummaryRow._make, _execute_session_summary_cursor(db_path))
-        )
-
-
 def session_summary_dicts(
     db_path: str, *, history_db_path: str | None = None
 ) -> list[dict[str, Any]]:
-    """Build standard session summary dicts from ``query_session_summaries``."""
+    """Return standard session summary dicts newest first, counting reversible moves separately from OS Trash exports."""
     with _gc_disabled():
         entry = _load_session_summary_entry(db_path)
         if entry is not None:
