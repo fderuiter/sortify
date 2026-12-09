@@ -942,6 +942,9 @@ async def test_rule_edit_modal_extension_validation_and_live_preview(tmp_path):
         )
         app.push_screen(editor)
         await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
         await pilot.pause()
 
         assert editor.initial_kind == "extension"
