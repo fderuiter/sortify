@@ -669,60 +669,40 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     clustering_section.border_title = "Clustering Limits"
                     with clustering_section:
                         with Horizontal(classes="settings-row"):
-                            with Vertical(classes="settings-field-col"):
-                                yield Label(
-                                    "Max Depth (1-10):",
-                                    classes="field-label",
-                                )
-                                max_depth_str = str(
-                                    getattr(self.settings, "MAX_DEPTH", 5)
-                                )
-                                inp_max_depth = Input(
-                                    value=max_depth_str,
-                                    placeholder="5",
-                                    id="input-max-depth",
-                                )
-                                inp_max_depth.tooltip = (
+                            yield self._compose_numeric_field_col(
+                                label="Max Depth (1-10):",
+                                setting_attr="MAX_DEPTH",
+                                default=5,
+                                placeholder="5",
+                                input_id="input-max-depth",
+                                tooltip=(
                                     "Maximum directory recursion depth for "
                                     "hierarchical clustering (1 to 10)"
-                                )
-                                yield inp_max_depth
-                            with Vertical(classes="settings-field-col"):
-                                yield Label(
-                                    "Max Terms (1-10):",
-                                    classes="field-label",
-                                )
-                                max_feat_str = str(
-                                    getattr(self.settings, "MAX_FEATURES", 3)
-                                )
-                                inp_max_feat = Input(
-                                    value=max_feat_str,
-                                    placeholder="3",
-                                    id="input-max-features",
-                                )
-                                inp_max_feat.tooltip = (
+                                ),
+                            )
+                            yield self._compose_numeric_field_col(
+                                label="Max Terms (1-10):",
+                                setting_attr="MAX_FEATURES",
+                                default=3,
+                                placeholder="3",
+                                input_id="input-max-features",
+                                tooltip=(
                                     "Maximum TF-IDF keyword terms combined when "
                                     "naming generated cluster folders (1 to 10)"
-                                )
-                                yield inp_max_feat
-                            with Vertical(classes="settings-field-col-last"):
-                                yield Label(
-                                    "Coherence (0-1):",
-                                    classes="field-label",
-                                )
-                                coh_str = str(
-                                    getattr(self.settings, "COHERENCE_THRESHOLD", 0.5)
-                                )
-                                inp_coh = Input(
-                                    value=coh_str,
-                                    placeholder="0.5",
-                                    id="input-coherence-threshold",
-                                )
-                                inp_coh.tooltip = (
+                                ),
+                            )
+                            yield self._compose_numeric_field_col(
+                                label="Coherence (0-1):",
+                                setting_attr="COHERENCE_THRESHOLD",
+                                default=0.5,
+                                placeholder="0.5",
+                                input_id="input-coherence-threshold",
+                                tooltip=(
                                     "Minimum semantic similarity coherence score "
                                     "(0.0 to 1.0) required to form a topic cluster"
-                                )
-                                yield inp_coh
+                                ),
+                                is_last=True,
+                            )
 
                 with TabPane(
                     "AI & Privacy Settings",
@@ -1050,42 +1030,29 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         )
 
                         with Horizontal(classes="settings-row"):
-                            with Vertical(classes="settings-field-col"):
-                                yield Label(
-                                    "Visual Timeout (seconds):",
-                                    classes="field-label",
-                                )
-                                vis_timeout_str = str(
-                                    getattr(self.settings, "VISUAL_TIMEOUT", 30)
-                                )
-                                inp_vis_timeout = Input(
-                                    value=vis_timeout_str,
-                                    placeholder="30",
-                                    id="input-visual-timeout",
-                                )
-                                inp_vis_timeout.tooltip = (
+                            yield self._compose_numeric_field_col(
+                                label="Visual Timeout (seconds):",
+                                setting_attr="VISUAL_TIMEOUT",
+                                default=30,
+                                placeholder="30",
+                                input_id="input-visual-timeout",
+                                tooltip=(
                                     "Per-file timeout in seconds (> 0) for OCR "
                                     "and vision model extraction"
-                                )
-                                yield inp_vis_timeout
-                            with Vertical(classes="settings-field-col-last"):
-                                yield Label(
-                                    "Image Max Dimension (px):",
-                                    classes="field-label",
-                                )
-                                img_max_dim_str = str(
-                                    getattr(self.settings, "IMAGE_MAX_DIMENSION", 1000)
-                                )
-                                inp_img_max_dim = Input(
-                                    value=img_max_dim_str,
-                                    placeholder="1000",
-                                    id="input-image-max-dimension",
-                                )
-                                inp_img_max_dim.tooltip = (
+                                ),
+                            )
+                            yield self._compose_numeric_field_col(
+                                label="Image Max Dimension (px):",
+                                setting_attr="IMAGE_MAX_DIMENSION",
+                                default=1000,
+                                placeholder="1000",
+                                input_id="input-image-max-dimension",
+                                tooltip=(
                                     "Maximum width or height in pixels (> 0) "
                                     "before downscaling images for OCR/vision"
-                                )
-                                yield inp_img_max_dim
+                                ),
+                                is_last=True,
+                            )
 
                         yield Label(
                             "PDF Text Density Threshold (chars/page):",
@@ -1151,53 +1118,40 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     tabular_section.border_title = "Tabular Extraction Limits"
                     with tabular_section:
                         with Horizontal(classes="settings-row"):
-                            with Vertical(classes="settings-field-col"):
-                                yield Label("Max Sheets:", classes="field-label")
-                                tab_sheets_str = str(
-                                    getattr(self.settings, "TABULAR_MAX_SHEETS", 10)
-                                )
-                                inp_tab_sheets = Input(
-                                    value=tab_sheets_str,
-                                    placeholder="10",
-                                    id="input-tabular-max-sheets",
-                                )
-                                inp_tab_sheets.tooltip = (
+                            yield self._compose_numeric_field_col(
+                                label="Max Sheets:",
+                                setting_attr="TABULAR_MAX_SHEETS",
+                                default=10,
+                                placeholder="10",
+                                input_id="input-tabular-max-sheets",
+                                tooltip=(
                                     "Maximum workbook sheets (> 0) sampled per "
                                     "spreadsheet during tabular extraction"
-                                )
-                                yield inp_tab_sheets
-                            with Vertical(classes="settings-field-col"):
-                                yield Label("Max Rows:", classes="field-label")
-                                tab_rows_str = str(
-                                    getattr(self.settings, "TABULAR_MAX_ROWS", 10000)
-                                )
-                                inp_tab_rows = Input(
-                                    value=tab_rows_str,
-                                    placeholder="10000",
-                                    id="input-tabular-max-rows",
-                                )
-                                inp_tab_rows.tooltip = (
+                                ),
+                            )
+                            yield self._compose_numeric_field_col(
+                                label="Max Rows:",
+                                setting_attr="TABULAR_MAX_ROWS",
+                                default=10000,
+                                placeholder="10000",
+                                input_id="input-tabular-max-rows",
+                                tooltip=(
                                     "Maximum rows (> 0) read per sheet or CSV "
                                     "during tabular extraction"
-                                )
-                                yield inp_tab_rows
-                            with Vertical(classes="settings-field-col-last"):
-                                yield Label("Max Characters:", classes="field-label")
-                                tab_chars_str = str(
-                                    getattr(
-                                        self.settings, "TABULAR_MAX_CHARACTERS", 50000
-                                    )
-                                )
-                                inp_tab_chars = Input(
-                                    value=tab_chars_str,
-                                    placeholder="50000",
-                                    id="input-tabular-max-characters",
-                                )
-                                inp_tab_chars.tooltip = (
+                                ),
+                            )
+                            yield self._compose_numeric_field_col(
+                                label="Max Characters:",
+                                setting_attr="TABULAR_MAX_CHARACTERS",
+                                default=50000,
+                                placeholder="50000",
+                                input_id="input-tabular-max-characters",
+                                tooltip=(
                                     "Maximum total extracted characters (> 0) "
                                     "retained per tabular document"
-                                )
-                                yield inp_tab_chars
+                                ),
+                                is_last=True,
+                            )
 
                 with TabPane(
                     "Watchers",
@@ -1657,6 +1611,133 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             err_lbl.update("")
             err_lbl.add_class("hidden")
 
+    def _compose_numeric_field_col(
+        self,
+        *,
+        label: str,
+        setting_attr: str,
+        default: int | float,
+        placeholder: str,
+        input_id: str,
+        tooltip: str,
+        is_last: bool = False,
+    ) -> Vertical:
+        """Build a labeled numeric Input column for horizontal settings rows."""
+        col_class = "settings-field-col-last" if is_last else "settings-field-col"
+        inp = Input(
+            value=str(getattr(self.settings, setting_attr, default)),
+            placeholder=placeholder,
+            id=input_id,
+        )
+        inp.tooltip = tooltip
+        return Vertical(
+            Label(label, classes="field-label"),
+            inp,
+            classes=col_class,
+        )
+
+    def _read_switch_value(
+        self,
+        selector: str,
+        setting_attr: str | None = None,
+        *,
+        default: bool = False,
+    ) -> bool:
+        """Read a Switch widget boolean value, falling back to settings or default."""
+        try:
+            return bool(self.query_one(selector, Switch).value)
+        except (NoMatches, LookupError, AttributeError):
+            if setting_attr is not None:
+                return bool(getattr(self.settings, setting_attr, default))
+            return bool(default)
+
+    def _read_select_setting(
+        self,
+        selector: str,
+        setting_attr: str,
+        default: str,
+    ) -> str:
+        """Read a Select widget string value, falling back to settings or default."""
+        fallback = str(getattr(self.settings, setting_attr, default) or default)
+        try:
+            return _read_select_value(self.query_one(selector, Select), fallback)
+        except (NoMatches, LookupError, AttributeError):
+            return fallback
+
+    def _read_input_text(
+        self,
+        selector: str,
+        setting_attr: str | None = None,
+        *,
+        default: str = "",
+        strip: bool = True,
+    ) -> str:
+        """Read an Input widget text value, falling back to settings or default."""
+        try:
+            raw = self.query_one(selector, Input).value
+        except (NoMatches, LookupError, AttributeError):
+            if setting_attr is not None:
+                raw_attr = getattr(self.settings, setting_attr, default)
+                raw = default if raw_attr is None else str(raw_attr)
+            else:
+                raw = default
+        return raw.strip() if strip else raw
+
+    def _parse_int_setting(
+        self,
+        selector: str,
+        setting_attr: str,
+        *,
+        default: int,
+        error_message: str,
+        min_value: int | None = None,
+        max_value: int | None = None,
+    ) -> int | None:
+        """Read, parse, and validate a bounded integer Input setting."""
+        raw = self._read_input_text(selector, setting_attr, default=str(default))
+        try:
+            val = int(raw)
+        except ValueError:
+            self._report_settings_error(error_message.replace("{value}", raw))
+            return None
+        if (min_value is not None and val < min_value) or (
+            max_value is not None and val > max_value
+        ):
+            self._report_settings_error(error_message.replace("{value}", raw))
+            return None
+        return val
+
+    def _parse_float_setting(
+        self,
+        selector: str,
+        setting_attr: str,
+        *,
+        default: float,
+        error_message: str,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        exclusive_min: bool = False,
+    ) -> float | None:
+        """Read, parse, and validate a finite bounded float Input setting."""
+        raw = self._read_input_text(selector, setting_attr, default=str(default))
+        try:
+            val = float(raw)
+        except ValueError:
+            self._report_settings_error(error_message.replace("{value}", raw))
+            return None
+        if not math.isfinite(val):
+            self._report_settings_error(error_message.replace("{value}", raw))
+            return None
+        if min_value is not None and (
+            val <= min_value if exclusive_min else val < min_value
+        ):
+            self._report_settings_error(error_message.replace("{value}", raw))
+            return None
+        if max_value is not None and val > max_value:
+            self._report_settings_error(error_message.replace("{value}", raw))
+            return None
+        return val
+
     def _report_settings_error(self, message: str) -> None:
         """Show inline validation error, contextual Help button, and screen-reader announcement."""
         help_url = f"{TROUBLESHOOTING_URL}#settings-configuration"
@@ -1676,7 +1757,15 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Save settings and dismiss modal."""
         from app.config import Settings
 
-        p_str = self.query_one("#input-protected", Input).value
+        p_str = self._read_input_text(
+            "#input-protected",
+            default=", ".join(
+                str(p)
+                for p in (getattr(self.settings, "PROTECTED_PATHS", []) or [])
+                if p
+            ),
+            strip=False,
+        )
         raw_p_list = [p.strip() for p in p_str.split(",") if p.strip()]
         expanded_p_list = [
             os.path.expanduser(p) if p.startswith("~") else p for p in raw_p_list
@@ -1687,7 +1776,15 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._report_settings_error(str(e))
             return
 
-        i_str = self.query_one("#input-ignored", Input).value
+        i_str = self._read_input_text(
+            "#input-ignored",
+            default=", ".join(
+                str(i)
+                for i in (getattr(self.settings, "IGNORED_EXTENSIONS", []) or [])
+                if i
+            ),
+            strip=False,
+        )
         raw_i_list = [i.strip() for i in i_str.split(",") if i.strip()]
         try:
             i_list = Settings.validate_ignored_extensions(raw_i_list)
@@ -1695,66 +1792,61 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._report_settings_error(str(e))
             return
 
-        try:
-            ign_dirs_raw = self.query_one("#input-ignored-dirs", Input).value
-            raw_ign_dirs = [d.strip() for d in ign_dirs_raw.split(",") if d.strip()]
-        except (NoMatches, LookupError, AttributeError):
-            existing_ign_dirs = getattr(self.settings, "IGNORED_DIRS", []) or []
-            raw_ign_dirs = [str(d) for d in existing_ign_dirs if d]
+        ign_dirs_raw = self._read_input_text(
+            "#input-ignored-dirs",
+            default=", ".join(
+                str(d) for d in (getattr(self.settings, "IGNORED_DIRS", []) or []) if d
+            ),
+            strip=False,
+        )
+        raw_ign_dirs = [d.strip() for d in ign_dirs_raw.split(",") if d.strip()]
         try:
             ign_dirs_list = Settings.validate_ignored_dirs(raw_ign_dirs)
         except ValueError as e:
             self._report_settings_error(str(e))
             return
 
-        try:
-            protect_project_dirs = bool(
-                self.query_one("#switch-protect-project-dirs", Switch).value
-            )
-        except (NoMatches, LookupError, AttributeError):
-            protect_project_dirs = bool(
-                getattr(self.settings, "PROTECT_PROJECT_DIRS", True)
-            )
-        try:
-            respect_sortifyignore = bool(
-                self.query_one("#switch-respect-sortifyignore", Switch).value
-            )
-        except (NoMatches, LookupError, AttributeError):
-            respect_sortifyignore = bool(
-                getattr(self.settings, "RESPECT_SORTIFYIGNORE", True)
-            )
+        protect_project_dirs = self._read_switch_value(
+            "#switch-protect-project-dirs", "PROTECT_PROJECT_DIRS", default=True
+        )
+        respect_sortifyignore = self._read_switch_value(
+            "#switch-respect-sortifyignore", "RESPECT_SORTIFYIGNORE", default=True
+        )
 
-        try:
-            conc_val = self.query_one("#input-concurrency", Input).value.strip()
-            conc = int(conc_val)
-            if not (1 <= conc <= 64):
-                raise ValueError("Worker concurrency must be between 1 and 64.")
-        except ValueError as e:
-            self._report_settings_error(str(e))
+        conc = self._parse_int_setting(
+            "#input-concurrency",
+            "MAX_WORKERS",
+            default=4,
+            min_value=1,
+            max_value=64,
+            error_message="Worker concurrency must be between 1 and 64.",
+        )
+        if conc is None:
             return
 
-        try:
-            max_f_val = self.query_one("#input-max-folders", Input).value.strip()
-            max_f = int(max_f_val)
-            if not (1 <= max_f <= 50):
-                raise ValueError("Max folders must be between 1 and 50.")
-        except ValueError as e:
-            self._report_settings_error(str(e))
+        max_f = self._parse_int_setting(
+            "#input-max-folders",
+            "MAX_FOLDERS",
+            default=12,
+            min_value=1,
+            max_value=50,
+            error_message="Max folders must be between 1 and 50.",
+        )
+        if max_f is None:
             return
 
-        try:
-            density_val_str = self.query_one(
-                "#input-pdf-density-threshold", Input
-            ).value.strip()
-            pdf_density = int(density_val_str)
-            if pdf_density < 0:
-                raise ValueError("PDF text density threshold must be non-negative.")
-        except ValueError as e:
-            self._report_settings_error(str(e))
+        pdf_density = self._parse_int_setting(
+            "#input-pdf-density-threshold",
+            "PDF_TEXT_DENSITY_THRESHOLD",
+            default=50,
+            min_value=0,
+            error_message="PDF text density threshold must be non-negative.",
+        )
+        if pdf_density is None:
             return
 
-        strat = _read_select_value(
-            self.query_one("#select-strategy", Select), "default"
+        strat = self._read_select_setting(
+            "#select-strategy", "SORTING_STRATEGY", "default"
         )
         if strat == "generative" and not self._generative_ready:
             self._report_settings_error(
@@ -1763,70 +1855,39 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
             return
 
-        try:
-            clin_renaming = self.query_one("#switch-clinical-renaming", Switch).value
-        except Exception:
-            clin_renaming = bool(
-                getattr(self.settings, "CLINICAL_SMART_RENAMING", False)
-            )
-        try:
-            ctx_renaming = self.query_one("#switch-contextual-renaming", Switch).value
-        except Exception:
-            ctx_renaming = bool(getattr(self.settings, "CONTEXTUAL_RENAMING", False))
-        try:
-            speak = self.query_one("#switch-speak-announcements", Switch).value
-        except Exception:
-            speak = bool(getattr(self.settings, "SPEAK_ANNOUNCEMENTS", False))
-        try:
-            char_shortcuts = self.query_one(
-                "#switch-character-key-shortcuts", Switch
-            ).value
-        except Exception:
-            char_shortcuts = bool(
-                getattr(self.settings, "ENABLE_CHARACTER_KEY_SHORTCUTS", True)
-            )
-        try:
-            ai_consent = self.query_one("#switch-ai-consent", Switch).value
-        except Exception:
-            ai_consent = bool(getattr(self.settings, "AI_CONSENT_GRANTED", False))
+        clin_renaming = self._read_switch_value(
+            "#switch-clinical-renaming", "CLINICAL_SMART_RENAMING", default=False
+        )
+        ctx_renaming = self._read_switch_value(
+            "#switch-contextual-renaming", "CONTEXTUAL_RENAMING", default=False
+        )
+        speak = self._read_switch_value(
+            "#switch-speak-announcements", "SPEAK_ANNOUNCEMENTS", default=False
+        )
+        char_shortcuts = self._read_switch_value(
+            "#switch-character-key-shortcuts",
+            "ENABLE_CHARACTER_KEY_SHORTCUTS",
+            default=True,
+        )
+        ai_consent = self._read_switch_value(
+            "#switch-ai-consent", "AI_CONSENT_GRANTED", default=False
+        )
 
-        try:
-            conflict_pol = _read_select_value(
-                self.query_one("#select-conflict-policy", Select), "rename"
-            )
-        except Exception:
-            conflict_pol = getattr(self.settings, "CONFLICT_POLICY", "rename")
+        conflict_pol = self._read_select_setting(
+            "#select-conflict-policy", "CONFLICT_POLICY", "rename"
+        )
+        duplicate_action = self._read_select_setting(
+            "#select-duplicate-action", "DUPLICATE_ACTION", "off"
+        )
+        detect_original_by = self._read_select_setting(
+            "#select-detect-original-by", "DETECT_ORIGINAL_BY", "first_seen"
+        )
 
-        try:
-            duplicate_action = _read_select_value(
-                self.query_one("#select-duplicate-action", Select),
-                str(getattr(self.settings, "DUPLICATE_ACTION", "off") or "off"),
-            )
-        except Exception:
-            duplicate_action = str(
-                getattr(self.settings, "DUPLICATE_ACTION", "off") or "off"
-            )
-
-        try:
-            detect_original_by = _read_select_value(
-                self.query_one("#select-detect-original-by", Select),
-                str(
-                    getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen")
-                    or "first_seen"
-                ),
-            )
-        except Exception:
-            detect_original_by = str(
-                getattr(self.settings, "DETECT_ORIGINAL_BY", "first_seen")
-                or "first_seen"
-            )
-
-        try:
-            q_dir_raw = self.query_one("#input-quarantine-dir", Input).value.strip()
-        except Exception:
-            q_dir_raw = getattr(
-                self.settings, "QUARANTINE_DIR_NAME", "_Compliance_Quarantine"
-            )
+        q_dir_raw = self._read_input_text(
+            "#input-quarantine-dir",
+            "QUARANTINE_DIR_NAME",
+            default="_Compliance_Quarantine",
+        )
         q_dir_str = q_dir_raw or "_Compliance_Quarantine"
         from app.core.path_utils import validate_target_path
 
@@ -1840,25 +1901,24 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._report_settings_error(f"Invalid quarantine folder name: {e}")
             return
 
+        existing_ratings_upper = {
+            str(r).upper()
+            for r in (getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or [])
+            if r
+        }
         existing_ratings = [
             str(r).upper()
             for r in (getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or [])
             if r and str(r).upper() not in ("CRITICAL", "HIGH")
         ]
-        try:
-            q_crit = self.query_one("#switch-quarantine-critical", Switch).value
-        except Exception:
-            q_crit = "CRITICAL" in {
-                str(r).upper()
-                for r in (getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or [])
-            }
-        try:
-            q_high = self.query_one("#switch-quarantine-high", Switch).value
-        except Exception:
-            q_high = "HIGH" in {
-                str(r).upper()
-                for r in (getattr(self.settings, "AUTO_QUARANTINE_RATINGS", []) or [])
-            }
+        q_crit = self._read_switch_value(
+            "#switch-quarantine-critical",
+            default="CRITICAL" in existing_ratings_upper,
+        )
+        q_high = self._read_switch_value(
+            "#switch-quarantine-high",
+            default="HIGH" in existing_ratings_upper,
+        )
         auto_quarantine_ratings: list[str] = []
         if q_crit:
             auto_quarantine_ratings.append("CRITICAL")
@@ -1868,32 +1928,24 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if extra_r not in auto_quarantine_ratings:
                 auto_quarantine_ratings.append(extra_r)
 
-        try:
-            cleanup_empty = self.query_one(
-                "#switch-cleanup-empty-folders", Switch
-            ).value
-        except Exception:
-            cleanup_empty = bool(getattr(self.settings, "CLEANUP_EMPTY_FOLDERS", True))
-        try:
-            preserve_hier = self.query_one("#switch-preserve-hierarchy", Switch).value
-        except Exception:
-            preserve_hier = bool(getattr(self.settings, "PRESERVE_HIERARCHY", False))
+        cleanup_empty = self._read_switch_value(
+            "#switch-cleanup-empty-folders", "CLEANUP_EMPTY_FOLDERS", default=True
+        )
+        preserve_hier = self._read_switch_value(
+            "#switch-preserve-hierarchy", "PRESERVE_HIERARCHY", default=False
+        )
 
-        try:
-            scan_depth_str = self.query_one(
-                "#input-scan-max-depth", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            scan_depth_str = str(getattr(self.settings, "SCAN_MAX_DEPTH", 0))
-        try:
-            scan_max_depth = int(scan_depth_str)
-            if not (0 <= scan_max_depth <= 20):
-                raise ValueError("Max Scan Depth must be between 0 and 20.")
-        except ValueError:
-            self._report_settings_error(
-                f"Invalid Max Scan Depth '{scan_depth_str}'. "
-                "Expected an integer from 0 to 20."
-            )
+        scan_max_depth = self._parse_int_setting(
+            "#input-scan-max-depth",
+            "SCAN_MAX_DEPTH",
+            default=0,
+            min_value=0,
+            max_value=20,
+            error_message=(
+                "Invalid Max Scan Depth '{value}'. Expected an integer from 0 to 20."
+            ),
+        )
+        if scan_max_depth is None:
             return
 
         if preserve_hier and scan_max_depth == 0:
@@ -1919,12 +1971,9 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     self.query_one("#input-scan-max-depth", Input).focus()
                 return
 
-        try:
-            rename_pat_raw = self.query_one(
-                "#input-rename-pattern", Input
-            ).value.strip()
-        except Exception:
-            rename_pat_raw = str(getattr(self.settings, "RENAME_PATTERN", "") or "")
+        rename_pat_raw = self._read_input_text(
+            "#input-rename-pattern", "RENAME_PATTERN", default=""
+        )
         if rename_pat_raw:
             from app.core.path_utils import ILLEGAL_PATH_CHARS_SET
 
@@ -1948,22 +1997,17 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._staged_consent_revocation = False
             self._execute_scrub_and_purge()
 
-        try:
-            sw_ai_assisted_val = bool(
-                self.query_one("#switch-ai-assisted-naming", Switch).value
-            )
-        except (NoMatches, LookupError, AttributeError):
-            sw_ai_assisted_val = bool(
-                getattr(self.settings, "AI_ASSISTED_NAMING", False)
-            )
+        sw_ai_assisted_val = self._read_switch_value(
+            "#switch-ai-assisted-naming", "AI_ASSISTED_NAMING", default=False
+        )
 
         ai_assisted_naming = bool(ai_consent and sw_ai_assisted_val)
 
-        try:
-            watch_raw = self.query_one("#input-watch-directories", Input).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            existing_watch = getattr(self.settings, "WATCH_DIRECTORIES", []) or []
-            watch_raw = ", ".join(existing_watch)
+        existing_watch = getattr(self.settings, "WATCH_DIRECTORIES", []) or []
+        watch_raw = self._read_input_text(
+            "#input-watch-directories",
+            default=", ".join(existing_watch),
+        )
         watch_list: list[str] = []
         if watch_raw:
             seen_watch: set[str] = set()
@@ -1988,261 +2032,186 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     seen_watch.add(w_key)
                     watch_list.append(norm_w)
 
-        try:
-            debounce_str = self.query_one("#input-debounce-delay", Input).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            debounce_str = str(getattr(self.settings, "DEBOUNCE_DELAY", 0.6))
-        try:
-            max_debounce_str = self.query_one(
-                "#input-max-debounce-delay", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            max_debounce_str = str(getattr(self.settings, "MAX_DEBOUNCE_DELAY", 5.0))
-        try:
-            debounce_delay = float(debounce_str)
-            max_debounce_delay = float(max_debounce_str)
-            if debounce_delay <= 0.0 or max_debounce_delay <= 0.0:
-                raise ValueError("Debounce delays must be greater than 0.")
-            if debounce_delay > max_debounce_delay:
-                raise ValueError("Debounce delay cannot exceed Max Debounce delay.")
-        except ValueError as err:
-            self._report_settings_error(f"Invalid daemon debounce timing: {err}")
+        debounce_delay = self._parse_float_setting(
+            "#input-debounce-delay",
+            "DEBOUNCE_DELAY",
+            default=0.6,
+            min_value=0.0,
+            exclusive_min=True,
+            error_message="Invalid daemon debounce timing: Debounce delays must be greater than 0.",
+        )
+        if debounce_delay is None:
             return
 
-        try:
-            move_error_policy = _read_select_value(
-                self.query_one("#select-move-error-policy", Select),
-                str(
-                    getattr(self.settings, "MOVE_ERROR_POLICY", "rollback")
-                    or "rollback"
-                ),
+        max_debounce_delay = self._parse_float_setting(
+            "#input-max-debounce-delay",
+            "MAX_DEBOUNCE_DELAY",
+            default=5.0,
+            min_value=0.0,
+            exclusive_min=True,
+            error_message="Invalid daemon debounce timing: Debounce delays must be greater than 0.",
+        )
+        if max_debounce_delay is None:
+            return
+
+        if debounce_delay > max_debounce_delay:
+            self._report_settings_error(
+                "Invalid daemon debounce timing: Debounce delay cannot exceed Max Debounce delay."
             )
-        except (NoMatches, LookupError, AttributeError):
-            move_error_policy = str(
-                getattr(self.settings, "MOVE_ERROR_POLICY", "rollback") or "rollback"
+            return
+
+        move_error_policy = (
+            self._read_select_setting(
+                "#select-move-error-policy", "MOVE_ERROR_POLICY", "rollback"
             )
-        move_error_policy = move_error_policy.strip().lower()
+            .strip()
+            .lower()
+        )
         if move_error_policy not in ("rollback", "partial_commit"):
             self._report_settings_error(
                 "Move Error Policy must be 'rollback' or 'partial_commit'."
             )
             return
 
-        try:
-            retention_str = self.query_one(
-                "#input-snapshot-retention-days", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            retention_str = str(getattr(self.settings, "SNAPSHOT_RETENTION_DAYS", 30))
-        try:
-            snapshot_retention_days = int(retention_str)
-            if snapshot_retention_days <= 0:
-                raise ValueError("Snapshot Retention Days must be greater than 0.")
-        except ValueError:
-            self._report_settings_error(
-                "Snapshot Retention Days must be an integer greater than 0."
-            )
+        snapshot_retention_days = self._parse_int_setting(
+            "#input-snapshot-retention-days",
+            "SNAPSHOT_RETENTION_DAYS",
+            default=30,
+            min_value=1,
+            error_message="Snapshot Retention Days must be an integer greater than 0.",
+        )
+        if snapshot_retention_days is None:
             return
 
-        try:
-            max_depth_str = self.query_one("#input-max-depth", Input).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            max_depth_str = str(getattr(self.settings, "MAX_DEPTH", 5))
-        try:
-            max_depth = int(max_depth_str)
-            if not (1 <= max_depth <= 10):
-                raise ValueError("Max Clustering Depth must be between 1 and 10.")
-        except ValueError:
-            self._report_settings_error(
-                "Max Clustering Depth must be an integer between 1 and 10."
-            )
+        max_depth = self._parse_int_setting(
+            "#input-max-depth",
+            "MAX_DEPTH",
+            default=5,
+            min_value=1,
+            max_value=10,
+            error_message="Max Clustering Depth must be an integer between 1 and 10.",
+        )
+        if max_depth is None:
             return
 
-        try:
-            max_features_str = self.query_one(
-                "#input-max-features", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            max_features_str = str(getattr(self.settings, "MAX_FEATURES", 3))
-        try:
-            max_features = int(max_features_str)
-            if not (1 <= max_features <= 10):
-                raise ValueError("Max Folder Name Terms must be between 1 and 10.")
-        except ValueError:
-            self._report_settings_error(
-                "Max Folder Name Terms must be an integer between 1 and 10."
-            )
+        max_features = self._parse_int_setting(
+            "#input-max-features",
+            "MAX_FEATURES",
+            default=3,
+            min_value=1,
+            max_value=10,
+            error_message="Max Folder Name Terms must be an integer between 1 and 10.",
+        )
+        if max_features is None:
             return
 
-        try:
-            coherence_str = self.query_one(
-                "#input-coherence-threshold", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            coherence_str = str(getattr(self.settings, "COHERENCE_THRESHOLD", 0.5))
-        try:
-            coherence_threshold = float(coherence_str)
-            if not math.isfinite(coherence_threshold) or not (
-                0.0 <= coherence_threshold <= 1.0
-            ):
-                raise ValueError("Coherence Threshold must be between 0.0 and 1.0.")
-        except ValueError:
-            self._report_settings_error(
-                "Coherence Threshold must be a number between 0.0 and 1.0."
-            )
+        coherence_threshold = self._parse_float_setting(
+            "#input-coherence-threshold",
+            "COHERENCE_THRESHOLD",
+            default=0.5,
+            min_value=0.0,
+            max_value=1.0,
+            error_message="Coherence Threshold must be a number between 0.0 and 1.0.",
+        )
+        if coherence_threshold is None:
             return
 
-        try:
-            model_threads_str = self.query_one(
-                "#input-model-threads", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            model_threads_str = str(getattr(self.settings, "MODEL_THREADS", 2))
-        try:
-            model_threads = int(model_threads_str)
-            if not (1 <= model_threads <= 32):
-                raise ValueError("Model Inference Threads must be between 1 and 32.")
-        except ValueError:
-            self._report_settings_error(
-                "Model Inference Threads must be an integer between 1 and 32."
-            )
+        model_threads = self._parse_int_setting(
+            "#input-model-threads",
+            "MODEL_THREADS",
+            default=2,
+            min_value=1,
+            max_value=32,
+            error_message="Model Inference Threads must be an integer between 1 and 32.",
+        )
+        if model_threads is None:
             return
 
-        try:
-            vision_engine_raw = _read_select_value(
-                self.query_one("#select-vision-engine", Select),
-                str(getattr(self.settings, "VISION_ENGINE", "easyocr") or "easyocr"),
-            )
-        except (NoMatches, LookupError, AttributeError):
-            vision_engine_raw = str(
-                getattr(self.settings, "VISION_ENGINE", "easyocr") or "easyocr"
-            )
+        vision_engine_raw = self._read_select_setting(
+            "#select-vision-engine", "VISION_ENGINE", "easyocr"
+        )
         try:
             vision_engine = Settings.validate_vision_engine(vision_engine_raw)
         except ValueError as err:
             self._report_settings_error(str(err))
             return
 
-        try:
-            ocr_languages_raw = self.query_one(
-                "#input-ocr-languages", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            ocr_languages_raw = str(getattr(self.settings, "OCR_LANGUAGES", "en"))
+        ocr_languages_raw = self._read_input_text(
+            "#input-ocr-languages", "OCR_LANGUAGES", default="en"
+        )
         try:
             ocr_languages = Settings.validate_ocr_languages(ocr_languages_raw)
         except ValueError as err:
             self._report_settings_error(str(err))
             return
 
-        try:
-            ocr_gpu_enabled = bool(
-                self.query_one("#switch-ocr-gpu-enabled", Switch).value
-            )
-        except (NoMatches, LookupError, AttributeError):
-            ocr_gpu_enabled = bool(getattr(self.settings, "OCR_GPU_ENABLED", False))
+        ocr_gpu_enabled = self._read_switch_value(
+            "#switch-ocr-gpu-enabled", "OCR_GPU_ENABLED", default=False
+        )
 
-        try:
-            visual_timeout_str = self.query_one(
-                "#input-visual-timeout", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            visual_timeout_str = str(getattr(self.settings, "VISUAL_TIMEOUT", 30))
-        try:
-            visual_timeout = int(visual_timeout_str)
-            if visual_timeout <= 0:
-                raise ValueError("Visual Timeout must be greater than 0.")
-        except ValueError:
-            self._report_settings_error(
-                "Visual Timeout must be an integer greater than 0."
-            )
+        visual_timeout = self._parse_int_setting(
+            "#input-visual-timeout",
+            "VISUAL_TIMEOUT",
+            default=30,
+            min_value=1,
+            error_message="Visual Timeout must be an integer greater than 0.",
+        )
+        if visual_timeout is None:
             return
 
-        try:
-            image_max_dim_str = self.query_one(
-                "#input-image-max-dimension", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            image_max_dim_str = str(getattr(self.settings, "IMAGE_MAX_DIMENSION", 1000))
-        try:
-            image_max_dimension = int(image_max_dim_str)
-            if image_max_dimension <= 0:
-                raise ValueError("Image Max Dimension must be greater than 0.")
-        except ValueError:
-            self._report_settings_error(
-                "Image Max Dimension must be an integer greater than 0."
-            )
+        image_max_dimension = self._parse_int_setting(
+            "#input-image-max-dimension",
+            "IMAGE_MAX_DIMENSION",
+            default=1000,
+            min_value=1,
+            error_message="Image Max Dimension must be an integer greater than 0.",
+        )
+        if image_max_dimension is None:
             return
 
-        try:
-            audio_gpu_enabled = bool(
-                self.query_one("#switch-audio-gpu-enabled", Switch).value
-            )
-        except (NoMatches, LookupError, AttributeError):
-            audio_gpu_enabled = bool(getattr(self.settings, "AUDIO_GPU_ENABLED", False))
+        audio_gpu_enabled = self._read_switch_value(
+            "#switch-audio-gpu-enabled", "AUDIO_GPU_ENABLED", default=False
+        )
 
-        try:
-            audio_workers_str = self.query_one(
-                "#input-audio-max-workers", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            audio_workers_str = str(getattr(self.settings, "AUDIO_MAX_WORKERS", 2))
-        try:
-            audio_max_workers = int(audio_workers_str)
-            if not (1 <= audio_max_workers <= 64):
-                raise ValueError("Audio Max Workers must be between 1 and 64.")
-        except ValueError:
-            self._report_settings_error(
-                "Audio Max Workers must be an integer between 1 and 64."
-            )
+        audio_max_workers = self._parse_int_setting(
+            "#input-audio-max-workers",
+            "AUDIO_MAX_WORKERS",
+            default=2,
+            min_value=1,
+            max_value=64,
+            error_message="Audio Max Workers must be an integer between 1 and 64.",
+        )
+        if audio_max_workers is None:
             return
 
-        try:
-            tab_sheets_str = self.query_one(
-                "#input-tabular-max-sheets", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            tab_sheets_str = str(getattr(self.settings, "TABULAR_MAX_SHEETS", 10))
-        try:
-            tabular_max_sheets = int(tab_sheets_str)
-            if tabular_max_sheets <= 0:
-                raise ValueError("Tabular Max Sheets must be greater than 0.")
-        except ValueError:
-            self._report_settings_error(
-                "Tabular Max Sheets must be an integer greater than 0."
-            )
+        tabular_max_sheets = self._parse_int_setting(
+            "#input-tabular-max-sheets",
+            "TABULAR_MAX_SHEETS",
+            default=10,
+            min_value=1,
+            error_message="Tabular Max Sheets must be an integer greater than 0.",
+        )
+        if tabular_max_sheets is None:
             return
 
-        try:
-            tab_rows_str = self.query_one(
-                "#input-tabular-max-rows", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            tab_rows_str = str(getattr(self.settings, "TABULAR_MAX_ROWS", 10000))
-        try:
-            tabular_max_rows = int(tab_rows_str)
-            if tabular_max_rows <= 0:
-                raise ValueError("Tabular Max Rows must be greater than 0.")
-        except ValueError:
-            self._report_settings_error(
-                "Tabular Max Rows must be an integer greater than 0."
-            )
+        tabular_max_rows = self._parse_int_setting(
+            "#input-tabular-max-rows",
+            "TABULAR_MAX_ROWS",
+            default=10000,
+            min_value=1,
+            error_message="Tabular Max Rows must be an integer greater than 0.",
+        )
+        if tabular_max_rows is None:
             return
 
-        try:
-            tab_chars_str = self.query_one(
-                "#input-tabular-max-characters", Input
-            ).value.strip()
-        except (NoMatches, LookupError, AttributeError):
-            tab_chars_str = str(getattr(self.settings, "TABULAR_MAX_CHARACTERS", 50000))
-        try:
-            tabular_max_characters = int(tab_chars_str)
-            if tabular_max_characters <= 0:
-                raise ValueError("Tabular Max Characters must be greater than 0.")
-        except ValueError:
-            self._report_settings_error(
-                "Tabular Max Characters must be an integer greater than 0."
-            )
+        tabular_max_characters = self._parse_int_setting(
+            "#input-tabular-max-characters",
+            "TABULAR_MAX_CHARACTERS",
+            default=50000,
+            min_value=1,
+            error_message="Tabular Max Characters must be an integer greater than 0.",
+        )
+        if tabular_max_characters is None:
             return
 
         self._clear_settings_error()
