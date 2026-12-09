@@ -10,7 +10,18 @@ import argparse
 import sys
 from pathlib import Path
 
-import pefile
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.windows_pe_utils import (  # noqa: E402
+    PE_MACHINE_TYPES,
+    format_pe_machine,
+    inspect_pe_binary,
+    is_debug_crt_dll,
+    normalize_arch_name,
+    resolve_expected_machine,
+)
 
 # Whitelist of standard Windows OS system DLLs present on clean Windows installations
 STANDARD_SYSTEM_DLLS: set[str] = {
@@ -105,33 +116,30 @@ def extract_pe_imports(pe_path: Path) -> list[str]:
     Raises ValueError if the file lacks the 'MZ' PE magic header, and propagates
     pefile/OSError failures so corrupt binaries fail closed.
     """
-    with open(pe_path, "rb") as f:
-        magic = f.read(2)
-    if magic != b"MZ":
-        raise ValueError(f"Invalid PE header (missing MZ magic) in {pe_path}")
+    _, imports = inspect_pe_binary(pe_path)
+    return imports
 
-    pe = pefile.PE(str(pe_path), fast_load=True)
-    try:
-        pe.parse_data_directories(
-            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]]
-        )
-        imports = []
-        import_entries = getattr(pe, "DIRECTORY_ENTRY_IMPORT", None)
-        if import_entries:
-            for entry in import_entries:
-                if entry.dll:
-                    dll_str = entry.dll.decode("utf-8", errors="ignore").strip().lower()
-                    if dll_str:
-                        imports.append(dll_str)
-        return imports
-    finally:
-        pe.close()
+
+def _resolve_loader_search_dirs(pe_file: Path, bundle_root: Path) -> tuple[Path, ...]:
+    """Return the directories searched by the Windows loader for ``pe_file``."""
+    return (
+        pe_file.parent.resolve(),
+        bundle_root,
+        bundle_root / "_internal",
+        bundle_root / "sqlcipher3",
+    )
 
 
 def verify_pe_dependencies(
-    bundle_dir: Path, allow_empty: bool = False, verbose: bool = False
+    bundle_dir: Path,
+    allow_empty: bool = False,
+    verbose: bool = False,
+    expected_arch: str = "x64",
 ) -> tuple[bool, list[tuple[str, str]]]:
-    """Scan all PE binaries in bundle_dir and verify dependencies against whitelist and bundled files."""
+    """Scan all PE binaries in bundle_dir and verify architecture, debug CRT rules, and loader-reachable dependencies."""
+    expected_machine = resolve_expected_machine(expected_arch)
+    canonical_arch = normalize_arch_name(expected_arch)
+
     if not bundle_dir.exists():
         if allow_empty:
             print(f"Bundle directory {bundle_dir} does not exist. Skipping PE check.")
@@ -139,10 +147,15 @@ def verify_pe_dependencies(
         print(f"Error: Bundle directory not found at {bundle_dir}", file=sys.stderr)
         return False, [("BUNDLE_DIR", f"Directory not found: {bundle_dir}")]
 
-    # Gather all bundled filenames (lowercased)
-    bundled_files: set[str] = {
-        f.name.lower() for f in bundle_dir.rglob("*") if f.is_file()
-    }
+    bundle_root = bundle_dir.resolve()
+
+    # Map each resolved directory inside the bundle to its lowercased filenames
+    files_by_dir: dict[Path, set[str]] = {}
+    for file_path in bundle_dir.rglob("*"):
+        if file_path.is_file():
+            files_by_dir.setdefault(file_path.parent.resolve(), set()).add(
+                file_path.name.lower()
+            )
 
     # Gather PE binary candidates (.exe, .dll, .pyd)
     pe_candidates = sorted(
@@ -165,8 +178,11 @@ def verify_pe_dependencies(
 
     for pe_file in pe_candidates:
         rel_pe_path = pe_file.relative_to(bundle_dir).as_posix()
+        if is_debug_crt_dll(pe_file.name):
+            missing_deps.append((rel_pe_path, f"DEBUG_CRT: {pe_file.name.lower()}"))
+
         try:
-            imported_dlls = extract_pe_imports(pe_file)
+            machine, imported_dlls = inspect_pe_binary(pe_file)
         except Exception as e:
             print(
                 f"Error: Failed to parse PE binary '{rel_pe_path}': {e}",
@@ -175,14 +191,31 @@ def verify_pe_dependencies(
             missing_deps.append((rel_pe_path, f"CORRUPT_PE: {e}"))
             continue
 
-        if verbose:
-            print(f"Inspecting {rel_pe_path} ({len(imported_dlls)} imported DLLs)...")
+        if machine != expected_machine:
+            missing_deps.append(
+                (
+                    rel_pe_path,
+                    f"ARCH_MISMATCH: expected {format_pe_machine(expected_machine)}, found {format_pe_machine(machine)}",
+                )
+            )
 
+        if verbose:
+            print(
+                f"Inspecting {rel_pe_path} ({format_pe_machine(machine)}, {len(imported_dlls)} imported DLLs)..."
+            )
+
+        loader_search_dirs = _resolve_loader_search_dirs(pe_file, bundle_root)
         for dll in imported_dlls:
             total_checks += 1
+            if is_debug_crt_dll(dll):
+                missing_deps.append((rel_pe_path, f"DEBUG_CRT_IMPORT: {dll}"))
+                continue
             if is_system_dll(dll):
                 continue
-            if dll in bundled_files:
+            if any(
+                dll in files_by_dir.get(search_dir, ())
+                for search_dir in loader_search_dirs
+            ):
                 continue
 
             missing_deps.append((rel_pe_path, dll))
@@ -190,31 +223,46 @@ def verify_pe_dependencies(
     success = len(missing_deps) == 0
     if success:
         print(
-            f"[PE VERIFICATION PASS] Successfully verified {len(pe_candidates)} PE binaries across {total_checks} dynamic imports in {bundle_dir}. Zero missing dynamic dependencies."
+            f"[PE VERIFICATION PASS] Successfully verified {len(pe_candidates)} {canonical_arch} PE binaries across {total_checks} dynamic imports in {bundle_dir}. Zero missing dynamic dependencies."
         )
     else:
         print(
-            f"\n=== PE DEPENDENCY VERIFICATION FAILURE: Missing dynamic dependencies or corrupt binaries in {bundle_dir} ===",
+            f"\n=== PE DEPENDENCY VERIFICATION FAILURE: Missing/unreachable dynamic dependencies, architecture mismatches, debug CRTs, or corrupt binaries in {bundle_dir} ===",
             file=sys.stderr,
         )
         seen = set()
-        for rel_path, dll in missing_deps:
-            key = (rel_path, dll)
+        for rel_path, issue in missing_deps:
+            key = (rel_path, issue)
             if key in seen:
                 continue
             seen.add(key)
-            if dll.startswith("CORRUPT_PE: "):
+            if issue.startswith("CORRUPT_PE: "):
                 print(
-                    f"  - Binary '{rel_path}' is corrupt or unparseable ({dll.removeprefix('CORRUPT_PE: ')})",
+                    f"  - Binary '{rel_path}' is corrupt or unparseable ({issue.removeprefix('CORRUPT_PE: ')})",
+                    file=sys.stderr,
+                )
+            elif issue.startswith("ARCH_MISMATCH: "):
+                print(
+                    f"  - Binary '{rel_path}' has wrong PE architecture ({issue.removeprefix('ARCH_MISMATCH: ')})",
+                    file=sys.stderr,
+                )
+            elif issue.startswith("DEBUG_CRT: "):
+                print(
+                    f"  - Binary '{rel_path}' is a non-redistributable debug CRT DLL ({issue.removeprefix('DEBUG_CRT: ')})",
+                    file=sys.stderr,
+                )
+            elif issue.startswith("DEBUG_CRT_IMPORT: "):
+                print(
+                    f"  - Binary '{rel_path}' imports non-redistributable debug CRT DLL '{issue.removeprefix('DEBUG_CRT_IMPORT: ')}'",
                     file=sys.stderr,
                 )
             else:
                 print(
-                    f"  - Binary '{rel_path}' depends on missing dynamic library '{dll}'",
+                    f"  - Binary '{rel_path}' depends on missing or unreachable dynamic library '{issue}'",
                     file=sys.stderr,
                 )
         print(
-            "\nPlease ensure all Visual C++ and Universal C Runtime libraries are dynamically harvested during packaging.",
+            "\nPlease ensure all Visual C++ and Universal C Runtime libraries are release x64 binaries harvested into valid loader search paths.",
             file=sys.stderr,
         )
 
@@ -223,7 +271,7 @@ def verify_pe_dependencies(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Verify that all PE binary dynamic dependencies exist in the bundle or system whitelist."
+        description="Verify that all PE binary dynamic dependencies exist in valid loader search paths and match the expected PE architecture."
     )
     parser.add_argument(
         "--bundle-dir",
@@ -237,6 +285,12 @@ def main() -> int:
         help="Do not fail if bundle directory or PE binaries are absent",
     )
     parser.add_argument(
+        "--expected-arch",
+        default="x64",
+        choices=sorted(PE_MACHINE_TYPES),
+        help="Expected PE machine architecture for all bundled binaries (default: x64)",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -245,7 +299,10 @@ def main() -> int:
     args = parser.parse_args()
 
     success, _ = verify_pe_dependencies(
-        args.bundle_dir, allow_empty=args.allow_empty, verbose=args.verbose
+        args.bundle_dir,
+        allow_empty=args.allow_empty,
+        verbose=args.verbose,
+        expected_arch=args.expected_arch,
     )
     return 0 if success else 1
 
