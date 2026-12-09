@@ -123,7 +123,7 @@ jobs:
             ~/.cache/huggingface
           # No restore-keys: weights saved for another manifest must not be
           # restored and shipped as if they were the pinned ones.
-          key: model-weights-${{ runner.os }}-${{ hashFiles('uv.lock', 'scripts/build.py', 'offline_bundle/**', 'scripts/prompt_manifest.py', '.github/AGENTS/manifest.json') }}
+          key: model-weights-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/build.py') }}
 
       - name: Build executable
         run: |

@@ -1756,11 +1756,12 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     cache_with = cache_step["with"]
     key = str(cache_with["key"])
     assert key.startswith("model-weights-heavy-tests-${{ runner.os }}-")
-    assert "'uv.lock'" in key
+    assert "'app/core/hashes_registry.py'" in key
     assert "'scripts/build.py'" in key
-    assert "'offline_bundle/**'" in key
-    assert "'scripts/prompt_manifest.py'" in key
-    assert "'.github/AGENTS/manifest.json'" in key
+    assert "uv.lock" not in key
+    assert "offline_bundle/**" not in key
+    assert "scripts/prompt_manifest.py" not in key
+    assert ".github/AGENTS/manifest.json" not in key
     assert "pyproject.toml" not in key
     assert "restore-keys" not in cache_with
 
