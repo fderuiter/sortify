@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, overload
 
@@ -53,6 +54,11 @@ class TUIHostProtocol(Protocol):
     _last_drop_session_id: str | None
     _manual_plan_edits: dict[str, dict[str, Any]]
     _manual_empty_folders: set[str]
+    _cancel_event: threading.Event
+    _active_operation_kind: str | None
+    _pending_scan_operation_kind: str | None
+    _last_failed_operation: dict[str, Any] | None
+    _runtime_error_message: str | None
 
     @overload
     def query_one(self, selector: str) -> Widget: ...
@@ -127,6 +133,14 @@ class TUIHostProtocol(Protocol):
 
     def reset_progress_bar(self) -> None:
         """Reset and hide the main progress bar."""
+        ...
+
+    def _show_progress_row(self, *, cancellable: bool = True) -> None:
+        """Show the progress row and optional inline Cancel button."""
+        ...
+
+    def _set_cancel_button_cancelling(self) -> None:
+        """Update inline Cancel button to indicate cancellation is in progress."""
         ...
 
     def _handle_progress_update(
@@ -239,6 +253,57 @@ class TUIHostProtocol(Protocol):
         clear_manual_edits: bool = True,
     ) -> Any:
         """Launch background file relocation worker."""
+        ...
+
+    def _get_cancel_event(self) -> threading.Event:
+        """Return the shared worker cancellation event."""
+        ...
+
+    def _reset_cancel_event(self) -> threading.Event:
+        """Reset and return the shared worker cancellation event."""
+        ...
+
+    def _current_lifecycle_state(self) -> Any:
+        """Return the active pipeline or session lifecycle state, if available."""
+        ...
+
+    def _is_operation_cancellable(self) -> bool:
+        """Return True when a cancellable scan or move worker is active."""
+        ...
+
+    def action_cancel_active_operation(self) -> None:
+        """Request cancellation of the active scan or move operation."""
+        ...
+
+    def action_retry_failed_operation(self) -> None:
+        """Retry the last failed scan or move operation."""
+        ...
+
+    def action_dismiss_error_banner(self) -> None:
+        """Dismiss the active runtime error recovery banner."""
+        ...
+
+    def _clear_runtime_error_banner(self, *, restore_validation: bool = True) -> None:
+        """Clear runtime worker error state and optionally restore validation alerts."""
+        ...
+
+    def _handle_worker_failure(
+        self,
+        operation_kind: str,
+        error: Exception,
+        *,
+        retry_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        """Transition pipeline to FAILED and dispatch sanitized error toast and banner."""
+        ...
+
+    def _apply_worker_failure_ui(
+        self,
+        operation_kind: str,
+        summary_msg: str,
+        retry_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        """Render runtime error toast, recovery banner, and assertive announcement on UI thread."""
         ...
 
     # --- SelectionActionsMixin methods ---
