@@ -1587,3 +1587,198 @@ def test_conflict_analyzer_detects_learned_disabled_learned_and_extension_collis
     assert ("learned", "tax_statement", "Finance/Taxes", "Imported/Taxes") in pairs
     assert ("extension", ".pdf", "Documents/PDFs", "Imported/Docs") in pairs
     assert ("policy", "*.xps (pattern)", "Documents/PDFs", "Imported/XPS") in pairs
+
+
+def test_merge_learned_rule_resolutions_case_insensitive_and_keyword_collisions(
+    tmp_path,
+):
+    """Verify learned rule merge honors per-rule resolutions, case-insensitive lookup, and keyword collisions."""
+    # 1. Overwrite existing active & disabled learned rules with different letter case under default keep_existing
+    settings = AppSettings(filepath=str(tmp_path / "learned_overwrite.json"))
+    settings.LEARNED_RULES = {"Invoice": "Existing/Invoices"}
+    settings.DISABLED_LEARNED_RULES = {"LegacyMemo": "Existing/Memos"}
+
+    import_res = ImportResult(
+        learned_rules={
+            "INVOICE": "Imported/Invoices",
+            "legacymemo": "Imported/Memos",
+        },
+        preserve_states=True,
+    )
+    import_res.merge_into_settings(
+        settings,
+        resolutions={"invoice": "overwrite", "legacymemo": "overwrite"},
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings.LEARNED_RULES == {
+        "Invoice": "Imported/Invoices",
+        "LegacyMemo": "Imported/Memos",
+    }
+    assert settings.DISABLED_LEARNED_RULES == {}
+
+    # 2. keep_existing and skip_conflicting preserve existing learned rules even when default_strategy='overwrite'
+    settings_keep = AppSettings(filepath=str(tmp_path / "learned_keep.json"))
+    settings_keep.LEARNED_RULES = {"Invoice": "Existing/Invoices"}
+    settings_keep.DISABLED_LEARNED_RULES = {"Receipt": "Existing/Receipts"}
+
+    import_keep = ImportResult(
+        learned_rules={
+            "invoice": "Imported/Invoices",
+            "receipt": "Imported/Receipts",
+            "statement": "Imported/Statements",
+        },
+        preserve_states=True,
+    )
+    import_keep.merge_into_settings(
+        settings_keep,
+        resolutions={
+            "invoice": "keep_existing",
+            "receipt": "skip_conflicting",
+        },
+        default_strategy="overwrite",
+        import_disabled=False,
+    )
+    assert settings_keep.LEARNED_RULES == {
+        "Invoice": "Existing/Invoices",
+        "statement": "Imported/Statements",
+    }
+    assert settings_keep.DISABLED_LEARNED_RULES == {"Receipt": "Existing/Receipts"}
+
+    # 3. Learned rule colliding with existing KEYWORD_RULES or DISABLED_KEYWORD_RULES
+    settings_kw = AppSettings(filepath=str(tmp_path / "learned_vs_kw.json"))
+    settings_kw.KEYWORD_RULES = {"TaxForm": "Finance/Taxes"}
+    settings_kw.DISABLED_KEYWORD_RULES = {"OldNote": "Archive/Notes"}
+
+    import_kw_coll = ImportResult(
+        learned_rules={
+            "taxform": "Imported/Taxes",
+            "oldnote": "Imported/Notes",
+        },
+        preserve_states=True,
+    )
+    import_kw_coll.merge_into_settings(
+        settings_kw,
+        resolutions={
+            "taxform": "keep_existing",
+            "oldnote": "skip_conflicting",
+        },
+        default_strategy="overwrite",
+        import_disabled=False,
+    )
+    assert settings_kw.LEARNED_RULES == {}
+    assert settings_kw.DISABLED_LEARNED_RULES == {}
+
+    # Overwrite explicitly allows inserting the colliding learned rule
+    import_kw_coll.merge_into_settings(
+        settings_kw,
+        resolutions={"taxform": "overwrite"},
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings_kw.LEARNED_RULES == {"taxform": "Imported/Taxes"}
+    assert "oldnote" not in settings_kw.LEARNED_RULES
+
+
+def test_merge_extension_categories_per_extension_resolutions_and_dual_shapes(tmp_path):
+    """Verify extension category merges resolve per normalized extension across active/disabled and both dict shapes."""
+    # 1. keep_existing / skip_conflicting omit conflicting .pdf while still adding non-conflicting .epub
+    settings_keep = AppSettings(filepath=str(tmp_path / "ext_keep.json"))
+    settings_keep.EXTENSION_CATEGORIES = {"Documents": [".pdf"]}
+
+    import_keep = ImportResult(
+        extension_categories={"Archive": [".pdf", ".epub"]},
+        preserve_states=True,
+    )
+    import_keep.merge_into_settings(
+        settings_keep,
+        resolutions={".pdf": "keep_existing"},
+        default_strategy="overwrite",
+        import_disabled=False,
+    )
+    assert settings_keep.EXTENSION_CATEGORIES == {
+        "Documents": [".pdf"],
+        "Archive": [".epub"],
+    }
+
+    # Also test skip_conflicting with default_strategy='overwrite'
+    settings_skip = AppSettings(filepath=str(tmp_path / "ext_skip.json"))
+    settings_skip.EXTENSION_CATEGORIES = {"Documents": [".pdf"]}
+    import_keep.merge_into_settings(
+        settings_skip,
+        resolutions={".pdf": "skip_conflicting"},
+        default_strategy="overwrite",
+        import_disabled=False,
+    )
+    assert settings_skip.EXTENSION_CATEGORIES == {
+        "Documents": [".pdf"],
+        "Archive": [".epub"],
+    }
+
+    # 2. overwrite moves .pdf to Archive and removes empty Documents category
+    settings_ov = AppSettings(filepath=str(tmp_path / "ext_overwrite.json"))
+    settings_ov.EXTENSION_CATEGORIES = {"Documents": [".pdf"]}
+
+    import_ov = ImportResult(
+        extension_categories={"Archive": [".pdf"]},
+        preserve_states=True,
+    )
+    import_ov.merge_into_settings(
+        settings_ov,
+        resolutions={".pdf": "overwrite"},
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings_ov.EXTENSION_CATEGORIES == {"Archive": [".pdf"]}
+
+    # 3. overwrite removes only the conflicting extension when prior category has other extensions,
+    # and removes from DISABLED_EXTENSION_CATEGORIES when conflicting with a disabled entry
+    settings_partial = AppSettings(filepath=str(tmp_path / "ext_partial.json"))
+    settings_partial.EXTENSION_CATEGORIES = {"Documents": [".pdf", ".docx"]}
+    settings_partial.DISABLED_EXTENSION_CATEGORIES = {"OldBooks": [".mobi"]}
+
+    import_partial = ImportResult(
+        extension_categories={"Archive": [".PDF", ".mobi"]},
+        preserve_states=True,
+    )
+    import_partial.merge_into_settings(
+        settings_partial,
+        resolutions={".pdf": "overwrite", ".mobi": "overwrite"},
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings_partial.EXTENSION_CATEGORIES == {
+        "Documents": [".docx"],
+        "Archive": [".PDF", ".mobi"],
+    }
+    assert settings_partial.DISABLED_EXTENSION_CATEGORIES == {}
+
+    # 4. Dual shapes: {'.ext': 'Folder'} <-> {'Folder': ['.ext']}
+    settings_dual = AppSettings(filepath=str(tmp_path / "ext_dual.json"))
+    settings_dual.EXTENSION_CATEGORIES = {".pdf": "Documents", "Images": [".png"]}
+    settings_dual.DISABLED_EXTENSION_CATEGORIES = {".svg": "OldVectors"}
+
+    import_dual = ImportResult(
+        extension_categories={
+            "Archive": [".pdf", ".epub"],
+            ".png": "Photos",
+            ".svg": "Vectors",
+        },
+        preserve_states=True,
+    )
+    import_dual.merge_into_settings(
+        settings_dual,
+        resolutions={
+            ".pdf": "overwrite",
+            ".png": "keep_existing",
+            ".svg": "overwrite",
+        },
+        default_strategy="keep_existing",
+        import_disabled=False,
+    )
+    assert settings_dual.EXTENSION_CATEGORIES == {
+        "Images": [".png"],
+        "Archive": [".pdf", ".epub"],
+        ".svg": "Vectors",
+    }
+    assert settings_dual.DISABLED_EXTENSION_CATEGORIES == {}

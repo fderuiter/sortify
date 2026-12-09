@@ -1367,12 +1367,19 @@ class ImportResult:
 
         stage_disabled = bool(import_disabled)
         resolutions = resolutions or {}
+        resolutions_lower = {str(k).strip().lower(): v for k, v in resolutions.items()}
         conflicts = RuleConflictAnalyzer.analyze(self, settings)
         kw_conflicts = {
             c.identifier.lower(): c for c in conflicts if c.rule_type == "keyword"
         }
         policy_conflicts = {
             c.identifier.lower(): c for c in conflicts if c.rule_type == "policy"
+        }
+        learned_conflicts = {
+            c.identifier.lower(): c for c in conflicts if c.rule_type == "learned"
+        }
+        ext_conflicts = {
+            c.identifier.lower(): c for c in conflicts if c.rule_type == "extension"
         }
 
         existing_keywords = dict(getattr(settings, "KEYWORD_RULES", {}) or {})
@@ -1601,9 +1608,39 @@ class ImportResult:
             new_dis_learned = dict(
                 getattr(settings, "DISABLED_LEARNED_RULES", {}) or {}
             )
+            existing_learned_lower = {
+                str(k).strip().lower(): k for k in new_learned.keys()
+            }
+            existing_dis_learned_lower = {
+                str(k).strip().lower(): k for k in new_dis_learned.keys()
+            }
+            active_imported_learned: set[str] = set()
+
+            def _resolve_learned_strategy(
+                pat_lower: str, pat_clean: str, ex_pat: str | None = None
+            ) -> str:
+                conflict_obj = learned_conflicts.get(pat_lower)
+                if conflict_obj is None:
+                    return default_strategy
+                if conflict_obj.identifier in resolutions:
+                    return resolutions[conflict_obj.identifier]
+                if pat_clean in resolutions:
+                    return resolutions[pat_clean]
+                if ex_pat is not None and ex_pat in resolutions:
+                    return resolutions[ex_pat]
+                ident_lower = conflict_obj.identifier.strip().lower()
+                if ident_lower in resolutions_lower:
+                    return resolutions_lower[ident_lower]
+                if pat_lower in resolutions_lower:
+                    return resolutions_lower[pat_lower]
+                return default_strategy
 
             def _merge_learned_entry(
-                raw_pat: str, raw_target: str, *, as_disabled: bool
+                raw_pat: str,
+                raw_target: str,
+                *,
+                as_disabled: bool,
+                from_disabled_source: bool = False,
             ) -> None:
                 pat_clean = str(raw_pat).strip()
                 if not pat_clean:
@@ -1622,36 +1659,68 @@ class ImportResult:
                     self.warnings.append(
                         f"Learned rule '{pat_clean}': converted destination path '{raw_target}' -> '{norm_target}'."
                     )
-                if pat_clean in new_learned:
-                    if default_strategy == "overwrite":
-                        if as_disabled:
-                            new_learned.pop(pat_clean, None)
-                            new_dis_learned[pat_clean] = norm_target
-                        else:
-                            new_learned[pat_clean] = norm_target
-                elif pat_clean in new_dis_learned:
-                    if default_strategy == "overwrite":
-                        if as_disabled:
-                            new_dis_learned[pat_clean] = norm_target
-                        else:
-                            new_dis_learned.pop(pat_clean, None)
-                            new_learned[pat_clean] = norm_target
+
+                pat_lower = pat_clean.lower()
+                if from_disabled_source and pat_lower in active_imported_learned:
+                    return
+                if not from_disabled_source:
+                    active_imported_learned.add(pat_lower)
+
+                if pat_lower in existing_learned_lower:
+                    ex_pat = existing_learned_lower[pat_lower]
+                    if pat_lower in learned_conflicts:
+                        res = _resolve_learned_strategy(pat_lower, pat_clean, ex_pat)
+                        if res == "overwrite":
+                            if from_disabled_source and as_disabled:
+                                new_learned.pop(ex_pat, None)
+                                new_dis_learned[ex_pat] = norm_target
+                            else:
+                                new_learned[ex_pat] = norm_target
+                    elif (
+                        from_disabled_source
+                        and as_disabled
+                        and default_strategy == "overwrite"
+                    ):
+                        new_learned.pop(ex_pat, None)
+                        new_dis_learned[ex_pat] = norm_target
+                elif pat_lower in existing_dis_learned_lower:
+                    ex_dis_pat = existing_dis_learned_lower[pat_lower]
+                    if pat_lower in learned_conflicts:
+                        res = _resolve_learned_strategy(
+                            pat_lower, pat_clean, ex_dis_pat
+                        )
+                        if res == "overwrite":
+                            if as_disabled:
+                                new_dis_learned[ex_dis_pat] = norm_target
+                            else:
+                                new_dis_learned.pop(ex_dis_pat, None)
+                                new_learned[ex_dis_pat] = norm_target
                     elif not as_disabled:
-                        new_dis_learned.pop(pat_clean, None)
-                        new_learned[pat_clean] = norm_target
+                        new_dis_learned.pop(ex_dis_pat, None)
+                        new_learned[ex_dis_pat] = norm_target
                 else:
+                    if pat_lower in learned_conflicts:
+                        res = _resolve_learned_strategy(pat_lower, pat_clean)
+                        if res != "overwrite":
+                            return
                     if as_disabled:
                         new_dis_learned[pat_clean] = norm_target
                     else:
                         new_learned[pat_clean] = norm_target
 
             for pat, target_path in self.learned_rules.items():
-                _merge_learned_entry(pat, target_path, as_disabled=stage_disabled)
+                _merge_learned_entry(
+                    pat,
+                    target_path,
+                    as_disabled=stage_disabled,
+                    from_disabled_source=False,
+                )
             for pat, target_path in self.disabled_learned_rules.items():
                 _merge_learned_entry(
                     pat,
                     target_path,
                     as_disabled=(stage_disabled or not force_enable),
+                    from_disabled_source=True,
                 )
 
             setattr(settings, "LEARNED_RULES", new_learned)
@@ -1664,24 +1733,147 @@ class ImportResult:
             existing_dis_ext = copy.deepcopy(
                 dict(getattr(settings, "DISABLED_EXTENSION_CATEGORIES", {}) or {})
             )
+            existing_active_ext_map = _extract_extension_target_map(existing_ext)
+            existing_dis_ext_map = _extract_extension_target_map(existing_dis_ext)
+            active_imported_exts: set[str] = set()
 
-            def _merge_ext_value(
+            def _normalize_ext_token(raw_ext: Any) -> str:
+                ext_clean = str(raw_ext).strip().lstrip("*.").lstrip(".").lower()
+                return f".{ext_clean}" if ext_clean else ""
+
+            def _resolve_ext_strategy(ext_norm: str) -> str:
+                conflict_obj = ext_conflicts.get(ext_norm)
+                if conflict_obj is None:
+                    return default_strategy
+                if conflict_obj.identifier in resolutions:
+                    return resolutions[conflict_obj.identifier]
+                if ext_norm in resolutions:
+                    return resolutions[ext_norm]
+                ident_lower = conflict_obj.identifier.strip().lower()
+                if ident_lower in resolutions_lower:
+                    return resolutions_lower[ident_lower]
+                if ext_norm in resolutions_lower:
+                    return resolutions_lower[ext_norm]
+                return default_strategy
+
+            def _remove_ext_from_map(ext_map: dict[str, Any], ext_norm: str) -> None:
+                keys_to_delete: list[str] = []
+                for k, v in ext_map.items():
+                    if isinstance(v, (list, tuple, set)):
+                        filtered = [
+                            item for item in v if _normalize_ext_token(item) != ext_norm
+                        ]
+                        if len(filtered) != len(v):
+                            if filtered:
+                                ext_map[k] = filtered
+                            else:
+                                keys_to_delete.append(k)
+                    elif isinstance(v, str):
+                        if _normalize_ext_token(k) == ext_norm:
+                            keys_to_delete.append(k)
+                for k in keys_to_delete:
+                    ext_map.pop(k, None)
+
+            def _add_ext_to_map(
                 target_map: dict[str, Any],
+                ext_norm: str,
                 ext_key: str,
-                ext_val: Any,
+                target_folder: str,
                 *,
-                overwrite: bool,
+                ext_item: str | None,
             ) -> None:
-                if ext_key not in target_map or overwrite:
-                    target_map[ext_key] = copy.deepcopy(ext_val)
-                elif isinstance(target_map[ext_key], list) and isinstance(
-                    ext_val, list
-                ):
-                    merged_exts = list(target_map[ext_key])
-                    for e_item in ext_val:
-                        if e_item not in merged_exts:
-                            merged_exts.append(e_item)
-                    target_map[ext_key] = merged_exts
+                if ext_item is not None:
+                    existing_val = target_map.get(target_folder)
+                    if isinstance(existing_val, list):
+                        if not any(
+                            _normalize_ext_token(x) == ext_norm for x in existing_val
+                        ):
+                            existing_val.append(ext_item)
+                    elif isinstance(existing_val, (tuple, set)):
+                        merged_list = list(existing_val)
+                        if not any(
+                            _normalize_ext_token(x) == ext_norm for x in merged_list
+                        ):
+                            merged_list.append(ext_item)
+                        target_map[target_folder] = merged_list
+                    else:
+                        target_map[target_folder] = [ext_item]
+                else:
+                    target_map[ext_key] = target_folder
+
+            def _merge_single_ext(
+                ext_norm: str,
+                ext_key: str,
+                target_folder: str,
+                *,
+                ext_item: str | None,
+                as_disabled: bool,
+                from_disabled_source: bool,
+            ) -> None:
+                if not ext_norm or not target_folder:
+                    return
+                if from_disabled_source and ext_norm in active_imported_exts:
+                    return
+                if not from_disabled_source:
+                    active_imported_exts.add(ext_norm)
+
+                in_active = ext_norm in existing_active_ext_map
+                in_disabled = ext_norm in existing_dis_ext_map
+
+                if ext_norm in ext_conflicts:
+                    res = _resolve_ext_strategy(ext_norm)
+                    if res != "overwrite":
+                        return
+                    _remove_ext_from_map(existing_ext, ext_norm)
+                    _remove_ext_from_map(existing_dis_ext, ext_norm)
+                    dest_map = (
+                        existing_dis_ext
+                        if (
+                            (in_active and from_disabled_source and as_disabled)
+                            or (not in_active and as_disabled)
+                        )
+                        else existing_ext
+                    )
+                    _add_ext_to_map(
+                        dest_map,
+                        ext_norm,
+                        ext_key,
+                        target_folder,
+                        ext_item=ext_item,
+                    )
+                elif in_active:
+                    if (
+                        from_disabled_source
+                        and as_disabled
+                        and default_strategy == "overwrite"
+                    ):
+                        _remove_ext_from_map(existing_ext, ext_norm)
+                        _add_ext_to_map(
+                            existing_dis_ext,
+                            ext_norm,
+                            ext_key,
+                            target_folder,
+                            ext_item=ext_item,
+                        )
+                elif in_disabled:
+                    if not as_disabled:
+                        _remove_ext_from_map(existing_dis_ext, ext_norm)
+                        _add_ext_to_map(
+                            existing_ext,
+                            ext_norm,
+                            ext_key,
+                            target_folder,
+                            ext_item=ext_item,
+                        )
+                else:
+                    dest_map = existing_dis_ext if as_disabled else existing_ext
+                    _add_ext_to_map(
+                        dest_map,
+                        ext_norm,
+                        ext_key,
+                        target_folder,
+                        ext_item=ext_item,
+                    )
 
             def _merge_ext_entry(
                 ext_key: str,
@@ -1690,29 +1882,36 @@ class ImportResult:
                 as_disabled: bool,
                 from_disabled_source: bool = False,
             ) -> None:
-                overwrite = default_strategy == "overwrite"
-                if as_disabled:
-                    if from_disabled_source and overwrite:
-                        existing_ext.pop(ext_key, None)
-                    _merge_ext_value(
-                        existing_dis_ext, ext_key, ext_val, overwrite=overwrite
-                    )
-                else:
-                    if ext_key in existing_dis_ext:
-                        dis_val = existing_dis_ext.pop(ext_key)
-                        if overwrite:
-                            existing_ext[ext_key] = copy.deepcopy(ext_val)
-                        else:
-                            _merge_ext_value(
-                                existing_ext, ext_key, dis_val, overwrite=False
-                            )
-                            _merge_ext_value(
-                                existing_ext, ext_key, ext_val, overwrite=False
-                            )
-                    else:
-                        _merge_ext_value(
-                            existing_ext, ext_key, ext_val, overwrite=overwrite
+                k_clean = str(ext_key).strip()
+                if not k_clean:
+                    return
+                if isinstance(ext_val, (list, tuple, set)):
+                    for item in ext_val:
+                        item_str = str(item).strip()
+                        ext_norm = _normalize_ext_token(item_str)
+                        if not ext_norm:
+                            continue
+                        _merge_single_ext(
+                            ext_norm,
+                            k_clean,
+                            k_clean,
+                            ext_item=item_str,
+                            as_disabled=as_disabled,
+                            from_disabled_source=from_disabled_source,
                         )
+                elif isinstance(ext_val, str):
+                    target_clean = ext_val.strip()
+                    ext_norm = _normalize_ext_token(k_clean)
+                    if not target_clean or not ext_norm:
+                        return
+                    _merge_single_ext(
+                        ext_norm,
+                        k_clean,
+                        target_clean,
+                        ext_item=None,
+                        as_disabled=as_disabled,
+                        from_disabled_source=from_disabled_source,
+                    )
 
             for ext_key, ext_val in self.extension_categories.items():
                 _merge_ext_entry(
