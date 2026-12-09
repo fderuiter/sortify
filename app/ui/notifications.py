@@ -238,11 +238,15 @@ class NotificationManager:
 
             log_ok = False
             try:
-                from textual.widgets import Log
+                log_line = f"[{type.upper()}] {display_msg}"
+                if callable(getattr(tui_app.__class__, "_write_tui_log", None)):
+                    log_ok = bool(tui_app._write_tui_log(log_line))
+                else:
+                    from textual.widgets import Log
 
-                log_widget = tui_app.query_one("#tui-log", Log)
-                log_widget.write_line(f"[{type.upper()}] {display_msg}")
-                log_ok = True
+                    log_widget = tui_app.query_one("#tui-log", Log)
+                    log_widget.write_line(log_line)
+                    log_ok = True
             except Exception:
                 logger.debug("TUI log widget dispatch failed", exc_info=True)
 

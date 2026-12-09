@@ -5,7 +5,9 @@ import contextlib
 import inspect
 import logging
 import os
+import re
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -264,6 +266,11 @@ class AutoSorterTUI(
     TITLE = "Sortify AI Pro - Terminal UI"
     SUB_TITLE = "Interactive Tree & Modal Controls"
     ENABLE_COMMAND_PALETTE = False
+    _TUI_LOG_DEDUP_WINDOW_SECONDS: ClassVar[float] = 1.5
+    _TUI_LOG_SEVERITY_PREFIX_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"^(?:\[(?:INFO|WARNING|WARN|ERROR|POSITIVE|SUCCESS|NEGATIVE)\]\s*)+",
+        re.IGNORECASE,
+    )
 
     CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -625,6 +632,7 @@ class AutoSorterTUI(
         self._tree_filter_timer: Any = None
         self._tree_filter_pending: bool = False
         self._flushed_search_value: str | None = None
+        self._recent_tui_log_entries: dict[str, float] = {}
 
     def compose(self) -> ComposeResult:
         """Compose main dual-pane TUI layout."""
@@ -796,6 +804,34 @@ class AutoSorterTUI(
         yield sb
         yield _StableFooter()
 
+    def _normalize_tui_log_message(self, message: str) -> str:
+        """Normalize severity prefixes and whitespace for TUI log deduplication."""
+        stripped = self._TUI_LOG_SEVERITY_PREFIX_RE.sub("", message.strip()).strip()
+        return " ".join(stripped.split())
+
+    def _write_tui_log(self, message: str) -> bool:
+        """Write a message to ``#tui-log`` unless an identical normalized entry was just logged."""
+        normalized = self._normalize_tui_log_message(message)
+        now = time.monotonic()
+        window = self._TUI_LOG_DEDUP_WINDOW_SECONDS
+        recent = getattr(self, "_recent_tui_log_entries", None)
+        if recent is None:
+            recent = {}
+            self._recent_tui_log_entries = recent
+        expired = [key for key, ts in recent.items() if now - ts >= window]
+        for key in expired:
+            del recent[key]
+        last_ts = recent.get(normalized)
+        if last_ts is not None and now - last_ts < window:
+            return True
+        try:
+            log_w = self.query_one("#tui-log", Log)
+            log_w.write_line(message)
+        except Exception:
+            return False
+        recent[normalized] = now
+        return True
+
     def announce(
         self,
         message: str,
@@ -804,14 +840,10 @@ class AutoSorterTUI(
     ) -> str:
         """Emit screen reader announcement and log to live execution log feed."""
         res = super().announce(message, priority=priority, help_url=help_url)
-        try:
-            log_w = self.query_one("#tui-log", Log)
-            display_msg = (
-                f"{res} [Help: {help_url}]" if help_url and help_url not in res else res
-            )
-            log_w.write_line(display_msg)
-        except Exception:
-            pass
+        display_msg = (
+            f"{res} [Help: {help_url}]" if help_url and help_url not in res else res
+        )
+        self._write_tui_log(display_msg)
         return res
 
     def _handle_progress_update(

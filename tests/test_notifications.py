@@ -445,3 +445,93 @@ def test_notification_and_announce_do_not_duplicate_help_url():
     tui_ann = app.announce(pre_suffixed, help_url=help_url)
     assert tui_ann.count(help_url) == 1
     assert tui_log.write_line.call_args[0][0].count(help_url) == 1
+
+
+def test_tui_log_deduplicates_back_to_back_announce_and_notify():
+    """Back-to-back announce() and notify() for the same event show toast and write one #tui-log line."""
+    import threading
+
+    from app.ui.tui import AutoSorterTUI
+
+    mgr = NotificationManager.get_instance()
+    mgr.set_mode(NotificationMode.TUI)
+
+    app = AutoSorterTUI(settings=MagicMock())
+    setattr(app, "_thread", threading.current_thread())
+    tui_log = MagicMock()
+    app.query_one = lambda selector, *a, **kw: (
+        tui_log if selector == "#tui-log" else (_ for _ in ()).throw(RuntimeError())
+    )
+    app.notify = MagicMock()
+    mgr.register_tui(app)
+
+    msg = "Trash handoff skipped for 1 staged item."
+    app.announce(msg)
+    notify(msg, type="warning", caption="Trash")
+
+    app.notify.assert_called_once()
+    assert tui_log.write_line.call_count == 1
+    assert tui_log.write_line.call_args[0][0] == msg
+
+
+def test_tui_log_deduplicates_notify_then_announce_and_allows_post_window_repeat(
+    monkeypatch,
+):
+    """Reverse notify()->announce() deduplicates severity prefix; repeats after window still log."""
+    import threading
+
+    from app.ui import tui as tui_mod
+    from app.ui.tui import AutoSorterTUI
+
+    mgr = NotificationManager.get_instance()
+    mgr.set_mode(NotificationMode.TUI)
+
+    clock = [100.0]
+    monkeypatch.setattr(tui_mod.time, "monotonic", lambda: clock[0])
+
+    app = AutoSorterTUI(settings=MagicMock())
+    setattr(app, "_thread", threading.current_thread())
+    tui_log = MagicMock()
+    app.query_one = lambda selector, *a, **kw: (
+        tui_log if selector == "#tui-log" else (_ for _ in ()).throw(RuntimeError())
+    )
+    app.notify = MagicMock()
+    mgr.register_tui(app)
+
+    msg = "Native folder browser unavailable."
+    notify(msg, type="error")
+    app.announce(msg)
+    assert tui_log.write_line.call_count == 1
+    assert tui_log.write_line.call_args[0][0] == f"[ERROR] {msg}"
+
+    # After deduplication window expires, intentional repeat logs normally
+    clock[0] += app._TUI_LOG_DEDUP_WINDOW_SECONDS + 0.5
+    app.announce(msg)
+    assert tui_log.write_line.call_count == 2
+    assert tui_log.write_line.call_args[0][0] == msg
+
+
+def test_tui_notify_only_still_shows_toast_and_writes_tui_log():
+    """Calling notify() alone on AutoSorterTUI shows the toast and writes one line to #tui-log."""
+    import threading
+
+    from app.ui.tui import AutoSorterTUI
+
+    mgr = NotificationManager.get_instance()
+    mgr.set_mode(NotificationMode.TUI)
+
+    app = AutoSorterTUI(settings=MagicMock())
+    setattr(app, "_thread", threading.current_thread())
+    tui_log = MagicMock()
+    app.query_one = lambda selector, *a, **kw: (
+        tui_log if selector == "#tui-log" else (_ for _ in ()).throw(RuntimeError())
+    )
+    app.notify = MagicMock()
+    mgr.register_tui(app)
+
+    notify("Drop zone destination updated.", type="warning", caption="Drop Zone")
+
+    app.notify.assert_called_once()
+    tui_log.write_line.assert_called_once_with(
+        "[WARNING] Drop zone destination updated."
+    )
