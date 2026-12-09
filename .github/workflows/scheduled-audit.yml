@@ -47,6 +47,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # GITHUB_TOKEN (issues: write) handles clean-audit auto-close and failure-only
+  # triage runs without minting an App token; scoped GitHub App tokens are minted
+  # only when publishing staged remediation PRs (or as an issues: write fallback).
   publish-remediation:
     name: Publish Staged Remediation PRs and Alerts
     needs: [audit-and-stage]

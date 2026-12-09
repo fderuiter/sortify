@@ -60,6 +60,27 @@ def create_github_app_jwt(
     return f"{header_b64}.{payload_b64}.{_b64url_encode(signature)}"
 
 
+def _validate_app_permissions(permissions: dict[str, str] | None) -> dict[str, str]:
+    """Validate that explicit, non-empty GitHub App token permissions are provided."""
+    if not isinstance(permissions, dict) or not permissions:
+        raise ValueError(
+            "GitHub App installation tokens require a non-empty 'permissions' mapping."
+        )
+    cleaned: dict[str, str] = {}
+    for scope, level in permissions.items():
+        if (
+            not isinstance(scope, str)
+            or not scope.strip()
+            or not isinstance(level, str)
+            or not level.strip()
+        ):
+            raise ValueError(
+                "GitHub App 'permissions' must map non-empty permission names to non-empty access levels."
+            )
+        cleaned[scope.strip()] = level.strip()
+    return cleaned
+
+
 def mint_github_app_installation_token(
     app_id: str,
     private_key_pem: str,
@@ -70,7 +91,8 @@ def mint_github_app_installation_token(
     session: Any | None = None,
     api_version: str = GITHUB_API_VERSION,
 ) -> str:
-    """Mint a short-lived GitHub App installation token scoped to owner/repo."""
+    """Mint a short-lived GitHub App installation token scoped to owner/repo and explicit permissions."""
+    validated_permissions = _validate_app_permissions(permissions)
     jwt_token = create_github_app_jwt(app_id, private_key_pem)
     jwt_headers = {
         "Authorization": f"Bearer {jwt_token}",
@@ -96,9 +118,10 @@ def mint_github_app_installation_token(
     token_url = (
         f"https://api.github.com/app/installations/{installation_id}/access_tokens"
     )
-    token_payload: dict[str, Any] = {"repositories": [repo]}
-    if permissions is not None:
-        token_payload["permissions"] = permissions
+    token_payload: dict[str, Any] = {
+        "repositories": [repo],
+        "permissions": validated_permissions,
+    }
 
     token_resp = http.post(
         token_url,
@@ -138,7 +161,7 @@ def resolve_github_app_token(
     missing_any_message: str | None = None,
     error_cls: type[Exception] = ValueError,
 ) -> str:
-    """Resolve a GitHub authentication token, preferring a GitHub App installation token."""
+    """Resolve a GitHub authentication token, preferring a scoped GitHub App installation token."""
     app_id_clean = (app_id or "").strip()
     app_key_clean = (app_private_key or "").strip()
 
@@ -148,12 +171,13 @@ def resolve_github_app_token(
         )
 
     if app_id_clean and app_key_clean:
+        validated_permissions = _validate_app_permissions(permissions)
         return mint_github_app_installation_token(
             app_id_clean,
             app_key_clean,
             owner,
             repo,
-            permissions=permissions,
+            permissions=validated_permissions,
             session=session,
         )
 
