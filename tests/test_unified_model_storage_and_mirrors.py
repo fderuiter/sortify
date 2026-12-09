@@ -64,21 +64,17 @@ def _write_verified_bundle(target_dir: Path) -> tuple[dict[str, bytes], dict[str
 
 
 @pytest.fixture(autouse=True)
-def _reset_singletons(monkeypatch, tmp_path):
-    app_dir = tmp_path / "autosorter_app"
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+def _reset_singletons(isolated_app_dir, monkeypatch, tmp_path):
     home_dir = tmp_path / "home"
     home_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home_dir))
     monkeypatch.setenv("USERPROFILE", str(home_dir))
     DownloadManager.reset_instance()
     SecurityAdvisoryClient.reset_instance()
-    SharedModelRegistry._instance = None
     _VERIFICATION_CACHE.clear()
     yield
     DownloadManager.reset_instance()
     SecurityAdvisoryClient.reset_instance()
-    SharedModelRegistry._instance = None
     _VERIFICATION_CACHE.clear()
 
 

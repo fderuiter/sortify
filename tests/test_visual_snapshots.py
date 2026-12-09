@@ -18,7 +18,10 @@ from app.ui.tui import (
 )
 from tests.svg_snapshot_harness import sanitize_svg, verify_svg_snapshot
 
-pytestmark = [pytest.mark.xdist_group(name="tui_snapshots_layout")]
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_snapshots_layout"),
+    pytest.mark.usefixtures("isolated_tui_env"),
+]
 
 SNAPSHOT_DIR = os.path.join(os.path.dirname(__file__), "snapshots", "tui_svg")
 # The Quit binding, which the footer shows in every snapshot.
@@ -49,49 +52,6 @@ async def settled_screenshot(app, pilot, max_pauses: int = 100) -> str:
             return svg
         previous = current
     pytest.fail("Screen never settled with the footer's key bindings drawn")
-
-
-@pytest.fixture(autouse=True)
-def isolated_app_dir(monkeypatch, tmp_path):
-    """Ensure AppSettings is isolated from persistent disk configuration changes."""
-    import app.config
-    import app.core.session_catalog
-    from app.core.plugin_registry import PluginRegistry
-    from tests.conftest import reset_app_settings_observers
-
-    PluginRegistry.reset_instance()
-    reset_app_settings_observers()
-    monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("COLORTERM", "truecolor")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setattr(app.config, "get_app_dir", lambda: tmp_path)
-    monkeypatch.setattr(
-        app.config.AppSettings, "_trigger_save", lambda self: self._save()
-    )
-    monkeypatch.setattr(app.core.session_catalog, "find_abandoned_sessions", lambda: [])
-
-    from textual.widgets import Input
-
-    monkeypatch.setattr(Input, "cursor_blink", False)
-    for k in list(os.environ.keys()):
-        if k.startswith("AUTOSORTER_") and k != "AUTOSORTER_APP_DIR":
-            monkeypatch.delenv(k, raising=False)
-
-    try:
-        from app.core.shared_registry import SharedModelRegistry
-
-        reg = getattr(SharedModelRegistry, "_instance", None)
-        if reg is not None:
-            reg._cached_settings = None
-        SharedModelRegistry._instance = None
-    except Exception:
-        pass
-
-    if hasattr(app.config, "settings"):
-        monkeypatch.delattr(app.config, "settings", raising=False)
 
 
 def test_tui_main_screen_snapshot():

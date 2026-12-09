@@ -22,21 +22,10 @@ from app.ui.modals.profile import ProfileSwitcherModal
 from app.ui.modals.rules import ActiveRuleManagerModal
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
-
-
-@pytest.fixture(autouse=True)
-def _isolate_profile_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Isolate AUTOSORTER_APP_DIR and disable abandoned-session lookup for fast TUI tests."""
-    import app.core.session_catalog
-
-    app_dir = tmp_path / "autosorter_home"
-    app_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_modals_rules"),
+    pytest.mark.usefixtures("isolated_app_dir"),
+]
 
 
 def test_list_profile_names_and_display_labels(tmp_path: Path) -> None:

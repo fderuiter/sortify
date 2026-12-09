@@ -18,7 +18,6 @@ from app.core.analyzer_strategies import (
     clustering_registry,
 )
 from app.core.daemon import ContinuousWatchdogDaemon
-from app.core.db_conn import clear_connection_cache
 from app.core.exceptions import HashVerificationError
 from app.core.hashes_registry import HASHES
 from app.core.mover import execute_moves
@@ -35,18 +34,7 @@ from app.ui.modals.rules import ActiveRuleManagerModal
 from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
-
-@pytest.fixture(autouse=True)
-def _clean_env_and_sessions(monkeypatch, tmp_path):
-    """Isolate AUTOSORTER_APP_DIR and suppress abandoned-session prompts."""
-    app_dir = tmp_path / "_autosorter_app"
-    app_dir.mkdir(exist_ok=True)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
-    )
-    yield
-    clear_connection_cache(only_current_and_inactive=False)
+pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 
 
 def _extract_planned_destinations(plan: dict) -> dict[str, str]:
