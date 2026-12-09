@@ -2,15 +2,17 @@
 
 import asyncio
 import os
+from unittest import mock
 
 import pytest
-from textual.widgets import Button, DataTable, Input, Select, Static
+from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
 from app.config import AppSettings
 from app.core.db import Database
 from app.core.db_conn import clear_connection_cache
 from app.core.db_worker import DBWorker
 from app.core.quarantine_interceptor import QuarantineInterceptorService
+from app.ui.modals.quarantine import QuarantineDismissConfirmModal
 from app.ui.tui import AutoSorterTUI, QuarantineVaultModal
 
 pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
@@ -352,5 +354,325 @@ def test_quarantine_vault_modal_update_table_selections(staged_quarantine_item):
                 await pilot.pause(0.05)
             assert job_id not in modal.selected_job_ids
             assert str(table.get_cell(job_id, "Sel")) == "[ ]"
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_prunes_hidden_selections_and_syncs_controls(
+    temp_db, tmp_path
+):
+    """Filtering removes hidden IDs from selected_job_ids and syncs count and Select All."""
+    base_dir = str(tmp_path / "base")
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    f1 = src_dir / "alpha_report.pdf"
+    f2 = src_dir / "beta_invoice.pdf"
+    f1.write_text("alpha", encoding="utf-8")
+    f2.write_text("beta", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=temp_db)
+    s1 = service.stage_incoming_file(
+        source_path=str(f1),
+        base_dir=base_dir,
+        original_relative_path="docs/alpha_report.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    s2 = service.stage_incoming_file(
+        source_path=str(f2),
+        base_dir=base_dir,
+        original_relative_path="docs/beta_invoice.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job1 = str(s1["job_id"])
+    job2 = str(s2["job_id"])
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=temp_db, base_dir="")
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test() as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            chk = modal.query_one("#chk-select-all", Checkbox)
+            count_lbl = modal.query_one("#lbl-selection-count", Label)
+            search_inp = modal.query_one("#quarantine-search-input", Input)
+
+            # Select both records
+            modal.selected_job_ids = {job1, job2}
+            modal._update_table_selections()
+            modal._update_selection_count_label()
+            await pilot.pause()
+            assert chk.value is True
+            assert "Selected: 2/2" in str(count_lbl.render())
+
+            # Filter to only alpha_report.pdf -> job2 is pruned, count is 1/1, Select All checked
+            search_inp.value = "alpha_report"
+            await pilot.pause(0.1)
+            assert modal.selected_job_ids == {job1}
+            assert "Selected: 1/1" in str(count_lbl.render())
+            assert chk.value is True
+
+            # Clear search -> job1 remains selected, job2 is unselected, Select All unchecked
+            search_inp.value = ""
+            await pilot.pause(0.1)
+            assert modal.selected_job_ids == {job1}
+            assert "Selected: 1/2" in str(count_lbl.render())
+            assert chk.value is False
+
+            # Filter to no matches -> selection cleared, count 0/0, Select All unchecked
+            search_inp.value = "no_matching_record_xyz"
+            await pilot.pause(0.1)
+            assert modal.selected_job_ids == set()
+            assert "Selected: 0/0" in str(count_lbl.render())
+            assert chk.value is False
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_batch_actions_target_only_visible_selected_records(
+    temp_db, tmp_path
+):
+    """Release, Dismiss, and Re-inspect only execute on visible selected records in filtered_records."""
+    base_dir = str(tmp_path / "base")
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    f1 = src_dir / "visible_doc.pdf"
+    f2 = src_dir / "hidden_doc.pdf"
+    f1.write_text("visible", encoding="utf-8")
+    f2.write_text("hidden", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=temp_db)
+    s1 = service.stage_incoming_file(
+        source_path=str(f1),
+        base_dir=base_dir,
+        original_relative_path="docs/visible_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    s2 = service.stage_incoming_file(
+        source_path=str(f2),
+        base_dir=base_dir,
+        original_relative_path="docs/hidden_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job1 = str(s1["job_id"])
+    job2 = str(s2["job_id"])
+    dest_dir = tmp_path / "release_dest"
+    dest_dir.mkdir()
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=temp_db, base_dir="")
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test() as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            modal.selected_job_ids = {job1, job2}
+            modal.query_one("#quarantine-search-input", Input).value = "visible_doc"
+            await pilot.pause(0.1)
+
+            # Even if a hidden ID is manually injected, _get_target_job_ids intersects with visible rows
+            modal.selected_job_ids.add(job2)
+            assert modal._get_target_job_ids() == [job1]
+
+            with mock.patch.object(
+                modal, "execute_batch_reinspect_async"
+            ) as mock_reinspect:
+                modal.action_reinspect_selected()
+                mock_reinspect.assert_called_once_with([job1])
+
+            with mock.patch.object(
+                modal, "execute_batch_dismiss_async"
+            ) as mock_dismiss:
+                modal.action_dismiss_selected()
+                await pilot.pause()
+                assert isinstance(app.screen, QuarantineDismissConfirmModal)
+                assert [r.get("job_id") for r in app.screen.target_records] == [job1]
+                app.screen.query_one("#btn-dismiss-confirm", Button).press()
+                await pilot.pause()
+                mock_dismiss.assert_called_once_with([job1], disposition="restore")
+
+            with mock.patch.object(
+                modal, "execute_batch_release_async"
+            ) as mock_release:
+                modal.action_release_selected()
+                await pilot.pause()
+                app.screen.dismiss(str(dest_dir))
+                await pilot.pause()
+                mock_release.assert_called_once_with([job1], str(dest_dir))
+
+    asyncio.run(_test())
+
+
+def test_quarantine_dismiss_confirm_modal_lists_targets_and_overflow():
+    """QuarantineDismissConfirmModal lists all 3 filenames for 3 items and 5 + (+2 more) for 7 items."""
+    three_records = [
+        {"job_id": f"qjob_{i}", "original_filepath": f"/docs/file_{i}.pdf"}
+        for i in range(1, 4)
+    ]
+    seven_records = [
+        {"job_id": f"qjob_{i}", "original_filepath": f"/docs/file_{i}.pdf"}
+        for i in range(1, 8)
+    ]
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test() as pilot:
+            modal_three = QuarantineDismissConfirmModal(three_records)
+            await app.push_screen(modal_three)
+            await pilot.pause()
+            info_three = str(
+                modal_three.query_one("#dismiss-target-info", Label).render()
+            )
+            for i in range(1, 4):
+                assert f"file_{i}.pdf" in info_three
+                assert f"qjob_{i}" in info_three
+            assert "more)" not in info_three
+            modal_three.dismiss(None)
+            await pilot.pause()
+
+            modal_seven = QuarantineDismissConfirmModal(seven_records)
+            await app.push_screen(modal_seven)
+            await pilot.pause()
+            info_seven = str(
+                modal_seven.query_one("#dismiss-target-info", Label).render()
+            )
+            for i in range(1, 6):
+                assert f"file_{i}.pdf" in info_seven
+                assert f"qjob_{i}" in info_seven
+            assert "file_6.pdf" not in info_seven
+            assert "file_7.pdf" not in info_seven
+            assert "(+2 more)" in info_seven
+            modal_seven.dismiss(None)
+            await pilot.pause()
+
+    asyncio.run(_test())
+
+
+def test_quarantine_modals_escape_bracketed_markup_values(temp_db):
+    """Bracketed paths, errors, and audit entries render literally without Rich markup errors."""
+    bracketed_record = {
+        "job_id": "qjob_[1]_test",
+        "original_filepath": "/vault/[red]report[1].pdf",
+        "staged_filepath": "/staged/[red]report[1].pdf",
+        "status": "QUARANTINED",
+        "policy_action": "sensitivity_hold",
+        "file_hash": "hash_[1]",
+        "base_dir": "/base/[red]dir",
+        "error_message": "Scanner failed with [red]error[1]",
+        "audit_log": [
+            {
+                "timestamp": 1700000000,
+                "status": "QUARANTINED",
+                "details": "Matched tag [red] and group [1]",
+            },
+            "Raw entry with [red] and [1]",
+        ],
+    }
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=temp_db, base_dir="")
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test() as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            modal.records = [bracketed_record]
+            modal._apply_filters()
+            await pilot.pause()
+
+            title_rendered = str(
+                modal.query_one("#quarantine-detail-title", Label).render()
+            )
+            content_rendered = str(
+                modal.query_one("#quarantine-detail-content", Static).render()
+            )
+            assert "qjob_[1]_test" in title_rendered
+            assert "/vault/[red]report[1].pdf" in content_rendered
+            assert "Scanner failed with [red]error[1]" in content_rendered
+            assert "Matched tag [red] and group [1]" in content_rendered
+            assert "Raw entry with [red] and [1]" in content_rendered
+
+            # Also verify QuarantineDismissConfirmModal renders bracketed filenames literally
+            confirm = QuarantineDismissConfirmModal([bracketed_record])
+            await app.push_screen(confirm)
+            await pilot.pause()
+            target_rendered = str(
+                confirm.query_one("#dismiss-target-info", Label).render()
+            )
+            assert "[red]report[1].pdf" in target_rendered
+            assert "qjob_[1]_test" in target_rendered
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_load_error_panel_and_recovery(staged_quarantine_item):
+    """DB fetch failures show escaped error + Ctrl+R hint and clear on successful reload."""
+    staged, db, _base_dir = staged_quarantine_item
+    job_id = str(staged["job_id"])
+
+    class _FailingDB:
+        def get_all_quarantine_records(self):
+            raise RuntimeError("SQLite error [red]locked[1]")
+
+        def get_quarantine_records_by_base_dir(self, _base_dir: str):
+            raise RuntimeError("SQLite error [red]locked[1]")
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=_FailingDB(), base_dir="")
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test() as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            title_rendered = str(
+                modal.query_one("#quarantine-detail-title", Label).render()
+            )
+            content_rendered = str(
+                modal.query_one("#quarantine-detail-content", Static).render()
+            )
+            assert "No item selected" not in title_rendered
+            assert "Failed to load quarantine records" in title_rendered
+            assert "SQLite error [red]locked[1]" in content_rendered
+            assert "Ctrl+R" in content_rendered
+
+            # Recover with working DB and refresh
+            modal.db = db
+            modal.action_refresh_records()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert modal._load_error is None
+            recovered_title = str(
+                modal.query_one("#quarantine-detail-title", Label).render()
+            )
+            recovered_content = str(
+                modal.query_one("#quarantine-detail-content", Static).render()
+            )
+            assert job_id in recovered_title
+            assert "Structured Audit Log Timeline" in recovered_content
 
     asyncio.run(_test())
