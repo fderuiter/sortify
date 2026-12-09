@@ -97,6 +97,7 @@ def _unfinished_session(store, base_dir):
     return session_id
 
 
+@pytest.mark.real_abandoned_sessions
 def test_an_unfinished_session_with_steps_is_abandoned(tmp_path, store):
     session_id = _unfinished_session(store, tmp_path)
 
@@ -106,6 +107,7 @@ def test_an_unfinished_session_with_steps_is_abandoned(tmp_path, store):
     assert entry["step_count"] == 1
 
 
+@pytest.mark.real_abandoned_sessions
 def test_a_session_marked_abandoned_is_not_offered_again(tmp_path, store):
     session_id = _unfinished_session(store, tmp_path)
 

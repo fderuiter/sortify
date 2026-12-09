@@ -7,6 +7,7 @@ on:
   push:
     branches: [ main ]
     paths:
+      - '.github/actions/setup-python-uv/**'
       - '.github/workflows/docs.yml'
       - 'docs/**'
       - 'mkdocs.yml'
@@ -42,20 +43,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
         with:
-          version: "0.13.1"
-          enable-cache: true
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          uv sync --frozen --no-dev --group docs
+          sync-args: "--no-dev --group docs"
 
       - name: Build and Validate Documentation Site
         env:
