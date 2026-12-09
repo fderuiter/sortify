@@ -20,8 +20,6 @@ from app.core.mover import DUPLICATE_STAGING_DIR
 from app.core.moves import (
     EXPORTED_TO_TRASH,
     VERIFIED,
-    SessionSummaryRow,
-    query_session_summaries,
     session_summary_dicts,
 )
 from app.core.pipeline import (
@@ -204,10 +202,10 @@ def test_migration_4_upgrades_v3_moves_check_constraint_without_data_loss(
         worker.stop()
 
 
-def test_query_session_summaries_legacy_ledger_fallbacks_return_seven_tuples(
+def test_session_summary_dicts_legacy_ledger_fallbacks(
     tmp_path: Path,
 ) -> None:
-    """Legacy step_ledger and transaction_ledger fallbacks return SessionSummaryRow 7-tuples with trashed_count=0."""
+    """Legacy step_ledger and transaction_ledger fallbacks return standard session summary dicts with trashed_count=0."""
     db_step = tmp_path / "legacy_step.db"
     conn_step = sqlite3.connect(str(db_step))
     with conn_step:
@@ -225,13 +223,19 @@ def test_query_session_summaries_legacy_ledger_fallbacks_return_seven_tuples(
         )
     conn_step.close()
     clear_connection_cache()
-    rows_step = query_session_summaries(str(db_step))
-    assert rows_step == [("s_step", 1700000100.0, "/tmp/ws", "completed", 1, 1, 0)]
-    assert isinstance(rows_step[0], SessionSummaryRow)
-    assert rows_step[0].trashed_count == 0
     dicts_step = session_summary_dicts(str(db_step), history_db_path=str(db_step))
-    assert dicts_step[0]["history_db_path"] == str(db_step)
-    assert dicts_step[0]["trashed_count"] == 0
+    assert dicts_step == [
+        {
+            "session_id": "s_step",
+            "timestamp": 1700000100.0,
+            "base_dir": "/tmp/ws",
+            "status": "completed",
+            "step_count": 1,
+            "file_count": 1,
+            "trashed_count": 0,
+            "history_db_path": str(db_step),
+        }
+    ]
 
     db_tx = tmp_path / "legacy_tx.db"
     conn_tx = sqlite3.connect(str(db_tx))
@@ -250,8 +254,18 @@ def test_query_session_summaries_legacy_ledger_fallbacks_return_seven_tuples(
         )
     conn_tx.close()
     clear_connection_cache()
-    rows_tx = query_session_summaries(str(db_tx))
-    assert rows_tx == [("s_tx", 1700000200.0, "/tmp/ws2", "completed", 1, 1, 0)]
+    dicts_tx = session_summary_dicts(str(db_tx))
+    assert dicts_tx == [
+        {
+            "session_id": "s_tx",
+            "timestamp": 1700000200.0,
+            "base_dir": "/tmp/ws2",
+            "status": "completed",
+            "step_count": 1,
+            "file_count": 1,
+            "trashed_count": 0,
+        }
+    ]
 
 
 def test_flush_trash_marks_exported_to_trash_preserves_rows_and_handles_undo_warnings(
@@ -1220,7 +1234,7 @@ async def test_tui_ctrl_z_undo_handles_trash_only_and_mixed_sessions(
 def test_session_summaries_preserve_failed_step_counts_while_separating_exported_to_trash(
     tmp_path: Path,
 ) -> None:
-    """query_session_summaries and list_sessions count failed moves in step_count/file_count while separating exported_to_trash and keeping failed sessions non-undoable."""
+    """session_summary_dicts and list_sessions count failed moves in step_count/file_count while separating exported_to_trash and keeping failed sessions non-undoable."""
     from app.core.history import open_session_history
     from app.core.moves import FAILED, VERIFIED
     from app.core.session_catalog import has_remaining_undo_moves, list_sessions

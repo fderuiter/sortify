@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "363e9a35b5a7907e6ddb3874c458fe6fe30990c39f3307bf571c4393af4710d8"
+    "checksum": "2a5e86b23058e5cb09e5af957bcef9e80b1a1b243014d067539e798fdc4a3131"
   },
   "classes": [
     {
@@ -596,19 +596,6 @@
         }
       ],
       "returns": "None"
-    },
-    {
-      "async": false,
-      "decorators": [],
-      "name": "query_session_summaries",
-      "parameters": [
-        {
-          "annotation": "str",
-          "default": null,
-          "name": "db_path"
-        }
-      ],
-      "returns": "list[SessionSummaryRow]"
     },
     {
       "async": false,
