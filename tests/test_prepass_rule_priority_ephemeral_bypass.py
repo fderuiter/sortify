@@ -24,18 +24,7 @@ from app.ui.modals.drop_zone import DropZoneModal
 from app.ui.modals.rules import RuleEditModal
 from app.ui.tui import AutoSorterTUI
 
-
-@pytest.fixture(autouse=True)
-def _isolated_app_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Isolate app store directory per test and suppress session recovery prompts."""
-    import app.core.session_catalog
-
-    app_dir = tmp_path / ".autosorter_test_store"
-    app_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *_a, **_k: []
-    )
+pytestmark = pytest.mark.usefixtures("isolated_app_dir")
 
 
 def _write_pdf(path: Path, text: str, *, pad_dense: bool = True) -> Path:

@@ -512,6 +512,7 @@ def test_mover_pre_move_intent_batch_overwrite_displacement_and_intra_chunk_coll
         db_conn.clear_connection_cache(only_current_and_inactive=False)
 
 
+@pytest.mark.real_abandoned_sessions
 def test_legacy_ledger_readonly_fallback_across_catalog_cli_and_audit_export(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

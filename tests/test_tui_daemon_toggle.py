@@ -16,15 +16,6 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def mock_find_abandoned_sessions(monkeypatch):
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 @pytest.fixture
 def temp_workspace():
     """Create a temporary workspace directory structure for TUI testing."""

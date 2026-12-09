@@ -13,13 +13,12 @@ pytestmark = pytest.mark.xdist_group(name="tui_recovery_quarantine")
 
 
 @pytest.fixture
-def mock_session_base(tmp_path, monkeypatch):
+def mock_session_base(isolated_app_dir, tmp_path, monkeypatch):
     """Isolate the app store and session base directory to tmp_path.
 
     These tests leave unfinished sessions behind, and a TUI started by a later
     test would offer to recover them from a shared store.
     """
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app"))
     session_base = tmp_path / "autosorter_sessions"
     session_base.mkdir(parents=True, exist_ok=True)
 
@@ -63,6 +62,7 @@ def test_resilient_move_retries_transient_lock(tmp_path, monkeypatch):
     assert attempts[0] == 3
 
 
+@pytest.mark.real_abandoned_sessions
 def test_unrecoverable_error_preserves_safety_storage_and_session(
     tmp_path, mock_session_base
 ):
@@ -102,6 +102,7 @@ def test_unrecoverable_error_preserves_safety_storage_and_session(
     assert any(s["session_id"] == session_id for s in find_abandoned_sessions())
 
 
+@pytest.mark.real_abandoned_sessions
 def test_trapped_files_redetected_on_subsequent_scan(tmp_path, mock_session_base):
     """Test that trapped files in .branches/<sid> remain detected on subsequent application launches."""
     base_dir = str(tmp_path / "work_dir")
