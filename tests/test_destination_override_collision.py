@@ -201,7 +201,7 @@ def test_reassign_modal_collision_detection_and_latency():
     modal.query_one = lambda selector, *args: (
         type("Inp", (), {"value": "Archive"})()
         if selector == "#input-target-folder"
-        else type("Sel", (), {"value": Select.BLANK})()
+        else type("Sel", (), {"value": Select.NULL})()
     )
 
     t0 = time.perf_counter()
@@ -424,3 +424,56 @@ def test_rename_file_with_destination_override_external_path(tmp_path):
             assert staged["folder"] == "Backup/Archive"
 
     asyncio.run(_test())
+
+
+def test_reassign_modal_blank_select_null_resolves_empty(monkeypatch):
+    """Verify ReassignModal treats Select.NULL as blank instead of literal 'Select.NULL'."""
+    modal = ReassignModal(
+        existing_folders=["Archive", "Drafts"],
+        count=1,
+        plan={},
+        base_dir="/workspace",
+        target_files=[
+            {
+                "key": "file1.pdf",
+                "target_filename": "file1.pdf",
+                "filepath": "/workspace/Inbox/file1.pdf",
+            }
+        ],
+    )
+
+    monkeypatch.setattr(
+        modal,
+        "query_one",
+        lambda selector, *args: (
+            type("Inp", (), {"value": ""})()
+            if selector == "#input-target-folder"
+            else type("Sel", (), {"value": Select.NULL})()
+        ),
+    )
+
+    assert modal._resolve_current_target_value() == ""
+    assert modal._check_collision_and_update_ui() == (False, None)
+
+    # Non-null folder selection still resolves when manual input is empty
+    monkeypatch.setattr(
+        modal,
+        "query_one",
+        lambda selector, *args: (
+            type("Inp", (), {"value": ""})()
+            if selector == "#input-target-folder"
+            else type("Sel", (), {"value": "Archive"})()
+        ),
+    )
+    assert modal._resolve_current_target_value() == "Archive"
+
+
+def test_settings_is_select_blank_semantics():
+    """Verify settings._is_select_blank matches only None and Select.NULL, not False or 0."""
+    from app.ui.modals.settings import _is_select_blank
+
+    assert _is_select_blank(Select.NULL) is True
+    assert _is_select_blank(None) is True
+    assert _is_select_blank(False) is False
+    assert _is_select_blank(0) is False
+    assert _is_select_blank("stage") is False

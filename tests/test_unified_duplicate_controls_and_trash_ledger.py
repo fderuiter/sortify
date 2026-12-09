@@ -563,9 +563,7 @@ async def test_settings_modal_exposes_and_persists_duplicate_controls(
         sel_orig = modal.query_one("#select-detect-original-by", Select)
         assert sel_dup.value == "stage"
         assert sel_orig.value == "created"
-        orig_values = {
-            val for _label, val in sel_orig._options if val is not Select.BLANK
-        }
+        orig_values = {val for _label, val in sel_orig._options if val != Select.NULL}
         assert orig_values == set(DETECT_ORIGINAL_BY_MODES)
 
         sel_dup.value = "review"
