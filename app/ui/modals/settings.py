@@ -84,7 +84,7 @@ _SETTING_KEY_TO_WIDGET_ID: dict[str, str] = {
 
 def _is_select_blank(value: object) -> bool:
     """Return True when a Textual Select value is unset or blank."""
-    return value is None or value == Select.BLANK or value == Select.NULL
+    return value is None or value == Select.NULL
 
 
 def _read_select_value(sel: Select[Any], default: str) -> str:

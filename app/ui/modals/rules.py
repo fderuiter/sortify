@@ -30,7 +30,7 @@ from app.ui.layout import ModalBox, ResponsiveModalScreen
 
 def _is_select_blank(value: object) -> bool:
     """Return True when a Textual Select value is unset or blank."""
-    return not value or value == Select.BLANK or value == Select.NULL
+    return not value or value == Select.NULL
 
 
 _GLOBAL_RULE_SCOPE_VALUE = "__global__"

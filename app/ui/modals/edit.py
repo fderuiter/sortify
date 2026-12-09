@@ -1614,7 +1614,7 @@ class ReassignModal(
         if not target:
             with contextlib.suppress(Exception):
                 sel = self.query_one("#select-folder", Select)
-                if sel.value is not Select.BLANK and sel.value:
+                if sel.value != Select.NULL and sel.value:
                     target = str(sel.value).strip()
         return target
 
@@ -1824,7 +1824,7 @@ class ReassignModal(
             target = inp.value.strip()
             if not target:
                 sel = self.query_one("#select-folder", Select)
-                if sel.value is not Select.BLANK and sel.value:
+                if sel.value != Select.NULL and sel.value:
                     target = str(sel.value).strip()
         except Exception:
             return False, None
