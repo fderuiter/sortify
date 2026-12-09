@@ -3,12 +3,220 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
+from typing import Literal
 
 _DEFAULT_SETTINGS_HELP = "Path to an explicit Sortify settings.json file"
 
 SORT_OVERRIDE_SUBCOMMANDS: frozenset[str] = frozenset(
     {"sort", "scan", "drop", "daemon"}
 )
+
+
+@dataclass(frozen=True)
+class SortOverrideFlagSpec:
+    """Declarative specification for a transient CLI sort-override option.
+
+    Parameters
+    ----------
+    attr : str
+        Destination attribute name on the parsed ``argparse.Namespace``.
+    flag : str
+        Canonical CLI option string used when forwarding the flag.
+    value_type : Literal["str", "int", "bool_true", "bool_tristate"]
+        Value serialization kind:
+        - ``"str"``: string option taking a non-empty value.
+        - ``"int"``: integer option taking a value (including ``0``).
+        - ``"bool_true"``: ``store_true`` flag forwarded when truthy.
+        - ``"bool_tristate"``: tri-state boolean flag pair (``True`` -> ``flag``,
+          ``False`` -> ``false_flag``, ``None`` -> omitted).
+    daemon_forward : bool, optional
+        Whether the flag is forwarded to detached daemon child processes.
+    false_flag : str | None, optional
+        Negated CLI option string for ``"bool_tristate"`` entries.
+    aliases : tuple[str, ...], optional
+        Additional CLI option aliases recognized by ``argparse``.
+    in_sort_override_parent : bool, optional
+        ``True`` when the option is registered by :func:`build_sort_override_parent`.
+    """
+
+    attr: str
+    flag: str
+    value_type: Literal["str", "int", "bool_true", "bool_tristate"]
+    daemon_forward: bool = True
+    false_flag: str | None = None
+    aliases: tuple[str, ...] = ()
+    in_sort_override_parent: bool = True
+
+    def option_strings(self) -> tuple[str, ...]:
+        """Return all CLI option strings covered by this specification."""
+        opts = [self.flag, *self.aliases]
+        if self.false_flag is not None:
+            opts.append(self.false_flag)
+        return tuple(opts)
+
+
+SORT_OVERRIDE_FLAG_REGISTRY: tuple[SortOverrideFlagSpec, ...] = (
+    SortOverrideFlagSpec(
+        attr="log_file",
+        flag="--log-file",
+        value_type="str",
+        daemon_forward=True,
+        in_sort_override_parent=False,
+    ),
+    SortOverrideFlagSpec(
+        attr="conflict_policy",
+        flag="--conflict-policy",
+        value_type="str",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="strategy",
+        flag="--strategy",
+        value_type="str",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="duplicates",
+        flag="--duplicates",
+        value_type="str",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="detect_original_by",
+        flag="--detect-original-by",
+        value_type="str",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="max_folders",
+        flag="--max-folders",
+        value_type="int",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="max_workers",
+        flag="--max-workers",
+        value_type="int",
+        daemon_forward=True,
+        in_sort_override_parent=False,
+    ),
+    SortOverrideFlagSpec(
+        attr="max_depth",
+        flag="--max-depth",
+        value_type="int",
+        daemon_forward=True,
+        aliases=("--scan-max-depth",),
+    ),
+    SortOverrideFlagSpec(
+        attr="recursive",
+        flag="--recursive",
+        value_type="bool_true",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="no_recursive",
+        flag="--no-recursive",
+        value_type="bool_true",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="preserve_hierarchy",
+        flag="--preserve-hierarchy",
+        false_flag="--no-preserve-hierarchy",
+        value_type="bool_tristate",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="contextual_renaming",
+        flag="--contextual-renaming",
+        false_flag="--no-contextual-renaming",
+        value_type="bool_tristate",
+        daemon_forward=True,
+    ),
+    SortOverrideFlagSpec(
+        attr="export_report",
+        flag="--export-report",
+        value_type="str",
+        daemon_forward=False,
+    ),
+    SortOverrideFlagSpec(
+        attr="report_format",
+        flag="--report-format",
+        value_type="str",
+        daemon_forward=False,
+    ),
+)
+
+
+def serialize_daemon_override_args(args: argparse.Namespace) -> list[str]:
+    """Serialize daemon-eligible CLI overrides from ``SORT_OVERRIDE_FLAG_REGISTRY``.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed CLI arguments from ``daemon start``.
+
+    Returns
+    -------
+    list[str]
+        Human-readable CLI arguments to forward to the detached daemon child.
+    """
+    forwarded: list[str] = []
+    for spec in SORT_OVERRIDE_FLAG_REGISTRY:
+        if not spec.daemon_forward:
+            continue
+        val = getattr(args, spec.attr, None)
+        if spec.value_type == "str":
+            if val is not None and str(val).strip():
+                forwarded.extend([spec.flag, str(val)])
+        elif spec.value_type == "int":
+            if val is not None:
+                forwarded.extend([spec.flag, str(val)])
+        elif spec.value_type == "bool_true":
+            if bool(val):
+                forwarded.append(spec.flag)
+        elif spec.value_type == "bool_tristate":
+            if val is True:
+                forwarded.append(spec.flag)
+            elif val is False and spec.false_flag is not None:
+                forwarded.append(spec.false_flag)
+    return forwarded
+
+
+def collect_non_daemon_override_flags(args: argparse.Namespace) -> list[str]:
+    """Return canonical flag names for non-daemon overrides passed on ``args``.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed CLI arguments from ``daemon start``.
+
+    Returns
+    -------
+    list[str]
+        CLI flag names marked ``daemon_forward=False`` that were supplied by the user.
+    """
+    ignored: list[str] = []
+    for spec in SORT_OVERRIDE_FLAG_REGISTRY:
+        if spec.daemon_forward:
+            continue
+        val = getattr(args, spec.attr, None)
+        if spec.value_type == "str":
+            if val is not None and str(val).strip():
+                ignored.append(spec.flag)
+        elif spec.value_type == "int":
+            if val is not None:
+                ignored.append(spec.flag)
+        elif spec.value_type == "bool_true":
+            if bool(val):
+                ignored.append(spec.flag)
+        elif spec.value_type == "bool_tristate":
+            if val is True:
+                ignored.append(spec.flag)
+            elif val is False and spec.false_flag is not None:
+                ignored.append(spec.false_flag)
+    return ignored
 
 
 def _parse_scan_max_depth(raw: str) -> int:
