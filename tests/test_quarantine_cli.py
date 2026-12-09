@@ -464,3 +464,290 @@ def test_quarantine_cli_dispatch(mock_quarantine_environment, capsys):
     assert exc.value.code == 0
     data = json.loads(capsys.readouterr().out)
     assert data["status"] == "success"
+
+
+def test_quarantine_batch_single_item_json_fields(mock_quarantine_environment, capsys):
+    """Verify single-item JSON compatibility fields across process, release, and dismiss."""
+    _, mock_svc = mock_quarantine_environment
+    settings = AppSettings()
+
+    # process: includes result, job_id, and status_code when status key is present
+    mock_svc.process_quarantine_batch.return_value = [
+        {"job_id": "job_001", "status": "RELEASED", "success": True}
+    ]
+    args_process = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="process",
+        job_ids_pos=["job_001"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        timeout=120.0,
+        db_path=None,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_process, settings)
+    assert exc.value.code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["result"] == {
+        "job_id": "job_001",
+        "status": "RELEASED",
+        "success": True,
+    }
+    assert data["job_id"] == "job_001"
+    assert data["status_code"] == "RELEASED"
+
+    # process: omits status_code when status key is absent from results[0]
+    mock_svc.process_quarantine_batch.return_value = [{"job_id": "job_001"}]
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_process, settings)
+    assert exc.value.code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["result"] == {"job_id": "job_001"}
+    assert data["job_id"] == "job_001"
+    assert "status_code" not in data
+
+    # release: includes job_id, status_code, and destination when present
+    mock_svc.release_quarantine_batch.return_value = [
+        {"job_id": "job_001", "status": "RELEASED", "destination": "/dest/doc1.pdf"}
+    ]
+    args_release = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="release",
+        job_ids_pos=["job_001"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        dest_dir="/dest",
+        conflict_policy="rename",
+        allow_external_dest=False,
+        db_path=None,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_release, settings)
+    assert exc.value.code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["job_id"] == "job_001"
+    assert data["status_code"] == "RELEASED"
+    assert data["destination"] == "/dest/doc1.pdf"
+    assert "result" not in data
+
+    # release: omits destination when absent from results[0]
+    mock_svc.release_quarantine_batch.return_value = [
+        {"job_id": "job_001", "status": "FAILED", "error": "Missing staged file"}
+    ]
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_release, settings)
+    assert exc.value.code == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["job_id"] == "job_001"
+    assert data["status_code"] == "FAILED"
+    assert "destination" not in data
+
+    # dismiss (restore): includes disposition, job_id, status_code, and destination
+    mock_svc.dismiss_quarantine_batch.return_value = [
+        {
+            "job_id": "job_001",
+            "status": "DISMISSED",
+            "destination": "/workspace/doc1.pdf",
+        }
+    ]
+    args_dismiss_restore = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="dismiss",
+        job_ids_pos=["job_001"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        restore_source=True,
+        trash=False,
+        yes=False,
+        dry_run=False,
+        db_path=None,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_dismiss_restore, settings)
+    assert exc.value.code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["disposition"] == "restore"
+    assert data["job_id"] == "job_001"
+    assert data["status_code"] == "DISMISSED"
+    assert data["destination"] == "/workspace/doc1.pdf"
+    assert "trashed_path" not in data
+
+    # dismiss (trash): includes disposition and trashed_path
+    mock_svc.dismiss_quarantine_batch.return_value = [
+        {
+            "job_id": "job_001",
+            "status": "DISMISSED",
+            "trashed_path": "/trash/doc1.pdf",
+        }
+    ]
+    args_dismiss_trash = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="dismiss",
+        job_ids_pos=["job_001"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        restore_source=False,
+        trash=True,
+        yes=True,
+        dry_run=False,
+        db_path=None,
+        json=True,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_dismiss_trash, settings)
+    assert exc.value.code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["disposition"] == "trash"
+    assert data["job_id"] == "job_001"
+    assert data["status_code"] == "DISMISSED"
+    assert data["trashed_path"] == "/trash/doc1.pdf"
+    assert "destination" not in data
+
+
+def test_quarantine_batch_stderr_formatting_and_quiet(
+    mock_quarantine_environment, capsys
+):
+    """Verify stderr formatting and --quiet summary suppression across all batch subcommands."""
+    _, mock_svc = mock_quarantine_environment
+    settings = AppSettings()
+
+    # process: mixed success and failure, then --quiet suppresses only summary line
+    mock_svc.process_quarantine_batch.return_value = [
+        {"job_id": "job_001", "status": "RELEASED"},
+        {"job_id": "job_002", "status": "FAILED", "error": "Signature mismatch"},
+    ]
+    args_process = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="process",
+        job_ids_pos=["job_001", "job_002"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        timeout=300.0,
+        db_path=None,
+        json=False,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_process, settings)
+    assert exc.value.code == 3
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "Quarantine batch process complete: 1/2 processed successfully.",
+        "  [RELEASED] job_001",
+        "  [FAILED] job_002: Signature mismatch",
+    ]
+
+    args_process.quiet = True
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_process, settings)
+    assert exc.value.code == 3
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "  [RELEASED] job_001",
+        "  [FAILED] job_002: Signature mismatch",
+    ]
+
+    # release: RELEASED line + failure fallback to details, plus --quiet
+    mock_svc.release_quarantine_batch.return_value = [
+        {"job_id": "job_001", "status": "RELEASED", "destination": "/dest/doc1.pdf"},
+        {"job_id": "job_002", "status": "SKIPPED", "details": "Destination exists"},
+    ]
+    args_release = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="release",
+        job_ids_pos=["job_001", "job_002"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        dest_dir="/dest",
+        conflict_policy="skip",
+        allow_external_dest=False,
+        db_path=None,
+        json=False,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_release, settings)
+    assert exc.value.code == 3
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "Quarantine batch release complete: 1/2 released successfully.",
+        "  [RELEASED] job_001 -> /dest/doc1.pdf",
+        "  [SKIPPED] job_002: Destination exists",
+    ]
+
+    args_release.quiet = True
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_release, settings)
+    assert exc.value.code == 3
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "  [RELEASED] job_001 -> /dest/doc1.pdf",
+        "  [SKIPPED] job_002: Destination exists",
+    ]
+
+    # dismiss: destination, trashed_path, bare DISMISSED, and error lines, plus --quiet
+    mock_svc.dismiss_quarantine_batch.return_value = [
+        {
+            "job_id": "job_001",
+            "status": "DISMISSED",
+            "destination": "/workspace/doc1.pdf",
+        },
+        {
+            "job_id": "job_002",
+            "status": "DISMISSED",
+            "trashed_path": "/trash/doc2.pdf",
+        },
+        {"job_id": "job_003", "status": "DISMISSED"},
+        {"job_id": "job_004", "status": "FAILED", "error": "Record missing"},
+    ]
+    args_dismiss = argparse.Namespace(
+        subcommand="quarantine",
+        quarantine_command="dismiss",
+        job_ids_pos=["job_001", "job_002", "job_003", "job_004"],
+        job_id_pos=None,
+        job_id=None,
+        job_ids=None,
+        restore_source=True,
+        trash=False,
+        yes=False,
+        dry_run=False,
+        db_path=None,
+        json=False,
+        quiet=False,
+    )
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_dismiss, settings)
+    assert exc.value.code == 3
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "Quarantine batch dismiss complete: 3/4 dismissed successfully.",
+        "  [DISMISSED] job_001 -> /workspace/doc1.pdf",
+        "  [DISMISSED] job_002 -> OS Trash (/trash/doc2.pdf)",
+        "  [DISMISSED] job_003",
+        "  [FAILED] job_004: Record missing",
+    ]
+
+    args_dismiss.quiet = True
+    with pytest.raises(SystemExit) as exc:
+        handle_quarantine_command(args_dismiss, settings)
+    assert exc.value.code == 3
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "  [DISMISSED] job_001 -> /workspace/doc1.pdf",
+        "  [DISMISSED] job_002 -> OS Trash (/trash/doc2.pdf)",
+        "  [DISMISSED] job_003",
+        "  [FAILED] job_004: Record missing",
+    ]

@@ -6,7 +6,8 @@ import argparse
 import json
 import logging
 import sys
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from app.cli.batch_outcome import resolve_batch_outcome
 from app.cli.confirmation import add_confirmation_args, require_confirmation
@@ -72,6 +73,138 @@ def _resolve_app_settings_cls() -> Any:
     from app.config import AppSettings
 
     return AppSettings
+
+
+def _process_single_item_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Build single-item compatibility fields for ``quarantine process``."""
+    fields: dict[str, Any] = {
+        "result": item,
+        "job_id": item.get("job_id"),
+    }
+    if "status" in item:
+        fields["status_code"] = item.get("status")
+    return fields
+
+
+def _release_single_item_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Build single-item compatibility fields for ``quarantine release``."""
+    fields: dict[str, Any] = {
+        "job_id": item.get("job_id"),
+        "status_code": item.get("status"),
+    }
+    if "destination" in item:
+        fields["destination"] = item.get("destination")
+    return fields
+
+
+def _dismiss_single_item_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Build single-item compatibility fields for ``quarantine dismiss``."""
+    fields: dict[str, Any] = {
+        "job_id": item.get("job_id"),
+        "status_code": item.get("status"),
+    }
+    if "destination" in item:
+        fields["destination"] = item.get("destination")
+    if "trashed_path" in item:
+        fields["trashed_path"] = item.get("trashed_path")
+    return fields
+
+
+def _format_process_result_line(result: dict[str, Any]) -> str:
+    """Format a single ``quarantine process`` result line for stderr output."""
+    st = result.get("status", "UNKNOWN")
+    jid = result.get("job_id", "")
+    if st in ("FAILED", "ERROR"):
+        return f"  [{st}] {jid}: {result.get('error')}"
+    return f"  [{st}] {jid}"
+
+
+def _format_release_result_line(result: dict[str, Any]) -> str:
+    """Format a single ``quarantine release`` result line for stderr output."""
+    st = result.get("status", "UNKNOWN")
+    jid = result.get("job_id", "")
+    dest = result.get("destination", "")
+    if st == "RELEASED":
+        return f"  [{st}] {jid} -> {dest}"
+    return f"  [{st}] {jid}: {result.get('error') or result.get('details')}"
+
+
+def _format_dismiss_result_line(result: dict[str, Any]) -> str:
+    """Format a single ``quarantine dismiss`` result line for stderr output."""
+    st = result.get("status", "UNKNOWN")
+    jid = result.get("job_id", "")
+    if st == "DISMISSED":
+        dest = result.get("destination")
+        trashed = result.get("trashed_path")
+        if dest:
+            return f"  [{st}] {jid} -> {dest}"
+        if trashed:
+            return f"  [{st}] {jid} -> OS Trash ({trashed})"
+        return f"  [{st}] {jid}"
+    return f"  [{st}] {jid}: {result.get('error') or result.get('details')}"
+
+
+def _execute_quarantine_batch(
+    *,
+    db: Any,
+    settings: AppSettings | None,
+    job_ids: list[str],
+    is_json: bool,
+    quiet: bool,
+    run_batch: Callable[[Any], list[dict[str, Any]]],
+    is_success: Callable[[dict[str, Any]], bool],
+    format_summary: Callable[[int, int], str],
+    format_result_line: Callable[[dict[str, Any]], str],
+    error_log_message: str,
+    error_prefix: str,
+    service_kwargs: dict[str, Any] | None = None,
+    extra_envelope: dict[str, Any] | None = None,
+    single_item_fields: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> NoReturn:
+    """Execute a quarantine batch action, emit output, and exit with the resolved code."""
+    from app.cli import json_default
+
+    active_settings = (
+        settings if settings is not None else _resolve_app_settings_cls()()
+    )
+    service = _resolve_quarantine_service_cls()(
+        db=db,
+        runtime_settings=active_settings,
+        **(service_kwargs or {}),
+    )
+    try:
+        results = run_batch(service)
+        success_count = sum(1 for r in results if is_success(r))
+        batch_outcome = resolve_batch_outcome(
+            succeeded_count=success_count,
+            failed_count=max(0, len(job_ids) - success_count),
+        )
+        res: dict[str, Any] = {
+            "status": batch_outcome.status,
+            "count": len(results),
+            **(extra_envelope or {}),
+            "results": results,
+        }
+        if len(results) == 1 and single_item_fields is not None:
+            res.update(single_item_fields(results[0]))
+
+        if is_json:
+            sys.stdout.write(json.dumps(res, indent=2, default=json_default) + "\n")
+            sys.stdout.flush()
+        else:
+            if not quiet:
+                print(format_summary(success_count, len(job_ids)), file=sys.stderr)
+            for r in results:
+                print(format_result_line(r), file=sys.stderr)
+
+        sys.exit(batch_outcome.exit_code)
+    except Exception as e:
+        logger.debug(error_log_message, exc_info=True)
+        emit_cli_error(
+            f"{error_prefix}: {e}",
+            json_mode=is_json,
+            exit_code=1,
+        )
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -434,134 +567,54 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
         elif quarantine_cmd == "process":
             job_ids = resolve_job_ids(args)
             timeout = getattr(args, "timeout", 300.0)
-            active_settings = (
-                settings if settings is not None else _resolve_app_settings_cls()()
-            )
-
-            service = _resolve_quarantine_service_cls()(
+            _execute_quarantine_batch(
                 db=db,
-                worker_timeout=timeout,
-                runtime_settings=active_settings,
-            )
-            try:
-                results = service.process_quarantine_batch(
+                settings=settings,
+                job_ids=job_ids,
+                is_json=is_json,
+                quiet=quiet,
+                service_kwargs={"worker_timeout": timeout},
+                run_batch=lambda svc: svc.process_quarantine_batch(
                     job_ids, timeout_override=timeout
-                )
-                success_count = sum(
-                    1
-                    for r in results
-                    if (r.get("status") or "").upper() not in ("FAILED", "ERROR")
-                )
-                batch_outcome = resolve_batch_outcome(
-                    succeeded_count=success_count,
-                    failed_count=max(0, len(job_ids) - success_count),
-                )
-                res = {
-                    "status": batch_outcome.status,
-                    "count": len(results),
-                    "results": results,
-                }
-                if len(results) == 1:
-                    res["result"] = results[0]
-                    res["job_id"] = results[0].get("job_id")
-                    if "status" in results[0]:
-                        res["status_code"] = results[0].get("status")
-
-                if is_json:
-                    sys.stdout.write(
-                        json.dumps(res, indent=2, default=json_default) + "\n"
-                    )
-                    sys.stdout.flush()
-                else:
-                    if not quiet:
-                        print(
-                            f"Quarantine batch process complete: {success_count}/{len(job_ids)} processed successfully.",
-                            file=sys.stderr,
-                        )
-                    for r in results:
-                        st = r.get("status", "UNKNOWN")
-                        jid = r.get("job_id", "")
-                        if st in ("FAILED", "ERROR"):
-                            print(f"  [{st}] {jid}: {r.get('error')}", file=sys.stderr)
-                        else:
-                            print(f"  [{st}] {jid}", file=sys.stderr)
-
-                sys.exit(batch_outcome.exit_code)
-            except Exception as e:
-                logger.debug("Quarantine batch process failed", exc_info=True)
-                emit_cli_error(
-                    f"Error processing quarantine batch: {e}",
-                    json_mode=is_json,
-                    exit_code=1,
-                )
+                ),
+                is_success=lambda r: (
+                    (r.get("status") or "").upper() not in ("FAILED", "ERROR")
+                ),
+                single_item_fields=_process_single_item_fields,
+                format_summary=lambda ok, total: (
+                    f"Quarantine batch process complete: {ok}/{total} processed successfully."
+                ),
+                format_result_line=_format_process_result_line,
+                error_log_message="Quarantine batch process failed",
+                error_prefix="Error processing quarantine batch",
+            )
 
         elif quarantine_cmd == "release":
             job_ids = resolve_job_ids(args)
             dest_dir_override = getattr(args, "dest_dir", None)
             conflict_policy = getattr(args, "conflict_policy", None)
             allow_external = getattr(args, "allow_external_dest", False)
-            active_settings = (
-                settings if settings is not None else _resolve_app_settings_cls()()
-            )
-
-            service = _resolve_quarantine_service_cls()(
+            _execute_quarantine_batch(
                 db=db,
-                runtime_settings=active_settings,
-            )
-            try:
-                results = service.release_quarantine_batch(
+                settings=settings,
+                job_ids=job_ids,
+                is_json=is_json,
+                quiet=quiet,
+                run_batch=lambda svc: svc.release_quarantine_batch(
                     job_ids,
                     dest_dir=dest_dir_override,
                     conflict_policy=conflict_policy,
                     allow_external=allow_external,
-                )
-                success_count = sum(1 for r in results if r.get("status") == "RELEASED")
-                batch_outcome = resolve_batch_outcome(
-                    succeeded_count=success_count,
-                    failed_count=max(0, len(job_ids) - success_count),
-                )
-                res = {
-                    "status": batch_outcome.status,
-                    "count": len(results),
-                    "results": results,
-                }
-                if len(results) == 1:
-                    res["job_id"] = results[0].get("job_id")
-                    res["status_code"] = results[0].get("status")
-                    if "destination" in results[0]:
-                        res["destination"] = results[0].get("destination")
-
-                if is_json:
-                    sys.stdout.write(
-                        json.dumps(res, indent=2, default=json_default) + "\n"
-                    )
-                    sys.stdout.flush()
-                else:
-                    if not quiet:
-                        print(
-                            f"Quarantine batch release complete: {success_count}/{len(job_ids)} released successfully.",
-                            file=sys.stderr,
-                        )
-                    for r in results:
-                        st = r.get("status", "UNKNOWN")
-                        jid = r.get("job_id", "")
-                        dest = r.get("destination", "")
-                        if st == "RELEASED":
-                            print(f"  [{st}] {jid} -> {dest}", file=sys.stderr)
-                        else:
-                            print(
-                                f"  [{st}] {jid}: {r.get('error') or r.get('details')}",
-                                file=sys.stderr,
-                            )
-
-                sys.exit(batch_outcome.exit_code)
-            except Exception as e:
-                logger.debug("Quarantine batch release failed", exc_info=True)
-                emit_cli_error(
-                    f"Error releasing quarantine batch: {e}",
-                    json_mode=is_json,
-                    exit_code=1,
-                )
+                ),
+                is_success=lambda r: r.get("status") == "RELEASED",
+                single_item_fields=_release_single_item_fields,
+                format_summary=lambda ok, total: (
+                    f"Quarantine batch release complete: {ok}/{total} released successfully."
+                ),
+                format_result_line=_format_release_result_line,
+                error_log_message="Quarantine batch release failed",
+                error_prefix="Error releasing quarantine batch",
+            )
 
         elif quarantine_cmd == "dismiss":
             job_ids = resolve_job_ids(args)
@@ -667,78 +720,25 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                     extra={"count": len(job_ids), "disposition": disposition},
                 )
 
-            active_settings = (
-                settings if settings is not None else _resolve_app_settings_cls()()
-            )
-            service = _resolve_quarantine_service_cls()(
+            _execute_quarantine_batch(
                 db=db,
-                runtime_settings=active_settings,
-            )
-            try:
-                results = service.dismiss_quarantine_batch(
+                settings=settings,
+                job_ids=job_ids,
+                is_json=is_json,
+                quiet=quiet,
+                run_batch=lambda svc: svc.dismiss_quarantine_batch(
                     job_ids, disposition=disposition
-                )
-                success_count = sum(
-                    1 for r in results if r.get("status") == "DISMISSED"
-                )
-                batch_outcome = resolve_batch_outcome(
-                    succeeded_count=success_count,
-                    failed_count=max(0, len(job_ids) - success_count),
-                )
-                res = {
-                    "status": batch_outcome.status,
-                    "count": len(results),
-                    "disposition": disposition,
-                    "results": results,
-                }
-                if len(results) == 1:
-                    res["job_id"] = results[0].get("job_id")
-                    res["status_code"] = results[0].get("status")
-                    if "destination" in results[0]:
-                        res["destination"] = results[0].get("destination")
-                    if "trashed_path" in results[0]:
-                        res["trashed_path"] = results[0].get("trashed_path")
-
-                if is_json:
-                    sys.stdout.write(
-                        json.dumps(res, indent=2, default=json_default) + "\n"
-                    )
-                    sys.stdout.flush()
-                else:
-                    if not quiet:
-                        print(
-                            f"Quarantine batch dismiss complete: {success_count}/{len(job_ids)} dismissed successfully.",
-                            file=sys.stderr,
-                        )
-                    for r in results:
-                        st = r.get("status", "UNKNOWN")
-                        jid = r.get("job_id", "")
-                        if st == "DISMISSED":
-                            dest = r.get("destination")
-                            trashed = r.get("trashed_path")
-                            if dest:
-                                print(f"  [{st}] {jid} -> {dest}", file=sys.stderr)
-                            elif trashed:
-                                print(
-                                    f"  [{st}] {jid} -> OS Trash ({trashed})",
-                                    file=sys.stderr,
-                                )
-                            else:
-                                print(f"  [{st}] {jid}", file=sys.stderr)
-                        else:
-                            print(
-                                f"  [{st}] {jid}: {r.get('error') or r.get('details')}",
-                                file=sys.stderr,
-                            )
-
-                sys.exit(batch_outcome.exit_code)
-            except Exception as e:
-                logger.debug("Quarantine batch dismiss failed", exc_info=True)
-                emit_cli_error(
-                    f"Error dismissing quarantine batch: {e}",
-                    json_mode=is_json,
-                    exit_code=1,
-                )
+                ),
+                is_success=lambda r: r.get("status") == "DISMISSED",
+                extra_envelope={"disposition": disposition},
+                single_item_fields=_dismiss_single_item_fields,
+                format_summary=lambda ok, total: (
+                    f"Quarantine batch dismiss complete: {ok}/{total} dismissed successfully."
+                ),
+                format_result_line=_format_dismiss_result_line,
+                error_log_message="Quarantine batch dismiss failed",
+                error_prefix="Error dismissing quarantine batch",
+            )
 
     finally:
         lease.close()
