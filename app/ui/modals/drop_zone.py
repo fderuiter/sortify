@@ -4,14 +4,19 @@ import logging
 import os
 import re
 import shlex
+import threading
+from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
+from rich.text import Text
 from textual import events, on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Input, Label, Static
+from textual.worker import get_current_worker
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
@@ -35,6 +40,10 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
     .modal-box {
         max-width: 100;
         max-height: 95%;
+    }
+    #lbl-drop-plan-summary {
+        width: 100%;
+        height: auto;
     }
     #drop-plan-warnings {
         height: auto;
@@ -94,6 +103,16 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         min-width: 12;
         margin: 0 0 0 1;
     }
+    #lbl-drop-plan-hidden-note {
+        width: 100%;
+        color: $text-muted;
+        height: auto;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    #lbl-drop-plan-hidden-note.hidden {
+        display: none;
+    }
     DropPlanConfirmModal {
         &.compact .plan-policy-row Button,
         &.compact .plan-override-row Button,
@@ -117,17 +136,22 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         warnings: list[str] | None = None,
         batch_plan: Any = None,
         coordinator: Any = None,
+        flush_trash: bool = False,
+        hidden_staged_count: int = 0,
     ):
         super().__init__()
         self.summary = summary
         self.plan_lines = list(plan_lines)
-        self.warnings: list[str] = list(
+        self._base_warnings: list[str] = list(
             warnings
             if warnings is not None
             else (getattr(batch_plan, "warnings", None) or [])
         )
+        self.warnings: list[str] = list(self._base_warnings)
         self.batch_plan = batch_plan
         self.coordinator = coordinator
+        self.flush_trash = bool(flush_trash)
+        self.hidden_staged_count = max(0, int(hidden_staged_count))
 
     def _format_warnings_text(self) -> str:
         if not self.warnings:
@@ -207,6 +231,19 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                         btn_folder.tooltip = "Apply the entered target folder override to the selected item"
                         yield btn_folder
 
+                hidden_note_text = (
+                    f"Filtered run: {self.hidden_staged_count} hidden staged item(s) "
+                    "will remain in DropZone after this batch."
+                    if self.hidden_staged_count > 0
+                    else ""
+                )
+                hidden_note_classes = "" if self.hidden_staged_count > 0 else "hidden"
+                yield Label(
+                    hidden_note_text,
+                    id="lbl-drop-plan-hidden-note",
+                    classes=hidden_note_classes,
+                )
+
             with Horizontal(classes="button-row"):
                 btn_cancel = Button("Cancel", id="btn-cancel-drop-plan")
                 btn_cancel.tooltip = "Close without moving any files"
@@ -222,7 +259,35 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         super().on_mount()
         if self.batch_plan is not None:
             self._refresh_plan_view()
+        elif self.flush_trash and "trash" in self.summary.lower():
+            self._sync_confirm_button(trashed_count=1)
         self.query_one("#btn-cancel-drop-plan", Button).focus()
+
+    @staticmethod
+    def _item_action_kind(item: Any) -> str:
+        """Classify a planned item as 'excluded', 'trash', 'stage', or 'move'."""
+        if getattr(item, "is_excluded", False):
+            return "excluded"
+        node_ref = getattr(item, "node_ref", None)
+        if isinstance(node_ref, dict):
+            dup_act = str(node_ref.get("duplicate_action") or "").strip().lower()
+            pol_act = str(node_ref.get("policy_action") or "").strip().lower()
+            if dup_act == "trash" or pol_act == "trash":
+                return "trash"
+            if dup_act == "stage":
+                return "stage"
+        return "move"
+
+    def _sync_confirm_button(self, *, trashed_count: int) -> None:
+        """Update confirmation button label and variant based on active trash count."""
+        with suppress(NoMatches):
+            confirm_btn = self.query_one("#btn-confirm-drop-plan", Button)
+            if trashed_count > 0:
+                confirm_btn.label = "Move & Trash Files"
+                confirm_btn.variant = "warning"
+            else:
+                confirm_btn.label = "Move Files"
+                confirm_btn.variant = "success"
 
     def _selected_plan_item(self) -> Any:
         if self.batch_plan is None or not getattr(self.batch_plan, "items", None):
@@ -239,19 +304,51 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
 
     def _refresh_plan_view(self) -> None:
         """Synchronize summary, warnings, plan lines, and interactive item table from batch_plan."""
+        trashed_count = 0
         if self.batch_plan is not None:
-            self.warnings = list(getattr(self.batch_plan, "warnings", None) or [])
+            base_warnings = list(getattr(self.batch_plan, "warnings", None) or [])
             self.plan_lines = list(
                 getattr(self.batch_plan, "plan_lines", None) or self.plan_lines
             )
-            active_items = [
-                it
-                for it in self.batch_plan.items
-                if not getattr(it, "is_excluded", False)
-            ]
-            folders = {(it.dest_base_dir, it.target_folder) for it in active_items}
+            move_items: list[Any] = []
+            staged_count = 0
+            for it in self.batch_plan.items:
+                kind = self._item_action_kind(it)
+                if kind == "trash":
+                    trashed_count += 1
+                elif kind == "stage":
+                    staged_count += 1
+                elif kind == "move":
+                    move_items.append(it)
+
+            effective_warnings = list(base_warnings)
+            if trashed_count > 0:
+                trash_warning = (
+                    f"{trashed_count} file(s) will be sent to Trash on confirmation."
+                    if self.flush_trash
+                    else f"{trashed_count} file(s) will be staged for Trash on confirmation."
+                )
+                if trash_warning not in effective_warnings:
+                    effective_warnings.append(trash_warning)
+            self.warnings = effective_warnings
+
+            folders = {(it.dest_base_dir, it.target_folder) for it in move_items}
+            dup_parts: list[str] = []
+            if staged_count > 0:
+                dup_parts.append(f"{staged_count} staged")
+            if trashed_count > 0:
+                dup_parts.append(
+                    f"{trashed_count} trashed"
+                    if self.flush_trash
+                    else f"{trashed_count} staged for trash"
+                )
+            dup_note = f" ({', '.join(dup_parts)})" if dup_parts else ""
+            warn_suffix = (
+                f" ({len(self.warnings)} warning(s) detected)" if self.warnings else ""
+            )
             self.summary = (
-                f"Move {len(active_items)} file(s) into {len(folders)} folder(s)? "
+                f"Move {len(move_items)} file(s) into {len(folders)} folder(s)"
+                f"{dup_note}?{warn_suffix} "
                 f"[Conflict policy: {self.batch_plan.conflict_policy}] "
                 "Nothing has been moved yet."
             )
@@ -277,22 +374,33 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             pass
 
         if self.batch_plan is not None:
+            self._sync_confirm_button(trashed_count=trashed_count)
             try:
                 table = self.query_one("#drop-plan-items-table", DataTable)
                 prev_cursor = table.cursor_row or 0
                 table.clear(columns=True)
                 table.add_columns("State", "File", "Target Folder", "Policy")
                 for it in self.batch_plan.items:
-                    if it.is_excluded:
-                        state = "Excluded"
+                    kind = self._item_action_kind(it)
+                    if kind == "excluded":
+                        state: str | Text = Text("Excluded", style="dim")
+                        target_col = it.target_folder
+                    elif kind == "trash":
+                        state = Text("Trash", style="bold red")
+                        target_col = "Trash"
+                    elif kind == "stage":
+                        state = Text("Stage", style="bold cyan")
+                        target_col = "Staged"
                     elif it.has_collision:
-                        state = "Collision"
+                        state = Text("Collision", style="bold yellow")
+                        target_col = it.target_folder
                     else:
                         state = "Include"
+                        target_col = it.target_folder
                     table.add_row(
                         state,
                         os.path.basename(it.source_path),
-                        it.target_folder,
+                        target_col,
                         it.conflict_policy,
                     )
                 if self.batch_plan.items:
@@ -521,6 +629,10 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
     .button-row {
         margin-top: 0;
     }
+    #btn-process {
+        width: auto;
+        min-width: 16;
+    }
     .queue-row {
         width: 100%;
         margin-top: 0;
@@ -628,6 +740,12 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._coordinator: Any | None = None
         self._pending_batch_plan: Any | None = None
         self._pending_drop: list[dict[str, Any]] = []
+        self._submitted_paths: set[str] = set()
+        self._last_completed_result: dict[str, Any] | None = None
+        self._staging_lock = threading.Lock()
+        self._pending_stage_raw_items: list[str] = []
+        self._staging_cancel_event = threading.Event()
+        self._staging_active: bool = False
 
     def compose(self) -> ComposeResult:
         """Compose floating dropzone modal overlay controls."""
@@ -803,6 +921,39 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             or query in item["status"].lower()
         ]
 
+    @staticmethod
+    def _norm_path(path: str) -> str:
+        """Normalize a filesystem path for stable deduplication and pruning."""
+        return os.path.normcase(os.path.abspath(path))
+
+    def _update_filter_controls(self, *, update_status: bool = False) -> None:
+        """Keep #btn-process label and optional status text synchronized with active queue filter."""
+        query = self.get_filter_query()
+        total = len(self.staged_items)
+        filtered = self.get_filtered_items()
+        visible = len(filtered)
+        with suppress(NoMatches):
+            btn_process = self.query_one("#btn-process", Button)
+            if query and total > 0:
+                btn_process.label = f"Sort Visible ({visible}/{total})"
+            else:
+                btn_process.label = "Sort Items"
+        if update_status:
+            if query:
+                hidden = max(0, total - visible)
+                ready_vis = sum(1 for item in filtered if item["status"] == "Ready")
+                self.update_status_msg(
+                    f"Filter active: showing {visible}/{total} staged item(s) "
+                    f"({ready_vis} ready, {hidden} hidden)."
+                )
+            else:
+                ready_cnt = sum(
+                    1 for item in self.staged_items if item["status"] == "Ready"
+                )
+                self.update_status_msg(
+                    f"Filter cleared: showing all {total} staged item(s) ({ready_cnt} ready)."
+                )
+
     def _refresh_table(self) -> None:
         """Re-render staging table with items matching active search filter."""
         try:
@@ -820,6 +971,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 item["size_str"],
                 item["path"],
             )
+        self._update_filter_controls(update_status=False)
         self.update_active_metadata_preview()
 
     def update_metadata_preview(self, item: dict[str, Any] | None = None) -> None:
@@ -869,6 +1021,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def on_queue_filter_changed(self, event: Input.Changed) -> None:
         """Handle search filter text changes to dynamically update visible table rows."""
         self._refresh_table()
+        self._update_filter_controls(update_status=True)
 
     @on(DataTable.RowHighlighted)
     @on(DataTable.RowSelected)
@@ -992,29 +1145,216 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             abs_p,
             self.settings,
             check_extension_categories=True,
-            defer_content_inspection=False,
+            defer_content_inspection=True,
         )
         if halt_evaluation:
-            return False
+            policies = getattr(self.settings, "POLICIES", None) or []
+            has_halting_policy = any(
+                isinstance(p, dict)
+                and bool(p.get("halting"))
+                and p.get("enabled", True)
+                for p in policies
+            )
+            if not has_halting_policy:
+                return True
+            _, _, strict_halt = evaluate_static_file_routing(
+                abs_p,
+                self.settings,
+                check_extension_categories=True,
+                defer_content_inspection=False,
+            )
+            if strict_halt:
+                return False
         return True
 
-    def stage_paths(self, raw_text: str) -> None:
-        """Parse raw input string, validate dropped paths before expansion, and stage items."""
-        raw_items = self._parse_raw_drop_input(raw_text)
-        if not raw_items:
-            return
+    def _build_rejected_entry(
+        self,
+        abs_p: str,
+        *,
+        issue: Any = None,
+        is_protected: bool = False,
+    ) -> dict[str, Any]:
+        """Build a staging queue entry dict for a blocked, missing, or ignored path."""
+        cleaned_abs = abs_p.rstrip("/\\") or abs_p
+        filename = os.path.basename(cleaned_abs) or abs_p
+        ext = os.path.splitext(cleaned_abs)[1].lower()
+        group_root = os.path.dirname(cleaned_abs) or cleaned_abs
+        detail = getattr(issue, "detail", None)
+        reason = getattr(issue, "reason", None)
 
+        block_reason: str | None = None
+        if is_protected or reason == "protected":
+            status = "BLOCKED"
+            block_reason = "protected"
+        elif detail in (
+            "app_bundle",
+            "package_bundle",
+            "project_dir",
+            "ignored_dir",
+            "sortifyignore",
+            "active_write",
+            "quarantine",
+        ):
+            status = "BLOCKED"
+            block_reason = str(detail)
+        elif reason == "missing" or not os.path.exists(abs_p):
+            status = "Not Found"
+        else:
+            status = "Unsupported"
+
+        size_bytes = 0
+        if os.path.exists(abs_p) and os.path.isfile(abs_p):
+            with suppress(OSError):
+                size_bytes = os.path.getsize(abs_p)
+        entry: dict[str, Any] = {
+            "path": abs_p,
+            "filename": filename,
+            "extension": ext,
+            "size": size_bytes,
+            "size_str": self._format_size(size_bytes),
+            "status": status,
+            "group_root": group_root,
+        }
+        if block_reason:
+            entry["block_reason"] = block_reason
+        return entry
+
+    def _build_single_file_entry(
+        self,
+        abs_p: str,
+        protected: list[str] | None = None,
+        root_dir: str | None = None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Validate a single file path and build its staging entry dict without mutating UI state."""
+        from app.core.mover import is_subpath_or_equal
+        from app.core.pipeline import validate_drop_paths
+
+        _, issues = validate_drop_paths([abs_p], settings=self.settings)
+        issue = issues[0] if issues else None
+        issue_reason = issue.reason if issue else None
+        issue_detail = issue.detail if issue else None
+        is_prot = issue_reason == "protected" or any(
+            prot and is_subpath_or_equal(abs_p, prot) for prot in (protected or ())
+        )
+
+        filename = os.path.basename(abs_p) or abs_p
+        ext = os.path.splitext(abs_p)[1].lower()
+        group_root = root_dir or os.path.dirname(abs_p)
+
+        block_reason: str | None = None
+        if is_prot:
+            status = "BLOCKED"
+            block_reason = "protected"
+            size_bytes = os.path.getsize(abs_p) if os.path.isfile(abs_p) else 0
+        elif issue_detail in (
+            "app_bundle",
+            "package_bundle",
+            "project_dir",
+            "ignored_dir",
+            "sortifyignore",
+            "active_write",
+            "quarantine",
+        ):
+            status = "BLOCKED"
+            block_reason = str(issue_detail)
+            size_bytes = os.path.getsize(abs_p) if os.path.isfile(abs_p) else 0
+        elif issue_reason == "missing" or not os.path.exists(abs_p):
+            status = "Not Found"
+            size_bytes = 0
+        elif issue_reason == "ignored" or not self._is_supported_file(abs_p):
+            status = "Unsupported"
+            size_bytes = os.path.getsize(abs_p) if os.path.isfile(abs_p) else 0
+        else:
+            status = "Ready"
+            size_bytes = os.path.getsize(abs_p)
+
+        entry: dict[str, Any] = {
+            "path": abs_p,
+            "filename": filename,
+            "extension": ext,
+            "size": size_bytes,
+            "size_str": self._format_size(size_bytes),
+            "status": status,
+            "group_root": group_root,
+        }
+        if block_reason:
+            entry["block_reason"] = block_reason
+        return entry, root_dir
+
+    def _merge_staged_entries(
+        self, entries: list[tuple[dict[str, Any], str | None]]
+    ) -> None:
+        """Merge built staging entries into ``self.staged_items`` on the UI thread."""
+        from app.core.mover import is_subpath_or_equal
+
+        existing_by_path = {item["path"]: item for item in self.staged_items}
+        for entry, root_dir in entries:
+            abs_p = entry["path"]
+            existing = existing_by_path.get(abs_p)
+            if existing is None:
+                self.staged_items.append(entry)
+                existing_by_path[abs_p] = entry
+            elif root_dir and is_subpath_or_equal(abs_p, root_dir):
+                existing["group_root"] = root_dir
+
+    def _apply_staged_batch(
+        self,
+        entries: list[tuple[dict[str, Any], str | None]],
+        status_msg: str | None = None,
+    ) -> None:
+        """Apply a worker-produced batch of staged entries and refresh the table on the UI thread."""
+        if entries:
+            self._merge_staged_entries(entries)
+            self._refresh_table()
+        if status_msg:
+            self.update_status_msg(status_msg)
+
+    def _finish_staging(
+        self,
+        entries: list[tuple[dict[str, Any], str | None]],
+        new_count: int,
+        depth_skipped: int,
+        effective_max_depth: int | None,
+    ) -> None:
+        """Commit final staged batch and update status with queue totals and depth-limit warning."""
+        if entries:
+            self._merge_staged_entries(entries)
+        self._staging_active = False
+        self._refresh_table()
+        ready_cnt = sum(1 for item in self.staged_items if item["status"] == "Ready")
+        msg = (
+            f"Staged {new_count} item(s). Queue total: "
+            f"{len(self.staged_items)} ({ready_cnt} ready)."
+        )
+        if depth_skipped > 0:
+            depth_label = (
+                f"SCAN_MAX_DEPTH={effective_max_depth}"
+                if effective_max_depth is not None
+                else "SCAN_MAX_DEPTH"
+            )
+            msg += (
+                f" Warning: skipped {depth_skipped} deeper folder(s) "
+                f"due to {depth_label}."
+            )
+        self.update_status_msg(msg)
+
+    def _stage_items_sync(self, raw_items: list[str]) -> None:
+        """Expand and stage raw paths synchronously (used when unmounted or draining before triage)."""
         from app.core.mover import is_subpath_or_equal
         from app.core.pipeline import (
             drop_scope,
             expand_drop_scope_files,
             validate_drop_paths,
         )
+        from app.core.scanner import get_last_scan_diagnostics
 
         protected = (
             getattr(self.settings, "PROTECTED_PATHS", []) if self.settings else []
         )
+        entries: list[tuple[dict[str, Any], str | None]] = []
         new_count = 0
+        depth_skipped = 0
+        effective_max_depth: int | None = None
 
         for item in raw_items:
             abs_p = os.path.abspath(item)
@@ -1023,34 +1363,199 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             is_prot = (issue is not None and issue.reason == "protected") or any(
                 prot and is_subpath_or_equal(abs_p, prot) for prot in (protected or ())
             )
-
             if is_prot or issue is not None:
-                self._stage_rejected_item(abs_p, issue=issue, is_protected=is_prot)
+                entries.append(
+                    (
+                        self._build_rejected_entry(
+                            abs_p, issue=issue, is_protected=is_prot
+                        ),
+                        None,
+                    )
+                )
                 new_count += 1
                 continue
 
             scope_dir, scope_files = drop_scope(abs_p)
             if scope_files is None:
                 _, files = expand_drop_scope_files(abs_p, settings=self.settings)
+                diag = get_last_scan_diagnostics()
+                depth_skipped += int(diag.get("max_depth") or 0)
+                if (
+                    effective_max_depth is None
+                    and diag.get("effective_max_depth") is not None
+                ):
+                    effective_max_depth = int(diag["effective_max_depth"])
                 for f_path in files:
-                    self._add_single_file_to_staging(
-                        os.path.join(scope_dir, f_path), protected, root_dir=scope_dir
+                    entries.append(
+                        self._build_single_file_entry(
+                            os.path.join(scope_dir, f_path),
+                            protected,
+                            root_dir=scope_dir,
+                        )
                     )
                     new_count += 1
             else:
-                self._add_single_file_to_staging(abs_p, protected)
+                entries.append(self._build_single_file_entry(abs_p, protected))
                 new_count += 1
 
-        self._refresh_table()
+        self._finish_staging(entries, new_count, depth_skipped, effective_max_depth)
+
+    def stage_paths(self, raw_text: str) -> None:
+        """Parse raw input string and stage dropped paths in a background worker thread."""
+        raw_items = self._parse_raw_drop_input(raw_text)
+        if not raw_items:
+            return
+
         try:
             inp = self.query_one("#input-drop-paths", Input)
             inp.value = ""
         except Exception:
             pass
 
-        ready_cnt = sum(1 for item in self.staged_items if item["status"] == "Ready")
-        msg = f"Staged {new_count} item(s). Queue total: {len(self.staged_items)} ({ready_cnt} ready)."
-        self.update_status_msg(msg)
+        self._staging_cancel_event.clear()
+        with self._staging_lock:
+            self._pending_stage_raw_items.extend(raw_items)
+
+        app_ref = getattr(self, "_app_ref", None)
+        if app_ref is not None and self.is_attached:
+            self._staging_active = True
+            self.update_status_msg(f"Staging {len(raw_items)} dropped path(s)...")
+            self._stage_paths_worker()
+        else:
+            with self._staging_lock:
+                drained = list(self._pending_stage_raw_items)
+                self._pending_stage_raw_items.clear()
+            if drained:
+                self._stage_items_sync(drained)
+
+    @work(exclusive=True, thread=True, group="dropzone-staging")
+    def _stage_paths_worker(self) -> None:
+        """Expand directories and validate dropped files off the UI thread with batched updates."""
+        from app.core.mover import is_subpath_or_equal
+        from app.core.pipeline import (
+            drop_scope,
+            expand_drop_scope_files,
+            validate_drop_paths,
+        )
+        from app.core.scanner import get_last_scan_diagnostics
+
+        app_ref = getattr(self, "_app_ref", None)
+        worker = get_current_worker()
+        protected = (
+            getattr(self.settings, "PROTECTED_PATHS", []) if self.settings else []
+        )
+        batch_size = 25
+        pending_batch: list[tuple[dict[str, Any], str | None]] = []
+        new_count = 0
+        depth_skipped = 0
+        effective_max_depth: int | None = None
+
+        def _is_cancelled() -> bool:
+            return bool(worker.is_cancelled or self._staging_cancel_event.is_set())
+
+        def _flush_progress(progress_msg: str) -> None:
+            nonlocal pending_batch
+            if not pending_batch and not progress_msg:
+                return
+            to_send = pending_batch
+            pending_batch = []
+            if app_ref is not None:
+                app_ref.call_from_thread(
+                    self._apply_staged_batch, to_send, progress_msg
+                )
+            else:
+                self._apply_staged_batch(to_send, progress_msg)
+
+        while not _is_cancelled():
+            with self._staging_lock:
+                if not self._pending_stage_raw_items:
+                    break
+                item = self._pending_stage_raw_items[0]
+
+            abs_p = os.path.abspath(item)
+            _, issues = validate_drop_paths([abs_p], settings=self.settings)
+            if _is_cancelled():
+                return
+            issue = issues[0] if issues else None
+            is_prot = (issue is not None and issue.reason == "protected") or any(
+                prot and is_subpath_or_equal(abs_p, prot) for prot in (protected or ())
+            )
+
+            if is_prot or issue is not None:
+                pending_batch.append(
+                    (
+                        self._build_rejected_entry(
+                            abs_p, issue=issue, is_protected=is_prot
+                        ),
+                        None,
+                    )
+                )
+                new_count += 1
+            else:
+                scope_dir, scope_files = drop_scope(abs_p)
+                if scope_files is None:
+                    if app_ref is not None:
+                        app_ref.call_from_thread(
+                            self.update_status_msg,
+                            f"Scanning folder '{os.path.basename(scope_dir) or scope_dir}'...",
+                        )
+                    _, files = expand_drop_scope_files(abs_p, settings=self.settings)
+                    if _is_cancelled():
+                        return
+                    diag = get_last_scan_diagnostics()
+                    depth_skipped += int(diag.get("max_depth") or 0)
+                    if (
+                        effective_max_depth is None
+                        and diag.get("effective_max_depth") is not None
+                    ):
+                        effective_max_depth = int(diag["effective_max_depth"])
+                    total_in_dir = len(files)
+                    for idx, f_path in enumerate(files, start=1):
+                        if _is_cancelled():
+                            return
+                        pending_batch.append(
+                            self._build_single_file_entry(
+                                os.path.join(scope_dir, f_path),
+                                protected,
+                                root_dir=scope_dir,
+                            )
+                        )
+                        new_count += 1
+                        if len(pending_batch) >= batch_size:
+                            _flush_progress(
+                                f"Staging folder files ({idx}/{total_in_dir})..."
+                            )
+                else:
+                    pending_batch.append(
+                        self._build_single_file_entry(abs_p, protected)
+                    )
+                    new_count += 1
+
+            if len(pending_batch) >= batch_size:
+                _flush_progress(f"Staging dropped items ({new_count} processed)...")
+
+            with self._staging_lock:
+                if (
+                    self._pending_stage_raw_items
+                    and self._pending_stage_raw_items[0] == item
+                ):
+                    self._pending_stage_raw_items.pop(0)
+
+        if _is_cancelled():
+            return
+
+        if app_ref is not None:
+            app_ref.call_from_thread(
+                self._finish_staging,
+                pending_batch,
+                new_count,
+                depth_skipped,
+                effective_max_depth,
+            )
+        else:
+            self._finish_staging(
+                pending_batch, new_count, depth_skipped, effective_max_depth
+            )
 
     def _stage_rejected_item(
         self,
@@ -1190,7 +1695,16 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         ]
         removed = before - len(self.staged_items)
         self._refresh_table()
-        msg = f"Filtered {removed} unsupported item(s) from queue. {len(self.staged_items)} item(s) remaining."
+        remaining = len(self.staged_items)
+        visible = len(self.get_filtered_items())
+        hidden = max(0, remaining - visible)
+        if self.get_filter_query() and hidden > 0:
+            msg = (
+                f"Filtered {removed} unsupported item(s) from queue. "
+                f"{remaining} item(s) remaining ({visible} visible, {hidden} hidden by filter)."
+            )
+        else:
+            msg = f"Filtered {removed} unsupported item(s) from queue. {remaining} item(s) remaining."
         self.update_status_msg(msg)
 
     def remove_selected_item(self) -> None:
@@ -1407,10 +1921,19 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
     @on(Button.Pressed, "#btn-cancel")
     def action_cancel(self) -> None:
-        """Dismiss dropzone modal."""
+        """Cancel any active staging/planning and dismiss dropzone modal."""
+        self._staging_cancel_event.set()
+        self._staging_active = False
+        with self._staging_lock:
+            self._pending_stage_raw_items.clear()
+        self.workers.cancel_group(self, "dropzone-staging")
         self._close_pending_drop()
-        self.announce("Cancelled dropzone modal dialog.")
-        self.dismiss(None)
+        if self._last_completed_result is not None:
+            self.announce("Closed dropzone modal dialog.")
+            self.dismiss(self._last_completed_result)
+        else:
+            self.announce("Cancelled dropzone modal dialog.")
+            self.dismiss(None)
 
     def trigger_drop_triage(self) -> None:
         """Parse input paths if any, validate active queue, and trigger worker."""
@@ -1421,7 +1944,20 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             raw_text = ""
 
         if raw_text:
-            self.stage_paths(raw_text)
+            parsed = self._parse_raw_drop_input(raw_text)
+            with suppress(NoMatches):
+                self.query_one("#input-drop-paths", Input).value = ""
+            if parsed:
+                self._stage_items_sync(parsed)
+
+        with self._staging_lock:
+            pending_items = list(self._pending_stage_raw_items)
+            self._pending_stage_raw_items.clear()
+        if pending_items:
+            self._staging_cancel_event.set()
+            self.workers.cancel_group(self, "dropzone-staging")
+            self._staging_cancel_event.clear()
+            self._stage_items_sync(pending_items)
 
         help_url = f"{TROUBLESHOOTING_URL}#dropzone-errors"
 
@@ -1454,6 +1990,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         filtered = self.get_filtered_items()
         ready_paths = [item["path"] for item in filtered if item["status"] == "Ready"]
+        self._submitted_paths = {self._norm_path(p) for p in ready_paths}
 
         if not ready_paths:
             blocked_items = [
@@ -1799,6 +2336,15 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self._close_pending_drop()
                 self.update_status_msg("Cancelled. No files were moved.")
 
+        hidden_staged_count = (
+            sum(
+                1
+                for item in self.staged_items
+                if self._norm_path(item["path"]) not in self._submitted_paths
+            )
+            if self.get_filter_query() and self._submitted_paths
+            else 0
+        )
         self.app.push_screen(
             DropPlanConfirmModal(
                 summary,
@@ -1806,9 +2352,46 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 warnings=warnings,
                 batch_plan=batch_plan,
                 coordinator=coordinator,
+                flush_trash=bool(getattr(self, "_pending_drop_flush_trash", False)),
+                hidden_staged_count=hidden_staged_count,
             ),
             _on_answer,
         )
+
+    def _finalize_drop_execution(
+        self,
+        result_dict: dict[str, Any],
+        final_msg: str,
+        warn_note: str | None = None,
+    ) -> None:
+        """Prune executed paths from staged_items and keep modal open if hidden items remain."""
+        submitted = set(self._submitted_paths)
+        self._submitted_paths.clear()
+        if submitted and self.staged_items:
+            self.staged_items = [
+                item
+                for item in self.staged_items
+                if self._norm_path(item["path"]) not in submitted
+            ]
+
+        self.processed_result = result_dict
+        self._last_completed_result = result_dict
+
+        if warn_note:
+            from app.ui.notifications import notify
+
+            notify(warn_note, type="warning")
+
+        if self.staged_items:
+            self._refresh_table()
+            remaining = len(self.staged_items)
+            self.update_status_msg(
+                f"{final_msg} {remaining} staged item(s) remain in queue."
+            )
+            return
+
+        self.update_status_msg(final_msg)
+        self.dismiss(result_dict)
 
     @work(exclusive=True, thread=True)
     def run_drop_execute_worker(self) -> None:
@@ -1881,15 +2464,6 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     status = "failed"
                     final_msg = f"Dropzone triage failed for {failed_files} item(s)."
 
-                if app_ref:
-                    app_ref.call_from_thread(self.update_status_msg, final_msg)
-                    if warn_note:
-                        from app.ui.notifications import notify
-
-                        app_ref.call_from_thread(
-                            lambda: notify(warn_note, type="warning")
-                        )
-
                 result_dict = {
                     "status": status,
                     "session_id": batch_result.session_id,
@@ -1909,9 +2483,14 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self.processed_result = result_dict
                 try:
                     if app_ref:
-                        app_ref.call_from_thread(self.dismiss, result_dict)
+                        app_ref.call_from_thread(
+                            self._finalize_drop_execution,
+                            result_dict,
+                            final_msg,
+                            warn_note,
+                        )
                     else:
-                        self.dismiss(result_dict)
+                        self._finalize_drop_execution(result_dict, final_msg, warn_note)
                 except Exception:
                     pass
             except Exception as e:
@@ -2017,13 +2596,6 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 )
                 final_msg = f"Dropzone triage failed for all {len(failed_items)} item(s): {err_summary}"
 
-            if app_ref:
-                app_ref.call_from_thread(self.update_status_msg, final_msg)
-                if fb_warn:
-                    from app.ui.notifications import notify
-
-                    app_ref.call_from_thread(lambda: notify(fb_warn, type="warning"))
-
             result_dict = {
                 "status": status,
                 "processed_count": succeeded_files,
@@ -2037,9 +2609,14 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self.processed_result = result_dict
             try:
                 if app_ref:
-                    app_ref.call_from_thread(self.dismiss, result_dict)
+                    app_ref.call_from_thread(
+                        self._finalize_drop_execution,
+                        result_dict,
+                        final_msg,
+                        fb_warn,
+                    )
                 else:
-                    self.dismiss(result_dict)
+                    self._finalize_drop_execution(result_dict, final_msg, fb_warn)
             except Exception:
                 pass
         except Exception as e:
