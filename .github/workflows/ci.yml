@@ -290,7 +290,6 @@ jobs:
 
   build-and-test:
     name: Build & Test
-    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -367,7 +366,6 @@ jobs:
 
   heavy-tests:
     name: Heavy Tests
-    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -402,7 +400,6 @@ jobs:
 
   verify-offline-bundle:
     name: Verify Offline Bundle
-    needs: [static-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -421,10 +418,21 @@ jobs:
         restore-keys: |
           offline-wheels-${{ runner.os }}-
 
+    - name: Cache ONNX Model Weights
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.autosorter/model
+          ~/.smart-autosorter/model
+        # No restore-keys: weights saved for another manifest must not be
+        # restored and packaged as if they were the pinned ones.
+        key: model-weights-offline-bundle-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/prepare_offline.py') }}
+
     - name: Set up Python and uv
       uses: ./.github/actions/setup-python-uv
       with:
         cache-suffix: "offline-bundle"
+        sync-args: "--no-dev"
         cache-dependency-glob: |
           pyproject.toml
           uv.lock
@@ -436,7 +444,7 @@ jobs:
 
     - name: Prepare Offline Bundle
       run: |
-        uv run --no-project python scripts/prepare_offline.py --cpu
+        uv run --frozen --no-dev python scripts/prepare_offline.py --cpu
 
     - name: Verify Tracked Manifest Unmodified
       run: |
