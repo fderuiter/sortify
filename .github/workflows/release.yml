@@ -104,6 +104,7 @@ jobs:
       - name: Set up Python and uv
         uses: ./.github/actions/setup-python-uv
         with:
+          cache-suffix: "ml-build"
           sync-args: "--extra ml --group build"
 
       - name: Cache Model Weights
