@@ -165,10 +165,12 @@ def select_native_directory_powershell(
 
 
 def select_native_directory(initial_dir: str | None = None) -> str | None:
-    """Launch platform native directory selection dialog using Base64 ASCII communication.
+    """Launch platform native directory selection dialog.
 
     On Windows, invokes PowerShell FolderBrowserDialog with Base64 output.
-    On other platforms or if native tool fails, raises NativeDialogError.
+    On macOS and Linux, invokes ``osascript`` or ``zenity`` with a sanitized
+    environment and optional ``initial_dir`` when that directory exists on disk.
+    On unsupported platforms or if the native tool fails, raises NativeDialogError.
 
     Parameters
     ----------
@@ -187,46 +189,105 @@ def select_native_directory(initial_dir: str | None = None) -> str | None:
     """
     if sys.platform == "win32":
         return select_native_directory_powershell(initial_dir)
-    else:
-        if sys.platform == "darwin":
-            try:
-                cmd = [
-                    "osascript",
-                    "-e",
-                    'POSIX path of (choose folder with prompt "Select Target Directory")',
-                ]
-                res = run_background_process(
-                    cmd, sandbox=False, capture_output=True, text=True, timeout=60
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    return res.stdout.strip()
-                return None
-            except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                raise NativeDialogError(
-                    f"macOS native folder dialog failed: {exc}"
-                ) from exc
-        elif sys.platform == "linux":
-            try:
-                cmd = [
-                    "zenity",
-                    "--file-selection",
-                    "--directory",
-                    "--title=Select Target Directory",
-                ]
-                res = run_background_process(
-                    cmd, sandbox=False, capture_output=True, text=True, timeout=60
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    return res.stdout.strip()
-                return None
-            except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                raise NativeDialogError(
-                    f"Linux native folder dialog failed: {exc}"
-                ) from exc
 
-        raise NativeDialogError(
-            f"Native folder selection not supported on platform '{sys.platform}'"
-        )
+    env = get_cleaned_env()
+    resolved_initial_dir: str | None = None
+    if initial_dir:
+        raw_initial_dir = str(initial_dir).strip()
+        if raw_initial_dir:
+            candidate = os.path.abspath(os.path.expanduser(raw_initial_dir))
+            if os.path.isdir(candidate):
+                resolved_initial_dir = candidate
+
+    if sys.platform == "darwin":
+        if resolved_initial_dir:
+            cmd = [
+                "osascript",
+                "-e",
+                (
+                    "on run argv\n"
+                    '    POSIX path of (choose folder with prompt "Select Target Directory" '
+                    "default location (POSIX file (item 1 of argv)))\n"
+                    "end run"
+                ),
+                "--",
+                resolved_initial_dir,
+            ]
+        else:
+            cmd = [
+                "osascript",
+                "-e",
+                'POSIX path of (choose folder with prompt "Select Target Directory")',
+            ]
+        try:
+            res = run_background_process(
+                cmd,
+                sandbox=False,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=60,
+            )
+            if res.returncode == 0:
+                chosen = res.stdout.strip()
+                return chosen or None
+            stderr_text = (res.stderr or "").strip()
+            stderr_lower = stderr_text.lower()
+            if "user canceled" in stderr_lower or "-128" in stderr_lower:
+                return None
+            raise NativeDialogError(
+                f"macOS native folder dialog failed: {stderr_text or f'Exit code {res.returncode}'}"
+            )
+        except NativeDialogError:
+            raise
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise NativeDialogError(
+                f"macOS native folder dialog failed: {exc}"
+            ) from exc
+
+    if sys.platform == "linux":
+        cmd = [
+            "zenity",
+            "--file-selection",
+            "--directory",
+            "--title=Select Target Directory",
+        ]
+        if resolved_initial_dir:
+            norm_dir = resolved_initial_dir.rstrip(os.sep) + os.sep
+            cmd.append(f"--filename={norm_dir}")
+        try:
+            res = run_background_process(
+                cmd,
+                sandbox=False,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=60,
+            )
+            if res.returncode == 0:
+                chosen = res.stdout.strip()
+                return chosen or None
+            stderr_text = (res.stderr or "").strip()
+            stderr_lower = stderr_text.lower()
+            is_display_error = (
+                "cannot open display" in stderr_lower
+                or "unable to init server" in stderr_lower
+            )
+            if res.returncode == 1 and not is_display_error:
+                return None
+            raise NativeDialogError(
+                f"Linux native folder dialog failed: {stderr_text or f'Exit code {res.returncode}'}"
+            )
+        except NativeDialogError:
+            raise
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise NativeDialogError(
+                f"Linux native folder dialog failed: {exc}"
+            ) from exc
+
+    raise NativeDialogError(
+        f"Native folder selection not supported on platform '{sys.platform}'"
+    )
 
 
 def select_native_file_powershell(

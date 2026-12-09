@@ -56,6 +56,19 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
     action = yaml.safe_load(action_path.read_text(encoding="utf-8"))
     steps = list(_steps(action))
 
+    inputs = action.get("inputs") or {}
+    cache_suffix_input = inputs.get("cache-suffix") or {}
+    assert cache_suffix_input.get("required") is True, (
+        "setup-python-uv must mark cache-suffix as required: true"
+    )
+    assert "default" not in cache_suffix_input, (
+        "setup-python-uv must not define a default for cache-suffix"
+    )
+    assert (inputs.get("cache-dependency-glob") or {}).get("required") is False
+    assert (inputs.get("cache-dependency-glob") or {}).get("default") == ""
+    assert (inputs.get("sync-args") or {}).get("required") is False
+    assert (inputs.get("sync-args") or {}).get("default") == ""
+
     setup_uv = next(
         (s for s in steps if "astral-sh/setup-uv@" in s.get("uses", "")), None
     )
@@ -64,6 +77,7 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
     setup_uv_with = setup_uv.get("with") or {}
     assert setup_uv_with.get("version") == "0.13.1"
     assert setup_uv_with.get("enable-cache") is True
+    assert setup_uv_with.get("cache-suffix") == "${{ inputs.cache-suffix }}"
 
     setup_py = next(
         (s for s in steps if "actions/setup-python@" in s.get("uses", "")), None
@@ -72,6 +86,7 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
     assert FULL_SHA.match(setup_py["uses"])
     assert (setup_py.get("with") or {}).get("python-version") == "3.12"
 
+    caller_count = 0
     for wf_path in WORKFLOWS:
         workflow = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
         direct_uv = [
@@ -82,6 +97,18 @@ def test_setup_python_uv_composite_action_centralizes_setup_uv():
         assert not direct_uv, (
             f"{wf_path.name} must use ./.github/actions/setup-python-uv instead of direct {direct_uv}"
         )
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                if step.get("uses") == "./.github/actions/setup-python-uv":
+                    caller_count += 1
+                    cache_suffix = (step.get("with") or {}).get("cache-suffix")
+                    assert isinstance(cache_suffix, str) and cache_suffix.strip(), (
+                        f"{wf_path.name}:{job_name} must pass a non-empty cache-suffix "
+                        f"to ./.github/actions/setup-python-uv, got {cache_suffix!r}"
+                    )
+    assert caller_count >= 12, (
+        f"Expected at least 12 setup-python-uv callers across workflows, found {caller_count}"
+    )
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)

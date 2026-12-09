@@ -345,3 +345,51 @@ async def test_shortcut_cheat_sheet_documents_open_and_reveal(tmp_path: Path) ->
         assert "Open focused file or folder in default OS app" in rendered
         assert "O / Shift+O" in rendered
         assert "Reveal focused file or folder in system file manager" in rendered
+
+
+@pytest.mark.anyio
+async def test_reveal_failure_announces_assertively(tmp_path: Path) -> None:
+    """Pressing 'O' announces an assertive error when reveal_path_in_file_manager fails."""
+    sample = tmp_path / "photo.png"
+    sample.write_bytes(b"png")
+    app = _make_app(tmp_path)
+
+    with patch(
+        "app.core.os_launcher.reveal_path_in_file_manager",
+        return_value=LaunchResult(
+            ok=False,
+            error_code="launch_failed",
+            message=(
+                "Cannot reveal 'photo.png': D-Bus file manager reveal failed "
+                "(ServiceUnknown). Fallback 'xdg-open' launcher was not found on PATH."
+            ),
+            target_path=str(sample),
+        ),
+    ):
+        async with app.run_test(size=(110, 35)) as pilot:
+            await pilot.pause()
+            app.plan = {
+                "Media": {
+                    "photo.png": {
+                        "__type__": "file",
+                        "filepath": str(sample),
+                        "target_filename": "photo.png",
+                        "category": "Media",
+                    }
+                }
+            }
+            app.rebuild_tree()
+            await pilot.pause()
+            _focus_first_file_node(app)
+            await pilot.pause()
+
+            with patch.object(app, "announce", wraps=app.announce) as mock_announce:
+                await pilot.press("O")
+                await pilot.pause()
+
+            mock_announce.assert_called_with(
+                "Cannot reveal 'photo.png': D-Bus file manager reveal failed "
+                "(ServiceUnknown). Fallback 'xdg-open' launcher was not found on PATH.",
+                priority="assertive",
+            )
+            assert app.query_one("#plan-tree", Tree).has_focus

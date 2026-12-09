@@ -409,3 +409,61 @@ def test_modal_push_immediate_teardown_does_not_raise_no_matches(tmp_path):
 
     asyncio.run(_test_dir_modal())
     asyncio.run(_test_rule_import_modal())
+
+
+def test_rule_import_modal_honors_learned_and_extension_conflict_resolutions(tmp_path):
+    """Verify RuleImportModal applies per-row learned and extension conflict choices on merge."""
+    from app.core.rule_importers import ImportResult, RuleConflictAnalyzer
+
+    settings = AppSettings(filepath=str(tmp_path / "modal_learned_ext.json"))
+    settings.LEARNED_RULES = {
+        "Invoice": "Existing/Invoices",
+        "Receipt": "Existing/Receipts",
+    }
+    settings.EXTENSION_CATEGORIES = {
+        "Documents": [".pdf"],
+        "Spreadsheets": [".csv"],
+    }
+
+    modal = RuleImportModal(settings)
+    res = ImportResult(
+        learned_rules={
+            "invoice": "Imported/Invoices",
+            "receipt": "Imported/Receipts",
+        },
+        extension_categories={
+            "Archive": [".pdf", ".epub"],
+            "Data": [".csv"],
+        },
+        source_format="Sortify JSON",
+        preserve_states=True,
+    )
+
+    modal.current_result = res
+    modal.import_disabled = False
+    modal.conflicts = RuleConflictAnalyzer.analyze(res, settings)
+    modal.conflict_resolutions = {c.identifier: c.resolution for c in modal.conflicts}
+
+    # Toggle 'Invoice' (keep_existing -> overwrite) and '.pdf' (keep_existing -> overwrite)
+    # Leave 'Receipt' and '.csv' as keep_existing
+    class _RowEvent:
+        def __init__(self, key: str) -> None:
+            self.row_key = type("RowKey", (), {"value": key})()
+
+    modal._on_conflict_selected(_RowEvent("Invoice"))
+    modal._on_conflict_selected(_RowEvent(".pdf"))
+    assert modal.conflict_resolutions["Invoice"] == "overwrite"
+    assert modal.conflict_resolutions["Receipt"] == "keep_existing"
+    assert modal.conflict_resolutions[".pdf"] == "overwrite"
+    assert modal.conflict_resolutions[".csv"] == "keep_existing"
+
+    modal.action_merge_rules()
+
+    assert settings.LEARNED_RULES == {
+        "Invoice": "Imported/Invoices",
+        "Receipt": "Existing/Receipts",
+    }
+    assert settings.EXTENSION_CATEGORIES == {
+        "Spreadsheets": [".csv"],
+        "Archive": [".pdf", ".epub"],
+    }

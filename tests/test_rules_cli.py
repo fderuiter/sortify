@@ -974,3 +974,69 @@ def test_rules_export_cli_reports_exact_written_and_skipped_counts(tmp_path):
     assert "Would export 0 rule(s)" in out_txt
     assert "Skipped 3 incompatible rule(s)" in out_txt
     assert "DropIt INI has no byte-duplicate check" in out_txt
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_import_cli_honors_learned_and_extension_resolutions(tmp_path):
+    """Verify `rules import --resolve` honors per-rule overrides for learned and extension conflicts."""
+    settings_path = tmp_path / "cli_learned_ext_settings.json"
+    seed = AppSettings(filepath=str(settings_path))
+    seed.LEARNED_RULES = {
+        "Invoice": "Existing/Invoices",
+        "Receipt": "Existing/Receipts",
+    }
+    seed.EXTENSION_CATEGORIES = {
+        "Documents": [".pdf"],
+        "Spreadsheets": [".csv"],
+    }
+    seed._save()
+    seed.flush()
+
+    backup_file = tmp_path / "learned_ext_backup.json"
+    backup_file.write_text(
+        json.dumps(
+            {
+                "format": "sortify",
+                "version": 2,
+                "LEARNED_RULES": {
+                    "invoice": "Imported/Invoices",
+                    "receipt": "Imported/Receipts",
+                },
+                "EXTENSION_CATEGORIES": {
+                    "Archive": [".pdf", ".epub"],
+                    "Data": [".csv"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    code, stdout, stderr = run_cli(
+        [
+            "rules",
+            "import",
+            str(backup_file),
+            "--settings-file",
+            str(settings_path),
+            "--conflict-strategy",
+            "keep_existing",
+            "--resolve",
+            "invoice=overwrite",
+            "--resolve",
+            ".pdf=overwrite",
+            "--json",
+        ]
+    )
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert payload["status"] == "merged"
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    assert reloaded.LEARNED_RULES == {
+        "Invoice": "Imported/Invoices",
+        "Receipt": "Existing/Receipts",
+    }
+    assert reloaded.EXTENSION_CATEGORIES == {
+        "Spreadsheets": [".csv"],
+        "Archive": [".pdf", ".epub"],
+    }

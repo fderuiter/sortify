@@ -3,9 +3,8 @@ description: Install pinned uv and Python 3.12, with optional frozen dependency 
 
 inputs:
   cache-suffix:
-    description: Optional suffix appended to the uv cache key.
-    required: false
-    default: ""
+    description: Required profile-specific suffix appended to the uv cache key.
+    required: true
   cache-dependency-glob:
     description: Optional glob pattern(s) for uv cache key hashing.
     required: false

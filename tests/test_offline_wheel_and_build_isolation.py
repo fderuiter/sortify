@@ -117,7 +117,7 @@ def test_cleanup_stale_file_handles_oserror_gracefully(
 
 @patch("scripts.prepare_offline.subprocess.run")
 @patch("scripts.prepare_offline.shutil.rmtree")
-@patch("scripts.prepare_offline.shutil.make_archive")
+@patch("scripts.prepare_offline._create_deterministic_zip")
 @patch("scripts.prepare_offline.Path.mkdir")
 @patch("builtins.print")
 def test_prepare_offline_fails_before_zipping_when_app_wheel_missing(
@@ -194,21 +194,37 @@ def test_prepare_offline_normalizes_app_wheel_and_manifest_timestamps_preserving
         (target_dir / "config.json").write_text("{}", encoding="utf-8")
         return target_dir
 
+    from scripts.prepare_offline import _normalize_archive_timestamps
+
     with (
         patch(
             "scripts.prepare_offline.stage_verified_onnx_model",
             side_effect=fake_stage_model,
         ),
+        patch("scripts.prepare_offline.shutil.make_archive") as mock_make_archive,
+        patch(
+            "scripts.prepare_offline._normalize_archive_timestamps",
+            wraps=_normalize_archive_timestamps,
+        ) as spy_normalize,
         patch("sys.argv", ["prepare_offline.py", "--cpu", "--frozen"]),
     ):
         prepare_offline_main()
 
+    mock_make_archive.assert_not_called()
+    for call in spy_normalize.call_args_list:
+        assert len(call.args) == 1 and call.kwargs.get("zip_path") is None, (
+            "main() must write offline_bundle.zip in a single pass without rewriting it via _normalize_archive_timestamps"
+        )
+
     assert reqs_file.read_text(encoding="utf-8") == initial_reqs
     zip_path = tmp_path / "offline_bundle.zip"
     assert zip_path.is_file()
+    assert int(zip_path.stat().st_mtime) == NORMALIZED_ARCHIVE_EPOCH
 
     with zipfile.ZipFile(zip_path, "r") as zf:
-        names = set(zf.namelist())
+        ordered_names = zf.namelist()
+        assert ordered_names == sorted(ordered_names)
+        names = set(ordered_names)
         assert "app_wheel.txt" in names
         assert "wheels/smart_autosorter-0.1.0-py3-none-any.whl" in names
         for info in zf.infolist():

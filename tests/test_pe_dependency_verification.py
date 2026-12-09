@@ -60,6 +60,21 @@ def test_verify_pe_dependencies_empty_dir(tmp_path: Path):
     assert len(missing) == 1
 
 
+def _make_mock_pe(
+    machine: int = 0x8664, imports: list[bytes] | None = None
+) -> MagicMock:
+    """Create a pefile.PE mock with FILE_HEADER.Machine and optional import entries."""
+    mock_pe = MagicMock()
+    mock_pe.FILE_HEADER.Machine = machine
+    entries = []
+    for dll in imports or []:
+        entry = MagicMock()
+        entry.dll = dll
+        entries.append(entry)
+    mock_pe.DIRECTORY_ENTRY_IMPORT = entries
+    return mock_pe
+
+
 def test_verify_pe_dependencies_satisfied(tmp_path: Path):
     """Verify PE dependency check when all dependencies are satisfied."""
     bundle_dir = tmp_path / "bundle"
@@ -71,12 +86,9 @@ def test_verify_pe_dependencies_satisfied(tmp_path: Path):
     bundled_dll = bundle_dir / "custom_runtime.dll"
     bundled_dll.write_bytes(b"MZ_dummy")
 
-    mock_pe = MagicMock()
-    mock_entry1 = MagicMock()
-    mock_entry1.dll = b"kernel32.dll"
-    mock_entry2 = MagicMock()
-    mock_entry2.dll = b"custom_runtime.dll"
-    mock_pe.DIRECTORY_ENTRY_IMPORT = [mock_entry1, mock_entry2]
+    mock_pe = _make_mock_pe(
+        machine=0x8664, imports=[b"kernel32.dll", b"custom_runtime.dll"]
+    )
 
     with patch("pefile.PE", return_value=mock_pe):
         success, missing = verify_pe_dependencies(bundle_dir)
@@ -92,14 +104,10 @@ def test_verify_pe_dependencies_flag_missing_crt(tmp_path: Path):
     exe_file = bundle_dir / "app.exe"
     exe_file.write_bytes(b"MZ_dummy")
 
-    mock_pe = MagicMock()
-    mock_entry1 = MagicMock()
-    mock_entry1.dll = b"kernel32.dll"
-    mock_entry2 = MagicMock()
-    mock_entry2.dll = b"vcruntime140.dll"
-    mock_entry3 = MagicMock()
-    mock_entry3.dll = b"msvcp140.dll"
-    mock_pe.DIRECTORY_ENTRY_IMPORT = [mock_entry1, mock_entry2, mock_entry3]
+    mock_pe = _make_mock_pe(
+        machine=0x8664,
+        imports=[b"kernel32.dll", b"vcruntime140.dll", b"msvcp140.dll"],
+    )
 
     with patch("pefile.PE", return_value=mock_pe):
         success, missing = verify_pe_dependencies(bundle_dir)
@@ -113,7 +121,7 @@ def test_verify_pe_dependencies_flag_missing_crt(tmp_path: Path):
 def test_build_script_runs_pe_verification_only_on_windows_strict(
     tmp_path: Path, monkeypatch
 ):
-    """Verify scripts/build.py skips PE checks on non-Windows and calls verify_pe_dependencies(allow_empty=False) on Windows."""
+    """Verify scripts/build.py skips PE checks on non-Windows and calls verify_pe_dependencies(allow_empty=False, expected_arch='x64') on Windows."""
     import sys
 
     from scripts.build import main as build_main
@@ -152,7 +160,7 @@ def test_build_script_runs_pe_verification_only_on_windows_strict(
         build_main(["--lite"])
         mock_pe_check.assert_not_called()
 
-    # 2. Windows: verify_pe_dependencies is invoked once with allow_empty=False
+    # 2. Windows: verify_pe_dependencies is invoked once with allow_empty=False and expected_arch="x64"
     (dist_dir / "smart-autosorter.exe").write_bytes(b"MZ_stub")
     with (
         patch("sys.platform", "win32"),
@@ -164,7 +172,9 @@ def test_build_script_runs_pe_verification_only_on_windows_strict(
     ):
         build_main(["--lite"])
         mock_pe_check.assert_called_once_with(
-            Path("dist") / "smart-autosorter", allow_empty=False
+            Path("dist") / "smart-autosorter",
+            allow_empty=False,
+            expected_arch="x64",
         )
 
 
@@ -193,3 +203,257 @@ def test_verify_pe_dependencies_fails_closed_on_corrupt_or_non_mz_binaries(
         ["verify_pe_dependencies.py", "--bundle-dir", str(bundle_dir)],
     )
     assert pe_main() == 1
+
+
+def test_verify_pe_dependencies_rejects_x86_and_arm64_mismatches(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """Verify x86 (0x014C) and arm64 (0xAA64) PE binaries fail when x64 is expected."""
+    from scripts.verify_pe_dependencies import main as pe_main
+    from scripts.windows_pe_utils import (
+        PE_MACHINE_ARM64,
+        PE_MACHINE_X64,
+        PE_MACHINE_X86,
+    )
+
+    bundle_dir = tmp_path / "mixed_arch_bundle"
+    bundle_dir.mkdir()
+    exe_path = bundle_dir / "smart-autosorter.exe"
+    x86_dll = bundle_dir / "wrong_x86.dll"
+    arm64_pyd = bundle_dir / "wrong_arm64.pyd"
+    exe_path.write_bytes(b"MZ_exe")
+    x86_dll.write_bytes(b"MZ_x86")
+    arm64_pyd.write_bytes(b"MZ_arm64")
+
+    pe_by_name = {
+        "smart-autosorter.exe": _make_mock_pe(PE_MACHINE_X64, [b"kernel32.dll"]),
+        "wrong_x86.dll": _make_mock_pe(PE_MACHINE_X86, [b"kernel32.dll"]),
+        "wrong_arm64.pyd": _make_mock_pe(PE_MACHINE_ARM64, [b"kernel32.dll"]),
+    }
+
+    def _pe_factory(path_str: str, fast_load: bool = True) -> MagicMock:
+        return pe_by_name[Path(path_str).name]
+
+    with patch("pefile.PE", side_effect=_pe_factory):
+        success, failures = verify_pe_dependencies(bundle_dir, expected_arch="x64")
+        assert success is False
+        by_file = dict(failures)
+        assert set(by_file) == {"wrong_x86.dll", "wrong_arm64.pyd"}
+        assert "ARCH_MISMATCH:" in by_file["wrong_x86.dll"]
+        assert "0x014C" in by_file["wrong_x86.dll"]
+        assert "ARCH_MISMATCH:" in by_file["wrong_arm64.pyd"]
+        assert "0xAA64" in by_file["wrong_arm64.pyd"]
+
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "verify_pe_dependencies.py",
+                "--bundle-dir",
+                str(bundle_dir),
+                "--expected-arch",
+                "x64",
+            ],
+        )
+        assert pe_main() == 1
+        stderr = capsys.readouterr().err
+        assert "wrong_x86.dll" in stderr
+        assert "wrong_arm64.pyd" in stderr
+
+    # Verify --expected-arch arm64 passes when all binaries are arm64
+    arm64_bundle = tmp_path / "arm64_bundle"
+    arm64_bundle.mkdir()
+    (arm64_bundle / "app.exe").write_bytes(b"MZ_arm64")
+    with patch(
+        "pefile.PE", return_value=_make_mock_pe(PE_MACHINE_ARM64, [b"kernel32.dll"])
+    ):
+        success, failures = verify_pe_dependencies(arm64_bundle, expected_arch="arm64")
+        assert success is True
+        assert failures == []
+
+
+def test_verify_pe_dependencies_rejects_debug_crt_bundled_and_imported(
+    tmp_path: Path, monkeypatch
+):
+    """Verify bundled or imported debug CRT DLLs are rejected."""
+    from scripts.verify_pe_dependencies import main as pe_main
+    from scripts.windows_pe_utils import PE_MACHINE_X64
+
+    bundle_dir = tmp_path / "debug_crt_bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "app.exe").write_bytes(b"MZ_exe")
+    (bundle_dir / "vcruntime140d.dll").write_bytes(b"MZ_debug_dll")
+    (bundle_dir / "ucrtbased.dll").write_bytes(b"MZ_debug_ucrt")
+
+    pe_by_name = {
+        "app.exe": _make_mock_pe(
+            PE_MACHINE_X64,
+            [b"kernel32.dll", b"msvcp140d.dll", b"concrt140d.dll", b"vcomp140d.dll"],
+        ),
+        "vcruntime140d.dll": _make_mock_pe(PE_MACHINE_X64, [b"kernel32.dll"]),
+        "ucrtbased.dll": _make_mock_pe(PE_MACHINE_X64, [b"kernel32.dll"]),
+    }
+
+    with patch(
+        "pefile.PE", side_effect=lambda p, fast_load=True: pe_by_name[Path(p).name]
+    ):
+        success, failures = verify_pe_dependencies(bundle_dir, expected_arch="x64")
+        assert success is False
+        assert ("vcruntime140d.dll", "DEBUG_CRT: vcruntime140d.dll") in failures
+        assert ("ucrtbased.dll", "DEBUG_CRT: ucrtbased.dll") in failures
+        assert ("app.exe", "DEBUG_CRT_IMPORT: msvcp140d.dll") in failures
+        assert ("app.exe", "DEBUG_CRT_IMPORT: concrt140d.dll") in failures
+        assert ("app.exe", "DEBUG_CRT_IMPORT: vcomp140d.dll") in failures
+
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "verify_pe_dependencies.py",
+                "--bundle-dir",
+                str(bundle_dir),
+                "--expected-arch",
+                "x64",
+            ],
+        )
+        assert pe_main() == 1
+
+
+def test_verify_pe_dependencies_enforces_loader_search_paths(tmp_path: Path):
+    """Verify non-system imports resolve only from binary dir, bundle root, _internal, or sqlcipher3."""
+    from scripts.windows_pe_utils import PE_MACHINE_X64
+
+    # 1. DLLs in valid loader search paths pass
+    valid_bundle = tmp_path / "valid_paths"
+    (valid_bundle / "_internal").mkdir(parents=True)
+    (valid_bundle / "sqlcipher3").mkdir(parents=True)
+    (valid_bundle / "plugins").mkdir(parents=True)
+
+    (valid_bundle / "app.exe").write_bytes(b"MZ_exe")
+    (valid_bundle / "root_dep.dll").write_bytes(b"MZ_root")
+    (valid_bundle / "_internal" / "internal_dep.dll").write_bytes(b"MZ_int")
+    (valid_bundle / "sqlcipher3" / "sqlcipher_dep.dll").write_bytes(b"MZ_sql")
+    (valid_bundle / "plugins" / "ext.pyd").write_bytes(b"MZ_pyd")
+    (valid_bundle / "plugins" / "sibling_dep.dll").write_bytes(b"MZ_sib")
+
+    valid_pe_map = {
+        "app.exe": _make_mock_pe(
+            PE_MACHINE_X64,
+            [b"root_dep.dll", b"internal_dep.dll", b"sqlcipher_dep.dll"],
+        ),
+        "ext.pyd": _make_mock_pe(
+            PE_MACHINE_X64, [b"sibling_dep.dll", b"internal_dep.dll"]
+        ),
+    }
+    default_pe = _make_mock_pe(PE_MACHINE_X64, [b"kernel32.dll"])
+
+    with patch(
+        "pefile.PE",
+        side_effect=lambda p, fast_load=True: valid_pe_map.get(
+            Path(p).name, default_pe
+        ),
+    ):
+        success, failures = verify_pe_dependencies(valid_bundle, expected_arch="x64")
+        assert success is True
+        assert failures == []
+
+    # 2. DLL placed only in an unreachable subdirectory fails
+    unreachable_bundle = tmp_path / "unreachable_paths"
+    (unreachable_bundle / "nested" / "hidden").mkdir(parents=True)
+    (unreachable_bundle / "app.exe").write_bytes(b"MZ_exe")
+    (unreachable_bundle / "nested" / "hidden" / "hidden_dep.dll").write_bytes(b"MZ_hid")
+
+    unreachable_pe_map = {
+        "app.exe": _make_mock_pe(PE_MACHINE_X64, [b"hidden_dep.dll"]),
+        "hidden_dep.dll": default_pe,
+    }
+
+    with patch(
+        "pefile.PE",
+        side_effect=lambda p, fast_load=True: unreachable_pe_map[Path(p).name],
+    ):
+        success, failures = verify_pe_dependencies(
+            unreachable_bundle, expected_arch="x64"
+        )
+        assert success is False
+        assert failures == [("app.exe", "hidden_dep.dll")]
+
+
+def test_windows_pe_utils_harvester_filters_arch_debug_and_pruned_dirs(tmp_path: Path):
+    """Verify DLL harvester prunes disallowed redist dirs, rejects debug CRTs, and filters PE machine types before deduplicating."""
+    from scripts.windows_pe_utils import (
+        COMMON_REDIST_DIRS,
+        PE_MACHINE_ARM64,
+        PE_MACHINE_X64,
+        PE_MACHINE_X86,
+        collect_redist_search_dirs,
+        harvest_windows_dlls,
+    )
+
+    # 1. SysWOW64 must never appear in COMMON_REDIST_DIRS
+    assert all("syswow64" not in d.lower() for d in COMMON_REDIST_DIRS)
+
+    # 2. Redist walker prunes arm64, x86, onecore, debug_nonredist, and spectre
+    redist_root = tmp_path / "MSVC_Redist"
+    for bad_subdir in ("arm64", "x86", "onecore", "debug_nonredist", "spectre"):
+        bad_dir = redist_root / bad_subdir
+        bad_dir.mkdir(parents=True)
+        (bad_dir / "vcruntime140.dll").write_bytes(b"MZ_bad")
+
+    x64_dir = redist_root / "x64" / "Microsoft.VC143.CRT"
+    x64_dir.mkdir(parents=True)
+    good_vc = x64_dir / "vcruntime140.dll"
+    good_vc.write_bytes(b"MZ_x64")
+    debug_vc = x64_dir / "vcruntime140d.dll"
+    debug_vc.write_bytes(b"MZ_x64_debug")
+
+    discovered_dirs = collect_redist_search_dirs([redist_root])
+    discovered_resolved = {Path(d).resolve() for d in discovered_dirs}
+    assert x64_dir.resolve() in discovered_resolved
+    for bad_subdir in ("arm64", "x86", "onecore", "debug_nonredist", "spectre"):
+        assert (redist_root / bad_subdir).resolve() not in discovered_resolved
+
+    # 3. Wrong-arch DLL encountered first must NOT block a subsequent valid x64 DLL with the same filename
+    dir_wrong_first = tmp_path / "dir_a_wrong"
+    dir_wrong_first.mkdir()
+    wrong_x86_msvcp = dir_wrong_first / "msvcp140.dll"
+    wrong_x86_msvcp.write_bytes(b"MZ_x86")
+    wrong_arm64_ucrt = dir_wrong_first / "ucrtbase.dll"
+    wrong_arm64_ucrt.write_bytes(b"MZ_arm64")
+    debug_msvcp = dir_wrong_first / "msvcp140d.dll"
+    debug_msvcp.write_bytes(b"MZ_debug")
+
+    dir_x64_second = tmp_path / "dir_b_x64"
+    dir_x64_second.mkdir()
+    good_msvcp = dir_x64_second / "msvcp140.dll"
+    good_msvcp.write_bytes(b"MZ_x64")
+    good_ucrt = dir_x64_second / "ucrtbase.dll"
+    good_ucrt.write_bytes(b"MZ_x64")
+
+    machine_by_path = {
+        str(wrong_x86_msvcp.resolve()): PE_MACHINE_X86,
+        str(wrong_arm64_ucrt.resolve()): PE_MACHINE_ARM64,
+        str(debug_msvcp.resolve()): PE_MACHINE_X64,
+        str(debug_vc.resolve()): PE_MACHINE_X64,
+        str(good_vc.resolve()): PE_MACHINE_X64,
+        str(good_msvcp.resolve()): PE_MACHINE_X64,
+        str(good_ucrt.resolve()): PE_MACHINE_X64,
+    }
+
+    def _pe_factory(path_str: str, fast_load: bool = True) -> MagicMock:
+        return _make_mock_pe(machine_by_path[str(Path(path_str).resolve())])
+
+    with patch("pefile.PE", side_effect=_pe_factory):
+        harvested = harvest_windows_dlls(
+            [dir_wrong_first, dir_x64_second, x64_dir],
+            expected_arch="x64",
+        )
+
+    harvested_sources = {Path(src).resolve() for src, _ in harvested}
+    assert harvested_sources == {
+        good_msvcp.resolve(),
+        good_ucrt.resolve(),
+        good_vc.resolve(),
+    }
+    # Each harvested DLL is placed in both '.' and 'sqlcipher3'
+    for src in harvested_sources:
+        dests = {dest for s, dest in harvested if Path(s).resolve() == src}
+        assert dests == {".", "sqlcipher3"}

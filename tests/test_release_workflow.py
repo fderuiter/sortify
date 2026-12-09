@@ -574,9 +574,9 @@ def test_release_workflow_builds_with_cpu_flag():
         s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
     ]
     assert len(setup_steps) == 1
-    assert (setup_steps[0].get("with") or {}).get(
-        "sync-args"
-    ) == "--extra ml --group build"
+    setup_with = setup_steps[0].get("with") or {}
+    assert setup_with.get("cache-suffix") == "ml-build"
+    assert setup_with.get("sync-args") == "--extra ml --group build"
     assert not any("uv sync" in s.get("run", "") for s in build_steps)
 
     exec_build_steps = [s for s in build_steps if s.get("name") == "Build executable"]

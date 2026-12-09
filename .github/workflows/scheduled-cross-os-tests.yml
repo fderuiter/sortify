@@ -34,6 +34,7 @@ jobs:
       - name: Set up Python and uv
         uses: ./.github/actions/setup-python-uv
         with:
+          cache-suffix: "dev"
           sync-args: "--group dev"
 
       - name: Run Full Non-Slow Test Suite
