@@ -1077,6 +1077,16 @@ def test_precommit_hooks_full_repo_readonly_parity():
 
     assert not re.search(hooks["deptry"]["files"], "tests/test_analyzer.py")
 
+    arch_hook = hooks["validate-architecture"]
+    arch_files = arch_hook["files"]
+    arch_exclude = arch_hook.get("exclude")
+    assert arch_exclude == r"^tests/conftest\.py$"
+
+    def _arch_hook_matches(path: str) -> bool:
+        return bool(re.search(arch_files, path)) and not (
+            arch_exclude is not None and bool(re.search(arch_exclude, path))
+        )
+
     for path in (
         "app/config.py",
         "scripts/validate_architecture.py",
@@ -1084,8 +1094,56 @@ def test_precommit_hooks_full_repo_readonly_parity():
         "docs/assets/diagrams/core_architecture.svg",
         "pyproject.toml",
         "uv.lock",
+        "tests/test_ci_workflow.py",
+        "tests/subdir/test_sample.py",
     ):
-        assert re.search(hooks["validate-architecture"]["files"], path)
+        assert _arch_hook_matches(path), (
+            f"validate-architecture hook filter must match {path!r}"
+        )
+
+    for excluded_arch_path in (
+        "tests/conftest.py",
+        "README.md",
+        "tests/ty_baseline.json",
+        "tests/snapshots/api/core/analyzer.json",
+    ):
+        assert not _arch_hook_matches(excluded_arch_path), (
+            f"validate-architecture hook filter must exclude {excluded_arch_path!r}"
+        )
+
+    from scripts.validate_architecture import (
+        DIAGRAM_ASSETS_PREFIX,
+        DIAGRAM_SCHEMA_PATH,
+        FULL_SCAN_TRIGGER_PATHS,
+        classify_cli_paths,
+    )
+
+    representative_accepted_paths = (
+        *sorted(FULL_SCAN_TRIGGER_PATHS),
+        DIAGRAM_SCHEMA_PATH,
+        f"{DIAGRAM_ASSETS_PREFIX}core_architecture.svg",
+        "app/main.py",
+        "app/core/analyzer.py",
+        "scripts/validate_signatures.py",
+        "tests/test_ci_workflow.py",
+    )
+    for path in representative_accepted_paths:
+        run_ast, _targets, run_diag, _specs, _core = classify_cli_paths([path])
+        assert run_ast or run_diag, (
+            f"classify_cli_paths([{path!r}]) must schedule architecture checks"
+        )
+        assert _arch_hook_matches(path), (
+            f"validate-architecture pre-commit filter must match classify_cli_paths() path {path!r}"
+        )
+
+    for skipped_path in ("tests/conftest.py", "README.md", "tests/ty_baseline.json"):
+        run_ast, _targets, run_diag, _specs, _core = classify_cli_paths([skipped_path])
+        assert not (run_ast or run_diag), (
+            f"classify_cli_paths([{skipped_path!r}]) must skip architecture checks"
+        )
+        assert not _arch_hook_matches(skipped_path), (
+            f"validate-architecture pre-commit filter must skip {skipped_path!r}"
+        )
 
     workflow = _load_ci_workflow()
     static_steps = workflow["jobs"]["static-checks"]["steps"]
