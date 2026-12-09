@@ -14,9 +14,9 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, DataTable, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from app.core.rule_templates import apply_starter_templates, get_starter_templates
+from app.core.rule_templates import get_starter_templates
 from app.core.sample_corpus import (
-    generate_sample_corpus,
+    commit_sample_workspace,
     get_sample_corpus_items,
     simulate_corpus_classification,
 )
@@ -85,6 +85,17 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         margin-top: 1;
         margin-bottom: 1;
     }
+    .stage-note {
+        color: $warning;
+        height: auto;
+        margin-bottom: 1;
+    }
+    .error-banner {
+        color: $error;
+        text-style: bold;
+        height: auto;
+        margin-bottom: 1;
+    }
     .button-row {
         min-height: 3;
     }
@@ -125,6 +136,9 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             margin-top: 0;
             margin-bottom: 0;
         }
+        &.compact .stage-note, &.compact .error-banner {
+            margin-bottom: 0;
+        }
         &.narrow .button-row Button {
             margin-left: 0;
             min-width: 0;
@@ -139,6 +153,7 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         target_dir: str | None = None,
         initial_selected_packs: list[str] | None = None,
         on_sync: Callable[[dict[str, Any]], None] | None = None,
+        initial_stage_disabled: bool = True,
     ):
         super().__init__()
         self.settings = settings
@@ -151,8 +166,9 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             if initial_selected_packs is not None
             else ["financial_tax", "personal_admin"]
         )
+        self._initial_stage_disabled = bool(initial_stage_disabled)
         self._on_sync = on_sync
-        self._last_simulated_packs: tuple[str, ...] | None = None
+        self._last_simulation_state: tuple[tuple[str, ...], bool] | None = None
 
     @staticmethod
     def _ensure_matrix_columns(matrix: DataTable) -> None:
@@ -165,19 +181,60 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             matrix.add_column("Confidence", key="conf")
             matrix.add_column("Matched Rule", key="rule")
 
+    @staticmethod
+    def _format_stage_note_text(stage_disabled: bool) -> str:
+        """Return inline explanation text for staged-disabled rule preview mode."""
+        if stage_disabled:
+            return (
+                "Note: [Staged] pack matches start disabled on commit. "
+                "Enable them later in Active Rule Manager."
+            )
+        return ""
+
+    def _update_stage_note(self, stage_disabled: bool) -> None:
+        """Update inline staged-rule note visibility and text."""
+        with contextlib.suppress(NoMatches):
+            note = self.query_one("#playground-stage-note", Static)
+            note.update(self._format_stage_note_text(stage_disabled))
+            note.display = bool(stage_disabled)
+
+    def _show_error(self, message: str) -> None:
+        """Display inline error banner, emit error toast, and announce assertively."""
+        with contextlib.suppress(NoMatches):
+            banner = self.query_one("#lbl-error", Static)
+            banner.update(message)
+            banner.display = True
+        self.announce(message, priority="assertive")
+        notify_fn = getattr(self.app, "notify", None)
+        if callable(notify_fn):
+            notify_fn(message, severity="error")
+
+    def _clear_error(self) -> None:
+        """Clear and hide inline error banner."""
+        with contextlib.suppress(NoMatches):
+            banner = self.query_one("#lbl-error", Static)
+            banner.update("")
+            banner.display = False
+
     def _populate_matrix_for_packs(
         self,
         matrix: DataTable,
         selected_packs: list[str],
         *,
+        stage_disabled: bool | None = None,
         force: bool = False,
     ) -> None:
         """Compute simulation predictions for selected_packs and populate matrix rows."""
         from app.config import resolve_scoped_settings
 
-        state = tuple(selected_packs)
+        eff_stage_disabled = (
+            self._is_stage_disabled()
+            if stage_disabled is None
+            else bool(stage_disabled)
+        )
+        state = (tuple(selected_packs), eff_stage_disabled)
         self._ensure_matrix_columns(matrix)
-        if not force and self._last_simulated_packs == state and matrix.row_count > 0:
+        if not force and self._last_simulation_state == state and matrix.row_count > 0:
             return
         scoped_settings = resolve_scoped_settings(
             self.settings, self.target_dir, fallback_to_global=True
@@ -185,19 +242,23 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         self._predictions = simulate_corpus_classification(
             selected_packs=selected_packs,
             settings=scoped_settings,
+            stage_disabled=eff_stage_disabled,
         )
         matrix.clear()
         for fn, pred in self._predictions.items():
             conf_str = f"{int(pred.get('confidence', 0) * 100)}%"
+            matched_rule = str(pred.get("matched_rule", "None"))
+            if pred.get("staged_disabled") and matched_rule != "None":
+                matched_rule = f"[Staged] {matched_rule}"
             matrix.add_row(
                 pred.get("filename", fn),
                 pred.get("category", "Uncategorized"),
                 pred.get("target_path", ""),
                 conf_str,
-                pred.get("matched_rule", "None"),
+                matched_rule,
                 key=fn,
             )
-        self._last_simulated_packs = state
+        self._last_simulation_state = state
 
     def compose(self) -> ComposeResult:
         """Compose playground modal dialog UI widgets."""
@@ -212,6 +273,11 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                 yield Label(
                     "Select a sample document and toggle starter rule packs to preview live classification prediction matrix without altering disk files."
                 )
+                err_banner = Static(
+                    "", id="lbl-error", classes="error-banner", markup=False
+                )
+                err_banner.display = False
+                yield err_banner
 
                 with Horizontal(classes="playground-panes"):
                     # Left Pane: Sample Document Selection & Content Preview
@@ -240,7 +306,7 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         )
                         chk_stage_pg = Checkbox(
                             "Stage committed starter rules disabled for review",
-                            value=True,
+                            value=self._initial_stage_disabled,
                             id="chk-playground-stage-disabled",
                         )
                         chk_stage_pg.tooltip = "Stage committed starter template rules disabled until reviewed in Active Rule Manager"
@@ -248,6 +314,14 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                             chk_stage_pg, self.on_pack_checkbox_changed
                         )
                         yield chk_stage_pg
+                        stage_note = Static(
+                            self._format_stage_note_text(self._initial_stage_disabled),
+                            id="playground-stage-note",
+                            classes="stage-note",
+                            markup=False,
+                        )
+                        stage_note.display = self._initial_stage_disabled
+                        yield stage_note
                         initial_set = set(self._initial_selected_packs)
                         ordered_initial_packs: list[str] = []
                         for pack in get_starter_templates():
@@ -272,7 +346,10 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                         matrix = DataTable(id="playground-prediction-matrix")
                         matrix.tooltip = "Live classification results for each sample document across selected starter packs"
                         self._populate_matrix_for_packs(
-                            matrix, ordered_initial_packs, force=True
+                            matrix,
+                            ordered_initial_packs,
+                            stage_disabled=self._initial_stage_disabled,
+                            force=True,
                         )
                         yield matrix
 
@@ -322,8 +399,12 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
     def _refresh_simulation(self, *, force: bool = False) -> None:
         """Re-evaluate rule simulation and update prediction matrix table."""
         selected_packs = self._get_selected_pack_ids()
+        stage_disabled = self._is_stage_disabled()
         matrix = self.query_one("#playground-prediction-matrix", DataTable)
-        self._populate_matrix_for_packs(matrix, selected_packs, force=force)
+        self._populate_matrix_for_packs(
+            matrix, selected_packs, stage_disabled=stage_disabled, force=force
+        )
+        self._update_stage_note(stage_disabled)
 
     def _update_doc_preview(self, filename: str) -> None:
         """Update text preview box for selected sample document."""
@@ -384,12 +465,16 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         )
         value = bool(event.value)
         if chk_id == "chk-playground-stage-disabled":
+            self._clear_error()
+            with contextlib.suppress(NoMatches):
+                self._refresh_simulation()
             self._notify_sync(committed=False)
             mode = "disabled for review" if value else "enabled immediately"
             self.announce(f"Starter rule staging mode set to {mode}.")
             return
         if chk_id.startswith("chk-playground-pack-"):
             pack_id = chk_id[len("chk-playground-pack-") :]
+            self._clear_error()
             with contextlib.suppress(NoMatches):
                 self._refresh_simulation()
             self._notify_sync(committed=False)
@@ -399,58 +484,46 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
     @on(Button.Pressed, "#btn-commit-playground")
     def action_commit(self) -> None:
         """Apply chosen starter template packs and commit sample documents to workspace disk."""
-        from app.config import resolve_scoped_settings
-
         selected_packs = self._get_selected_pack_ids()
         stage_disabled = self._is_stage_disabled()
-        if selected_packs:
-            try:
-                scoped_settings = resolve_scoped_settings(
-                    self.settings, self.target_dir, fallback_to_global=True
-                )
-                apply_starter_templates(
-                    scoped_settings,
-                    selected_packs,
-                    stage_disabled=stage_disabled,
-                )
-                if hasattr(self.settings, "_save"):
-                    self.settings._save()
-            except Exception as exc:
-                logger.error(f"Failed to apply starter templates on commit: {exc}")
+        self._clear_error()
 
         try:
-            try:
-                generate_sample_corpus(self.target_dir, overwrite=False)
-                self.announce(
-                    f"Committed sample documents to workspace '{self.target_dir}'."
-                )
-            except FileExistsError:
-                self.announce(
-                    f"Using the existing sample dataset in {self.target_dir}."
-                )
-            if hasattr(self.app, "base_dir"):
-                setattr(self.app, "base_dir", self.target_dir)
-            if hasattr(self.app, "source_dirs"):
-                setattr(self.app, "source_dirs", [self.target_dir])
-            update_cta = getattr(self.app, "_update_onboarding_cta_visibility", None)
-            if callable(update_cta):
-                try:
-                    update_cta()
-                except Exception:
-                    pass
-            try:
-                ws_state = self.app.query_one("#onboarding-workspace-state", Static)
-                ws_state.update(f"Active Workspace: {self.target_dir}")
-            except Exception:
-                pass
-            self._notify_sync(committed=True)
-            if hasattr(self.app, "notify"):
-                self.app.notify(
-                    "Sample corpus committed to workspace.", severity="information"
-                )
+            result = commit_sample_workspace(
+                self.target_dir,
+                self.settings,
+                selected_packs,
+                stage_disabled=stage_disabled,
+                generate_files=True,
+                save_settings=True,
+            )
         except Exception as exc:
-            logger.error(f"Failed to commit sample corpus: {exc}")
-            self.announce(f"Failed to commit sample documents: {exc}")
+            logger.error(f"Failed to commit sample workspace: {exc}")
+            self._show_error(f"Failed to commit sample workspace: {exc}")
+            return
+
+        if result.reused_existing_files:
+            self.announce(f"Using the existing sample dataset in {result.target_dir}.")
+        else:
+            self.announce(
+                f"Committed sample documents to workspace '{result.target_dir}'."
+            )
+
+        if hasattr(self.app, "base_dir"):
+            setattr(self.app, "base_dir", result.target_dir)
+        if hasattr(self.app, "source_dirs"):
+            setattr(self.app, "source_dirs", [result.target_dir])
+        update_cta = getattr(self.app, "_update_onboarding_cta_visibility", None)
+        if callable(update_cta):
+            with contextlib.suppress(Exception):
+                update_cta()
+        with contextlib.suppress(Exception):
+            ws_state = self.app.query_one("#onboarding-workspace-state", Static)
+            ws_state.update(f"Active Workspace: {result.target_dir}")
+        self._notify_sync(committed=True)
+        notify_fn = getattr(self.app, "notify", None)
+        if callable(notify_fn):
+            notify_fn("Sample corpus committed to workspace.", severity="information")
 
         app_ref = self.app
         was_wizard_underneath = len(app_ref.screen_stack) > 2
