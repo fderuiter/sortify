@@ -822,6 +822,14 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     """
 
+    _STATUS_BADGE_MAP: dict[str, tuple[str, str]] = {
+        "HASH_MISMATCH": ("Modified", "bold red"),
+        "COLLISION": ("Collision", "bold red"),
+        "MISSING_TARGET": ("Missing", "bold yellow"),
+        "IDENTICAL_EXISTS": ("Identical", "bold cyan"),
+        "CLEAN": ("Ready", "bold green"),
+    }
+
     def __init__(self, session_info: dict[str, Any]):
         super().__init__()
         self.session_info = session_info
@@ -831,6 +839,9 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.history_error: str | None = None
         self.preview_data: dict[str, Any] | None = None
         self._step_preview_by_id: dict[str, dict[str, Any]] = {}
+        self._preflight_loading: bool = True
+        self._preflight_generation: int = 0
+        self._search_debounce_timer: Any = None
 
     def _is_trash_only_session(self) -> bool:
         step_cnt = int(self.session_info.get("step_count") or 0)
@@ -975,49 +986,16 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "Execute Undo",
                 id="btn-confirm-rollback",
                 variant="error",
+                disabled=True,
             )
-            btn_confirm.tooltip = "Execute undo for the selected steps"
+            btn_confirm.tooltip = "Running pre-flight safety checks..."
 
             yield ModalActionBar(left=[btn_cancel], right=[btn_confirm], grid=True)
 
     def on_mount(self) -> None:
-        """Initialize items, run pre-flight simulation, populate table and focus controls."""
+        """Initialize table, focus safe controls, and launch background pre-flight worker."""
         super().on_mount()
         sid = self.session_info.get("session_id")
-        if not self.all_items and sid:
-            try:
-                from app.core.session_catalog import get_session_moves
-
-                self.all_items = get_session_moves(sid)
-            except Exception as exc:
-                logger.exception(
-                    "Failed to load session history for rollback modal: %s", exc
-                )
-                self.all_items = []
-                raw_msg = str(exc) or "Failed to load session history."
-                sanitized_msg = sanitize_secret_patterns(scrub_user_home_paths(raw_msg))
-                self.history_error = f"Error loading session history: {sanitized_msg}"
-
-        if self.history_error:
-            try:
-                banner = self.query_one("#rollback-error-banner", Static)
-                banner.update(f"⚠️ {self.history_error}")
-                banner.display = True
-            except Exception:
-                pass
-
-            try:
-                btn_confirm = self.query_one("#btn-confirm-rollback", Button)
-                btn_confirm.disabled = True
-                btn_confirm.tooltip = (
-                    "Cannot confirm undo because session history failed to load."
-                )
-            except Exception:
-                pass
-
-            notify(self.history_error, type="error")
-            self.announce(self.history_error, priority="assertive")
-
         self.selected_step_ids = {item["step_id"] for item in self.all_items}
 
         dt1 = self.query_one("#rollback-items-table", DataTable)
@@ -1031,42 +1009,190 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "Restoration Path",
         )
 
-        self._run_full_preflight()
-        self._refresh_table()
-
         self._apply_safe_initial_focus()
+        self._start_preflight_worker(
+            load_moves=not self.all_items and bool(sid),
+            is_initial_load=True,
+        )
 
-        raw_mount_summ = (self.preview_data or {}).get("summary")
-        summ = raw_mount_summ if isinstance(raw_mount_summ, dict) else {}
-        mismatch_cnt = int(summ.get("hash_mismatch") or 0)
-        missing_cnt = int(summ.get("missing_target") or 0)
-        collision_cnt = int(summ.get("collision") or 0)
-        if mismatch_cnt or missing_cnt or collision_cnt:
-            self.announce(
-                f"Opened pre-flight undo review: {mismatch_cnt} hash mismatch(es), "
-                f"{missing_cnt} missing target(s), {collision_cnt} collision(s)."
-            )
-        else:
-            self.announce("Opened undo confirmation modal dialog.")
+    def on_unmount(self) -> None:
+        """Cancel any pending debounced search timer when the modal unmounts."""
+        timer = self._search_debounce_timer
+        if timer is not None:
+            timer.stop()
+            self._search_debounce_timer = None
 
     def _get_allow_missing_value(self) -> bool:
         checkboxes = self.query("#chk-ignore-missing").results(Checkbox)
         chk = next(iter(checkboxes), None)
         return bool(chk.value) if chk else False
 
-    def _run_full_preflight(self) -> None:
+    def _start_preflight_worker(
+        self,
+        *,
+        load_moves: bool,
+        is_initial_load: bool,
+    ) -> None:
+        """Disable confirm button and run move loading + pre-flight simulation off the UI thread."""
+        self._preflight_generation += 1
+        generation = self._preflight_generation
+        self._preflight_loading = True
+
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            btn_confirm = self.query_one("#btn-confirm-rollback", Button)
+            btn_confirm.disabled = True
+            btn_confirm.tooltip = "Running pre-flight safety checks..."
+
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            guidance_lbl = self.query_one("#rollback-guidance-banner", Label)
+            guidance_lbl.update(
+                "Checking target integrity, path collisions, and missing files..."
+            )
+
+        sid = self.session_info.get("session_id")
+        allow_missing = self._get_allow_missing_value()
+        fallback_items = list(self.all_items)
+
+        self._load_preflight_worker(
+            generation=generation,
+            sid=sid,
+            allow_missing=allow_missing,
+            load_moves=load_moves,
+            is_initial_load=is_initial_load,
+            fallback_items=fallback_items,
+        )
+
+    @work(thread=True, exclusive=True)
+    def _load_preflight_worker(
+        self,
+        *,
+        generation: int,
+        sid: Any,
+        allow_missing: bool,
+        load_moves: bool,
+        is_initial_load: bool,
+        fallback_items: list[dict[str, Any]],
+    ) -> None:
+        """Load session moves and run pre-flight rollback simulation in a worker thread."""
+        loaded_items = list(fallback_items)
+        history_error: str | None = None
+
+        if load_moves and sid:
+            try:
+                from app.core.session_catalog import get_session_moves
+
+                loaded_items = list(get_session_moves(sid))
+            except Exception as exc:
+                logger.exception(
+                    "Failed to load session history for rollback modal: %s", exc
+                )
+                loaded_items = []
+                raw_msg = str(exc) or "Failed to load session history."
+                sanitized_msg = sanitize_secret_patterns(scrub_user_home_paths(raw_msg))
+                history_error = f"Error loading session history: {sanitized_msg}"
+
+        if history_error is not None:
+            step_map: dict[str, dict[str, Any]] = {}
+        else:
+            step_map = self._run_full_preflight(
+                allow_missing=allow_missing,
+                items=loaded_items,
+            )
+
+        if not self.is_mounted:
+            return
+        try:
+            app_obj = self.app
+        except (AppError, ScreenError, RuntimeError, LookupError):
+            return
+        if app_obj is not None and hasattr(app_obj, "call_from_thread"):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+                app_obj.call_from_thread(
+                    self._apply_preflight_result,
+                    generation,
+                    loaded_items,
+                    step_map,
+                    history_error,
+                    load_moves,
+                    is_initial_load,
+                )
+
+    def _apply_preflight_result(
+        self,
+        generation: int,
+        loaded_items: list[dict[str, Any]],
+        step_map: dict[str, dict[str, Any]],
+        history_error: str | None,
+        load_moves: bool,
+        is_initial_load: bool,
+    ) -> None:
+        """Apply pre-flight worker results on the UI thread, discarding stale responses."""
+        if not self.is_mounted or generation != self._preflight_generation:
+            return
+
+        self._preflight_loading = False
+
+        if load_moves:
+            self.all_items = list(loaded_items)
+            self.selected_step_ids = {item["step_id"] for item in self.all_items}
+
+        if history_error is not None:
+            self.history_error = history_error
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                banner = self.query_one("#rollback-error-banner", Static)
+                banner.update(f"⚠️ {self.history_error}")
+                banner.display = True
+
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                btn_confirm = self.query_one("#btn-confirm-rollback", Button)
+                btn_confirm.disabled = True
+                btn_confirm.tooltip = (
+                    "Cannot confirm undo because session history failed to load."
+                )
+
+            notify(self.history_error, type="error")
+            self.announce(self.history_error, priority="assertive")
+
+        self._step_preview_by_id = step_map
+        self._refresh_table()
+
+        if is_initial_load and self.history_error is None:
+            raw_mount_summ = (self.preview_data or {}).get("summary")
+            summ = raw_mount_summ if isinstance(raw_mount_summ, dict) else {}
+            mismatch_cnt = int(summ.get("hash_mismatch") or 0)
+            missing_cnt = int(summ.get("missing_target") or 0)
+            collision_cnt = int(summ.get("collision") or 0)
+            if mismatch_cnt or missing_cnt or collision_cnt:
+                self.announce(
+                    f"Opened pre-flight undo review: {mismatch_cnt} hash mismatch(es), "
+                    f"{missing_cnt} missing target(s), {collision_cnt} collision(s)."
+                )
+            else:
+                self.announce("Opened undo confirmation modal dialog.")
+
+    def _run_full_preflight(
+        self,
+        *,
+        allow_missing: bool | None = None,
+        items: list[dict[str, Any]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
         """Simulate pre-flight status across all session moves."""
         from app.core.session_catalog import preview_session_rollback
 
         sid = self.session_info.get("session_id")
-        allow_missing = self._get_allow_missing_value()
+        eff_allow_missing = (
+            self._get_allow_missing_value()
+            if allow_missing is None
+            else bool(allow_missing)
+        )
+        eff_items = self.all_items if items is None else items
         try:
             full_preview = preview_session_rollback(
                 sid,
                 selected_step_ids=None,
-                ignore_missing=allow_missing,
-                allow_missing=allow_missing,
-                fallback_items=self.all_items,
+                ignore_missing=eff_allow_missing,
+                allow_missing=eff_allow_missing,
+                fallback_items=eff_items,
             )
         except (OSError, ValueError, TypeError, RuntimeError):
             full_preview = {
@@ -1086,7 +1212,9 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             for step in raw_steps:
                 if isinstance(step, dict):
                     step_map[str(step.get("step_id"))] = step
-        self._step_preview_by_id = step_map
+        if items is None and allow_missing is None:
+            self._step_preview_by_id = step_map
+        return step_map
 
     def _compute_dryrun_preview(self) -> dict[str, Any]:
         """Compute dry-run simulation preview for the currently selected steps."""
@@ -1103,19 +1231,31 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             fallback_items=self.all_items,
         )
 
-    @staticmethod
-    def _format_status_badge(status: str) -> str:
-        if status == "HASH_MISMATCH":
-            return "[bold red]HASH_MISMATCH[/bold red]"
-        if status == "COLLISION":
-            return "[bold red]COLLISION[/bold red]"
-        if status == "MISSING_TARGET":
-            return "[bold yellow]MISSING_TARGET[/bold yellow]"
-        if status == "IDENTICAL_EXISTS":
-            return "[bold cyan]IDENTICAL_EXISTS[/bold cyan]"
-        return "[bold green]CLEAN[/bold green]"
+    @classmethod
+    def _status_display_label(cls, status: str) -> str:
+        label, _ = cls._STATUS_BADGE_MAP.get(
+            str(status or "CLEAN").upper(), ("Ready", "bold green")
+        )
+        return label
 
-    def _refresh_table(self) -> None:
+    @classmethod
+    def _format_status_badge(cls, status: str) -> str:
+        label, style = cls._STATUS_BADGE_MAP.get(
+            str(status or "CLEAN").upper(), ("Ready", "bold green")
+        )
+        return f"[{style}]{label}[/{style}]"
+
+    def _flush_pending_search(self) -> None:
+        """Immediately apply any pending debounced search filter before bulk actions."""
+        timer = self._search_debounce_timer
+        if timer is not None:
+            timer.stop()
+            self._search_debounce_timer = None
+            if self.is_mounted:
+                self._refresh_table_rows()
+
+    def _refresh_table_rows(self) -> None:
+        """Filter and repopulate pre-flight table rows without recomputing summary counts."""
         dt = self.query_one("#rollback-items-table", DataTable)
         dt.clear()
 
@@ -1132,12 +1272,14 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             dst = str(item.get("target_path", ""))
             rest = str(step_prev.get("restoration_path") or src)
             pf_stat = str(step_prev.get("status") or "CLEAN")
+            pf_label = self._status_display_label(pf_stat)
             raw_stat = str(item.get("status", ""))
             if not query or (
                 query in src.lower()
                 or query in dst.lower()
                 or query in rest.lower()
                 or query in pf_stat.lower()
+                or query in pf_label.lower()
                 or query in raw_stat.lower()
             ):
                 self.filtered_items.append(item)
@@ -1173,6 +1315,8 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 key=sid_str,
             )
 
+    def _refresh_table(self) -> None:
+        self._refresh_table_rows()
         self._update_summary_and_guidance()
 
     def _update_summary_and_guidance(self) -> None:
@@ -1182,28 +1326,54 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             lbl = self.query_one("#lbl-selection-count", Label)
             lbl.update(f"Selected for Undo: {selected_cnt} / {total_all} items")
 
-        try:
-            preview = self._compute_dryrun_preview()
-        except (OSError, ValueError, TypeError, RuntimeError):
-            preview = {
-                "steps": [],
-                "summary": {
-                    "total": selected_cnt,
-                    "clean": 0,
-                    "collision": 0,
-                    "missing_target": 0,
-                    "hash_mismatch": 0,
-                    "identical_exists": 0,
-                },
-            }
-        self.preview_data = preview
-        raw_summ = preview.get("summary")
-        summ: dict[str, Any] = raw_summ if isinstance(raw_summ, dict) else {}
-        total_ops = int(summ.get("total", 0))
-        clean_cnt = int(summ.get("clean", 0)) + int(summ.get("identical_exists", 0))
-        mismatch_cnt = int(summ.get("hash_mismatch", 0))
-        collision_cnt = int(summ.get("collision", 0))
-        missing_cnt = int(summ.get("missing_target", 0))
+        allow_missing = self._get_allow_missing_value()
+        selected_steps: list[dict[str, Any]] = []
+        clean_only_cnt = 0
+        identical_cnt = 0
+        mismatch_cnt = 0
+        collision_cnt = 0
+        missing_cnt = 0
+
+        for item in self.all_items:
+            if item["step_id"] not in self.selected_step_ids:
+                continue
+            step_prev = self._step_preview_by_id.get(str(item["step_id"]))
+            if step_prev is None:
+                continue
+            selected_steps.append(step_prev)
+            st = str(step_prev.get("status") or "CLEAN").upper()
+            if st == "HASH_MISMATCH":
+                mismatch_cnt += 1
+            elif st == "COLLISION":
+                collision_cnt += 1
+            elif st == "MISSING_TARGET":
+                missing_cnt += 1
+            elif st == "IDENTICAL_EXISTS":
+                identical_cnt += 1
+            else:
+                clean_only_cnt += 1
+
+        total_ops = len(selected_steps)
+        clean_cnt = clean_only_cnt + identical_cnt
+
+        self.preview_data = {
+            "session_id": self.session_info.get("session_id"),
+            "total_operations": total_ops,
+            "summary": {
+                "total": total_ops,
+                "clean": clean_only_cnt,
+                "identical_exists": identical_cnt,
+                "collision": collision_cnt,
+                "missing_target": missing_cnt,
+                "hash_mismatch": mismatch_cnt,
+            },
+            "has_collisions": collision_cnt > 0,
+            "has_missing": missing_cnt > 0,
+            "has_hash_mismatches": mismatch_cnt > 0,
+            "ignore_missing": allow_missing,
+            "allow_missing": allow_missing,
+            "steps": selected_steps,
+        }
 
         for widget_id, text in (
             ("#lbl-summary-total", f"Total: {total_ops}"),
@@ -1215,10 +1385,13 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             with contextlib.suppress(QueryError, AppError, ScreenError):
                 self.query_one(widget_id, Label).update(text)
 
-        allow_missing = self._get_allow_missing_value()
         with contextlib.suppress(QueryError, AppError, ScreenError):
             guidance_lbl = self.query_one("#rollback-guidance-banner", Label)
-            if mismatch_cnt > 0:
+            if self._preflight_loading:
+                guidance_lbl.update(
+                    "Checking target integrity, path collisions, and missing files..."
+                )
+            elif mismatch_cnt > 0:
                 guidance_lbl.update(
                     f"⚠️ Safety Guard: {mismatch_cnt} modified file(s) have SHA-256 hash mismatches and will remain untouched. Use 'Select Clean Only' to restore unmodified files safely."
                 )
@@ -1243,18 +1416,45 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "✅ Pre-flight simulation clean. Checked files will restore to their original locations."
                 )
 
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            btn_confirm = self.query_one("#btn-confirm-rollback", Button)
+            if self.history_error is not None:
+                btn_confirm.disabled = True
+                btn_confirm.tooltip = (
+                    "Cannot confirm undo because session history failed to load."
+                )
+            elif self._preflight_loading:
+                btn_confirm.disabled = True
+                btn_confirm.tooltip = "Running pre-flight safety checks..."
+            elif total_all > 0 and selected_cnt == 0:
+                btn_confirm.disabled = True
+                btn_confirm.tooltip = "Select at least one step to undo"
+            else:
+                btn_confirm.disabled = False
+                btn_confirm.tooltip = "Execute undo for the selected steps"
+
     @on(Checkbox.Changed, "#chk-ignore-missing")
     def _on_allow_missing_changed(self, event: Checkbox.Changed) -> None:
-        self._run_full_preflight()
-        self._refresh_table()
+        self._start_preflight_worker(load_moves=False, is_initial_load=False)
 
     @on(Input.Changed, "#rollback-search-input")
     def _on_search_changed(self, event: Input.Changed) -> None:
-        self._refresh_table()
+        timer = self._search_debounce_timer
+        if timer is not None:
+            timer.stop()
+
+        def _apply_search() -> None:
+            self._search_debounce_timer = None
+            if not self.is_mounted:
+                return
+            self._refresh_table_rows()
+
+        self._search_debounce_timer = self.set_timer(0.15, _apply_search)
 
     @on(Button.Pressed, "#btn-select-all")
     def action_select_all(self) -> None:
         """Select all items in filtered table view."""
+        self._flush_pending_search()
         for item in getattr(self, "filtered_items", self.all_items):
             self.selected_step_ids.add(item["step_id"])
         self._refresh_table()
@@ -1263,6 +1463,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-deselect-all")
     def action_deselect_all(self) -> None:
         """Deselect all items in filtered table view."""
+        self._flush_pending_search()
         for item in getattr(self, "filtered_items", self.all_items):
             self.selected_step_ids.discard(item["step_id"])
         self._refresh_table()
@@ -1271,6 +1472,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-invert-selection")
     def action_invert_selection(self) -> None:
         """Invert selection state of all items in filtered table view."""
+        self._flush_pending_search()
         for item in getattr(self, "filtered_items", self.all_items):
             sid = item["step_id"]
             if sid in self.selected_step_ids:
@@ -1287,7 +1489,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         for item in self.all_items:
             sid = item["step_id"]
             step_prev = self._step_preview_by_id.get(str(sid), {})
-            st = str(step_prev.get("status") or "CLEAN")
+            st = str(step_prev.get("status") or "CLEAN").upper()
             if st in ("CLEAN", "IDENTICAL_EXISTS", "COLLISION"):
                 clean_ids.add(sid)
         self.selected_step_ids = clean_ids
@@ -1331,12 +1533,13 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-confirm-rollback")
     def action_confirm(self) -> None:
         """Confirm rollback action and dismiss modal with parameters."""
-        try:
+        if self.history_error is not None or self._preflight_loading:
+            return
+        if self.all_items and not self.selected_step_ids:
+            return
+        with contextlib.suppress(QueryError, AppError, ScreenError):
             btn = self.query_one("#btn-confirm-rollback", Button)
-            if btn.disabled or self.history_error is not None:
-                return
-        except Exception:
-            if self.history_error is not None:
+            if btn.disabled:
                 return
 
         allow_missing = self._get_allow_missing_value()

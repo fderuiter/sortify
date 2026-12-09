@@ -46,6 +46,18 @@ async def _wait_for_widget(
     return container.query_one(selector)
 
 
+async def _wait_for_confirm_ready(app, confirm_screen, pilot, timeout_steps=50):
+    """Wait for RollbackConfirmModal pre-flight worker to complete and enable confirm button."""
+    btn_confirm = await _wait_for_widget(
+        confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
+    )
+    for _ in range(timeout_steps):
+        if not confirm_screen._preflight_loading and not btn_confirm.disabled:
+            return btn_confirm
+        await pilot.pause(0.05)
+    return btn_confirm
+
+
 @pytest.fixture
 def tui_rollback_env(isolated_app_dir, tmp_path):
     """Fixture to set up a test environment with a historical sorting session and step ledger."""
@@ -243,9 +255,7 @@ async def test_rollback_execution_success(tui_rollback_env):
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
         btn_rollback.press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
 
         # Await worker execution
@@ -291,9 +301,7 @@ async def test_rollback_execution_missing_files_flow(tui_rollback_env):
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
         btn_rollback.press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
 
         # Await worker execution
@@ -331,9 +339,7 @@ async def test_rollback_execution_error_modal_on_failure(tui_rollback_env, monke
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
         btn_rollback.press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
 
         # Await worker execution
@@ -378,9 +384,7 @@ async def test_rollback_uses_the_app_store(tui_rollback_env, monkeypatch):
         await pilot.pause()
         modal.query_one("#btn-rollback-session", Button).press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
 
         await pilot.pause()
@@ -443,9 +447,7 @@ async def test_escape_does_not_close_history_modal_mid_rollback(
         await pilot.pause()
         modal.query_one("#btn-rollback-session", Button).press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
         await pilot.pause()
 
@@ -505,6 +507,8 @@ async def test_rollback_confirm_modal_history_load_failure(monkeypatch, caplog):
         modal = RollbackConfirmModal(session_info=session_info)
         with caplog.at_level(logging.ERROR):
             app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
             await pilot.pause()
 
         # 1. Verify history_error captured and sanitized (home path scrubbed to <USER_HOME>)
@@ -567,6 +571,8 @@ async def test_rollback_confirm_modal_healthy_load():
     async with app.run_test() as pilot:
         modal = RollbackConfirmModal(session_info=session_info)
         app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
         await pilot.pause()
 
         assert modal.history_error is None
@@ -638,9 +644,7 @@ async def test_undo_last_sort_opens_modal_and_executes_rollback(tui_rollback_env
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
         assert isinstance(confirm_screen, RollbackConfirmModal)
 
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
 
         # Await worker execution
@@ -686,9 +690,7 @@ async def test_undo_last_sort_rollback_failure(tui_rollback_env, monkeypatch):
         await pilot.pause()
         await pilot.press("ctrl+z")
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
-        btn_confirm = await _wait_for_widget(
-            confirm_screen, "#btn-confirm-rollback", Button, pilot=pilot
-        )
+        btn_confirm = await _wait_for_confirm_ready(app, confirm_screen, pilot)
         btn_confirm.press()
 
         await pilot.pause()
