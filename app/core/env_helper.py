@@ -600,6 +600,42 @@ def _ensure_sandbox_executable(cmd: Any, env: dict[str, str] | None = None) -> N
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), executable)
 
 
+def _prepare_background_process(
+    cmd: Any, sandbox: bool, kwargs: dict[str, Any]
+) -> tuple[Any, dict[str, Any], bool]:
+    """Validate sandboxing, wrap commands, sanitize env, and configure Windows startupinfo."""
+    if sandbox and not SANDBOX_SUPPORTED:
+        raise PermissionError(
+            "Subprocess sandboxing is enabled but not supported or failed to initialize on this platform."
+        )
+
+    prepared_kwargs = dict(kwargs)
+    prepared_kwargs["env"] = get_cleaned_env(prepared_kwargs.get("env"))
+    use_restricted_popen = False
+
+    if sandbox:
+        if sys.platform == "linux":
+            _ensure_sandbox_executable(cmd, prepared_kwargs["env"])
+            cmd = [
+                "unshare",
+                "-n",
+                "-r",
+                "sh",
+                "-c",
+                'ip link set lo up && exec "$@"',
+                "--",
+            ] + list(cmd)
+        elif sys.platform == "darwin":
+            cmd = ["sandbox-exec", "-p", MACOS_SANDBOX_PROFILE] + list(cmd)
+        elif sys.platform == "win32":
+            use_restricted_popen = True
+
+    if "startupinfo" not in prepared_kwargs and sys.platform == "win32":
+        prepared_kwargs["startupinfo"] = get_subprocess_startupinfo()
+
+    return cmd, prepared_kwargs, use_restricted_popen
+
+
 def spawn_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
     """Spawn a background process asynchronously with platform-specific sandboxing if sandbox=True.
 
@@ -622,47 +658,12 @@ def spawn_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
     PermissionError
         If sandboxing is requested but not supported/initialized on the current platform.
     """
-    if sandbox:
-        if not SANDBOX_SUPPORTED:
-            raise PermissionError(
-                "Subprocess sandboxing is enabled but not supported or failed to initialize on this platform."
-            )
-
-        if sys.platform == "linux":
-            effective_env = get_cleaned_env(kwargs.get("env"))
-            _ensure_sandbox_executable(cmd, effective_env)
-            cmd = [
-                "unshare",
-                "-n",
-                "-r",
-                "sh",
-                "-c",
-                'ip link set lo up && exec "$@"',
-                "--",
-            ] + list(cmd)
-        elif sys.platform == "darwin":
-            cmd = ["sandbox-exec", "-p", MACOS_SANDBOX_PROFILE] + list(cmd)
-        elif sys.platform == "win32":
-            if "env" not in kwargs:
-                kwargs["env"] = get_cleaned_env()
-            else:
-                kwargs["env"] = get_cleaned_env(kwargs["env"])
-
-            if "startupinfo" not in kwargs:
-                kwargs["startupinfo"] = get_subprocess_startupinfo()
-
-            return RestrictedPopen(cmd, **kwargs)
-
-    # Un-sandboxed execution (or fallback / non-win32 non-sandbox)
-    if "env" not in kwargs:
-        kwargs["env"] = get_cleaned_env()
-    else:
-        kwargs["env"] = get_cleaned_env(kwargs["env"])
-
-    if "startupinfo" not in kwargs and sys.platform == "win32":
-        kwargs["startupinfo"] = get_subprocess_startupinfo()
-
-    return subprocess.Popen(cmd, **kwargs)
+    cmd, prepared_kwargs, use_restricted_popen = _prepare_background_process(
+        cmd, sandbox, kwargs
+    )
+    if use_restricted_popen and sys.platform == "win32":
+        return RestrictedPopen(cmd, **prepared_kwargs)
+    return subprocess.Popen(cmd, **prepared_kwargs)
 
 
 def run_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
@@ -687,52 +688,17 @@ def run_background_process(cmd, sandbox: bool = SANDBOX_SUPPORTED, **kwargs):
     PermissionError
         If sandboxing is requested but not supported/initialized on the current platform.
     """
-    if sandbox:
-        if not SANDBOX_SUPPORTED:
-            raise PermissionError(
-                "Subprocess sandboxing is enabled but not supported or failed to initialize on this platform."
-            )
-
-        if sys.platform == "linux":
-            effective_env = get_cleaned_env(kwargs.get("env"))
-            _ensure_sandbox_executable(cmd, effective_env)
-            cmd = [
-                "unshare",
-                "-n",
-                "-r",
-                "sh",
-                "-c",
-                'ip link set lo up && exec "$@"',
-                "--",
-            ] + list(cmd)
-        elif sys.platform == "darwin":
-            cmd = ["sandbox-exec", "-p", MACOS_SANDBOX_PROFILE] + list(cmd)
-        elif sys.platform == "win32":
-            if "env" not in kwargs:
-                kwargs["env"] = get_cleaned_env()
-            else:
-                kwargs["env"] = get_cleaned_env(kwargs["env"])
-
-            if "startupinfo" not in kwargs:
-                kwargs["startupinfo"] = get_subprocess_startupinfo()
-
-            orig_popen = subprocess.Popen
-            try:
-                setattr(subprocess, "Popen", RestrictedPopen)
-                return subprocess.run(cmd, **kwargs)
-            finally:
-                setattr(subprocess, "Popen", orig_popen)
-
-    # Un-sandboxed execution
-    if "env" not in kwargs:
-        kwargs["env"] = get_cleaned_env()
-    else:
-        kwargs["env"] = get_cleaned_env(kwargs["env"])
-
-    if "startupinfo" not in kwargs and sys.platform == "win32":
-        kwargs["startupinfo"] = get_subprocess_startupinfo()
-
-    return subprocess.run(cmd, **kwargs)
+    cmd, prepared_kwargs, use_restricted_popen = _prepare_background_process(
+        cmd, sandbox, kwargs
+    )
+    if use_restricted_popen:
+        orig_popen = subprocess.Popen
+        try:
+            setattr(subprocess, "Popen", RestrictedPopen)
+            return subprocess.run(cmd, **prepared_kwargs)
+        finally:
+            setattr(subprocess, "Popen", orig_popen)
+    return subprocess.run(cmd, **prepared_kwargs)
 
 
 def is_cuda_available() -> bool:
