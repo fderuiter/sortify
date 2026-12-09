@@ -40,16 +40,6 @@ class PipelineLifecycleState(StrEnum):
     ROLLED_BACK = "rolled_back"
 
     @property
-    def is_terminal(self) -> bool:
-        """Return True if this is a terminal lifecycle state."""
-        return self in (
-            PipelineLifecycleState.COMPLETED,
-            PipelineLifecycleState.FAILED,
-            PipelineLifecycleState.CANCELLED,
-            PipelineLifecycleState.ROLLED_BACK,
-        )
-
-    @property
     def is_active(self) -> bool:
         """Return True if the pipeline is actively performing work."""
         return self in (
@@ -434,40 +424,6 @@ def expand_drop_scope_files(
         return scope_dir, files
     effective_root = group_root or scope_dir
     return effective_root, _relativize_items_to_base(scope_files, effective_root)
-
-
-def group_drop_targets(
-    paths: Sequence[str],
-    *,
-    settings: Any = None,
-    staged_roots: dict[str, str | None] | None = None,
-) -> dict[str, list[str]]:
-    """Group dropped file and folder paths by root directory for batch planning.
-
-    Parameters
-    ----------
-    paths : Sequence[str]
-        Validated dropped file or folder paths.
-    settings : Any, optional
-        Application settings used when scanning dropped directories.
-    staged_roots : dict[str, str | None] | None, optional
-        Optional mapping from file path to its staged folder root.
-
-    Returns
-    -------
-    dict[str, list[str]]
-        Mapping of ``base_dir`` to normalized relative file paths.
-    """
-    groups: dict[str, list[str]] = {}
-    root_lookup = staged_roots or {}
-    for path in paths:
-        group_root, rel_files = expand_drop_scope_files(
-            path,
-            settings=settings,
-            group_root=root_lookup.get(path),
-        )
-        groups.setdefault(group_root, []).extend(rel_files)
-    return groups
 
 
 def is_rerooted_destination(base_dir: str, resolved_dest: str | None) -> bool:

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "ab86e9de41264d8455fcfedb0457593640acb62403dcf4958d6c2a75ea038e56"
+    "checksum": "f0f1298a8686172285db8abec7ca99127ff16dbbd68e58a4ce15c4ad4e8366b7"
   },
   "classes": [
     {
@@ -270,21 +270,6 @@
             "@property"
           ],
           "name": "is_active",
-          "parameters": [
-            {
-              "annotation": null,
-              "default": null,
-              "name": "self"
-            }
-          ],
-          "returns": "bool"
-        },
-        {
-          "async": false,
-          "decorators": [
-            "@property"
-          ],
-          "name": "is_terminal",
           "parameters": [
             {
               "annotation": null,
@@ -784,29 +769,6 @@
         }
       ],
       "returns": "tuple[str, list[str]]"
-    },
-    {
-      "async": false,
-      "decorators": [],
-      "name": "group_drop_targets",
-      "parameters": [
-        {
-          "annotation": "Sequence[str]",
-          "default": null,
-          "name": "paths"
-        },
-        {
-          "annotation": "Any",
-          "default": "None",
-          "name": "settings"
-        },
-        {
-          "annotation": "dict[str, str | None] | None",
-          "default": "None",
-          "name": "staged_roots"
-        }
-      ],
-      "returns": "dict[str, list[str]]"
     },
     {
       "async": false,
