@@ -22,7 +22,8 @@ hiddenimports = list(collect_submodules("textual.widgets"))
 excludes = [
     'tkinter', 'tcl', 'tk', '_tkinter', 'sqlite3', '_sqlite3',
     'nicegui', 'fastapi', 'uvicorn', 'starlette', 'socketio', 'engineio',
-    'vbuild', 'httpx', 'websockets', 'watchfiles'
+    'vbuild', 'httpx', 'websockets', 'watchfiles',
+    'numba', 'llvmlite',
 ]
 if is_lite:
     excludes.extend([
@@ -58,7 +59,7 @@ else:
         datas.append((os.path.abspath(cpu_marker_path), "."))
         datas.append((os.path.abspath(cpu_marker_path), "_internal"))
     ml_packages = [
-        'torch', 'easyocr', 'transformers', 'sklearn', 'llama_cpp',
+        'torch', 'torchvision', 'easyocr', 'transformers', 'sklearn', 'llama_cpp',
         'onnxruntime', 'numpy', 'pandas', 'PIL', 'scipy'
     ]
     ml_metadata_packages = [
@@ -420,7 +421,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=['scripts/pyinstaller_rthook_sqlite3.py'],
     excludes=excludes,
     noarchive=False,
 )
@@ -572,7 +573,11 @@ if "pytest" not in sys.modules:
 # Exclude Quasar framework files, Vue assets, HTML templates, and static web assets
 def is_web_asset(name):
     name_lower = name.lower().replace('\\', '/')
-    parts = name_lower.split('/')
+    norm_path = name_lower.removeprefix('./').lstrip('/')
+    # scikit-learn reads sklearn/utils/_repr_html/*.css at import time
+    if norm_path.startswith('sklearn/utils/_repr_html/') and norm_path.endswith('.css'):
+        return False
+    parts = norm_path.split('/')
     for p in parts:
         if p in ('quasar', 'vue', 'nicegui', 'static_assets', 'templates', 'vbuild'):
             return True

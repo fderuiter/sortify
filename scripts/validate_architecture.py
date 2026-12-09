@@ -30,6 +30,8 @@ CANONICAL_UTILITY_REGISTRY = {
     "_make_json_serializable": "app/core/domain_contracts.py",
     "_get_val": "app/core/domain_contracts.py",
     "DictCompatMixin": "app/core/domain_contracts.py",
+    "create_github_app_jwt": "scripts/_github_app_auth.py",
+    "mint_github_app_installation_token": "scripts/_github_app_auth.py",
 }
 
 # Standard python dunder methods and data model adapter methods excluded from AST structural hashing
@@ -1282,6 +1284,9 @@ def classify_cli_paths(
                 targeted_diagram_specs.add("core_architecture")
             if os.path.exists(rel):
                 staged_app_files.add(rel)
+        elif rel.startswith("scripts/") and rel.endswith(".py"):
+            if os.path.exists(rel):
+                staged_app_files.add(rel)
 
     if escalate_full_scan:
         return True, None, has_diagram_workspace, None, True
@@ -1433,15 +1438,27 @@ def _save_ast_hash_cache(
         return
 
 
-def _discover_app_py_files(app_root: str = "app") -> list[str]:
-    """Return sorted normalized Python source paths under app_root."""
+def _discover_py_files(root_dir: str) -> list[str]:
+    """Return sorted normalized Python source paths under root_dir."""
+    if not os.path.isdir(root_dir):
+        return []
     discovered: list[str] = []
-    for root, _, files in os.walk(app_root):
+    for root, _, files in os.walk(root_dir):
         for file in files:
             if file.endswith(".py"):
                 discovered.append(os.path.join(root, file).replace("\\", "/"))
     discovered.sort()
     return discovered
+
+
+def _discover_app_py_files(app_root: str = "app") -> list[str]:
+    """Return sorted normalized Python source paths under app_root."""
+    return _discover_py_files(app_root)
+
+
+def _discover_scripts_py_files(scripts_root: str = "scripts") -> list[str]:
+    """Return sorted normalized Python source paths under scripts_root."""
+    return _discover_py_files(scripts_root)
 
 
 def _run_ast_validation(
@@ -1450,6 +1467,7 @@ def _run_ast_validation(
     target_files: set[str] | None,
     use_cache: bool = True,
     app_root: str = "app",
+    scripts_root: str = "scripts",
     cache_path: Path = ARCHITECTURE_AST_CACHE_REL_PATH,
 ) -> None:
     """Run architectural AST checks using cached function-hash indexes for unchanged files."""
@@ -1458,94 +1476,185 @@ def _run_ast_validation(
         _load_ast_hash_cache(cache_path, validator_fp) if use_cache else ({}, None)
     )
 
-    updated_settings_cache: tuple[str, set[str]] | None = None
-    settings_tree_cache: ast.Module | None = None
-    if os.path.exists(SETTINGS_SOURCE):
-        try:
-            cfg_bytes = Path(SETTINGS_SOURCE).read_bytes()
-        except OSError:
-            declared_settings = declared_settings_keys()
-        else:
-            cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
-            if (
-                use_cache
-                and cached_settings is not None
-                and cached_settings[0] == cfg_sha
-            ):
-                declared_settings = cached_settings[1]
-                updated_settings_cache = cached_settings
-            else:
-                settings_tree_cache = ast.parse(
-                    cfg_bytes.decode("utf-8"), filename=SETTINGS_SOURCE
-                )
-                keys = _declared_settings_keys_from_tree(settings_tree_cache)
-                if keys is not None:
-                    declared_settings = keys
-                else:
-                    declared_settings = declared_settings_keys(SETTINGS_SOURCE)
-                updated_settings_cache = (cfg_sha, declared_settings)
-    else:
-        declared_settings = declared_settings_keys()
+    app_prefix = f"{app_root.rstrip('/')}/"
+    scripts_prefix = f"{scripts_root.rstrip('/')}/"
+    app_targets: set[str] | None = (
+        None
+        if target_files is None
+        else {f for f in target_files if f.startswith(app_prefix)}
+    )
+    script_targets: set[str] | None = (
+        None
+        if target_files is None
+        else {f for f in target_files if f.startswith(scripts_prefix)}
+    )
+    scan_app = app_targets is None or bool(app_targets)
+    scan_scripts = (script_targets is None or bool(script_targets)) and os.path.isdir(
+        scripts_root
+    )
 
-    function_hashes: dict[str, list[tuple[str, int, str]]] = {}
+    updated_settings_cache: tuple[str, set[str]] | None = cached_settings
     updated_files_cache: dict[str, tuple[str, list[tuple[str, int, str]]]] = {}
+    if use_cache:
+        if not scan_app:
+            for cached_path, cached_entry in cached_files.items():
+                if cached_path.startswith(app_prefix):
+                    updated_files_cache[cached_path] = cached_entry
+        if not scan_scripts:
+            for cached_path, cached_entry in cached_files.items():
+                if cached_path.startswith(scripts_prefix):
+                    updated_files_cache[cached_path] = cached_entry
+
     parsed_trees: list[ast.Module] = []
 
-    for filepath in _discover_app_py_files(app_root):
-        try:
-            raw_bytes = Path(filepath).read_bytes()
-        except OSError:
-            continue
-        file_sha = hashlib.sha256(raw_bytes).hexdigest() if use_cache else ""
-        is_target = target_files is None or filepath in target_files
-
-        if (
-            not is_target
-            and use_cache
-            and filepath in cached_files
-            and cached_files[filepath][0] == file_sha
-        ):
-            for h, lineno, func_name in cached_files[filepath][1]:
-                function_hashes.setdefault(h, []).append((filepath, lineno, func_name))
-            updated_files_cache[filepath] = cached_files[filepath]
-            continue
-
-        if filepath == SETTINGS_SOURCE and settings_tree_cache is not None:
-            tree = settings_tree_cache
+    if scan_app:
+        updated_settings_cache = None
+        settings_tree_cache: ast.Module | None = None
+        if os.path.exists(SETTINGS_SOURCE):
+            try:
+                cfg_bytes = Path(SETTINGS_SOURCE).read_bytes()
+            except OSError:
+                declared_settings = declared_settings_keys()
+            else:
+                cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
+                if (
+                    use_cache
+                    and cached_settings is not None
+                    and cached_settings[0] == cfg_sha
+                ):
+                    declared_settings = cached_settings[1]
+                    updated_settings_cache = cached_settings
+                else:
+                    settings_tree_cache = ast.parse(
+                        cfg_bytes.decode("utf-8"), filename=SETTINGS_SOURCE
+                    )
+                    keys = _declared_settings_keys_from_tree(settings_tree_cache)
+                    if keys is not None:
+                        declared_settings = keys
+                    else:
+                        declared_settings = declared_settings_keys(SETTINGS_SOURCE)
+                    updated_settings_cache = (cfg_sha, declared_settings)
         else:
+            declared_settings = declared_settings_keys()
+
+        function_hashes: dict[str, list[tuple[str, int, str]]] = {}
+
+        for filepath in _discover_app_py_files(app_root):
+            try:
+                raw_bytes = Path(filepath).read_bytes()
+            except OSError:
+                continue
+            file_sha = hashlib.sha256(raw_bytes).hexdigest() if use_cache else ""
+            is_target = app_targets is None or filepath in app_targets
+
+            if (
+                not is_target
+                and use_cache
+                and filepath in cached_files
+                and cached_files[filepath][0] == file_sha
+            ):
+                for h, lineno, func_name in cached_files[filepath][1]:
+                    function_hashes.setdefault(h, []).append(
+                        (filepath, lineno, func_name)
+                    )
+                updated_files_cache[filepath] = cached_files[filepath]
+                continue
+
+            if filepath == SETTINGS_SOURCE and settings_tree_cache is not None:
+                tree = settings_tree_cache
+            else:
+                try:
+                    tree = ast.parse(raw_bytes.decode("utf-8"), filename=filepath)
+                except (UnicodeDecodeError, SyntaxError, ValueError):
+                    continue
+            parsed_trees.append(tree)
+
+            file_hashes: dict[str, list[tuple[str, int, str]]] = {}
+            if is_target:
+                ArchitectureASTVisitor(
+                    filepath,
+                    errors,
+                    declared_settings=declared_settings,
+                    function_hashes=file_hashes,
+                ).visit(tree)
+            else:
+                ArchitectureASTVisitor(
+                    filepath,
+                    [],
+                    function_hashes=file_hashes,
+                    checks=_CHECK_HASH_INDEX_ONLY,
+                ).visit(tree)
+
+            flat_entries: list[tuple[str, int, str]] = []
+            for h, locs in file_hashes.items():
+                function_hashes.setdefault(h, []).extend(locs)
+                for _, lineno, func_name in locs:
+                    flat_entries.append((h, lineno, func_name))
+            if use_cache:
+                updated_files_cache[filepath] = (file_sha, flat_entries)
+
+        _report_duplicate_function_hashes(
+            errors, function_hashes, target_files=app_targets
+        )
+
+    if scan_scripts:
+        script_function_hashes: dict[str, list[tuple[str, int, str]]] = {}
+
+        for filepath in _discover_scripts_py_files(scripts_root):
+            try:
+                raw_bytes = Path(filepath).read_bytes()
+            except OSError:
+                continue
+            file_sha = hashlib.sha256(raw_bytes).hexdigest() if use_cache else ""
+            is_target = script_targets is None or filepath in script_targets
+
+            if (
+                not is_target
+                and use_cache
+                and filepath in cached_files
+                and cached_files[filepath][0] == file_sha
+            ):
+                for h, lineno, func_name in cached_files[filepath][1]:
+                    script_function_hashes.setdefault(h, []).append(
+                        (filepath, lineno, func_name)
+                    )
+                updated_files_cache[filepath] = cached_files[filepath]
+                continue
+
             try:
                 tree = ast.parse(raw_bytes.decode("utf-8"), filename=filepath)
             except (UnicodeDecodeError, SyntaxError, ValueError):
                 continue
-        parsed_trees.append(tree)
+            parsed_trees.append(tree)
 
-        file_hashes: dict[str, list[tuple[str, int, str]]] = {}
-        if is_target:
-            ArchitectureASTVisitor(
-                filepath,
-                errors,
-                declared_settings=declared_settings,
-                function_hashes=file_hashes,
-            ).visit(tree)
-        else:
-            ArchitectureASTVisitor(
-                filepath,
-                [],
-                function_hashes=file_hashes,
-                checks=_CHECK_HASH_INDEX_ONLY,
-            ).visit(tree)
+            file_hashes = {}
+            if is_target:
+                ArchitectureASTVisitor(
+                    filepath,
+                    errors,
+                    function_hashes=file_hashes,
+                    checks=_CHECK_ANTI_DUPLICATION,
+                ).visit(tree)
+            else:
+                ArchitectureASTVisitor(
+                    filepath,
+                    [],
+                    function_hashes=file_hashes,
+                    checks=_CHECK_HASH_INDEX_ONLY,
+                ).visit(tree)
 
-        flat_entries: list[tuple[str, int, str]] = []
-        for h, locs in file_hashes.items():
-            function_hashes.setdefault(h, []).extend(locs)
-            for _, lineno, func_name in locs:
-                flat_entries.append((h, lineno, func_name))
-        if use_cache:
-            updated_files_cache[filepath] = (file_sha, flat_entries)
+            flat_entries = []
+            for h, locs in file_hashes.items():
+                script_function_hashes.setdefault(h, []).extend(locs)
+                for _, lineno, func_name in locs:
+                    flat_entries.append((h, lineno, func_name))
+            if use_cache:
+                updated_files_cache[filepath] = (file_sha, flat_entries)
 
-    _report_duplicate_function_hashes(
-        errors, function_hashes, target_files=target_files
-    )
+        _report_duplicate_function_hashes(
+            errors, script_function_hashes, target_files=script_targets
+        )
+
     if use_cache:
         _save_ast_hash_cache(
             cache_path, validator_fp, updated_files_cache, updated_settings_cache

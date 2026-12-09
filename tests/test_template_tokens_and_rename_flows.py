@@ -601,6 +601,25 @@ def test_batch_f2_repeated_edits_do_not_compound_prefix_and_check_per_folder_col
             )
 
             # 2nd batch F2 with {category}_{original} -> MUST NOT double prefix!
+            for folder_node in tree.root.children:
+                folder_node.expand()
+            await pilot.pause()
+            alpha_renamed_node = next(
+                ch
+                for ch in tree.root.children[0].children
+                if (ch.data or {}).get("key") == "Project-Alpha_notes_alpha.txt"
+            )
+            beta_renamed_node = next(
+                ch
+                for ch in tree.root.children[1].children
+                if (ch.data or {}).get("key") == "Project-Beta_notes_beta.txt"
+            )
+            tree.select_node(alpha_renamed_node)
+            app.action_toggle_selection()
+            tree.select_node(beta_renamed_node)
+            app.action_toggle_selection()
+            await pilot.pause()
+
             app.action_rename_node()
             await pilot.pause()
             assert isinstance(app.screen, RenameModal)

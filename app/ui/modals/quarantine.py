@@ -240,6 +240,8 @@ class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
 class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     """Interactive Modal Screen for Compliance Quarantine Vault & Audit Log Review."""
 
+    AUTO_FOCUS = "#quarantine-table"
+
     CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset(
         {
             "focus_search",

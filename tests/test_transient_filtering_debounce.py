@@ -341,7 +341,9 @@ def test_scan_filter_blocks_safari_bundles_and_locks_without_hiding_tmp_root(tmp
         str(ws), include_hidden=True, max_depth=3, settings=settings, scan_filter=sf
     )
     assert discovered == ["invoice_2026.txt"]
-    assert sf.diagnostics.to_dict()["ignored_extension"] >= 6
+    diag = sf.diagnostics.to_dict()
+    assert diag["ignored_extension"] == 5
+    assert diag["transient_lock"] == 2
 
     # validate_drop_paths rejects transient locks and .download bundles
     valid_drops, issues = validate_drop_paths(

@@ -202,6 +202,7 @@ def test_spawn_background_process_sandboxed_linux():
     with (
         mock.patch("sys.platform", "linux"),
         mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         mock.patch("subprocess.Popen") as mock_popen,
     ):
         spawn_background_process(cmd, sandbox=True)
@@ -266,6 +267,7 @@ def test_run_background_process_sandboxed_linux():
     with (
         mock.patch("sys.platform", "linux"),
         mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("shutil.which", return_value="/usr/bin/ffmpeg"),
         mock.patch("subprocess.run") as mock_run,
     ):
         run_background_process(cmd, sandbox=True)

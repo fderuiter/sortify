@@ -766,3 +766,102 @@ def test_spec_collects_textual_widget_submodules(tmp_path, monkeypatch):
     hiddenimports = mock_analysis.call_args.kwargs["hiddenimports"]
     assert "textual.widgets._tab_pane" in hiddenimports
     assert "textual.widgets._switch" in hiddenimports
+
+
+def test_spec_collects_torchvision_and_wires_sqlite3_runtime_hook(
+    tmp_path, monkeypatch
+):
+    """Verify full/CPU builds collect torchvision and register the sqlite3 runtime hook."""
+    spec_path = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "smart-autosorter.spec"
+    )
+    with open(spec_path, encoding="utf-8") as f:
+        spec_content = f.read()
+
+    monkeypatch.chdir(tmp_path)
+    mock_analysis = MagicMock()
+    mock_globals = {
+        "Analysis": mock_analysis,
+        "PYZ": MagicMock(),
+        "EXE": MagicMock(),
+        "COLLECT": MagicMock(),
+        "SPEC": os.path.join(str(tmp_path), "smart-autosorter.spec"),
+        "__file__": spec_path,
+    }
+    mock_hooks = MagicMock()
+    mock_hooks.collect_all.return_value = ([], [], [])
+    mock_hooks.copy_metadata.return_value = []
+    mock_hooks.collect_data_files.return_value = []
+    mock_hooks.collect_submodules.return_value = []
+
+    with (
+        patch.dict("os.environ", {"LITE_BUILD": "0", "CPU_BUILD": "1"}),
+        patch.dict(
+            sys.modules,
+            {
+                "PyInstaller": MagicMock(),
+                "PyInstaller.utils": MagicMock(),
+                "PyInstaller.utils.hooks": mock_hooks,
+            },
+        ),
+    ):
+        exec(spec_content, mock_globals)
+
+    collected_pkgs = [call.args[0] for call in mock_hooks.collect_all.call_args_list]
+    assert "torchvision" in collected_pkgs
+    assert mock_analysis.call_args.kwargs["runtime_hooks"] == [
+        "scripts/pyinstaller_rthook_sqlite3.py"
+    ]
+    spec_excludes = mock_analysis.call_args.kwargs["excludes"]
+    assert "numba" in spec_excludes
+    assert "llvmlite" in spec_excludes
+    is_excluded_metadata = mock_globals["is_excluded_metadata"]
+    assert callable(is_excluded_metadata)
+    assert (
+        is_excluded_metadata(
+            "/venv/lib/site-packages/numba-0.68.1.dist-info/METADATA",
+            "numba-0.68.1.dist-info",
+            spec_excludes,
+        )
+        is True
+    )
+    assert (
+        is_excluded_metadata(
+            "/venv/lib/site-packages/llvmlite-0.46.0.dist-info/METADATA",
+            "llvmlite-0.46.0.dist-info",
+            spec_excludes,
+        )
+        is True
+    )
+    is_web_asset = mock_globals["is_web_asset"]
+    assert callable(is_web_asset)
+    assert is_web_asset("sklearn/utils/_repr_html/estimator.css") is False
+    assert is_web_asset("sklearn\\utils\\_repr_html\\params.css") is False
+    assert is_web_asset("nicegui/static/style.css") is True
+    assert is_web_asset("other/app.css") is True
+
+
+def test_pyinstaller_rthook_sqlite3_aliases_when_stdlib_sqlite3_missing():
+    """Verify the sqlite3 runtime hook aliases sqlcipher3.dbapi2 only when sqlite3 is absent."""
+    from scripts import pyinstaller_rthook_sqlite3
+
+    fake_dbapi2 = MagicMock(name="sqlcipher3.dbapi2")
+    fake_sqlcipher3 = MagicMock(dbapi2=fake_dbapi2)
+
+    # When sqlite3 is absent from sys.modules and find_spec returns None, alias is installed.
+    with (
+        patch.dict(sys.modules, {"sqlcipher3": fake_sqlcipher3}, clear=False),
+        patch("importlib.util.find_spec", return_value=None),
+    ):
+        sys.modules.pop("sqlite3", None)
+        assert pyinstaller_rthook_sqlite3.install_sqlite3_alias() is True
+        assert sys.modules["sqlite3"] is fake_dbapi2
+
+        # Calling again is a no-op because sqlite3 is already registered.
+        assert pyinstaller_rthook_sqlite3.install_sqlite3_alias() is False
+
+    # When stdlib sqlite3 is discoverable, the hook does not override it.
+    with patch("importlib.util.find_spec", return_value=MagicMock()):
+        sys.modules.pop("sqlite3", None)
+        assert pyinstaller_rthook_sqlite3.install_sqlite3_alias() is False
+        assert "sqlite3" not in sys.modules

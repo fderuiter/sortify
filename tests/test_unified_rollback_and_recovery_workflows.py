@@ -242,6 +242,7 @@ def test_plain_undo_with_unmounted_missing_folder_keeps_partially_rolled_back_un
         step_ids=None,
         files=None,
         force=False,
+        yes=True,
     )
     with pytest.raises(SystemExit) as exc_plain1:
         execute_undo_command(ns_plain, settings)
@@ -301,6 +302,7 @@ async def test_force_cli_and_allow_missing_tui_finalize_rolled_back(
         step_ids=None,
         files=None,
         force=True,
+        yes=True,
     )
     with pytest.raises(SystemExit) as exc_force:
         execute_undo_command(ns_force, settings)

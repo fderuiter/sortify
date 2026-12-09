@@ -24,6 +24,7 @@ on:
       - 'scripts/build.py'
       - 'scripts/check_release_changes.py'
       - 'scripts/offline_bundle_utils.py'
+      - 'scripts/pyinstaller_rthook_sqlite3.py'
       - 'scripts/verify_compiled_executable.py'
       - 'scripts/verify_pe_dependencies.py'
       - 'smart-autosorter.spec'
@@ -143,13 +144,17 @@ jobs:
       - name: Package as Archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact_name }}
         run: |
-          tar.exe -acf dist\${{ matrix.artifact_name }} -C dist smart-autosorter
+          tar.exe -acf "dist\$env:ARTIFACT_NAME" -C dist smart-autosorter
 
       - name: Package as Archive (Unix)
         if: runner.os != 'Windows'
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact_name }}
         run: |
-          tar -czf dist/${{ matrix.artifact_name }} -C dist smart-autosorter
+          tar -czf "dist/$ARTIFACT_NAME" -C dist smart-autosorter
 
       - name: Generate Checksums
         shell: python
@@ -234,9 +239,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: write # Upload release archives, checksums, and SBOM assets
+      id-token: write # Mint OIDC token for Sigstore/GitHub attestations
+      attestations: write # Publish build-provenance and SBOM attestations
     strategy:
       fail-fast: false
       matrix:

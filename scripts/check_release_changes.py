@@ -31,6 +31,7 @@ RELEASE_PACKAGING_PATHS = frozenset(
         "scripts/build.py",
         "scripts/check_release_changes.py",
         "scripts/offline_bundle_utils.py",
+        "scripts/pyinstaller_rthook_sqlite3.py",
         "scripts/verify_compiled_executable.py",
         "scripts/verify_pe_dependencies.py",
         "smart-autosorter.spec",

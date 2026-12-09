@@ -21,9 +21,10 @@ def mock_app_session_env():
 def test_session_dual_path_resolution_local_priority(mock_app_session_env):
     base_temp, app_temp = mock_app_session_env
 
-    # Create offline_bundle/model in local path
+    # Create offline_bundle/model with model.onnx in local path
     local_model = os.path.join(base_temp, "offline_bundle", "model")
     os.makedirs(local_model)
+    Path(local_model, "model.onnx").write_bytes(b"onnx")
 
     # Create model in user app path
     user_model = os.path.join(app_temp, "model")
@@ -33,7 +34,7 @@ def test_session_dual_path_resolution_local_priority(mock_app_session_env):
     settings.AI_CONSENT_GRANTED = True
 
     # Mock get_base_path and get_app_dir to control path resolution
-    with patch("app.core.session.get_app_dir", return_value=Path(app_temp)):
+    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
         with patch("app.core.path_utils.get_base_path", return_value=base_temp):
             session = AppSession(settings, base_dir=base_temp)
             assert (
@@ -52,7 +53,7 @@ def test_session_dual_path_resolution_user_fallback(mock_app_session_env):
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
 
-    with patch("app.core.session.get_app_dir", return_value=Path(app_temp)):
+    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
         with patch("app.core.path_utils.get_base_path", return_value=base_temp):
             session = AppSession(settings, base_dir=base_temp)
             assert (
@@ -67,7 +68,7 @@ def test_session_dual_path_resolution_no_model(mock_app_session_env):
     settings = AppSettings()
     settings.AI_CONSENT_GRANTED = True
 
-    with patch("app.core.session.get_app_dir", return_value=Path(app_temp)):
+    with patch("app.config.get_app_dir", return_value=Path(app_temp)):
         with patch("app.core.path_utils.get_base_path", return_value=base_temp):
             session = AppSession(settings, base_dir=base_temp)
             assert session.analyzer.model_path is None
