@@ -443,15 +443,21 @@ def extract_file_text(
         )
 
 
+_FAST_PREVIEW_MAX_PDF_PAGES = 5
+
+
 def _read_preview_text_offline(
     file_path: str,
     settings: Any = None,
     db: Any = None,
     base_dir: str | None = None,
+    fast_preview: bool = False,
 ) -> tuple[str, str]:
     """Read document text for UI previews using DB cache first and offline local fallback.
 
     Enforces zero outbound network calls and never mutates database tables.
+    When ``fast_preview`` is ``True``, caps PDF parsing to the first 5 pages and
+    passes ``fast_triage=True`` to ``extract_file_text`` for responsive rule previews.
     Returns a ``(raw_text, source_kind)`` tuple where ``source_kind`` is one of
     ``'cache'``, ``'local'``, ``'provisional'``, or ``'missing'``.
     """
@@ -514,7 +520,12 @@ def _read_preview_text_offline(
                 pages_text: list[str] = []
                 with open(abs_path, "rb") as f_pdf:
                     reader = pypdf.PdfReader(f_pdf)
-                    for page in reader.pages:
+                    pages = (
+                        reader.pages[:_FAST_PREVIEW_MAX_PDF_PAGES]
+                        if fast_preview
+                        else reader.pages
+                    )
+                    for page in pages:
                         try:
                             page_txt = page.extract_text() or ""
                         except pypdf.errors.FileNotDecryptedError:
@@ -569,7 +580,9 @@ def _read_preview_text_offline(
                 return cached_status_marker, "status"
             return "", "missing"
 
-        res = extract_file_text(abs_path, settings=settings, fast_triage=False)
+        res = extract_file_text(
+            abs_path, settings=settings, fast_triage=bool(fast_preview)
+        )
         if isinstance(res, ExtractionResult):
             if res.status != ExtractionStatus.SUCCESS:
                 return str(res), "status"
