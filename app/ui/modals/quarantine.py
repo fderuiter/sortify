@@ -30,7 +30,12 @@ from app.core.domain_contracts import (
 )
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
-from app.ui.markup_utils import format_policy_action_label
+from app.ui.markup_utils import (
+    escape_textual_markup,
+    format_labeled_markup_line,
+    format_policy_action_label,
+    literal_content,
+)
 from app.ui.modals.edit import DirectorySelectModal
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,7 @@ class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
         max-height: 90%;
         padding: 1 2;
         layout: vertical;
+        overflow-y: auto;
     }
     .dismiss-confirm-title {
         text-style: bold;
@@ -134,23 +140,65 @@ class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
         background: rgba(0, 0, 0, 0.75);
         &.compact .dismiss-confirm-box, &.narrow .dismiss-confirm-box {
             width: 96%;
+            max-height: 96%;
             padding: 0 1;
+        }
+        &.compact .dismiss-confirm-title,
+        &.compact .dismiss-warning-banner,
+        &.compact .dismiss-target-info,
+        &.compact #dismiss-strategy-radioset,
+        &.compact .dismiss-sync-note {
+            margin-bottom: 0;
+        }
+        &.compact .dismiss-button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
         }
     }
     """
 
+    _MAX_PREVIEW_ITEMS: ClassVar[int] = 5
+
     def __init__(self, target_records: list[dict[str, Any]] | None = None):
         super().__init__()
         self.target_records: list[dict[str, Any]] = list(target_records or [])
+
+    @classmethod
+    def _format_target_preview(cls, target_records: list[dict[str, Any]]) -> str:
+        """Format single- or multi-item dismissal target summary with overflow cap."""
+        count = max(len(target_records), 1)
+        if len(target_records) == 1:
+            single = target_records[0]
+            orig_path = str(single.get("original_filepath") or "")
+            fname = os.path.basename(orig_path) if orig_path else ""
+            job_id = str(single.get("job_id") or "")
+            return f"Target file: {fname or job_id} ({job_id})"
+
+        if not target_records:
+            noun = "item" if count == 1 else "items"
+            return f"Target selection: {count} quarantined {noun}"
+
+        lines = [f"Target selection: {count} quarantined items"]
+        for rec in target_records[: cls._MAX_PREVIEW_ITEMS]:
+            rec_orig = str(rec.get("original_filepath") or "")
+            rec_job_id = str(rec.get("job_id") or "")
+            rec_fname = os.path.basename(rec_orig) if rec_orig else rec_job_id
+            if rec_job_id and rec_fname != rec_job_id:
+                lines.append(f"- {rec_fname} ({rec_job_id})")
+            else:
+                lines.append(f"- {rec_fname or rec_job_id or '-'}")
+        overflow = len(target_records) - cls._MAX_PREVIEW_ITEMS
+        if overflow > 0:
+            lines.append(f"(+{overflow} more)")
+        return "\n".join(lines)
 
     def compose(self) -> ComposeResult:
         """Compose dismissal confirmation dialog widgets."""
         count = max(len(self.target_records), 1)
         noun = "item" if count == 1 else "items"
         single = self.target_records[0] if len(self.target_records) == 1 else None
-        orig_path = (single.get("original_filepath") or "") if single else ""
-        fname = os.path.basename(orig_path) if orig_path else ""
-        job_id = (single.get("job_id") or "") if single else ""
+        orig_path = str(single.get("original_filepath") or "") if single else ""
 
         with ModalBox(classes="dismiss-confirm-box modal-box"):
             yield Heading(
@@ -164,12 +212,9 @@ class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
                 classes="dismiss-warning-banner",
                 id="dismiss-warning-banner",
             )
-            if single:
-                target_text = f"Target file: {fname or job_id} ({job_id})"
-            else:
-                target_text = f"Target selection: {count} quarantined items"
+            target_text = self._format_target_preview(self.target_records)
             yield Label(
-                target_text,
+                literal_content(target_text),
                 classes="dismiss-target-info",
                 id="dismiss-target-info",
             )
@@ -185,7 +230,7 @@ class QuarantineDismissConfirmModal(ResponsiveModalScreen[str | None]):
             with RadioSet(id="dismiss-strategy-radioset") as rset:
                 rset.tooltip = "Choose whether to restore staged files to their original path or move them to OS Trash"
                 yield RadioButton(
-                    restore_label,
+                    literal_content(restore_label),
                     value=True,
                     id="radio-dismiss-restore",
                 )
@@ -454,6 +499,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         self._updating_select_all: bool = False
         self.has_mutations: bool = False
         self._refresh_busy_token: dict[str, Any] | None = None
+        self._load_error: str | None = None
 
     def compose(self) -> ComposeResult:
         """Compose quarantine vault modal widgets."""
@@ -644,6 +690,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             loading_selectors=self._LOADING_TARGET_SELECTORS,
             token=token,
         )
+        self._load_error = error_message
         self.records = records
         self._apply_filters()
         if error_message is not None:
@@ -672,9 +719,28 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     def _update_selection_count_label(self) -> None:
         try:
             lbl = self.query_one("#lbl-selection-count", Label)
-            count = len(self.selected_job_ids)
+            visible_ids = {
+                jid for r in self.filtered_records if (jid := r.get("job_id"))
+            }
+            count = sum(1 for jid in self.selected_job_ids if jid in visible_ids)
             total = len(self.filtered_records)
             lbl.update(f"Selected: {count}/{total}")
+        except Exception:
+            pass
+
+    def _sync_select_all_checkbox(self) -> None:
+        try:
+            chk = self.query_one("#chk-select-all", Checkbox)
+            all_selected = len(self.filtered_records) > 0 and all(
+                r.get("job_id") in self.selected_job_ids for r in self.filtered_records
+            )
+            if chk.value != all_selected:
+                self._updating_select_all = True
+                try:
+                    with chk.prevent(Checkbox.Changed):
+                        chk.value = all_selected
+                finally:
+                    self._updating_select_all = False
         except Exception:
             pass
 
@@ -694,20 +760,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         except Exception:
             pass
 
-        try:
-            chk = self.query_one("#chk-select-all", Checkbox)
-            all_selected = len(self.filtered_records) > 0 and all(
-                r.get("job_id") in self.selected_job_ids for r in self.filtered_records
-            )
-            if chk.value != all_selected:
-                self._updating_select_all = True
-                try:
-                    with chk.prevent(Checkbox.Changed):
-                        chk.value = all_selected
-                finally:
-                    self._updating_select_all = False
-        except Exception:
-            pass
+        self._sync_select_all_checkbox()
 
     def _apply_filters(self) -> None:
         search_term = ""
@@ -752,6 +805,8 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             filtered.append(r)
 
         self.filtered_records = filtered
+        visible_job_ids = {jid for r in filtered if (jid := r.get("job_id"))}
+        self.selected_job_ids.intersection_update(visible_job_ids)
         dt = self.query_one("#quarantine-table", DataTable)
         dt.clear()
 
@@ -770,7 +825,18 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 else "-"
             )
             sel_str = "[x]" if job_id in self.selected_job_ids else "[ ]"
-            dt.add_row(sel_str, job_display, fname, st, act, created_str, key=job_id)
+            dt.add_row(
+                sel_str,
+                escape_textual_markup(job_display),
+                escape_textual_markup(fname),
+                st,
+                act,
+                created_str,
+                key=job_id,
+            )
+
+        self._sync_select_all_checkbox()
+        self._update_selection_count_label()
 
         if filtered:
             if not self.selected_job_id or not any(
@@ -781,8 +847,6 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         else:
             self.selected_job_id = None
             self._render_detail_pane(None)
-
-        self._update_selection_count_label()
 
     @on(DataTable.RowSelected)
     def _on_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -817,9 +881,11 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         return None
 
     def _get_target_job_ids(self) -> list[str]:
+        visible_ids = [jid for r in self.filtered_records if (jid := r.get("job_id"))]
+        visible_id_set = set(visible_ids)
         if self.selected_job_ids:
-            return list(self.selected_job_ids)
-        if self.selected_job_id:
+            return [jid for jid in visible_ids if jid in self.selected_job_ids]
+        if self.selected_job_id and self.selected_job_id in visible_id_set:
             return [self.selected_job_id]
         return []
 
@@ -832,29 +898,48 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
         record = self._get_selected_record(job_id)
         if not record:
+            if self._load_error is not None:
+                title_lbl.update(literal_content("Failed to load quarantine records"))
+                error_lines = [
+                    format_labeled_markup_line(
+                        "Error",
+                        self._load_error or "Unknown error",
+                        label_style="bold red",
+                    ),
+                    "",
+                    "Press Refresh (Ctrl+R) to retry loading quarantine records.",
+                ]
+                content_st.update("\n".join(error_lines))
+                return
             title_lbl.update("No item selected")
             content_st.update(
                 "Select a row in the quarantine table to view its detailed structured audit log."
             )
             return
 
-        title_lbl.update(f"Job Details: {record.get('job_id')}")
+        title_lbl.update(literal_content(f"Job Details: {record.get('job_id')}"))
 
         raw_status = record.get("status", "")
         status_display = format_quarantine_status_label(raw_status)
         raw_action = record.get("policy_action") or ""
         action_display = format_policy_action_label(raw_action) if raw_action else "-"
         lines = [
-            f"[bold]Job ID:[/bold] {record.get('job_id', '-')}",
-            f"[bold]Original Path:[/bold] {record.get('original_filepath', '-')}",
-            f"[bold]Staged Path:[/bold] {record.get('staged_filepath', '-')}",
-            f"[bold]Status:[/bold] {status_display}",
-            f"[bold]Policy Action:[/bold] {action_display}",
-            f"[bold]File Hash:[/bold] {record.get('file_hash') or '-'}",
-            f"[bold]Base Directory:[/bold] {record.get('base_dir', '-')}",
+            format_labeled_markup_line("Job ID", record.get("job_id", "-")),
+            format_labeled_markup_line(
+                "Original Path", record.get("original_filepath", "-")
+            ),
+            format_labeled_markup_line(
+                "Staged Path", record.get("staged_filepath", "-")
+            ),
+            format_labeled_markup_line("Status", status_display),
+            format_labeled_markup_line("Policy Action", action_display),
+            format_labeled_markup_line("File Hash", record.get("file_hash") or "-"),
+            format_labeled_markup_line("Base Directory", record.get("base_dir", "-")),
         ]
         if err := record.get("error_message"):
-            lines.append(f"[bold red]Error:[/bold red] {err}")
+            lines.append(
+                format_labeled_markup_line("Error", err, label_style="bold red")
+            )
 
         lines.append("")
         lines.append("[bold cyan]Structured Audit Log Timeline:[/bold cyan]")
@@ -870,9 +955,13 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                     )
                     st = format_quarantine_status_label(entry.get("status", ""))
                     det = entry.get("details", "")
-                    lines.append(f"  [dim]{ts_str}[/dim] [bold]{st}[/bold]: {det}")
+                    lines.append(
+                        f"  [dim]{escape_textual_markup(ts_str)}[/dim] "
+                        f"[bold]{escape_textual_markup(st)}[/bold]: "
+                        f"{escape_textual_markup(det)}"
+                    )
                 else:
-                    lines.append(f"  • {entry}")
+                    lines.append(f"  • {escape_textual_markup(entry)}")
         else:
             lines.append("  (No audit log entries recorded)")
 
@@ -1009,7 +1098,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         summary_matches = self.query("#quarantine-batch-summary")
         if summary_matches:
             summary_widget = summary_matches.first(Static)
-            summary_widget.update(msg)
+            summary_widget.update(literal_content(msg))
             summary_widget.set_class(fail_count > 0, "has-errors")
             summary_widget.styles.display = "block"
         self.announce(msg)
