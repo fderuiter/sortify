@@ -286,6 +286,7 @@ def test_unwind_empty_selected_steps_preserves_partial_status(lifecycle_env):
         assert row[0] == "partially_rolled_back"
 
 
+@pytest.mark.real_abandoned_sessions
 def test_session_catalog_recognizes_failed_and_partially_rolled_back_sessions(
     lifecycle_env,
 ):
@@ -338,6 +339,7 @@ def test_session_catalog_recognizes_failed_and_partially_rolled_back_sessions(
     assert partial_entry["has_trapped_files"] is True
 
 
+@pytest.mark.real_abandoned_sessions
 def test_mark_session_abandoned_transitions_status(lifecycle_env):
     """Verify mark_session_abandoned transitions status to abandoned via state machine."""
     history = lifecycle_env["history"]

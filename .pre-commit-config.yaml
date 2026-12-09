@@ -148,6 +148,12 @@ repos:
         language: system
         pass_filenames: false
         files: '^(pyproject\.toml|uv\.lock|scripts/(prepare_offline|offline_bundle_utils)\.py)$'
+      - id: validate-lockfile-contracts
+        name: Validate Lockfile and Dependabot Contracts
+        entry: uv run --no-sync python scripts/validate_lockfile_contracts.py --check
+        language: system
+        pass_filenames: false
+        files: '^(pyproject\.toml|uv\.lock|\.github/dependabot\.yml|scripts/validate_lockfile_contracts\.py)$'
       - id: audit-tui-catalog
         name: Audit TUI Component Catalog Accessibility
         entry: uv run --no-sync python -m app.ui.catalog --audit-only

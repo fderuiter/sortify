@@ -109,6 +109,85 @@ def inline_clustering(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def suppress_abandoned_sessions(request, monkeypatch):
+    """Suppress startup abandoned-session scanning so TUI tests do not pop recovery modals.
+
+    Mark a test ``real_abandoned_sessions`` to run unmocked startup recovery discovery.
+    """
+    if request.node.get_closest_marker("real_abandoned_sessions"):
+        return
+    import app.core.session_catalog
+
+    monkeypatch.setattr(
+        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
+    )
+
+
+def _reset_test_registries() -> None:
+    """Reset PluginRegistry and SharedModelRegistry singletons for isolated tests."""
+    from app.core.plugin_registry import PluginRegistry
+    from app.core.shared_registry import SharedModelRegistry
+
+    PluginRegistry.reset_instance()
+    reg = getattr(SharedModelRegistry, "_instance", None)
+    if reg is not None:
+        try:
+            reg.unload_all_models()
+        except Exception:
+            pass
+        reg._cached_settings = None
+    SharedModelRegistry._instance = None
+
+
+@pytest.fixture
+def isolated_app_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
+    """Isolate AUTOSORTER_APP_DIR, keyring, config cache, and registries per test."""
+    import app.config
+
+    _reset_test_registries()
+    reset_app_settings_observers()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+
+    def _get_isolated_app_dir() -> Path:
+        env_dir = os.environ.get("AUTOSORTER_APP_DIR")
+        if env_dir:
+            return Path(env_dir).resolve()
+        return tmp_path
+
+    monkeypatch.setattr(app.config, "get_app_dir", _get_isolated_app_dir)
+
+    for key in list(os.environ.keys()):
+        if key.startswith("AUTOSORTER_") and key != "AUTOSORTER_APP_DIR":
+            monkeypatch.delenv(key, raising=False)
+
+    if hasattr(app.config, "settings"):
+        monkeypatch.delattr(app.config, "settings", raising=False)
+
+    yield tmp_path
+
+    _reset_test_registries()
+
+
+@pytest.fixture
+def isolated_tui_env(isolated_app_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolate full TUI state: app dir, synchronous settings save, deterministic terminal colors, and steady cursor."""
+    from textual.widgets import Input
+
+    import app.config
+
+    monkeypatch.setattr(
+        app.config.AppSettings, "_trigger_save", lambda self: self._save()
+    )
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(Input, "cursor_blink", False)
+    return isolated_app_dir
+
+
+@pytest.fixture(autouse=True)
 def embedding_test_defaults(monkeypatch):
     """Keep test processes/threads at normal priority and skip model checks on stand-in models."""
     from app.core import daemon, semantic_embeddings
