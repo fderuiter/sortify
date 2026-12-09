@@ -1,0 +1,41 @@
+name: Set up Python and uv
+description: Install pinned uv and Python 3.12, with optional frozen dependency sync.
+
+inputs:
+  cache-suffix:
+    description: Optional suffix appended to the uv cache key.
+    required: false
+    default: ""
+  cache-dependency-glob:
+    description: Optional glob pattern(s) for uv cache key hashing.
+    required: false
+    default: ""
+  sync-args:
+    description: Optional arguments passed to `uv sync --frozen` (omit to skip sync).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.1"
+        enable-cache: true
+        cache-suffix: ${{ inputs.cache-suffix }}
+        cache-dependency-glob: ${{ inputs.cache-dependency-glob }}
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      if: inputs.sync-args != ''
+      shell: bash
+      env:
+        SYNC_ARGS: ${{ inputs.sync-args }}
+      run: |
+        read -r -a args <<< "$SYNC_ARGS"
+        uv sync --frozen "${args[@]}"

@@ -12,6 +12,7 @@ on:
   pull_request:
     branches: [ main ]
     paths:
+      - '.github/actions/setup-python-uv/**'
       - '.github/workflows/release.yml'
       - 'LICENSE'
       - 'app/core/hashes_registry.py'
@@ -97,22 +98,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.1"
-          enable-cache: true
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
       # The full build profile (scripts/build.py without --lite) refuses to
       # run unless the ML packages from the `ml` extra are installed.
-      - name: Install dependencies
-        run: |
-          uv sync --frozen --extra ml --group build
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          sync-args: "--extra ml --group build"
 
       - name: Cache Model Weights
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -241,6 +241,7 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
     )
     push_paths = set(push_cfg.get("paths") or [])
     for required_filter in (
+        ".github/actions/setup-python-uv/**",
         ".github/workflows/docs.yml",
         "docs/**",
         "mkdocs.yml",
@@ -281,11 +282,17 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
     assert checkout_step is not None, "Missing actions/checkout step in build-docs"
     assert (checkout_step.get("with") or {}).get("persist-credentials") is False
 
-    sync_steps = [s for s in build_steps if "uv sync" in s.get("run", "")]
-    assert len(sync_steps) == 1, "build-docs must run uv sync exactly once"
-    sync_step = sync_steps[0]
-    assert "--frozen" in sync_step.get("run", "")
-    assert "--group docs" in sync_step.get("run", "")
+    setup_steps = [
+        s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    ]
+    assert len(setup_steps) == 1, (
+        "build-docs must invoke ./.github/actions/setup-python-uv exactly once"
+    )
+    sync_step = setup_steps[0]
+    assert (sync_step.get("with") or {}).get("sync-args") == "--no-dev --group docs"
+    assert not any("uv sync" in s.get("run", "") for s in build_steps), (
+        "build-docs must delegate uv sync to ./.github/actions/setup-python-uv"
+    )
 
     build_step = next(
         (
@@ -354,6 +361,7 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
         "astral-sh/setup-uv",
         "actions/setup-python",
         "actions/setup-node",
+        "./.github/actions/setup-python-uv",
     )
     for step in deploy_steps:
         uses = step.get("uses", "")
@@ -460,8 +468,11 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
 
     steps = jobs["static-checks"].get("steps", [])
     assert sum(1 for s in steps if "actions/checkout@" in s.get("uses", "")) == 1
-    assert sum(1 for s in steps if "astral-sh/setup-uv@" in s.get("uses", "")) == 1
-    assert sum(1 for s in steps if "actions/setup-python@" in s.get("uses", "")) == 1
+    setup_steps = [
+        s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    ]
+    assert len(setup_steps) == 1
+    assert not (setup_steps[0].get("with") or {}).get("sync-args")
     assert sum(s.get("run", "").count("uv sync") for s in steps) == 1
 
     pr_read_jobs = [
@@ -544,16 +555,18 @@ def test_heavy_tests_runs_single_uv_sync_with_ml_extra():
     assert "heavy-tests" in jobs, "Missing 'heavy-tests' job in ci.yml"
 
     steps = jobs["heavy-tests"].get("steps", [])
-    uv_sync_steps = [s for s in steps if "uv sync" in s.get("run", "")]
-    assert len(uv_sync_steps) == 1, (
-        f"heavy-tests must execute 'uv sync' in exactly one step, found {len(uv_sync_steps)}"
+    setup_steps = [
+        s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    ]
+    assert len(setup_steps) == 1, (
+        f"heavy-tests must invoke ./.github/actions/setup-python-uv exactly once, found {len(setup_steps)}"
+    )
+    assert not any("uv sync" in s.get("run", "") for s in steps), (
+        "heavy-tests must delegate uv sync to ./.github/actions/setup-python-uv"
     )
 
-    install_step = uv_sync_steps[0]
-    assert install_step.get("name") == "Install dependencies"
-    install_run = install_step.get("run", "")
-    assert install_run.count("uv sync") == 1
-    assert install_run.strip() == "uv sync --frozen --group dev --extra ml"
+    install_step = setup_steps[0]
+    assert (install_step.get("with") or {}).get("sync-args") == "--group dev --extra ml"
 
     test_step = next(
         (s for s in steps if s.get("name") == "Heavy ML and Integration Tests"), None
@@ -572,7 +585,12 @@ def test_no_ci_job_executes_duplicate_uv_sync():
     workflow = _load_ci_workflow()
     for job_name, job in workflow.get("jobs", {}).items():
         sync_count = sum(
-            step.get("run", "").count("uv sync") for step in job.get("steps", [])
+            step.get("run", "").count("uv sync")
+            + int(
+                step.get("uses") == "./.github/actions/setup-python-uv"
+                and bool(str((step.get("with") or {}).get("sync-args", "")).strip())
+            )
+            for step in job.get("steps", [])
         )
         assert sync_count <= 1, (
             f"Job {job_name!r} runs 'uv sync' {sync_count} times; expected at most once"
@@ -1257,8 +1275,7 @@ _OFFLINE_CI_GATE_SPECS = (
 
 _NON_OFFLINE_OR_SETUP_STEPS = frozenset(
     {
-        ("static-checks", "Install uv"),
-        ("static-checks", "Set up Python"),
+        ("static-checks", "Set up Python and uv"),
         ("static-checks", "Install dependencies"),
         ("static-checks", "Run Dependency Audit"),
         ("static-checks", "Scope Secret Scan Commits"),
@@ -1787,17 +1804,16 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     assert key not in release_cache_keys
 
     uv_step = next(
-        (s for s in steps if "astral-sh/setup-uv@" in s.get("uses", "")),
+        (s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"),
         None,
     )
-    assert uv_step is not None, "Missing setup-uv step in heavy-tests"
+    assert uv_step is not None, "Missing setup-python-uv step in heavy-tests"
     uv_with = uv_step.get("with") or {}
-    assert uv_with.get("enable-cache") is True
     assert uv_with.get("cache-suffix") == "ml"
 
     for other_job in (*FAST_STAGE_JOBS, "build-and-test"):
         for other_step in workflow["jobs"][other_job].get("steps", []):
-            if "astral-sh/setup-uv@" in other_step.get("uses", ""):
+            if other_step.get("uses") == "./.github/actions/setup-python-uv":
                 other_with = other_step.get("with") or {}
                 assert other_with.get("cache-suffix") != "ml"
 
@@ -1844,13 +1860,18 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     for job_name, job in jobs.items():
         for step in job.get("steps", []):
             run_cmd = step.get("run", "")
-            assert "--all-groups" not in run_cmd, (
+            sync_args = str((step.get("with") or {}).get("sync-args", ""))
+            assert "--all-groups" not in run_cmd and "--all-groups" not in sync_args, (
                 f"Job {job_name!r} must use scoped --group flags instead of --all-groups"
             )
 
     build_steps = jobs["build-and-test"]["steps"]
-    build_sync = next(s for s in build_steps if "uv sync" in s.get("run", ""))
-    assert build_sync["run"].strip() == "uv sync --frozen --group dev --group build"
+    build_setup = next(
+        s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    )
+    assert (build_setup.get("with") or {}).get(
+        "sync-args"
+    ) == "--group dev --group build"
     assert not any(
         "verify_pe_dependencies.py" in s.get("run", "") for s in build_steps
     ), "Duplicate verify_pe_dependencies.py step must be removed from build-and-test"
@@ -1894,13 +1915,19 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     assert restore_keys == {"offline-wheels-${{ runner.os }}-"}
 
     offline_uv = next(
-        (s for s in offline_steps if "astral-sh/setup-uv@" in s.get("uses", "")),
+        (
+            s
+            for s in offline_steps
+            if s.get("uses") == "./.github/actions/setup-python-uv"
+        ),
         None,
     )
-    assert offline_uv is not None, "Missing setup-uv step in verify-offline-bundle"
+    assert offline_uv is not None, (
+        "Missing setup-python-uv step in verify-offline-bundle"
+    )
     offline_uv_with = offline_uv.get("with") or {}
-    assert offline_uv_with.get("enable-cache") is True
     assert offline_uv_with.get("cache-suffix") == "offline-bundle"
+    assert not offline_uv_with.get("sync-args")
     raw_dep_glob = str(offline_uv_with.get("cache-dependency-glob", ""))
     dep_glob_lines = [line.strip() for line in raw_dep_glob.strip().splitlines()]
     assert dep_glob_lines and all(dep_glob_lines), (
@@ -2800,9 +2827,12 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     ]
 
     steps = job.get("steps") or []
-    sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
+    sync_step = next(
+        (s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"),
+        None,
+    )
     assert sync_step is not None
-    assert "--frozen" in sync_step.get("run", "")
+    assert (sync_step.get("with") or {}).get("sync-args") == "--group dev"
 
     test_step = next(
         (s for s in steps if s.get("name") == "Run Full Non-Slow Test Suite"), None
