@@ -138,7 +138,7 @@ repos:
         files: '^((app|scripts)/.*\.py|docs/assets/diagrams/.*|pyproject\.toml|uv\.lock)$'
       - id: deptry
         name: Check dependency declarations
-        entry: uv run --no-sync deptry .
+        entry: uv run --no-sync python scripts/check_dependencies.py
         language: system
         pass_filenames: false
         files: '^((app|scripts)/.*\.py|sandbox_cli\.py|pyproject\.toml|uv\.lock)$'
