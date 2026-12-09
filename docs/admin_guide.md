@@ -215,6 +215,12 @@ Directory name created inside the workspace for staging quarantined compliance f
 
 Outbound network proxy URI used for model downloads and security advisory checks. Kept cleartext in memory during runtime, encrypted at rest in settings.json with an 'enc:' prefix (auto-migrating legacy plaintext values), and replaced with '<DECRYPTION_FAILED>' in memory if decryption fails without overwriting persisted ciphertext.
 
+### `MODEL_URL`
+- **Type**: `str`
+- **Default**: `'https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx'`
+
+HTTPS source URL used to download verified ONNX embedding model weights (defaults to the official Hugging Face Hub ONNX artifact; supports allowlisted corporate mirrors).
+
 ### `SECURITY_ADVISORY_ENDPOINT`
 - **Type**: `str`
 - **Default**: `'https://huggingface.co/api/models'`

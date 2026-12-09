@@ -22,7 +22,7 @@ from app.core.extractor import extract_file_text
 from app.core.forensic_scanner import ForensicScanner
 from app.core.mover import get_safe_path, is_subpath_or_equal, overwrite_backup_dir
 from app.core.path_utils import safe_relpath, validate_target_path
-from app.core.policy_engine import PolicyEngine
+from app.core.policy_engine import PolicyEngine, validate_safe_regex
 from app.core.resilient_file_ops import (
     _set_posix_mode,
     atomic_quarantine_relocation,
@@ -214,23 +214,51 @@ def scrub_pii_from_text(text: Any) -> str:
     return redacted
 
 
+def _redaction_hold_details(
+    extra_regex: str | None, *, case_sensitive: bool = False
+) -> str:
+    """Return an audit detail message explaining why a redact action fell back to quarantine."""
+    if extra_regex:
+        try:
+            validate_safe_regex(extra_regex, case_sensitive=bool(case_sensitive))
+        except ValueError:
+            return (
+                "Custom redaction regex failed safety or syntax validation; "
+                "held intact in quarantine for manual review"
+            )
+    return (
+        "Binary or PDF container cannot be safely text-redacted in place; "
+        "held intact in quarantine for manual review"
+    )
+
+
 def _redact_document_to_path(
     src_path: str,
     out_path: str,
     extra_regex: str | None = None,
+    case_sensitive: bool = False,
 ) -> tuple[bool, str]:
     """Scrub sensitive content from supported text, .docx, and .xlsx files into out_path.
 
     Returns ``(True, scrubbed_text)`` when the container format is supported and
     valid, or ``(False, "")`` when ``src_path`` is a ``.pdf`` or other binary
-    format that must be held intact in quarantine rather than corrupted.
+    format (or when ``extra_regex`` fails ``validate_safe_regex`` validation) so
+    the file is held intact in quarantine rather than released unredacted.
     Filesystem ``OSError`` failures during reading or writing propagate to the caller.
     """
     ext = os.path.splitext(str(src_path or ""))[1].lower()
     compiled_extra: re.Pattern[str] | None = None
     if extra_regex:
-        with contextlib.suppress(re.error):
-            compiled_extra = re.compile(extra_regex, re.IGNORECASE)
+        try:
+            compiled_extra = validate_safe_regex(
+                extra_regex, case_sensitive=bool(case_sensitive)
+            )
+        except ValueError:
+            logger.warning(
+                "Custom redaction policy regex failed safety/syntax validation; "
+                "holding file intact in quarantine."
+            )
+            return False, ""
 
     def _scrub_val(raw: str) -> str:
         res = scrub_pii_from_text(raw)
@@ -1408,15 +1436,34 @@ class QuarantineInterceptorService:
                     if matched_rule
                     else ""
                 )
+                rule_is_regex = (
+                    bool(
+                        matched_rule.get("regex", False)
+                        if isinstance(matched_rule, dict)
+                        else getattr(matched_rule, "regex", False)
+                    )
+                    if matched_rule
+                    else False
+                )
+                rule_case_sensitive = (
+                    bool(
+                        matched_rule.get("case_sensitive", False)
+                        if isinstance(matched_rule, dict)
+                        else getattr(matched_rule, "case_sensitive", False)
+                    )
+                    if matched_rule
+                    else False
+                )
                 extra_regex = (
                     str(rule_expr)
-                    if str(rule_type).lower() == "regex" and rule_expr
+                    if (rule_is_regex or str(rule_type).lower() == "regex")
+                    and rule_expr
                     else None
                 )
 
                 # Overwrite staged file with format-aware sanitized content.
                 # Filesystem OSError propagates to the handler below -> MANUAL_REVIEW_REQUIRED.
-                # Binary/PDF files return was_redacted=False and are held intact in quarantine.
+                # Binary/PDF files or invalid/unsafe regexes return was_redacted=False and are held intact in quarantine.
                 was_redacted = False
                 scrubbed_text = ""
                 if os.path.exists(staged_path):
@@ -1424,6 +1471,7 @@ class QuarantineInterceptorService:
                         staged_path,
                         staged_path,
                         extra_regex=extra_regex,
+                        case_sensitive=rule_case_sensitive,
                     )
 
                 if not was_redacted:
@@ -1435,9 +1483,8 @@ class QuarantineInterceptorService:
                             "timestamp": time.time(),
                             "status": "QUARANTINED",
                             "policy_action": "redact",
-                            "details": (
-                                "Binary or PDF container cannot be safely text-redacted in place; "
-                                "held intact in quarantine for manual review"
+                            "details": _redaction_hold_details(
+                                extra_regex, case_sensitive=rule_case_sensitive
                             ),
                         },
                     )

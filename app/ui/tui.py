@@ -6,14 +6,17 @@ import inspect
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.dom import NoScreen
 from textual.screen import ModalScreen, Screen
+from textual.strip import Strip
 from textual.widgets import (
     Button,
     Footer,
@@ -251,6 +254,55 @@ class _StableFooter(Footer):
         await super().recompose()
 
 
+class AlertBanner(Static):
+    """Top-level alert surface shared by validation alerts and worker error recovery."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._message_text: str = ""
+
+    def compose(self) -> ComposeResult:
+        """Compose alert message text alongside optional recovery action buttons."""
+        msg = Static("", id="alert-banner-message", markup=False)
+        msg.tooltip = "Alert or runtime worker error summary"
+        yield msg
+        with Horizontal(id="alert-banner-actions"):
+            btn_retry = Button("Retry", id="btn-alert-retry", variant="warning")
+            btn_retry.tooltip = "Retry the failed scan or file move operation"
+            yield btn_retry
+            btn_dismiss = Button("Dismiss", id="btn-alert-dismiss", variant="default")
+            btn_dismiss.tooltip = "Dismiss this error banner"
+            yield btn_dismiss
+
+    def update(self, content: Any = "", *, layout: bool = True) -> None:
+        """Update the banner message text while preserving ``Static.render()`` semantics."""
+        self._message_text = "" if content is None else str(content)
+        with contextlib.suppress(NoMatches):
+            self.query_one("#alert-banner-message", Static).update(self._message_text)
+        if layout:
+            self.refresh(layout=True)
+
+    def render(self) -> str:
+        """Return the active banner message text for accessibility and test queries."""
+        return self._message_text
+
+    def render_line(self, y: int) -> Strip:
+        """Paint only the banner background so child widgets own visible text."""
+        _ = y
+        return Strip.blank(self.size.width, self.rich_style)
+
+    def set_actions_visible(self, visible: bool, *, show_retry: bool = True) -> None:
+        """Show or hide the Retry and Dismiss recovery buttons."""
+        try:
+            actions = self.query_one("#alert-banner-actions", Horizontal)
+            actions.display = bool(visible)
+        except NoMatches:
+            return
+        with contextlib.suppress(NoMatches):
+            retry_btn = self.query_one("#btn-alert-retry", Button)
+            retry_btn.display = bool(visible and show_retry)
+
+
 class AutoSorterTUI(
     ResponsiveLayoutMixin,
     A11yMixin,
@@ -444,11 +496,32 @@ class AutoSorterTUI(
         margin-top: 0;
         max-height: 6;
     }
-    #main-progress-bar {
+    #progress-row {
+        layout: horizontal;
         width: 100%;
         height: 1;
         margin: 0;
         padding: 0;
+        display: none;
+    }
+    #main-progress-bar {
+        width: 1fr;
+        height: 1;
+        margin: 0;
+        padding: 0;
+    }
+    #btn-cancel-operation {
+        width: auto;
+        min-width: 14;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin: 0 0 0 1;
+    }
+    .compact #btn-cancel-operation {
+        min-width: 10;
+        padding: 0 1;
     }
     #status-bar {
         height: 1;
@@ -469,6 +542,7 @@ class AutoSorterTUI(
         text-style: bold;
     }
     #alert-banner {
+        layout: horizontal;
         width: 100%;
         height: auto;
         min-height: 1;
@@ -481,6 +555,30 @@ class AutoSorterTUI(
     .compact #alert-banner {
         max-height: 3;
     }
+    #alert-banner-message {
+        width: 1fr;
+        height: auto;
+    }
+    #alert-banner-actions {
+        layout: horizontal;
+        width: auto;
+        height: auto;
+        display: none;
+        margin: 0 0 0 1;
+    }
+    #alert-banner-actions Button {
+        width: auto;
+        min-width: 7;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin: 0 0 0 1;
+    }
+    .compact #alert-banner-actions Button {
+        min-width: 6;
+        padding: 0 1;
+    }
     #alert-banner.alert-critical {
         background: $error-darken-2;
         color: $text;
@@ -488,11 +586,17 @@ class AutoSorterTUI(
         text-style: bold;
         display: block;
     }
+    #alert-banner.alert-critical #alert-banner-message {
+        background: $error-darken-2;
+    }
     #alert-banner.alert-warning {
         background: $warning-darken-2;
         color: $text;
         border: solid $warning;
         display: block;
+    }
+    #alert-banner.alert-warning #alert-banner-message {
+        background: $warning-darken-2;
     }
     #btn-execute {
         margin-top: 1;
@@ -625,6 +729,11 @@ class AutoSorterTUI(
         self._tree_filter_timer: Any = None
         self._tree_filter_pending: bool = False
         self._flushed_search_value: str | None = None
+        self._cancel_event: threading.Event = threading.Event()
+        self._active_operation_kind: str | None = None
+        self._pending_scan_operation_kind: str | None = None
+        self._last_failed_operation: dict[str, Any] | None = None
+        self._runtime_error_message: str | None = None
 
     def compose(self) -> ComposeResult:
         """Compose main dual-pane TUI layout."""
@@ -772,15 +881,22 @@ class AutoSorterTUI(
                 )
                 btn_exec.tooltip = EXECUTE_NEEDS_SCAN_TOOLTIP
                 yield btn_exec
-        alert_banner = Static("", id="alert-banner")
-        alert_banner.tooltip = (
-            "Validation alert banner displaying blocking errors or warnings"
-        )
+        alert_banner = AlertBanner(id="alert-banner")
+        alert_banner.tooltip = "Validation alert and worker error recovery banner"
         yield alert_banner
-        pb = ProgressBar(total=100, show_percentage=True, id="main-progress-bar")
-        pb.tooltip = "Active operation background progress indicator"
-        pb.display = False
-        yield pb
+        with Horizontal(id="progress-row"):
+            pb = ProgressBar(total=100, show_percentage=True, id="main-progress-bar")
+            pb.tooltip = "Active operation background progress indicator"
+            pb.display = False
+            yield pb
+            btn_cancel = Button(
+                "Cancel \\[Esc]",
+                id="btn-cancel-operation",
+                variant="error",
+            )
+            btn_cancel.tooltip = "Cancel active scan or file move operation [Esc]"
+            btn_cancel.display = False
+            yield btn_cancel
         initial_status = (
             f"{self._get_ai_status_badge()} "
             f"{self._get_daemon_status_badge()} "
@@ -814,6 +930,29 @@ class AutoSorterTUI(
             pass
         return res
 
+    def _show_progress_row(self, *, cancellable: bool = True) -> None:
+        """Display the inline progress bar row and optional Cancel button."""
+        with contextlib.suppress(NoMatches):
+            row = self.query_one("#progress-row", Horizontal)
+            row.display = True
+        with contextlib.suppress(NoMatches):
+            pb = self.query_one("#main-progress-bar", ProgressBar)
+            pb.display = True
+        with contextlib.suppress(NoMatches):
+            btn_cancel = self.query_one("#btn-cancel-operation", Button)
+            if not self._get_cancel_event().is_set():
+                btn_cancel.label = "Cancel \\[Esc]"
+                btn_cancel.disabled = False
+            btn_cancel.display = bool(cancellable)
+
+    def _set_cancel_button_cancelling(self) -> None:
+        """Switch the inline Cancel button into its cancelling state."""
+        with contextlib.suppress(NoMatches):
+            btn_cancel = self.query_one("#btn-cancel-operation", Button)
+            btn_cancel.label = "Cancelling..."
+            btn_cancel.disabled = True
+            btn_cancel.display = True
+
     def _handle_progress_update(
         self,
         update_or_prog: Any = 0.0,
@@ -824,8 +963,13 @@ class AutoSorterTUI(
     ) -> None:
         """Handle progress updates dispatched from worker threads to main UI thread."""
         try:
+            with contextlib.suppress(NoMatches):
+                self.query_one("#progress-row", Horizontal).display = True
             pb = self.query_one("#main-progress-bar", ProgressBar)
             pb.display = True
+            if self._is_operation_cancellable():
+                with contextlib.suppress(NoMatches):
+                    self.query_one("#btn-cancel-operation", Button).display = True
 
             progress_val = 0.0
             stage_text = stage
@@ -869,13 +1013,18 @@ class AutoSorterTUI(
 
     def reset_progress_bar(self) -> None:
         """Reset progress bar to idle state and hide component."""
-        try:
+        with contextlib.suppress(NoMatches, LookupError, RuntimeError):
             pb = self.query_one("#main-progress-bar", ProgressBar)
             pb.progress = 0.0
             pb.total = 100
             pb.display = False
-        except Exception:
-            pass
+        with contextlib.suppress(NoMatches):
+            btn_cancel = self.query_one("#btn-cancel-operation", Button)
+            btn_cancel.label = "Cancel \\[Esc]"
+            btn_cancel.disabled = False
+            btn_cancel.display = False
+        with contextlib.suppress(NoMatches):
+            self.query_one("#progress-row", Horizontal).display = False
 
     def _update_layout(self, width: int, height: int | None = None) -> None:
         """Update container CSS classes based on viewport width and height breakpoints."""
@@ -1498,6 +1647,15 @@ class AutoSorterTUI(
             ):
                 return super().check_action(action, parameters)
             return False
+
+        if action == "cancel_active_operation":
+            if isinstance(self.screen, ModalScreen):
+                return False
+            if self._is_text_control_focused():
+                return False
+            if not self._is_operation_cancellable():
+                return False
+            return super().check_action(action, parameters)
 
         if action == "toggle_selection":
             if not self._tree_has_focus():
@@ -2850,6 +3008,21 @@ class AutoSorterTUI(
         """Handle Execute Plan button press."""
         self.action_execute_sort()
 
+    @on(Button.Pressed, "#btn-cancel-operation")
+    def on_btn_cancel_operation_pressed(self) -> None:
+        """Handle inline Cancel button press on the progress row."""
+        self.action_cancel_active_operation()
+
+    @on(Button.Pressed, "#btn-alert-retry")
+    def on_btn_alert_retry_pressed(self) -> None:
+        """Handle Retry button press on the error recovery banner."""
+        self.action_retry_failed_operation()
+
+    @on(Button.Pressed, "#btn-alert-dismiss")
+    def on_btn_alert_dismiss_pressed(self) -> None:
+        """Handle Dismiss button press on the error recovery banner."""
+        self.action_dismiss_error_banner()
+
     def action_open_audit_report(
         self, audit_report: dict[str, Any] | None = None
     ) -> None:
@@ -3014,6 +3187,15 @@ class AutoSorterTUI(
         """Handle global application key events."""
         try:
             if isinstance(self.screen, ModalScreen):
+                return
+            if (
+                event.key in ("escape", "esc")
+                and not self._is_text_control_focused()
+                and self._is_operation_cancellable()
+            ):
+                self.action_cancel_active_operation()
+                event.stop()
+                event.prevent_default()
                 return
             handle_search_and_tree_key(self, event)
         except Exception:

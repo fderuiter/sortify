@@ -2,9 +2,11 @@
 
 import logging
 import os
+import threading
 from typing import Any
 
 from textual import work
+from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static
 
 from app.ui.modals.edit import (
@@ -121,6 +123,8 @@ class SortPipelineMixin:
         if callable(get_active_fn):
             setattr(self, "_active_folder_settings", get_active_fn())
         self.update_status()
+        self._pending_scan_operation_kind = "scan_subfolders"
+        self._clear_runtime_error_banner(restore_validation=True)
         self.announce(
             f"Scanning subfolders (Max Scan Depth {target_depth}): {', '.join(self.source_dirs)} ..."
         )
@@ -128,12 +132,217 @@ class SortPipelineMixin:
 
     def _start_scan(self: TUIHostProtocol) -> None:
         """Announce and launch the scan worker without the busy guard."""
-        if hasattr(self, "selected_paths") and self.selected_paths is not None:
-            self.selected_paths.clear()
-        self.visual_select_active = False
-        self.visual_selected_nodes = []
+        self._pending_scan_operation_kind = "scan"
+        self._clear_runtime_error_banner(restore_validation=True)
         self.announce(f"Scanning directories: {', '.join(self.source_dirs)} ...")
         self.run_scan_worker()
+
+    def _get_cancel_event(self: TUIHostProtocol) -> threading.Event:
+        """Return the shared cancellation token for active background workers."""
+        ev = getattr(self, "_cancel_event", None)
+        if not isinstance(ev, threading.Event):
+            ev = threading.Event()
+            self._cancel_event = ev
+        return ev
+
+    def _reset_cancel_event(self: TUIHostProtocol) -> threading.Event:
+        """Clear and return the shared cancellation token when a worker starts."""
+        ev = self._get_cancel_event()
+        ev.clear()
+        return ev
+
+    def _current_lifecycle_state(self: TUIHostProtocol) -> Any:
+        """Return the active pipeline or session lifecycle state, if available."""
+        pipeline = getattr(self, "pipeline", None)
+        if pipeline is not None and hasattr(pipeline, "state"):
+            return pipeline.state
+        session = getattr(self, "app_session", None)
+        if session is not None and hasattr(session, "lifecycle_state"):
+            return session.lifecycle_state
+        return None
+
+    def _is_operation_cancellable(self: TUIHostProtocol) -> bool:
+        """Return True when a scan or file move operation can be safely cancelled."""
+        from app.core.pipeline import PipelineLifecycleState
+
+        state = self._current_lifecycle_state()
+        if state == PipelineLifecycleState.ROLLING_BACK:
+            return False
+        if state in (
+            PipelineLifecycleState.PLANNING,
+            PipelineLifecycleState.EXECUTING,
+        ):
+            return True
+        return getattr(self, "_active_operation_kind", None) in (
+            "scan",
+            "scan_subfolders",
+            "execute",
+        )
+
+    def action_cancel_active_operation(self: TUIHostProtocol) -> None:
+        """Request cancellation of an active scan or file move operation."""
+        from app.core.pipeline import PipelineLifecycleState
+
+        state = self._current_lifecycle_state()
+        if state == PipelineLifecycleState.ROLLING_BACK:
+            self.announce(
+                "Cannot cancel while files are being rolled back for filesystem safety.",
+                priority="assertive",
+            )
+            return
+
+        if not self._is_operation_cancellable():
+            self.announce("No active scan or move operation to cancel.")
+            return
+
+        cancel_event = self._get_cancel_event()
+        if cancel_event.is_set():
+            return
+
+        cancel_event.set()
+        self._set_cancel_button_cancelling()
+        op_kind = getattr(self, "_active_operation_kind", None)
+        if state == PipelineLifecycleState.EXECUTING or op_kind == "execute":
+            status_msg = "Cancelling file moves..."
+            announce_msg = "Cancelling file move execution..."
+        else:
+            status_msg = "Cancelling scan..."
+            announce_msg = "Cancelling directory scan..."
+        self.update_status(status_msg)
+        self.announce(announce_msg, priority="assertive")
+
+    def _clear_runtime_error_banner(
+        self: TUIHostProtocol, *, restore_validation: bool = True
+    ) -> None:
+        """Clear runtime worker error banner and optionally restore validation alerts."""
+        had_runtime_error = bool(getattr(self, "_runtime_error_message", None))
+        self._runtime_error_message = None
+        self._last_failed_operation = None
+        try:
+            alert_banner = self.query_one("#alert-banner", Static)
+            set_actions = getattr(alert_banner, "set_actions_visible", None)
+            if callable(set_actions):
+                set_actions(False)
+            if not restore_validation:
+                alert_banner.display = False
+                alert_banner.remove_class("alert-critical")
+                alert_banner.remove_class("alert-warning")
+                alert_banner.update("")
+        except (NoMatches, LookupError, RuntimeError) as err:
+            logger.debug(f"Error clearing runtime alert banner: {err}")
+
+        if restore_validation and had_runtime_error:
+            self._update_validation_state(
+                getattr(self, "verification_result", None) or {}
+            )
+
+    def action_dismiss_error_banner(self: TUIHostProtocol) -> None:
+        """Dismiss the active runtime error banner and restore any validation alerts."""
+        self._clear_runtime_error_banner(restore_validation=True)
+        self.announce("Error banner dismissed.")
+
+    def action_retry_failed_operation(self: TUIHostProtocol) -> None:
+        """Clear the recovery banner and re-run the exact failed worker operation."""
+        failed_op = getattr(self, "_last_failed_operation", None)
+        if not isinstance(failed_op, dict) or not failed_op.get("kind"):
+            self._clear_runtime_error_banner(restore_validation=True)
+            return
+        op_kind = str(failed_op["kind"])
+        retry_kwargs = dict(failed_op.get("retry_kwargs") or {})
+        self._clear_runtime_error_banner(restore_validation=False)
+        if op_kind == "scan_subfolders":
+            self.action_scan_subfolders(from_character=False)
+        elif op_kind == "scan":
+            self.action_scan_directory()
+        elif op_kind == "execute":
+            if self._announce_if_busy("execute the plan"):
+                return
+            if not self.plan or not self.app_session:
+                self.announce("No plan available to execute. Run [Ctrl+S] Scan first.")
+                return
+            if retry_kwargs:
+                self.run_execute_worker(**retry_kwargs)
+            else:
+                self.action_execute_sort()
+
+    def _apply_worker_failure_ui(
+        self: TUIHostProtocol,
+        operation_kind: str,
+        summary_msg: str,
+        retry_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        """Display sanitized error toast, critical recovery banner, and assertive announcement."""
+        from app.ui.notifications import notify
+
+        op_titles = {
+            "scan": "Scan Failed",
+            "scan_subfolders": "Subfolder Scan Failed",
+            "execute": "Execution Failed",
+        }
+        caption = op_titles.get(operation_kind, "Operation Failed")
+        self._last_failed_operation = {
+            "kind": operation_kind,
+            "retry_kwargs": dict(retry_kwargs or {}),
+        }
+        self._runtime_error_message = summary_msg
+
+        try:
+            alert_banner = self.query_one("#alert-banner", Static)
+            alert_banner.display = True
+            alert_banner.remove_class("alert-warning")
+            alert_banner.add_class("alert-critical")
+            alert_banner.update(f"⛔ {summary_msg}")
+            set_actions = getattr(alert_banner, "set_actions_visible", None)
+            if callable(set_actions):
+                set_actions(True, show_retry=True)
+        except (NoMatches, LookupError, RuntimeError) as err:
+            logger.debug(f"Error rendering worker failure alert banner: {err}")
+
+        notify(summary_msg, type="error", caption=caption)
+        self.update_status(summary_msg)
+        self.announce(summary_msg, priority="assertive")
+
+    def _handle_worker_failure(
+        self: TUIHostProtocol,
+        operation_kind: str,
+        error: Exception,
+        *,
+        retry_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        """Handle uncaught worker exceptions uniformly across scan and execute workers."""
+        from app.core.pipeline import (
+            IllegalStateTransitionError,
+            PipelineLifecycleState,
+        )
+        from app.ui.notifications import sanitize_notification_text
+
+        pipeline = getattr(self, "pipeline", None)
+        if (
+            pipeline is not None
+            and getattr(pipeline, "state", None) != PipelineLifecycleState.FAILED
+        ):
+            try:
+                if getattr(pipeline, "state", None) == PipelineLifecycleState.CREATED:
+                    pipeline.transition_to(PipelineLifecycleState.PLANNING)
+                pipeline.transition_to(PipelineLifecycleState.FAILED)
+            except (IllegalStateTransitionError, RuntimeError, ValueError) as trans_err:
+                logger.debug(f"Could not transition pipeline to FAILED: {trans_err}")
+
+        op_labels = {
+            "scan": "Scan",
+            "scan_subfolders": "Subfolder scan",
+            "execute": "Execution",
+        }
+        label = op_labels.get(operation_kind, "Operation")
+        clean_err = sanitize_notification_text(error) or type(error).__name__
+        summary_msg = f"{label} failed: {clean_err}"
+        logger.error(f"Error in {operation_kind} worker: {clean_err}")
+        self.call_from_thread(
+            self._apply_worker_failure_ui,
+            operation_kind,
+            summary_msg,
+            retry_kwargs,
+        )
 
     def _running_pipeline_worker(self: TUIHostProtocol) -> str | None:
         """Return the name of a running scan or execute worker, if any."""
@@ -177,11 +386,17 @@ class SortPipelineMixin:
             from app.core.pipeline import PipelineLifecycleState
 
             if state == PipelineLifecycleState.EXECUTING:
-                msg = f"Files are still being moved. Wait for it to finish before you {action}."
+                msg = (
+                    f"Files are still being moved. Press Escape or click Cancel to stop, "
+                    f"or wait for it to finish before you {action}."
+                )
                 self.announce(msg, priority="assertive")
                 return True
             if state == PipelineLifecycleState.PLANNING:
-                msg = f"A scan is still running. Wait for it to finish before you {action}."
+                msg = (
+                    f"A scan is still running. Press Escape or click Cancel to stop, "
+                    f"or wait for it to finish before you {action}."
+                )
                 self.announce(msg, priority="assertive")
                 return True
             if state == PipelineLifecycleState.ROLLING_BACK:
@@ -214,6 +429,12 @@ class SortPipelineMixin:
     @work(exclusive=True, thread=True)
     def run_scan_worker(self: TUIHostProtocol) -> None:
         """Execute scan and plan generation in worker thread."""
+        operation_kind = getattr(self, "_pending_scan_operation_kind", None) or "scan"
+        self._pending_scan_operation_kind = None
+        self._active_operation_kind = operation_kind
+        cancel_event = self._reset_cancel_event()
+        self.call_from_thread(self._clear_runtime_error_banner, restore_validation=True)
+        self.call_from_thread(self._show_progress_row, cancellable=True)
         try:
             from app.core.session import AppSession
 
@@ -232,7 +453,11 @@ class SortPipelineMixin:
                 source_dirs=getattr(self, "source_dirs", None),
             )
 
-            from app.core.pipeline import PipelineLifecycleState, SortPipeline
+            from app.core.pipeline import (
+                IllegalStateTransitionError,
+                PipelineLifecycleState,
+                SortPipeline,
+            )
 
             self.pipeline = SortPipeline(
                 self.app_session,
@@ -249,10 +474,36 @@ class SortPipelineMixin:
                     self._handle_progress_update, update_or_prog, stage, **kwargs
                 )
 
-            self.plan = self.pipeline.plan(
+            planned = self.pipeline.plan(
                 progress_callback=scan_progress_cb,
-                cancel_check=lambda: False,
+                cancel_check=cancel_event.is_set,
             )
+            if (
+                planned is None
+                or cancel_event.is_set()
+                or self.pipeline.state == PipelineLifecycleState.CANCELLED
+            ):
+                if self.pipeline.state != PipelineLifecycleState.CANCELLED:
+                    try:
+                        self.pipeline.transition_to(PipelineLifecycleState.CANCELLED)
+                    except (
+                        IllegalStateTransitionError,
+                        RuntimeError,
+                        ValueError,
+                    ) as trans_err:
+                        logger.debug(
+                            f"Could not transition cancelled scan pipeline: {trans_err}"
+                        )
+                cancel_msg = (
+                    "Scan cancelled. Previous sorting plan preserved."
+                    if self.plan
+                    else "Scan cancelled."
+                )
+                self.call_from_thread(self.update_status, cancel_msg)
+                self.call_from_thread(self.announce, cancel_msg, priority="assertive")
+                return
+
+            self.plan = planned
             files = self.pipeline.planned_items
 
             # Load locks & ratings for files actually present in the current plan
@@ -339,6 +590,10 @@ class SortPipelineMixin:
             self._reapply_manual_plan_edits()
 
             def _finish_scan_tree_rebuild() -> None:
+                if hasattr(self, "selected_paths") and self.selected_paths is not None:
+                    self.selected_paths.clear()
+                self.visual_select_active = False
+                self.visual_selected_nodes = []
                 self.rebuild_tree()
                 if getattr(self, "_clear_exhausted_filter_after_scan", False):
                     setattr(self, "_clear_exhausted_filter_after_scan", False)
@@ -419,14 +674,10 @@ class SortPipelineMixin:
                 msg += f" {q_held} quarantined {q_word} held (Ctrl+U to review)."
             self.call_from_thread(self.announce, msg)
         except Exception as e:
-            if hasattr(self, "pipeline") and self.pipeline:
-                try:
-                    self.pipeline.transition_to(PipelineLifecycleState.FAILED)
-                except Exception:
-                    pass
-            logger.error(f"Error in run_scan_worker: {e}")
-            self.call_from_thread(self.announce, f"Scan error: {e}")
+            self._handle_worker_failure(operation_kind, e)
         finally:
+            if getattr(self, "_active_operation_kind", None) == operation_kind:
+                self._active_operation_kind = None
             self.call_from_thread(self.reset_progress_bar)
             if getattr(self, "_pending_ai_active_rescan", False):
                 from app.ui.ai_runtime import trigger_ai_active_rescan_if_eligible
@@ -1066,67 +1317,73 @@ class SortPipelineMixin:
         except Exception:
             pass
 
-        # Update Alert Banner
-        try:
-            alert_banner = self.query_one("#alert-banner", Static)
-            if has_critical:
-                alert_banner.display = True
-                alert_banner.remove_class("alert-warning")
-                alert_banner.add_class("alert-critical")
+        # Update Alert Banner (preserve active runtime worker error banner until dismissed)
+        if not getattr(self, "_runtime_error_message", None):
+            try:
+                alert_banner = self.query_one("#alert-banner", Static)
+                set_actions = getattr(alert_banner, "set_actions_visible", None)
+                if callable(set_actions):
+                    set_actions(False)
+                if has_critical:
+                    alert_banner.display = True
+                    alert_banner.remove_class("alert-warning")
+                    alert_banner.add_class("alert-critical")
 
-                msgs = []
-                if critical_collisions:
-                    msgs.append(
-                        "⛔ CRITICAL FILE COLLISION(S) / STRUCTURAL DIRECTORY COLLISION(S) DETECTED:"
-                    )
-                    for c in critical_collisions:
-                        dst_p = c.get("path", "")
+                    msgs = []
+                    if critical_collisions:
                         msgs.append(
-                            f"  • Destination: {dst_p} ({c.get('message', 'Collision')})"
+                            "⛔ CRITICAL FILE COLLISION(S) / STRUCTURAL DIRECTORY COLLISION(S) DETECTED:"
                         )
-                if circular:
-                    msgs.append("⛔ CIRCULAR RENAMING DEPENDENCY DETECTED:")
-                    for r in circular:
-                        msgs.append(f"  • {r.get('message')}")
-                if invalid:
-                    msgs.append("⛔ INVALID FILENAME / STRUCTURE:")
-                    for inv in invalid:
-                        msgs.append(f"  • {inv.get('message')}")
-                if long_paths:
-                    msgs.append("⛔ EXCEEDS PATH LENGTH LIMIT:")
-                    for lp in long_paths:
-                        msgs.append(f"  • {lp.get('message')}")
-                if escaping:
-                    msgs.append("⛔ PATH TRAVERSAL / ESCAPING TARGET DETECTED:")
-                    for ep in escaping:
-                        msgs.append(f"  • {ep.get('message')}")
+                        for c in critical_collisions:
+                            dst_p = c.get("path", "")
+                            msgs.append(
+                                f"  • Destination: {dst_p} ({c.get('message', 'Collision')})"
+                            )
+                    if circular:
+                        msgs.append("⛔ CIRCULAR RENAMING DEPENDENCY DETECTED:")
+                        for r in circular:
+                            msgs.append(f"  • {r.get('message')}")
+                    if invalid:
+                        msgs.append("⛔ INVALID FILENAME / STRUCTURE:")
+                        for inv in invalid:
+                            msgs.append(f"  • {inv.get('message')}")
+                    if long_paths:
+                        msgs.append("⛔ EXCEEDS PATH LENGTH LIMIT:")
+                        for lp in long_paths:
+                            msgs.append(f"  • {lp.get('message')}")
+                    if escaping:
+                        msgs.append("⛔ PATH TRAVERSAL / ESCAPING TARGET DETECTED:")
+                        for ep in escaping:
+                            msgs.append(f"  • {ep.get('message')}")
 
-                alert_str = "\n".join(msgs)
-                alert_banner.update(alert_str)
-                self.announce(f"Alert Banner: {alert_str}")
-            elif has_warnings:
-                alert_banner.display = True
-                alert_banner.remove_class("alert-critical")
-                alert_banner.add_class("alert-warning")
+                    alert_str = "\n".join(msgs)
+                    alert_banner.update(alert_str)
+                    self.announce(f"Alert Banner: {alert_str}")
+                elif has_warnings:
+                    alert_banner.display = True
+                    alert_banner.remove_class("alert-critical")
+                    alert_banner.add_class("alert-warning")
 
-                msgs = ["⚠️ NON-FATAL WARNING(S) REPORTED (Execution unblocked):"]
-                for rc in recoverable_collisions:
-                    dst_p = rc.get("path", "")
-                    msgs.append(
-                        f"  • Recoverable collision at {dst_p} ({rc.get('message', 'Collision')} — resolve on [Ctrl+E])"
-                    )
-                for bl in broken_links:
-                    msgs.append(f"  • {bl.get('message')}")
-                for unc in unconfirmed:
-                    msgs.append(f"  • {unc.get('message')}")
+                    msgs = ["⚠️ NON-FATAL WARNING(S) REPORTED (Execution unblocked):"]
+                    for rc in recoverable_collisions:
+                        dst_p = rc.get("path", "")
+                        msgs.append(
+                            f"  • Recoverable collision at {dst_p} ({rc.get('message', 'Collision')} — resolve on [Ctrl+E])"
+                        )
+                    for bl in broken_links:
+                        msgs.append(f"  • {bl.get('message')}")
+                    for unc in unconfirmed:
+                        msgs.append(f"  • {unc.get('message')}")
 
-                alert_str = "\n".join(msgs)
-                alert_banner.update(alert_str)
-            else:
-                alert_banner.display = False
-                alert_banner.update("")
-        except Exception as e:
-            logger.debug(f"Error updating alert banner: {e}")
+                    alert_str = "\n".join(msgs)
+                    alert_banner.update(alert_str)
+                else:
+                    alert_banner.display = False
+                    alert_banner.remove_class("alert-critical")
+                    alert_banner.remove_class("alert-warning")
+                    alert_banner.update("")
+            except Exception as e:
+                logger.debug(f"Error updating alert banner: {e}")
 
         # Update node styling in tree view
         self._apply_tree_node_styles()
@@ -1139,6 +1396,14 @@ class SortPipelineMixin:
         clear_manual_edits: bool = True,
     ) -> None:
         """Execute moves in worker thread."""
+        self._active_operation_kind = "execute"
+        cancel_event = self._reset_cancel_event()
+        self.call_from_thread(self._clear_runtime_error_banner, restore_validation=True)
+        self.call_from_thread(self._show_progress_row, cancellable=True)
+        retry_kwargs: dict[str, Any] = {
+            "exec_plan_override": exec_plan_override,
+            "clear_manual_edits": clear_manual_edits,
+        }
         try:
 
             def move_progress_cb(
@@ -1190,25 +1455,41 @@ class SortPipelineMixin:
             result = self.pipeline.execute(
                 exec_plan,
                 progress_callback=move_progress_cb,
+                cancel_check=cancel_event.is_set,
                 resume=resume_exec,
                 flush_trash=flush_trash,
                 flush_trashed_only=flush_trash,
                 error_policy=effective_error_policy,
             )
             summary = result.summary
-            if not (isinstance(summary, dict) and summary.get("cancelled")):
-                if clear_manual_edits:
-                    self._clear_manual_plan_edits()
-                else:
-                    SortPipelineMixin._prune_executed_plan_state(
-                        self, exec_plan, result
-                    )
-                    if (
-                        hasattr(self, "selected_paths")
-                        and self.selected_paths is not None
-                    ):
-                        self.selected_paths.clear()
-                    setattr(self, "_clear_exhausted_filter_after_scan", True)
+            is_cancelled = bool(
+                getattr(result, "cancelled", False)
+                or (isinstance(summary, dict) and summary.get("cancelled"))
+            )
+            if is_cancelled:
+                moved_count = (
+                    len(result.moved) + len(result.quarantined) + len(result.staged)
+                )
+                if moved_count == 0 and isinstance(summary, dict):
+                    raw_moves = int(summary.get("moves") or summary.get("moved") or 0)
+                    moved_count = max(0, raw_moves - len(result.trashed))
+                undo_hint = " [Ctrl+Z] Undo available." if moved_count > 0 else ""
+                file_word = "file" if moved_count == 1 else "files"
+                cancel_msg = (
+                    f"Execution cancelled. {moved_count} {file_word} moved before stopping."
+                    f"{undo_hint}"
+                )
+                self.call_from_thread(self.update_status, cancel_msg)
+                self.call_from_thread(self.announce, cancel_msg, priority="assertive")
+                return
+
+            if clear_manual_edits:
+                self._clear_manual_plan_edits()
+            else:
+                SortPipelineMixin._prune_executed_plan_state(self, exec_plan, result)
+                if hasattr(self, "selected_paths") and self.selected_paths is not None:
+                    self.selected_paths.clear()
+                setattr(self, "_clear_exhausted_filter_after_scan", True)
             if result.failed:
                 msg = (
                     f"Execution completed with {len(result.failed)} failed item(s). "
@@ -1267,9 +1548,10 @@ class SortPipelineMixin:
             # Rescan last: the scan worker replaces the AppSession this worker uses.
             self.call_from_thread(self._start_scan)
         except Exception as e:
-            logger.error(f"Error executing moves: {e}")
-            self.call_from_thread(self.announce, f"Execution error: {e}")
+            self._handle_worker_failure("execute", e, retry_kwargs=retry_kwargs)
         finally:
+            if getattr(self, "_active_operation_kind", None) == "execute":
+                self._active_operation_kind = None
             self.call_from_thread(self.reset_progress_bar)
 
     def _prune_executed_plan_state(

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a3ae436c0ac34d86a2ec290c3e63abcde6b2c4f288dbb524f17eedf595586d3f"
+    "checksum": "af8473972895dbc0a68421281e2303d3e4df213d2f7509783f89238dc75d474c"
   },
   "classes": [
     {
@@ -10,7 +10,33 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_cancel_active_operation",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_collapse_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_dismiss_error_banner",
           "parameters": [
             {
               "annotation": null,
@@ -159,6 +185,19 @@
           "async": false,
           "decorators": [],
           "name": "action_rename_node",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_retry_failed_operation",
           "parameters": [
             {
               "annotation": null,
@@ -750,6 +789,34 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_apply_worker_failure_ui",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "operation_kind"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "summary_msg"
+            },
+            {
+              "annotation": "dict[str, Any] | None",
+              "default": "None",
+              "name": "retry_kwargs"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_build_matching_node_ids",
           "parameters": [
             {
@@ -890,6 +957,24 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_clear_runtime_error_banner",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "restore_validation"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_collect_file_nodes_from_dict",
           "parameters": [
             {
@@ -946,6 +1031,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_current_lifecycle_state",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "Any"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_get_active_node",
           "parameters": [
             {
@@ -968,6 +1066,19 @@
             }
           ],
           "returns": "dict[str, Any]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "_get_cancel_event",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "threading.Event"
         },
         {
           "async": false,
@@ -1141,6 +1252,34 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_handle_worker_failure",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "operation_kind"
+            },
+            {
+              "annotation": "Exception",
+              "default": null,
+              "name": "error"
+            },
+            {
+              "annotation": "dict[str, Any] | None",
+              "default": "None",
+              "name": "retry_kwargs"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_has_file_nodes",
           "parameters": [
             {
@@ -1170,6 +1309,19 @@
               "annotation": "dict[str, Any]",
               "default": null,
               "name": "plan_dict"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "_is_operation_cancellable",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
             }
           ],
           "returns": "bool"
@@ -1264,6 +1416,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_reset_cancel_event",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "threading.Event"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_restore_tree_state",
           "parameters": [
             {
@@ -1300,6 +1465,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_set_cancel_button_cancelling",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_set_rating_for_selected",
           "parameters": [
             {
@@ -1311,6 +1489,24 @@
               "annotation": "str",
               "default": null,
               "name": "rating"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "_show_progress_row",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "cancellable"
             }
           ],
           "returns": "None"
@@ -1411,7 +1607,33 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_cancel_active_operation",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_collapse_all",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_dismiss_error_banner",
           "parameters": [
             {
               "annotation": null,
@@ -1560,6 +1782,19 @@
           "async": false,
           "decorators": [],
           "name": "action_rename_node",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_retry_failed_operation",
           "parameters": [
             {
               "annotation": null,

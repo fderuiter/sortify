@@ -25,6 +25,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.downloader import DEFAULT_MODEL_URL
 from app.core.path_utils import (
     _resolve_app_dir as _resolve_app_dir,
 )
@@ -774,6 +775,13 @@ class Settings(BaseSettings):
             "checks. Kept cleartext in memory during runtime, encrypted at rest in settings.json "
             "with an 'enc:' prefix (auto-migrating legacy plaintext values), and replaced with "
             "'<DECRYPTION_FAILED>' in memory if decryption fails without overwriting persisted ciphertext."
+        ),
+    )
+    MODEL_URL: str = Field(
+        default=DEFAULT_MODEL_URL,
+        description=(
+            "HTTPS source URL used to download verified ONNX embedding model weights "
+            "(defaults to the official Hugging Face Hub ONNX artifact; supports allowlisted corporate mirrors)."
         ),
     )
     SECURITY_ADVISORY_ENDPOINT: str = Field(
