@@ -333,6 +333,92 @@ def test_run_background_process_fail_closed():
         )
 
 
+@pytest.mark.parametrize(
+    "runner",
+    [spawn_background_process, run_background_process],
+)
+def test_background_process_fail_closed_before_env_cleanup(runner):
+    cmd = ["ffmpeg", "-i", "input.mp3"]
+    with (
+        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", False),
+        mock.patch("app.core.env_helper.get_cleaned_env") as mock_get_cleaned_env,
+    ):
+        with pytest.raises(PermissionError):
+            runner(cmd, sandbox=True)
+        mock_get_cleaned_env.assert_not_called()
+
+
+def test_spawn_background_process_sandboxed_linux_missing_binary():
+    cmd = ["nonexistent-binary-xyz", "--version"]
+    with (
+        mock.patch("sys.platform", "linux"),
+        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("shutil.which", return_value=None),
+        mock.patch("subprocess.Popen") as mock_popen,
+    ):
+        with pytest.raises(FileNotFoundError):
+            spawn_background_process(cmd, sandbox=True)
+        mock_popen.assert_not_called()
+
+
+def test_run_background_process_sandboxed_linux_missing_binary():
+    cmd = ["nonexistent-binary-xyz", "--version"]
+    with (
+        mock.patch("sys.platform", "linux"),
+        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("shutil.which", return_value=None),
+        mock.patch("subprocess.run") as mock_run,
+    ):
+        with pytest.raises(FileNotFoundError):
+            run_background_process(cmd, sandbox=True)
+        mock_run.assert_not_called()
+
+
+def test_spawn_background_process_preserves_caller_startupinfo_windows():
+    cmd = ["ffmpeg", "-i", "input.mp3"]
+    caller_startupinfo = mock.MagicMock(name="caller_startupinfo")
+    with (
+        mock.patch("sys.platform", "win32"),
+        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("app.core.env_helper.get_subprocess_startupinfo") as mock_get_si,
+        mock.patch("app.core.env_helper.RestrictedPopen") as mock_restricted_popen,
+    ):
+        spawn_background_process(cmd, sandbox=True, startupinfo=caller_startupinfo)
+        mock_get_si.assert_not_called()
+        mock_restricted_popen.assert_called_once_with(
+            cmd, env=mock.ANY, startupinfo=caller_startupinfo
+        )
+
+
+def test_run_background_process_preserves_caller_startupinfo_windows():
+    cmd = ["ffmpeg", "-i", "input.mp3"]
+    caller_startupinfo = mock.MagicMock(name="caller_startupinfo")
+    with (
+        mock.patch("sys.platform", "win32"),
+        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("app.core.env_helper.get_subprocess_startupinfo") as mock_get_si,
+        mock.patch("subprocess.run") as mock_run,
+    ):
+        run_background_process(cmd, sandbox=True, startupinfo=caller_startupinfo)
+        mock_get_si.assert_not_called()
+        mock_run.assert_called_once_with(
+            cmd, env=mock.ANY, startupinfo=caller_startupinfo
+        )
+
+
+def test_run_background_process_restores_popen_on_windows_error():
+    cmd = ["ffmpeg", "-i", "input.mp3"]
+    original_popen = subprocess.Popen
+    with (
+        mock.patch("sys.platform", "win32"),
+        mock.patch("app.core.env_helper.SANDBOX_SUPPORTED", True),
+        mock.patch("subprocess.run", side_effect=RuntimeError("boom")),
+    ):
+        with pytest.raises(RuntimeError, match="boom"):
+            run_background_process(cmd, sandbox=True)
+        assert subprocess.Popen is original_popen
+
+
 def test_restricted_popen_execute_child_logic():
     import ctypes
     import importlib
