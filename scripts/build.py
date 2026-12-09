@@ -621,7 +621,9 @@ def main(argv=None):
                 from scripts.verify_pe_dependencies import verify_pe_dependencies
 
                 pe_success, _ = verify_pe_dependencies(
-                    Path(dist_dir), allow_empty=False
+                    Path(dist_dir),
+                    allow_empty=False,
+                    expected_arch="x64",
                 )
                 if not pe_success:
                     print("Error: Post-build PE binary dependency verification failed!")

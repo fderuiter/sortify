@@ -34,6 +34,7 @@ RELEASE_PACKAGING_PATHS = frozenset(
         "scripts/pyinstaller_rthook_sqlite3.py",
         "scripts/verify_compiled_executable.py",
         "scripts/verify_pe_dependencies.py",
+        "scripts/windows_pe_utils.py",
         "smart-autosorter.spec",
         "uv.lock",
     }
