@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: scheduled-cross-os-tests
+  cancel-in-progress: true
+
 jobs:
   cross-os-full-tests:
     name: Full Non-Slow Suite (${{ matrix.os }})
@@ -16,7 +20,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     defaults:
@@ -44,7 +48,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync --frozen --group dev
+          uv sync --frozen --group dev --group build
+
+      - name: CLI Smoke Tests
+        run: |
+          uv run python scripts/test_cli.py
 
       - name: Run Full Non-Slow Test Suite
         run: |
@@ -58,3 +66,22 @@ jobs:
           path: pytest_failures.txt
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Upload Snapshot Mismatch Artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scheduled-snapshot-mismatches-${{ matrix.os }}
+          path: |
+            tests/snapshots/tui_svg/*.actual
+            tests/snapshots/*.actual
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build executable (Lite)
+        run: |
+          uv run python scripts/build.py --lite
+
+      - name: Verify compiled executable (Smoke Test)
+        run: |
+          python scripts/verify_compiled_executable.py

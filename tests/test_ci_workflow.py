@@ -2776,7 +2776,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
 def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_coverage() -> (
     None
 ):
-    """Verify scheduled-cross-os-tests.yml runs full uninstrumented non-slow pytest on Windows and macOS."""
+    """Verify scheduled-cross-os-tests.yml runs concurrency-guarded CLI, pytest, and lite build checks on Windows and macOS."""
     path = Path(".github/workflows/scheduled-cross-os-tests.yml")
     assert path.exists(), "Missing .github/workflows/scheduled-cross-os-tests.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -2785,13 +2785,17 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     assert "schedule" in triggers and triggers["schedule"]
     assert "workflow_dispatch" in triggers
     assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("concurrency") == {
+        "group": "scheduled-cross-os-tests",
+        "cancel-in-progress": True,
+    }
 
     jobs = workflow.get("jobs") or {}
     assert "cross-os-full-tests" in jobs
     job = jobs["cross-os-full-tests"]
     assert job.get("permissions") == {"contents": "read"}
     assert job.get("runs-on") == "${{ matrix.os }}"
-    assert job.get("timeout-minutes") is not None
+    assert job.get("timeout-minutes") == 60
     strategy = job.get("strategy") or {}
     assert strategy.get("fail-fast") is False
     assert (strategy.get("matrix") or {}).get("os") == [
@@ -2800,13 +2804,22 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     ]
 
     steps = job.get("steps") or []
+    by_name = {s.get("name"): s for s in steps if s.get("name")}
+    step_order = [s.get("name") for s in steps if s.get("name")]
+
     sync_step = next((s for s in steps if "uv sync" in s.get("run", "")), None)
     assert sync_step is not None
-    assert "--frozen" in sync_step.get("run", "")
+    sync_run = sync_step.get("run", "")
+    assert "--frozen" in sync_run
+    assert "--group dev" in sync_run
+    assert "--group build" in sync_run
 
-    test_step = next(
-        (s for s in steps if s.get("name") == "Run Full Non-Slow Test Suite"), None
-    )
+    cli_step = by_name.get("CLI Smoke Tests")
+    assert cli_step is not None
+    assert "if" not in cli_step
+    assert cli_step.get("run", "").strip() == "uv run python scripts/test_cli.py"
+
+    test_step = by_name.get("Run Full Non-Slow Test Suite")
     assert test_step is not None
     assert (
         'python scripts/run_pytest_with_failure_dump.py -m "not slow"'
@@ -2814,17 +2827,50 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     )
     assert "pytest_failures.txt" not in test_step.get("run", "")
     assert "--cov" not in test_step.get("run", "")
-
-    fail_upload = next(
-        (s for s in steps if "actions/upload-artifact@" in s.get("uses", "")),
-        None,
+    assert step_order.index("CLI Smoke Tests") < step_order.index(
+        "Run Full Non-Slow Test Suite"
     )
+
+    fail_upload = by_name.get("Upload Pytest Failure Artifacts")
     assert fail_upload is not None
     assert fail_upload.get("if") == "failure()"
+    assert "actions/upload-artifact@" in fail_upload.get("uses", "")
     fail_with = fail_upload.get("with") or {}
-    assert "${{ matrix.os }}" in str(fail_with.get("name", ""))
+    assert fail_with.get("name") == "scheduled-pytest-failures-${{ matrix.os }}"
     assert fail_with.get("path") == "pytest_failures.txt"
     assert fail_with.get("if-no-files-found") == "ignore"
+    assert fail_with.get("retention-days") == 7
+
+    snapshot_upload = by_name.get("Upload Snapshot Mismatch Artifacts")
+    assert snapshot_upload is not None
+    assert snapshot_upload.get("if") == "failure()"
+    assert "actions/upload-artifact@" in snapshot_upload.get("uses", "")
+    snapshot_with = snapshot_upload.get("with") or {}
+    assert snapshot_with.get("name") == "scheduled-snapshot-mismatches-${{ matrix.os }}"
+    snapshot_paths = str(snapshot_with.get("path", "")).splitlines()
+    assert "tests/snapshots/tui_svg/*.actual" in snapshot_paths
+    assert "tests/snapshots/*.actual" in snapshot_paths
+    assert snapshot_with.get("if-no-files-found") == "ignore"
+    assert snapshot_with.get("retention-days") == 7
+
+    lite_build = by_name.get("Build executable (Lite)")
+    assert lite_build is not None
+    assert "if" not in lite_build
+    assert lite_build.get("run", "").strip() == "uv run python scripts/build.py --lite"
+
+    verify_step = by_name.get("Verify compiled executable (Smoke Test)")
+    assert verify_step is not None
+    assert "if" not in verify_step
+    assert (
+        verify_step.get("run", "").strip()
+        == "python scripts/verify_compiled_executable.py"
+    )
+    assert step_order.index("Upload Snapshot Mismatch Artifacts") < step_order.index(
+        "Build executable (Lite)"
+    )
+    assert step_order.index("Build executable (Lite)") < step_order.index(
+        "Verify compiled executable (Smoke Test)"
+    )
 
 
 def test_cross_platform_marker_registered_and_tui_xdist_groups_balanced() -> None:
