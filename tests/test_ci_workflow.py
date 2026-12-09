@@ -420,8 +420,12 @@ def _run_git(cwd: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
-FAST_STAGE_JOBS = {"static-checks"}
-GATED_TEST_JOBS = ("build-and-test", "heavy-tests", "verify-offline-bundle")
+PARALLEL_CI_JOBS = (
+    "static-checks",
+    "build-and-test",
+    "heavy-tests",
+    "verify-offline-bundle",
+)
 
 
 def _needs_set(job: dict) -> set[str]:
@@ -444,7 +448,7 @@ def _ubuntu_latest_allocations(jobs: dict[str, dict]) -> int:
 
 
 def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
-    """Verify consolidated Stage 1 static-checks runs once on ubuntu-latest with least privilege."""
+    """Verify all four upstream CI jobs run in parallel on ubuntu-latest with least privilege."""
     workflow = _load_ci_workflow()
     assert workflow.get("permissions") == {}
 
@@ -459,11 +463,11 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     assert "type-check" not in jobs, (
         "Legacy 'type-check' job must be merged into 'static-checks'"
     )
-    for job_name in FAST_STAGE_JOBS:
-        assert job_name in jobs, f"Missing fast-check job {job_name!r} in ci.yml"
+    for job_name in PARALLEL_CI_JOBS:
+        assert job_name in jobs, f"Missing parallel CI job {job_name!r} in ci.yml"
         assert jobs[job_name].get("runs-on") == "ubuntu-latest"
         assert not _needs_set(jobs[job_name]), (
-            f"First-stage job {job_name!r} must run immediately without needs"
+            f"Parallel CI job {job_name!r} must run immediately without needs"
         )
 
     steps = jobs["static-checks"].get("steps", [])
@@ -485,19 +489,19 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     )
 
 
-@pytest.mark.parametrize("job_name", GATED_TEST_JOBS)
-def test_expensive_test_jobs_gated_behind_fast_checks(job_name: str):
-    """Verify expensive test and bundle jobs wait for the consolidated static-checks job."""
+@pytest.mark.parametrize("job_name", PARALLEL_CI_JOBS)
+def test_upstream_ci_jobs_run_in_parallel_without_gating(job_name: str):
+    """Verify all upstream CI jobs start immediately in parallel with no needs or if override."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert job_name in jobs, f"Missing {job_name!r} job in ci.yml"
 
     job = jobs[job_name]
-    assert _needs_set(job) == FAST_STAGE_JOBS, (
-        f"{job_name!r} must declare needs on {sorted(FAST_STAGE_JOBS)}"
+    assert "needs" not in job, (
+        f"{job_name!r} must not declare 'needs' so all upstream CI jobs run in parallel"
     )
     assert "if" not in job, (
-        f"{job_name!r} must not override default failure/skip gating with an 'if' condition"
+        f"{job_name!r} must not override default execution with an 'if' condition"
     )
 
 
@@ -512,7 +516,7 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     assert job.get("runs-on") == "ubuntu-latest"
     assert job.get("if") == "${{ always() }}"
 
-    expected_upstream = FAST_STAGE_JOBS | set(GATED_TEST_JOBS)
+    expected_upstream = set(PARALLEL_CI_JOBS)
     assert _needs_set(job) == expected_upstream
     assert _ubuntu_latest_allocations(jobs) == 5
     assert [
@@ -607,11 +611,22 @@ def test_verify_offline_bundle_frozen_and_ml_verification():
     steps = jobs["verify-offline-bundle"].get("steps", [])
     run_scripts = "\n".join(s.get("run", "") for s in steps)
 
-    assert "scripts/prepare_offline.py --cpu --verify-lockfile" in run_scripts
+    verify_step = next(
+        s for s in steps if s.get("name") == "Verify Offline Manifest Matches Lockfile"
+    )
+    assert (
+        verify_step.get("run", "").strip()
+        == "uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile"
+    )
     prepare_step = next(s for s in steps if s.get("name") == "Prepare Offline Bundle")
     assert (
         prepare_step.get("run", "").strip()
-        == "uv run --no-project python scripts/prepare_offline.py --cpu"
+        == "uv run --frozen --no-dev python scripts/prepare_offline.py --cpu"
+    )
+    install_step = next(s for s in steps if s.get("name") == "Install Offline Bundle")
+    assert (
+        'uv run --no-project python "$GITHUB_WORKSPACE"/scripts/install_offline.py offline-install'
+        in install_step.get("run", "")
     )
     assert "scripts/prepare_offline.py --cpu --frozen" not in run_scripts
     assert "git diff --exit-code" in run_scripts
@@ -1821,7 +1836,7 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     uv_with = uv_step.get("with") or {}
     assert uv_with.get("cache-suffix") == "ml"
 
-    for other_job in (*FAST_STAGE_JOBS, "build-and-test"):
+    for other_job in ("static-checks", "build-and-test", "verify-offline-bundle"):
         for other_step in workflow["jobs"][other_job].get("steps", []):
             if other_step.get("uses") == "./.github/actions/setup-python-uv":
                 other_with = other_step.get("with") or {}
@@ -1924,6 +1939,41 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     }
     assert restore_keys == {"offline-wheels-${{ runner.os }}-"}
 
+    offline_model_cache = next(
+        (
+            s
+            for s in offline_steps
+            if "actions/cache@" in s.get("uses", "")
+            and str((s.get("with") or {}).get("key", "")).startswith(
+                "model-weights-offline-bundle-"
+            )
+        ),
+        None,
+    )
+    assert offline_model_cache is not None, (
+        "Missing strict ONNX model cache step in verify-offline-bundle"
+    )
+    model_cache_with = offline_model_cache.get("with") or {}
+    model_cache_paths = {
+        line.strip()
+        for line in str(model_cache_with.get("path", "")).splitlines()
+        if line.strip()
+    }
+    assert model_cache_paths == {
+        "~/.autosorter/model",
+        "~/.smart-autosorter/model",
+    }
+    model_cache_key = str(model_cache_with.get("key", ""))
+    assert model_cache_key.startswith("model-weights-offline-bundle-${{ runner.os }}-")
+    for expected_input in (
+        "'app/core/hashes_registry.py'",
+        "'scripts/prepare_offline.py'",
+    ):
+        assert expected_input in model_cache_key
+    assert "restore-keys" not in model_cache_with, (
+        "ONNX model cache in verify-offline-bundle must not define restore-keys"
+    )
+
     offline_uv = next(
         (
             s
@@ -1937,7 +1987,7 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     )
     offline_uv_with = offline_uv.get("with") or {}
     assert offline_uv_with.get("cache-suffix") == "offline-bundle"
-    assert not offline_uv_with.get("sync-args")
+    assert offline_uv_with.get("sync-args") == "--no-dev"
     raw_dep_glob = str(offline_uv_with.get("cache-dependency-glob", ""))
     dep_glob_lines = [line.strip() for line in raw_dep_glob.strip().splitlines()]
     assert dep_glob_lines and all(dep_glob_lines), (

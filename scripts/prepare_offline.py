@@ -623,6 +623,52 @@ def _normalize_archive_timestamps(
                     os.unlink(tmp_zip)
 
 
+def _create_deterministic_zip(source_dir: Path, zip_path: Path) -> None:
+    """Create a deterministic ZIP archive from ``source_dir`` in a single atomic pass."""
+    entries: list[tuple[str, Path, bool]] = []
+    for root, dirnames, filenames in os.walk(source_dir):
+        dirnames.sort()
+        filenames.sort()
+        root_path = Path(root)
+        for dirname in dirnames:
+            dir_path = root_path / dirname
+            if dir_path.is_symlink():
+                continue
+            arcname = dir_path.relative_to(source_dir).as_posix() + "/"
+            entries.append((arcname, dir_path, True))
+        for filename in filenames:
+            file_path = root_path / filename
+            if file_path.is_symlink():
+                continue
+            arcname = file_path.relative_to(source_dir).as_posix()
+            entries.append((arcname, file_path, False))
+
+    entries.sort(key=lambda item: item[0])
+
+    tmp_zip = zip_path.with_suffix(".zip.tmp")
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as dst_zf:
+            for arcname, item_path, is_dir in entries:
+                info = zipfile.ZipInfo.from_file(item_path, arcname=arcname)
+                info.date_time = NORMALIZED_ARCHIVE_DATE_TIME
+                if is_dir:
+                    info.compress_type = zipfile.ZIP_STORED
+                    dst_zf.writestr(info, b"")
+                else:
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with (
+                        dst_zf.open(info, "w") as dst_fh,
+                        open(item_path, "rb") as src_fh,
+                    ):
+                        shutil.copyfileobj(src_fh, dst_fh)
+        os.replace(tmp_zip, zip_path)
+        os.utime(zip_path, (NORMALIZED_ARCHIVE_EPOCH, NORMALIZED_ARCHIVE_EPOCH))
+    finally:
+        if os.path.exists(tmp_zip):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_zip)
+
+
 def stage_verified_onnx_model(
     bundle_dir: Path,
     *,
@@ -893,12 +939,11 @@ def main():
         model_url=args.model_url,
     )
 
-    # 6. Normalize archive timestamps and package bundle
+    # 6. Normalize archive timestamps and package bundle in a single deterministic pass
     _normalize_archive_timestamps(wheels_dir)
     _normalize_archive_timestamps(staged_model_dir)
     print("Zipping bundle...")
-    shutil.make_archive("offline_bundle", "zip", "offline_bundle")
-    _normalize_archive_timestamps(wheels_dir, zip_output)
+    _create_deterministic_zip(bundle_dir, zip_output)
 
     print("Done! Transfer offline_bundle.zip to the isolated environment.")
 
