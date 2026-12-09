@@ -415,6 +415,7 @@ def test_release_workflow_pull_request_paths_include_manifests():
 
     from scripts.check_release_changes import (
         BUNDLED_ASSET_GLOBS,
+        RELEASE_PACKAGING_GLOBS,
         RELEASE_PACKAGING_PATHS,
     )
 
@@ -429,7 +430,10 @@ def test_release_workflow_pull_request_paths_include_manifests():
     )
     paths = set(raw_paths)
     expected_paths = (
-        RELEASE_PACKAGING_PATHS | set(BUNDLED_ASSET_GLOBS) | {"pyproject.toml"}
+        RELEASE_PACKAGING_PATHS
+        | set(RELEASE_PACKAGING_GLOBS)
+        | set(BUNDLED_ASSET_GLOBS)
+        | {"pyproject.toml"}
     )
     assert paths == expected_paths, (
         "release.yml pull_request.paths drifted from check_release_changes.py: "
@@ -439,6 +443,13 @@ def test_release_workflow_pull_request_paths_include_manifests():
         assert Path(rel_path).is_file(), (
             f"RELEASE_PACKAGING_PATHS entry missing on disk: {rel_path}"
         )
+
+    from scripts.check_release_changes import should_run_release_build
+
+    assert should_run_release_build(
+        [".github/actions/setup-python-uv/action.yml"],
+        file_statuses={".github/actions/setup-python-uv/action.yml": "M"},
+    )
 
 
 def test_pyproject_tool_tables_are_explicitly_classified():
@@ -559,11 +570,14 @@ def test_release_workflow_builds_with_cpu_flag():
     workflow = _load_release_workflow()
     build_steps = workflow["jobs"]["build-binaries"]["steps"]
 
-    install_steps = [s for s in build_steps if s.get("name") == "Install dependencies"]
-    assert len(install_steps) == 1
-    assert "uv sync --frozen --extra ml --group build" in install_steps[0].get(
-        "run", ""
-    )
+    setup_steps = [
+        s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    ]
+    assert len(setup_steps) == 1
+    assert (setup_steps[0].get("with") or {}).get(
+        "sync-args"
+    ) == "--extra ml --group build"
+    assert not any("uv sync" in s.get("run", "") for s in build_steps)
 
     exec_build_steps = [s for s in build_steps if s.get("name") == "Build executable"]
     assert len(exec_build_steps) == 1
@@ -668,7 +682,7 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
 
 
 def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
-    """Verify build-binaries model-weights cache hashes uv.lock and scripts/build.py without pyproject.toml or restore-keys."""
+    """Verify build-binaries model-weights cache hashes app/core/hashes_registry.py and scripts/build.py without unrelated files or restore-keys."""
     workflow = _load_release_workflow()
     build_steps = workflow["jobs"]["build-binaries"]["steps"]
     cache_steps = _steps_using(build_steps, "actions/cache")
@@ -683,8 +697,13 @@ def test_release_workflow_model_weights_cache_excludes_pyproject_toml():
     assert model_cache is not None, "Missing model-weights cache step in build-binaries"
     cache_with = model_cache["with"]
     key = cache_with["key"]
-    assert "'uv.lock'" in key
+    assert key.startswith("model-weights-${{ runner.os }}-")
+    assert "'app/core/hashes_registry.py'" in key
     assert "'scripts/build.py'" in key
+    assert "uv.lock" not in key
+    assert "offline_bundle/**" not in key
+    assert "scripts/prompt_manifest.py" not in key
+    assert ".github/AGENTS/manifest.json" not in key
     assert "pyproject.toml" not in key
     assert "restore-keys" not in cache_with
 
