@@ -825,7 +825,6 @@ class WizardModal(ResponsiveModalScreen[None]):
         if switch_id == "switch-consent":
             state = "enabled" if value else "disabled"
             self._refresh_model_status_label()
-            self.announce(f"AI consent {state}.")
             self.announce(f"AI consent {state}. {PRIVACY_GUARANTEE_ANNOUNCEMENT}")
         elif switch_id == "switch-sample-corpus":
             state = "enabled" if value else "disabled"
