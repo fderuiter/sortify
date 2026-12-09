@@ -1109,6 +1109,8 @@ async def test_compound_policy_coexistence_with_rename_templates_and_live_previe
 
         manager.action_add_rule()
         await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
         assert isinstance(app.screen, RuleEditModal)
         editor = app.screen
 
@@ -1135,13 +1137,15 @@ async def test_compound_policy_coexistence_with_rename_templates_and_live_previe
         )
         sample_sel.value = draft_opt
         await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
         preview_lbl = editor.query_one("#lbl-rule-preview", Label)
         preview_before = str(preview_lbl.render())
         assert "MATCH on 'invoice_draft.txt'" in preview_before
         assert "Workspace matches: 2 of 3 file(s)" in preview_before
 
-        # Add negated 'draft' clause -> live preview updates immediately to NO MATCH and 1 of 3 files!
+        # Add negated 'draft' clause -> live preview updates to NO MATCH and 1 of 3 files!
         editor.add_clause_row(
             {
                 "field": "name",
@@ -1151,6 +1155,8 @@ async def test_compound_policy_coexistence_with_rename_templates_and_live_previe
             }
         )
         editor._refresh_preview(announce_change=False)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
         await pilot.pause()
         preview_after = str(preview_lbl.render())
         assert "NO MATCH on 'invoice_draft.txt'" in preview_after

@@ -10,7 +10,9 @@ from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.timer import Timer
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
+from textual.worker import Worker, get_current_worker
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
@@ -1761,6 +1763,13 @@ class _PolicyClauseRow(Vertical):
         self.initial_value = str(data.get("value", ""))
         self.initial_negate = bool(data.get("negate", False))
         self.initial_case = bool(data.get("case_sensitive", False))
+        self._pending_initial_select_values: dict[str, str] = {
+            f"sel-clause-field-{row_index}": field_val,
+            f"sel-clause-op-{row_index}": op_val,
+        }
+        self._pending_initial_input_value: str | None = (
+            self.initial_value if self.initial_value else None
+        )
 
     def compose(self) -> ComposeResult:
         """Compose clause field, operator, value, and modifier controls."""
@@ -1811,11 +1820,23 @@ class _PolicyClauseRow(Vertical):
     def to_condition_dict(self) -> dict[str, Any]:
         """Extract normalized PolicyCondition dictionary from widget state."""
         idx = self.row_index
-        field_sel = self.query_one(f"#sel-clause-field-{idx}", Select)
-        op_sel = self.query_one(f"#sel-clause-op-{idx}", Select)
-        val_inp = self.query_one(f"#input-clause-val-{idx}", Input)
-        neg_chk = self.query_one(f"#chk-clause-negate-{idx}", Checkbox)
-        case_chk = self.query_one(f"#chk-clause-case-{idx}", Checkbox)
+        try:
+            field_sel = self.query_one(f"#sel-clause-field-{idx}", Select)
+            op_sel = self.query_one(f"#sel-clause-op-{idx}", Select)
+            val_inp = self.query_one(f"#input-clause-val-{idx}", Input)
+            neg_chk = self.query_one(f"#chk-clause-negate-{idx}", Checkbox)
+            case_chk = self.query_one(f"#chk-clause-case-{idx}", Checkbox)
+        except NoMatches:
+            cond: dict[str, Any] = {
+                "field": self.initial_field,
+                "operator": self.initial_operator,
+                "value": self.initial_value.strip(),
+            }
+            if self.initial_negate:
+                cond["negate"] = True
+            if self.initial_case:
+                cond["case_sensitive"] = True
+            return cond
 
         field_str = (
             self.initial_field
@@ -1827,7 +1848,7 @@ class _PolicyClauseRow(Vertical):
             if _is_select_blank(op_sel.value)
             else str(op_sel.value)
         )
-        cond: dict[str, Any] = {
+        cond = {
             "field": field_str,
             "operator": op_str,
             "value": val_inp.value.strip(),
@@ -1936,6 +1957,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         color: $text;
         margin-top: 0;
     }
+    .preview-status.loading {
+        color: $accent;
+    }
     .preview-status.match {
         color: $success;
         text-style: bold;
@@ -2023,6 +2047,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         ("Duplicate", "duplicate"),
     ]
     MAX_WORKSPACE_PREVIEW_FILES: int = 200
+    PREVIEW_DEBOUNCE_SECONDS: float = 0.15
 
     def __init__(
         self,
@@ -2131,8 +2156,13 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         self.db = db
         self._workspace_items: list[tuple[str, str, str]] = []
         self._sample_options_seeded: bool = False
+        self._workspace_discovery_done: bool = False
         self._text_cache: dict[str, str] = {}
         self._mounted_ready: bool = False
+        self._preview_generation: int = 0
+        self._preview_debounce_timer: Timer | None = None
+        self._preview_worker: Worker[Any] | None = None
+        self._suppress_preview_announce: bool = False
 
         raw_conditions = (
             self.initial_policy.get("conditions")
@@ -2188,12 +2218,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
 
     def compose(self) -> ComposeResult:
         """Compose rule editor inputs, compound clause builder, policy attributes, live sample preview, and action buttons."""
-        self._workspace_items = self._discover_workspace_files()
-        sample_options = [
-            (rel_p, item_id) for item_id, _s, rel_p in self._workspace_items
-        ]
-        self._sample_options_seeded = True
-
         kind_options: list[tuple[str, str]] = [
             ("Keyword Rule", "keyword"),
             ("Policy Rule", "policy"),
@@ -2230,7 +2254,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 sel_kind.tooltip = (
                     "Select whether to save a keyword rule or a prioritized policy"
                 )
-                self.watch(sel_kind, "value", self._on_watched_rule_kind, init=False)
                 yield sel_kind
 
                 yield Label("Match Mode:", classes="field-label")
@@ -2241,7 +2264,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     id="sel-rule-match-mode",
                 )
                 sel_mode.tooltip = "Choose simple single-pattern mode or compound boolean condition mode"
-                self.watch(sel_mode, "value", self._on_watched_match_mode, init=False)
                 yield sel_mode
 
                 with Horizontal(classes="rule-flags-row"):
@@ -2251,9 +2273,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="chk-rule-negate",
                     )
                     chk_negate.tooltip = "Negate the overall rule match result"
-                    self.watch(
-                        chk_negate, "value", self._on_watched_draft_field, init=False
-                    )
                     yield chk_negate
                     chk_regex = Checkbox(
                         "Regex",
@@ -2263,9 +2282,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     chk_regex.tooltip = (
                         "Evaluate expression as a bounded ReDoS-safe regular expression"
                     )
-                    self.watch(
-                        chk_regex, "value", self._on_watched_draft_field, init=False
-                    )
                     yield chk_regex
                     chk_case = Checkbox(
                         "Case-sensitive",
@@ -2273,9 +2289,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="chk-rule-case",
                     )
                     chk_case.tooltip = "Match character casing exactly"
-                    self.watch(
-                        chk_case, "value", self._on_watched_draft_field, init=False
-                    )
                     yield chk_case
 
                 yield Label(
@@ -2289,9 +2302,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     id="input-rule-pattern",
                 )
                 inp_pattern.tooltip = "Keyword substring or policy expression (regex, glob, age, date, or size)"
-                self.watch(
-                    inp_pattern, "value", self._on_watched_draft_field, init=False
-                )
                 yield inp_pattern
 
                 with Vertical(
@@ -2338,9 +2348,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     id="input-rule-target",
                 )
                 inp_target.tooltip = "Relative destination folder inside the active workspace (leave blank for trash or duplicate policies)"
-                self.watch(
-                    inp_target, "value", self._on_watched_draft_field, init=False
-                )
                 yield inp_target
 
                 yield Label("Rename Template (optional):", classes="field-label")
@@ -2363,9 +2370,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="select-policy-type",
                     )
                     sel_ptype.tooltip = "Select policy evaluation strategy"
-                    self.watch(
-                        sel_ptype, "value", self._on_watched_draft_field, init=False
-                    )
                     yield sel_ptype
 
                     yield Label("Priority (integer):", classes="field-label")
@@ -2377,9 +2381,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     inp_prio.tooltip = (
                         "Integer priority; higher-priority policies evaluate first"
                     )
-                    self.watch(
-                        inp_prio, "value", self._on_watched_draft_field, init=False
-                    )
                     yield inp_prio
 
                     yield Label("Policy Action (optional):", classes="field-label")
@@ -2389,9 +2390,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         id="input-policy-action",
                     )
                     inp_action.tooltip = "Optional policy action (archive, retain, quarantine, redact, unarchive, trash)"
-                    self.watch(
-                        inp_action, "value", self._on_watched_draft_field, init=False
-                    )
                     yield inp_action
 
                     chk_halt = Checkbox(
@@ -2402,33 +2400,22 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     chk_halt.tooltip = (
                         "Stop evaluating lower-priority policies when this rule matches"
                     )
-                    self.watch(
-                        chk_halt, "value", self._on_watched_draft_field, init=False
-                    )
                     yield chk_halt
 
                 with Vertical(id="rule-preview-box", classes="preview-box"):
                     yield Label("Sample File Preview:", classes="field-label")
                     sel_sample = Select(
-                        sample_options,
+                        [],
                         allow_blank=True,
                         prompt="Select workspace sample file...",
                         id="select-sample-file",
+                        disabled=True,
                     )
                     sel_sample.tooltip = "Choose a workspace file to live-test this rule without moving files"
-                    self.watch(
-                        sel_sample, "value", self._on_watched_draft_field, init=False
-                    )
                     yield sel_sample
-                    total_files = len(self._workspace_items)
-                    initial_preview_msg = (
-                        f"Select a sample file or enter a pattern ({total_files} workspace file(s))."
-                        if total_files > 0
-                        else "No active workspace folder loaded for sample preview."
-                    )
                     yield Label(
-                        initial_preview_msg,
-                        classes="preview-status",
+                        "Scanning workspace files for sample preview...",
+                        classes="preview-status loading",
                         id="lbl-rule-preview",
                     )
                 yield Label("", classes="error-label", id="lbl-rule-error")
@@ -2442,7 +2429,13 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 btn_save.tooltip = "Validate rule conditions and target path, then save"
                 yield btn_save
 
-    def _discover_workspace_files(self) -> list[tuple[str, str, str]]:
+    def _discover_workspace_files(
+        self,
+        *,
+        settings: Any = None,
+        base_dir: str | None = None,
+        source_dirs: list[str] | None = None,
+    ) -> list[tuple[str, str, str]]:
         """Discover candidate workspace files as (item_id, src_root, rel_path) tuples."""
         import os
 
@@ -2452,12 +2445,19 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             parse_item_identifier,
         )
 
-        active_app: Any = None
-        with contextlib.suppress(ScreenStackError, AttributeError):
-            active_app = self.app
-        eff_settings = self.settings or getattr(active_app, "settings", None)
-        eff_base = self.base_dir or getattr(active_app, "base_dir", None)
-        eff_sources = self.source_dirs or getattr(active_app, "source_dirs", None)
+        eff_settings = settings if settings is not None else self.settings
+        eff_base = base_dir if base_dir is not None else self.base_dir
+        eff_sources = source_dirs if source_dirs is not None else self.source_dirs
+        if eff_settings is None or eff_base is None or eff_sources is None:
+            active_app: Any = None
+            with contextlib.suppress(ScreenStackError, AttributeError):
+                active_app = self.app
+            if eff_settings is None:
+                eff_settings = getattr(active_app, "settings", None)
+            if eff_base is None:
+                eff_base = getattr(active_app, "base_dir", None)
+            if eff_sources is None:
+                eff_sources = getattr(active_app, "source_dirs", None)
 
         raw_items: list[str] = []
         if eff_sources and isinstance(eff_sources, list) and len(eff_sources) > 0:
@@ -2475,7 +2475,17 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             discovered.append((item, s_root, rel_p))
         return discovered
 
-    def _get_item_text(self, src_root: str, rel_path: str) -> str:
+    def _get_item_text(
+        self,
+        src_root: str,
+        rel_path: str,
+        *,
+        text_cache: dict[str, str] | None = None,
+        new_cache_entries: dict[str, str] | None = None,
+        eff_settings: Any = None,
+        eff_db: Any = None,
+        eff_base: str | None = None,
+    ) -> str:
         """Load cached or local offline text for a workspace item."""
         import os
 
@@ -2486,22 +2496,39 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             if src_root
             else os.path.abspath(rel_path)
         )
-        if abs_p in self._text_cache:
-            return self._text_cache[abs_p]
+        if new_cache_entries is not None and abs_p in new_cache_entries:
+            return new_cache_entries[abs_p]
+        cache_lookup = self._text_cache if text_cache is None else text_cache
+        if abs_p in cache_lookup:
+            return cache_lookup[abs_p]
 
-        active_app: Any = None
-        with contextlib.suppress(ScreenStackError, AttributeError):
-            active_app = self.app
-        eff_settings = self.settings or getattr(active_app, "settings", None)
-        eff_db = self.db if self.db is not None else getattr(active_app, "db", None)
+        resolved_settings = eff_settings if eff_settings is not None else self.settings
+        resolved_db = eff_db if eff_db is not None else self.db
+        resolved_base = eff_base if eff_base is not None else self.base_dir
+        if resolved_settings is None or resolved_db is None or resolved_base is None:
+            active_app: Any = None
+            with contextlib.suppress(ScreenStackError, AttributeError):
+                active_app = self.app
+            if resolved_settings is None:
+                resolved_settings = getattr(active_app, "settings", None)
+            if resolved_db is None:
+                resolved_db = getattr(active_app, "db", None)
+            if resolved_base is None:
+                resolved_base = getattr(active_app, "base_dir", None)
+
         raw_text, _src = _read_preview_text_offline(
             abs_p,
-            settings=eff_settings,
-            db=eff_db,
-            base_dir=src_root or self.base_dir or getattr(active_app, "base_dir", None),
+            settings=resolved_settings,
+            db=resolved_db,
+            base_dir=src_root or resolved_base,
+            fast_preview=True,
         )
-        self._text_cache[abs_p] = raw_text or ""
-        return self._text_cache[abs_p]
+        resolved_text = raw_text or ""
+        if new_cache_entries is not None:
+            new_cache_entries[abs_p] = resolved_text
+        elif text_cache is None:
+            self._text_cache[abs_p] = resolved_text
+        return resolved_text
 
     def _read_draft_state(self) -> dict[str, Any]:
         """Collect current draft input values from form widgets."""
@@ -2616,7 +2643,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         return items
 
     def _matches_draft(
-        self, draft: dict[str, Any], src_root: str, rel_path: str
+        self,
+        draft: dict[str, Any],
+        src_root: str,
+        rel_path: str,
+        *,
+        text_cache: dict[str, str] | None = None,
+        new_cache_entries: dict[str, str] | None = None,
+        eff_settings: Any = None,
+        eff_db: Any = None,
+        eff_base: str | None = None,
     ) -> bool:
         """Evaluate whether a workspace file matches the current draft rule locally."""
         import os
@@ -2673,7 +2709,15 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 doc_text = ""
                 status_tag: str | None = None
             else:
-                doc_text = self._get_item_text(src_root, rel_path)
+                doc_text = self._get_item_text(
+                    src_root,
+                    rel_path,
+                    text_cache=text_cache,
+                    new_cache_entries=new_cache_entries,
+                    eff_settings=eff_settings,
+                    eff_db=eff_db,
+                    eff_base=eff_base,
+                )
                 status_re = (
                     re.match(r"^\[STATUS:(.*?)\]$", doc_text.strip())
                     if doc_text
@@ -2744,38 +2788,54 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 )
             return pattern.lower() in text_to_search
 
-    def _refresh_preview(self, announce_change: bool = False) -> None:
-        """Recompute sample file match status and total workspace match count."""
+    def _cancel_pending_preview(self) -> int:
+        """Stop any pending preview debounce timer, cancel in-flight worker, and advance generation."""
+        timer = self._preview_debounce_timer
+        if timer is not None:
+            timer.stop()
+            self._preview_debounce_timer = None
+        self._preview_generation += 1
+        worker = self._preview_worker
+        if worker is not None and not worker.is_finished:
+            worker.cancel()
+        return self._preview_generation
+
+    def _set_preview_label(
+        self,
+        lbl: Label,
+        msg: str,
+        *,
+        state: str = "neutral",
+        announce_change: bool = False,
+    ) -> None:
+        """Update `#lbl-rule-preview` text and state class cleanly."""
+        lbl.update(msg)
+        lbl.remove_class("loading")
+        lbl.remove_class("match")
+        lbl.remove_class("no-match")
+        if state in ("loading", "match", "no-match"):
+            lbl.add_class(state)
+        if announce_change:
+            self.announce(msg)
+
+    def _validate_draft_syntax(self, draft: dict[str, Any]) -> str | None:
+        """Validate regex and metadata expressions synchronously; return error message or None."""
         from app.core.policy_engine import (
             METADATA_POLICY_TYPES,
             validate_metadata_expression,
             validate_safe_regex,
         )
 
-        try:
-            lbl = self.query_one("#lbl-rule-preview", Label)
-        except Exception:
-            return
-
-        draft = self._read_draft_state()
         pattern = draft["pattern"]
         kind = draft["kind"]
         pol_type = draft["policy_type"]
         is_compound = draft["match_mode"] != "simple"
-        conditions = draft["conditions"]
 
-        # Validate regex or metadata expression early so user gets live syntax/ReDoS feedback
         if not is_compound and draft["regex"] and pattern:
             try:
                 validate_safe_regex(pattern, case_sensitive=draft["case_sensitive"])
             except ValueError as exc:
-                msg = f"Invalid regex expression: {exc}"
-                lbl.update(msg)
-                lbl.remove_class("match")
-                lbl.add_class("no-match")
-                if announce_change:
-                    self.announce(msg)
-                return
+                return f"Invalid regex expression: {exc}"
         elif (
             not is_compound
             and kind == "policy"
@@ -2788,13 +2848,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             try:
                 re.compile(pattern)
             except re.error as exc:
-                msg = f"Invalid regex expression: {exc}"
-                lbl.update(msg)
-                lbl.remove_class("match")
-                lbl.add_class("no-match")
-                if announce_change:
-                    self.announce(msg)
-                return
+                return f"Invalid regex expression: {exc}"
         elif (
             not is_compound
             and kind == "policy"
@@ -2804,13 +2858,202 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             try:
                 validate_metadata_expression(pol_type, pattern)
             except ValueError as exc:
-                msg = f"Invalid {pol_type} expression: {exc}"
-                lbl.update(msg)
-                lbl.remove_class("match")
-                lbl.add_class("no-match")
-                if announce_change:
-                    self.announce(msg)
+                return f"Invalid {pol_type} expression: {exc}"
+        return None
+
+    def _launch_preview_worker(
+        self,
+        *,
+        generation: int,
+        draft: dict[str, Any],
+        selected_item: str | None,
+        announce_change: bool,
+    ) -> None:
+        """Capture UI-thread state and start the background preview evaluation worker."""
+        if not self.is_attached or generation != self._preview_generation:
+            return
+        active_app: Any = None
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            active_app = self.app
+        eff_settings = self.settings or getattr(active_app, "settings", None)
+        eff_db = self.db if self.db is not None else getattr(active_app, "db", None)
+        eff_base = self.base_dir or getattr(active_app, "base_dir", None)
+        workspace_items = list(self._workspace_items)
+        text_cache_snapshot = dict(self._text_cache)
+        self._preview_worker = self._evaluate_preview_worker(
+            generation,
+            draft,
+            selected_item,
+            workspace_items,
+            text_cache_snapshot,
+            eff_settings,
+            eff_db,
+            eff_base,
+            announce_change,
+        )
+
+    @work(thread=True, exclusive=True, group="workspace-discovery")
+    def _discover_workspace_worker(
+        self,
+        eff_settings: Any,
+        eff_base: str | None,
+        eff_sources: list[str] | None,
+    ) -> None:
+        """Discover candidate workspace files off the UI thread."""
+        worker = get_current_worker()
+        if worker.is_cancelled:
+            return
+        discovered = self._discover_workspace_files(
+            settings=eff_settings,
+            base_dir=eff_base,
+            source_dirs=eff_sources,
+        )
+        if worker.is_cancelled:
+            return
+        self.dispatch_to_ui(self._apply_discovered_workspace_files, discovered)
+
+    def _apply_discovered_workspace_files(
+        self, discovered: list[tuple[str, str, str]]
+    ) -> None:
+        """Populate sample file options on the UI thread after background discovery completes."""
+        if not self.is_attached:
+            return
+        self._workspace_items = list(discovered)
+        self._sample_options_seeded = True
+        self._workspace_discovery_done = True
+        with contextlib.suppress(NoMatches):
+            sel_sample = self.query_one("#select-sample-file", Select)
+            options = [(rel_p, item_id) for item_id, _s, rel_p in self._workspace_items]
+            sel_sample.set_options(options)
+            sel_sample.disabled = False
+        self._refresh_preview(announce_change=False)
+
+    @work(thread=True, exclusive=True, group="rule-preview")
+    def _evaluate_preview_worker(
+        self,
+        generation: int,
+        draft: dict[str, Any],
+        selected_item: str | None,
+        workspace_items: list[tuple[str, str, str]],
+        text_cache_snapshot: dict[str, str],
+        eff_settings: Any,
+        eff_db: Any,
+        eff_base: str | None,
+        announce_change: bool,
+    ) -> None:
+        """Evaluate workspace matches off the UI thread and dispatch results if still current."""
+        worker = get_current_worker()
+        new_cache_entries: dict[str, str] = {}
+        match_count = 0
+        selected_hit: bool | None = None
+        selected_rel_path: str | None = None
+
+        for item_id, s_root, rel_p in workspace_items:
+            if worker.is_cancelled or generation != self._preview_generation:
                 return
+            is_hit = self._matches_draft(
+                draft,
+                s_root,
+                rel_p,
+                text_cache=text_cache_snapshot,
+                new_cache_entries=new_cache_entries,
+                eff_settings=eff_settings,
+                eff_db=eff_db,
+                eff_base=eff_base,
+            )
+            if is_hit:
+                match_count += 1
+            if selected_item is not None and item_id == selected_item:
+                selected_hit = is_hit
+                selected_rel_path = rel_p
+
+        if worker.is_cancelled or generation != self._preview_generation:
+            return
+
+        self.dispatch_to_ui(
+            self._apply_preview_result,
+            generation,
+            match_count,
+            len(workspace_items),
+            selected_rel_path,
+            selected_hit,
+            new_cache_entries,
+            announce_change,
+        )
+
+    def _apply_preview_result(
+        self,
+        generation: int,
+        match_count: int,
+        total_files: int,
+        selected_rel_path: str | None,
+        selected_hit: bool | None,
+        new_cache_entries: dict[str, str],
+        announce_change: bool,
+    ) -> None:
+        """Merge extracted text cache and update preview status on the UI thread."""
+        if not self.is_attached:
+            return
+        if new_cache_entries:
+            self._text_cache.update(new_cache_entries)
+        if generation != self._preview_generation:
+            return
+
+        try:
+            lbl = self.query_one("#lbl-rule-preview", Label)
+        except NoMatches:
+            return
+
+        if selected_rel_path is not None and selected_hit is not None:
+            if selected_hit:
+                msg = f"✓ MATCH on '{selected_rel_path}' | Workspace matches: {match_count} of {total_files} file(s)"
+                state = "match"
+            else:
+                msg = f"✗ NO MATCH on '{selected_rel_path}' | Workspace matches: {match_count} of {total_files} file(s)"
+                state = "no-match"
+        elif total_files > 0:
+            msg = f"Workspace matches: {match_count} of {total_files} file(s)"
+            state = "neutral"
+        else:
+            msg = "No workspace files available to preview."
+            state = "neutral"
+
+        self._set_preview_label(
+            lbl,
+            msg,
+            state=state,
+            announce_change=announce_change and not self._suppress_preview_announce,
+        )
+
+    def _refresh_preview(
+        self, announce_change: bool = False, *, debounce: bool = False
+    ) -> None:
+        """Validate syntax synchronously, then schedule background workspace match evaluation."""
+        try:
+            lbl = self.query_one("#lbl-rule-preview", Label)
+        except Exception:
+            return
+
+        generation = self._cancel_pending_preview()
+        self._suppress_preview_announce = False
+        draft = self._read_draft_state()
+
+        # Validate regex or metadata expression synchronously so user gets live syntax/ReDoS feedback
+        syntax_error = self._validate_draft_syntax(draft)
+        if syntax_error is not None:
+            self._set_preview_label(
+                lbl, syntax_error, state="no-match", announce_change=announce_change
+            )
+            return
+
+        if not self._workspace_discovery_done:
+            self._set_preview_label(
+                lbl,
+                "Scanning workspace files for sample preview...",
+                state="loading",
+                announce_change=False,
+            )
+            return
 
         selected_item: str | None = None
         try:
@@ -2819,6 +3062,12 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 selected_item = str(sel_val)
         except Exception:
             selected_item = None
+
+        pattern = draft["pattern"]
+        kind = draft["kind"]
+        pol_type = draft["policy_type"]
+        is_compound = draft["match_mode"] != "simple"
+        conditions = draft["conditions"]
 
         total_files = len(self._workspace_items)
         has_testable_input = (
@@ -2836,53 +3085,54 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 msg = f"Select a sample file or enter a pattern ({total_files} workspace file(s))."
             else:
                 msg = "No active workspace folder loaded for sample preview."
-            lbl.update(msg)
-            lbl.remove_class("match")
-            lbl.remove_class("no-match")
-            if announce_change:
-                self.announce(msg)
+            self._set_preview_label(
+                lbl, msg, state="neutral", announce_change=announce_change
+            )
             return
 
-        match_count = sum(
-            1
-            for _item_id, s_root, rel_p in self._workspace_items
-            if self._matches_draft(draft, s_root, rel_p)
+        if total_files == 0:
+            self._set_preview_label(
+                lbl,
+                "No workspace files available to preview.",
+                state="neutral",
+                announce_change=announce_change,
+            )
+            return
+
+        file_word = "file" if total_files == 1 else "files"
+        self._set_preview_label(
+            lbl,
+            f"Evaluating preview across {total_files} workspace {file_word}...",
+            state="loading",
+            announce_change=False,
         )
 
-        if selected_item:
-            sample_tuple = next(
-                (t for t in self._workspace_items if t[0] == selected_item), None
-            )
-            if sample_tuple is not None:
-                _id, s_root, rel_p = sample_tuple
-                is_hit = self._matches_draft(draft, s_root, rel_p)
-                if is_hit:
-                    msg = f"✓ MATCH on '{rel_p}' | Workspace matches: {match_count} of {total_files} file(s)"
-                    lbl.remove_class("no-match")
-                    lbl.add_class("match")
-                else:
-                    msg = f"✗ NO MATCH on '{rel_p}' | Workspace matches: {match_count} of {total_files} file(s)"
-                    lbl.remove_class("match")
-                    lbl.add_class("no-match")
-            else:
-                msg = f"Workspace matches: {match_count} of {total_files} file(s)"
-                lbl.remove_class("match")
-                lbl.remove_class("no-match")
-        elif total_files > 0:
-            msg = f"Workspace matches: {match_count} of {total_files} file(s)"
-            lbl.remove_class("match")
-            lbl.remove_class("no-match")
-        else:
-            msg = "No workspace files available to preview."
-            lbl.remove_class("match")
-            lbl.remove_class("no-match")
+        if debounce:
 
-        lbl.update(msg)
-        if announce_change:
-            self.announce(msg)
+            def _run_debounced() -> None:
+                self._preview_debounce_timer = None
+                if not self.is_attached or generation != self._preview_generation:
+                    return
+                self._launch_preview_worker(
+                    generation=generation,
+                    draft=draft,
+                    selected_item=selected_item,
+                    announce_change=announce_change,
+                )
+
+            self._preview_debounce_timer = self.set_timer(
+                self.PREVIEW_DEBOUNCE_SECONDS, _run_debounced
+            )
+        else:
+            self._launch_preview_worker(
+                generation=generation,
+                draft=draft,
+                selected_item=selected_item,
+                announce_change=announce_change,
+            )
 
     def on_mount(self) -> None:
-        """Focus initial input on mount, seed compound clause if needed, and load workspace sample file options."""
+        """Focus initial input on mount, seed compound clause if needed, and start background workspace discovery."""
         super().on_mount()
         try:
             clauses_list = self.query_one("#compound-clauses-list", Vertical)
@@ -2895,21 +3145,26 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         except NoMatches:
             return
 
-        if not self._sample_options_seeded:
-            self._workspace_items = self._discover_workspace_files()
-            with contextlib.suppress(NoMatches):
-                sel_sample = self.query_one("#select-sample-file", Select)
-                options = [
-                    (rel_p, item_id) for item_id, _s, rel_p in self._workspace_items
-                ]
-                sel_sample.set_options(options)
-                self._sample_options_seeded = True
-
         self._mounted_ready = True
-        self._refresh_preview(announce_change=False)
         if self.focused is None:
             with contextlib.suppress(NoMatches):
                 self.query_one("#input-rule-pattern", Input).focus()
+
+        if not self._sample_options_seeded:
+            active_app: Any = None
+            with contextlib.suppress(ScreenStackError, AttributeError):
+                active_app = self.app
+            eff_settings = self.settings or getattr(active_app, "settings", None)
+            eff_base = self.base_dir or getattr(active_app, "base_dir", None)
+            eff_sources = self.source_dirs or getattr(active_app, "source_dirs", None)
+            self._discover_workspace_worker(eff_settings, eff_base, eff_sources)
+        else:
+            self._workspace_discovery_done = True
+            self._refresh_preview(announce_change=False)
+
+    def on_unmount(self) -> None:
+        """Cancel any pending preview debounce timers or in-flight workers on unmount."""
+        self._cancel_pending_preview()
 
     def _sync_rule_kind_visibility(self, raw_value: object) -> None:
         """Show or hide policy-specific fields based on rule category value."""
@@ -2951,20 +3206,6 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 )
                 self.add_clause_row(clause=seed_clause)
 
-    def _on_watched_rule_kind(self, value: object) -> None:
-        """Update policy field visibility and preview synchronously when rule kind mutates."""
-        self._sync_rule_kind_visibility(value)
-        self._refresh_preview(announce_change=False)
-
-    def _on_watched_match_mode(self, value: object) -> None:
-        """Update compound clause visibility and preview synchronously when match mode mutates."""
-        self._sync_match_mode_visibility(value)
-        self._refresh_preview(announce_change=False)
-
-    def _on_watched_draft_field(self, _value: object) -> None:
-        """Refresh live sample preview synchronously when a draft control value mutates."""
-        self._refresh_preview(announce_change=False)
-
     def add_clause_row(self, clause: dict[str, Any] | None = None) -> _PolicyClauseRow:
         """Mount a new condition clause row inside the compound clauses list."""
         clauses_list = self.query_one("#compound-clauses-list", Vertical)
@@ -2988,6 +3229,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         notify_message: str | None = None,
     ) -> None:
         """Display an inline validation error, announce it assertively, and optionally notify."""
+        self._suppress_preview_announce = True
         err_lbl = self.query_one("#lbl-rule-error", Label)
         err_lbl.update(message)
         err_lbl.add_class("visible")
@@ -3131,6 +3373,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     @on(Select.Changed, ".clause-op-select")
     def _on_preview_select_changed(self, event: Select.Changed) -> None:
         """Re-evaluate sample preview when policy type, clause dropdown, or sample file selection changes."""
+        sel_id = event.select.id or ""
+        if sel_id.startswith(("sel-clause-field-", "sel-clause-op-")):
+            for ancestor in event.select.ancestors:
+                if isinstance(ancestor, _PolicyClauseRow):
+                    pending_val = ancestor._pending_initial_select_values.pop(
+                        sel_id, None
+                    )
+                    if pending_val is not None and str(event.value) == pending_val:
+                        return
+                    break
         self._refresh_preview(announce_change=self._mounted_ready)
 
     @on(Input.Changed, "#input-rule-pattern")
@@ -3139,8 +3391,17 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     @on(Input.Changed, "#input-policy-action")
     @on(Input.Changed, ".clause-val-input")
     def _on_preview_input_changed(self, event: Input.Changed) -> None:
-        """Re-evaluate sample preview immediately as draft rule inputs change."""
-        self._refresh_preview(announce_change=self._mounted_ready)
+        """Validate syntax immediately and debounce background sample preview evaluation."""
+        inp_id = event.input.id or ""
+        if inp_id.startswith("input-clause-val-"):
+            for ancestor in event.input.ancestors:
+                if isinstance(ancestor, _PolicyClauseRow):
+                    pending_val = ancestor._pending_initial_input_value
+                    ancestor._pending_initial_input_value = None
+                    if pending_val is not None and event.value == pending_val:
+                        return
+                    break
+        self._refresh_preview(announce_change=self._mounted_ready, debounce=True)
 
     @on(Checkbox.Changed)
     def _on_preview_checkbox_changed(self, event: Checkbox.Changed) -> None:

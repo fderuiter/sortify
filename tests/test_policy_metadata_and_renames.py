@@ -796,6 +796,8 @@ def test_rule_editor_settings_modal_and_hazel_sortify_roundtrip(tmp_path):
             app.screen.query_one(
                 "#input-rule-rename-pattern", Input
             ).value = "{date}_{stem}{extension}"
+            await pilot.pause(0.25)
+            await app.workers.wait_for_complete()
             await pilot.pause()
             preview_ok = str(app.screen.query_one("#lbl-rule-preview", Label).render())
             assert "✓ MATCH" in preview_ok
@@ -1402,11 +1404,30 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
             modal = app.screen
             assert not modal._mounted_ready
             assert modal.query_one("#sel-rule-match-mode", Select).value == Select.NULL
+            assert modal.query_one("#select-sample-file", Select).disabled is True
             assert "Select.NULL" not in str(
                 modal.query_one("#lbl-rule-preview", Label).render()
             )
+            assert (
+                "scanning"
+                in str(modal.query_one("#lbl-rule-preview", Label).render()).lower()
+            )
+            assert modal._workspace_items == []
+
+            # Simulate delayed Select._on_mount and RuleEditModal.on_mount arriving
+            for sel in modal.query(Select):
+                orig_select_on_mount(sel, events.Mount())
+            orig_edit_on_mount(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert modal._mounted_ready
+            assert modal.query_one("#sel-rule-match-mode", Select).value == "simple"
+            assert modal.query_one("#select-sample-file", Select).disabled is False
 
             modal.query_one("#select-rule-kind", Select).value = "policy"
+            await pilot.pause()
             assert not modal.query_one("#policy-fields-container").has_class("hidden")
             modal.query_one("#select-policy-type", Select).value = "age"
             modal.query_one("#select-sample-file", Select).value = "old_statement.pdf"
@@ -1414,24 +1435,16 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
             modal.query_one(
                 "#input-rule-target", Input
             ).value = "Archive/{year}/{month}"
+            await pilot.pause(0.25)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
 
             preview_now = str(modal.query_one("#lbl-rule-preview", Label).render())
             assert "✓ MATCH" in preview_now
             assert "1 of 2" in preview_now
-
-            # Simulate delayed Select._on_mount and RuleEditModal.on_mount arriving
-            # after test/user already mutated Select.value.
-            for sel in modal.query(Select):
-                orig_select_on_mount(sel, events.Mount())
-            orig_edit_on_mount(modal)
-            assert modal._mounted_ready
-            assert modal.query_one("#sel-rule-match-mode", Select).value == "simple"
             assert (
                 modal.query_one("#select-sample-file", Select).value
                 == "old_statement.pdf"
-            )
-            assert "✓ MATCH" in str(
-                modal.query_one("#lbl-rule-preview", Label).render()
             )
 
             modal.dismiss(None)
