@@ -4,6 +4,7 @@ import contextlib
 import logging
 import math
 import os
+import time
 from typing import Any, cast
 
 from textual import on
@@ -31,6 +32,54 @@ from app.ui.widgets.density_slider import DensitySlider
 from app.ui.widgets.labeled_switch import LabeledSwitch
 
 logger = logging.getLogger(__name__)
+
+_MISSING = object()
+
+_SETTING_KEY_TO_WIDGET_ID: dict[str, str] = {
+    "PROTECTED_PATHS": "#input-protected",
+    "IGNORED_DIRS": "#input-ignored-dirs",
+    "IGNORED_EXTENSIONS": "#input-ignored",
+    "PROTECT_PROJECT_DIRS": "#switch-protect-project-dirs",
+    "RESPECT_SORTIFYIGNORE": "#switch-respect-sortifyignore",
+    "WATCH_DIRECTORIES": "#input-watch-directories",
+    "DEBOUNCE_DELAY": "#input-debounce-delay",
+    "MAX_DEBOUNCE_DELAY": "#input-max-debounce-delay",
+    "MAX_WORKERS": "#input-concurrency",
+    "MAX_FOLDERS": "#input-max-folders",
+    "MAX_DEPTH": "#input-max-depth",
+    "MAX_FEATURES": "#input-max-features",
+    "COHERENCE_THRESHOLD": "#input-coherence-threshold",
+    "SNAPSHOT_RETENTION_DAYS": "#input-snapshot-retention-days",
+    "MODEL_THREADS": "#input-model-threads",
+    "VISION_ENGINE": "#select-vision-engine",
+    "OCR_LANGUAGES": "#input-ocr-languages",
+    "OCR_GPU_ENABLED": "#switch-ocr-gpu-enabled",
+    "VISUAL_TIMEOUT": "#input-visual-timeout",
+    "IMAGE_MAX_DIMENSION": "#input-image-max-dimension",
+    "PDF_TEXT_DENSITY_THRESHOLD": "#input-pdf-density-threshold",
+    "AUDIO_GPU_ENABLED": "#switch-audio-gpu-enabled",
+    "AUDIO_MAX_WORKERS": "#input-audio-max-workers",
+    "TABULAR_MAX_SHEETS": "#input-tabular-max-sheets",
+    "TABULAR_MAX_ROWS": "#input-tabular-max-rows",
+    "TABULAR_MAX_CHARACTERS": "#input-tabular-max-characters",
+    "CONFLICT_POLICY": "#select-conflict-policy",
+    "MOVE_ERROR_POLICY": "#select-move-error-policy",
+    "DUPLICATE_ACTION": "#select-duplicate-action",
+    "DETECT_ORIGINAL_BY": "#select-detect-original-by",
+    "SORTING_STRATEGY": "#select-strategy",
+    "AI_ASSISTED_NAMING": "#switch-ai-assisted-naming",
+    "CLINICAL_SMART_RENAMING": "#switch-clinical-renaming",
+    "CONTEXTUAL_RENAMING": "#switch-contextual-renaming",
+    "RENAME_PATTERN": "#input-rename-pattern",
+    "AI_CONSENT_GRANTED": "#switch-ai-consent",
+    "SPEAK_ANNOUNCEMENTS": "#switch-speak-announcements",
+    "ENABLE_CHARACTER_KEY_SHORTCUTS": ("#switch-character-key-shortcuts"),
+    "CLEANUP_EMPTY_FOLDERS": "#switch-cleanup-empty-folders",
+    "PRESERVE_HIERARCHY": "#switch-preserve-hierarchy",
+    "SCAN_MAX_DEPTH": "#input-scan-max-depth",
+    "AUTO_QUARANTINE_RATINGS": "#switch-quarantine-critical",
+    "QUARANTINE_DIR_NAME": "#input-quarantine-dir",
+}
 
 
 def _is_select_blank(value: object) -> bool:
@@ -342,11 +391,14 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._staged_consent_revocation: bool = False
         self._ai_assisted_naming_touched: bool = False
         self._syncing_ai_switches: bool = False
+        self._pending_programmatic_ai_switch_values: list[bool] = []
         self._preserve_hierarchy_promoted_depth: bool = False
         self._syncing_scan_depth_promotion: bool = False
         self._pending_programmatic_scan_depths: list[str] = []
         self._scan_depth_edited_by_user: bool = False
         self._syncing_strategy_select: bool = False
+        self._pending_programmatic_strategy_values: list[str] = []
+        self._last_error_reported_at: float = 0.0
         self._remembered_ai_assisted_val: bool = bool(
             getattr(settings, "AI_ASSISTED_NAMING", False)
         )
@@ -1467,6 +1519,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if sw.parent is not None and isinstance(sw.parent, LabeledSwitch):
                 sw.parent.disabled = not enabled
             if value is not None:
+                if bool(sw.value) != bool(value):
+                    self._pending_programmatic_ai_switch_values.append(bool(value))
                 sw.value = value
         finally:
             self._syncing_ai_switches = False
@@ -1482,10 +1536,68 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         finally:
             self._syncing_scan_depth_promotion = False
 
+    @on(Input.Changed)
+    def _on_any_input_changed(self, event: Input.Changed) -> None:
+        """Clear stale validation error when the user edits any Input control."""
+        if self._syncing_scan_depth_promotion:
+            return
+        if (
+            event.input.id == "input-scan-max-depth"
+            and self._pending_programmatic_scan_depths
+            and event.value == self._pending_programmatic_scan_depths[0]
+        ):
+            return
+        event_time = getattr(event, "time", None)
+        if (
+            isinstance(event_time, (int, float))
+            and event_time < self._last_error_reported_at
+        ):
+            return
+        self._clear_settings_error()
+
+    @on(Select.Changed)
+    def _on_any_select_changed(self, event: Select.Changed) -> None:
+        """Clear stale validation error when the user changes any Select control."""
+        if self._syncing_strategy_select:
+            return
+        if (
+            event.select.id == "select-strategy"
+            and self._pending_programmatic_strategy_values
+            and event.value == self._pending_programmatic_strategy_values[0]
+        ):
+            self._pending_programmatic_strategy_values.pop(0)
+            return
+        event_time = getattr(event, "time", None)
+        if (
+            isinstance(event_time, (int, float))
+            and event_time < self._last_error_reported_at
+        ):
+            return
+        self._clear_settings_error()
+
+    @on(Switch.Changed)
+    def _on_any_switch_changed(self, event: Switch.Changed) -> None:
+        """Clear stale validation error when the user toggles any Switch control."""
+        if self._syncing_ai_switches:
+            return
+        if (
+            event.switch.id == "switch-ai-assisted-naming"
+            and self._pending_programmatic_ai_switch_values
+            and bool(event.value) == self._pending_programmatic_ai_switch_values[0]
+        ):
+            self._pending_programmatic_ai_switch_values.pop(0)
+            return
+        event_time = getattr(event, "time", None)
+        if (
+            isinstance(event_time, (int, float))
+            and event_time < self._last_error_reported_at
+        ):
+            return
+        self._clear_settings_error()
+
     @on(Switch.Changed, "#switch-preserve-hierarchy")
     def _on_preserve_hierarchy_changed(self, event: Switch.Changed) -> None:
         """Promote Max Scan Depth from 0 to 5 when Preserve Folder Hierarchy is toggled on."""
-        self._clear_settings_error()
         if not event.value:
             return
         try:
@@ -1502,7 +1614,6 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Input.Changed, "#input-scan-max-depth")
     def _on_scan_max_depth_changed(self, event: Input.Changed) -> None:
         """Track explicit user edits to Max Scan Depth."""
-        self._clear_settings_error()
         if self._syncing_scan_depth_promotion:
             return
         if (
@@ -1531,6 +1642,10 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
         selected_val = "default" if _is_select_blank(event.value) else str(event.value)
         if selected_val == "generative" and not self._generative_ready:
+            if event.select.value != self._last_valid_strategy:
+                self._pending_programmatic_strategy_values.append(
+                    self._last_valid_strategy
+                )
             self._syncing_strategy_select = True
             try:
                 cast(Select[str], event.select).value = self._last_valid_strategy
@@ -1698,12 +1813,16 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             val = int(raw)
         except ValueError:
-            self._report_settings_error(error_message.replace("{value}", raw))
+            self._report_settings_error(
+                error_message.replace("{value}", raw), widget_id=selector
+            )
             return None
         if (min_value is not None and val < min_value) or (
             max_value is not None and val > max_value
         ):
-            self._report_settings_error(error_message.replace("{value}", raw))
+            self._report_settings_error(
+                error_message.replace("{value}", raw), widget_id=selector
+            )
             return None
         return val
 
@@ -1723,23 +1842,34 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             val = float(raw)
         except ValueError:
-            self._report_settings_error(error_message.replace("{value}", raw))
+            self._report_settings_error(
+                error_message.replace("{value}", raw), widget_id=selector
+            )
             return None
         if not math.isfinite(val):
-            self._report_settings_error(error_message.replace("{value}", raw))
+            self._report_settings_error(
+                error_message.replace("{value}", raw), widget_id=selector
+            )
             return None
         if min_value is not None and (
             val <= min_value if exclusive_min else val < min_value
         ):
-            self._report_settings_error(error_message.replace("{value}", raw))
+            self._report_settings_error(
+                error_message.replace("{value}", raw), widget_id=selector
+            )
             return None
         if max_value is not None and val > max_value:
-            self._report_settings_error(error_message.replace("{value}", raw))
+            self._report_settings_error(
+                error_message.replace("{value}", raw), widget_id=selector
+            )
             return None
         return val
 
-    def _report_settings_error(self, message: str) -> None:
-        """Show inline validation error, contextual Help button, and screen-reader announcement."""
+    def _report_settings_error(
+        self, message: str, widget_id: str | None = None
+    ) -> None:
+        """Show inline validation error, focus invalid control/tab, and announce."""
+        self._last_error_reported_at = time.monotonic()
         help_url = f"{TROUBLESHOOTING_URL}#settings-configuration"
         self._show_help_button(help_url)
         from app.ui.notifications import notify
@@ -1749,8 +1879,78 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             err_lbl = self.query_one("#lbl-settings-error", Static)
             err_lbl.update(err_msg)
             err_lbl.remove_class("hidden")
+        if widget_id:
+            selector = widget_id if widget_id.startswith("#") else f"#{widget_id}"
+            with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                target = self.query_one(selector)
+                pane: TabPane | None = None
+                parent = getattr(target, "parent", None)
+                while parent is not None:
+                    if isinstance(parent, TabPane):
+                        pane = parent
+                        break
+                    parent = getattr(parent, "parent", None)
+                if pane is not None and pane.id:
+                    with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                        tabs = self.query_one("#settings-tabbed-content", TabbedContent)
+                        if tabs.active != pane.id:
+                            tabs.active = pane.id
+                scroll_fn = getattr(target, "scroll_visible", None)
+                if callable(scroll_fn):
+                    scroll_fn(animate=False)
+                focus_fn = getattr(target, "focus", None)
+                if callable(focus_fn):
+                    focus_fn()
         notify(err_msg, type="error", help_url=help_url)
         self.announce(err_msg, help_url=help_url)
+
+    def _dry_run_settings_model(
+        self, payload: dict[str, Any]
+    ) -> tuple[str, str | None] | None:
+        """Dry-run payload against a deep copy of ``self.settings._settings_model``.
+
+        Returns ``(error_message, widget_id)`` when model validation fails, or
+        ``None`` when validation succeeds (or no Pydantic model is attached).
+        """
+        model_obj = getattr(self.settings, "_settings_model", None)
+        model_copy_fn = getattr(model_obj, "model_copy", None)
+        if model_obj is None or not callable(model_copy_fn):
+            return None
+
+        from pydantic import ValidationError
+
+        candidate_model = model_copy_fn(deep=True)
+        ordered_keys = [
+            key
+            for key in payload
+            if key not in ("DEBOUNCE_DELAY", "MAX_DEBOUNCE_DELAY")
+        ]
+        current_max_deb = float(getattr(candidate_model, "MAX_DEBOUNCE_DELAY", 5.0))
+        incoming_max_deb = payload.get("MAX_DEBOUNCE_DELAY")
+        if (
+            isinstance(incoming_max_deb, (int, float))
+            and float(incoming_max_deb) >= current_max_deb
+        ):
+            debounce_order = ("MAX_DEBOUNCE_DELAY", "DEBOUNCE_DELAY")
+        else:
+            debounce_order = ("DEBOUNCE_DELAY", "MAX_DEBOUNCE_DELAY")
+        for deb_key in debounce_order:
+            if deb_key in payload:
+                ordered_keys.append(deb_key)
+
+        for key in ordered_keys:
+            if getattr(candidate_model, key, _MISSING) is _MISSING:
+                continue
+            try:
+                setattr(candidate_model, key, payload[key])
+            except ValidationError as exc:
+                first_err = (
+                    exc.errors()[0].get("msg", str(exc)) if exc.errors() else str(exc)
+                )
+                return f"{key}: {first_err}", _SETTING_KEY_TO_WIDGET_ID.get(key)
+            except ValueError as exc:
+                return f"{key}: {exc}", _SETTING_KEY_TO_WIDGET_ID.get(key)
+        return None
 
     @on(Button.Pressed, "#btn-save")
     def action_save(self) -> None:
@@ -1773,7 +1973,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             p_list = Settings.validate_protected_paths(expanded_p_list)
         except ValueError as e:
-            self._report_settings_error(str(e))
+            self._report_settings_error(str(e), widget_id="#input-protected")
             return
 
         i_str = self._read_input_text(
@@ -1789,7 +1989,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             i_list = Settings.validate_ignored_extensions(raw_i_list)
         except ValueError as e:
-            self._report_settings_error(str(e))
+            self._report_settings_error(str(e), widget_id="#input-ignored")
             return
 
         ign_dirs_raw = self._read_input_text(
@@ -1803,7 +2003,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             ign_dirs_list = Settings.validate_ignored_dirs(raw_ign_dirs)
         except ValueError as e:
-            self._report_settings_error(str(e))
+            self._report_settings_error(str(e), widget_id="#input-ignored-dirs")
             return
 
         protect_project_dirs = self._read_switch_value(
@@ -1851,7 +2051,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if strat == "generative" and not self._generative_ready:
             self._report_settings_error(
                 "Generative AI requires valid local GGUF weights configured via Model Manager "
-                "(GENERATIVE_MODEL_PATH) and optional ML extras ('smart-autosorter[ml]')."
+                "(GENERATIVE_MODEL_PATH) and optional ML extras ('smart-autosorter[ml]').",
+                widget_id="#select-strategy",
             )
             return
 
@@ -1898,7 +2099,10 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 )
             validate_target_path(q_dir_str, keyword="QUARANTINE_DIR_NAME")
         except ValueError as e:
-            self._report_settings_error(f"Invalid quarantine folder name: {e}")
+            self._report_settings_error(
+                f"Invalid quarantine folder name: {e}",
+                widget_id="#input-quarantine-dir",
+            )
             return
 
         existing_ratings_upper = {
@@ -1965,10 +2169,9 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
             else:
                 self._report_settings_error(
-                    "Max Scan Depth must be at least 1 when Preserve Folder Hierarchy is enabled."
+                    "Max Scan Depth must be at least 1 when Preserve Folder Hierarchy is enabled.",
+                    widget_id="#input-scan-max-depth",
                 )
-                with contextlib.suppress(NoMatches, LookupError, AttributeError):
-                    self.query_one("#input-scan-max-depth", Input).focus()
                 return
 
         rename_pat_raw = self._read_input_text(
@@ -1986,16 +2189,10 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             ):
                 self._report_settings_error(
                     "Default rename template cannot contain path separators, '..', "
-                    "null bytes, or illegal filename characters."
+                    "null bytes, or illegal filename characters.",
+                    widget_id="#input-rename-pattern",
                 )
                 return
-
-        if not ai_consent and (
-            self._staged_consent_revocation
-            or getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
-        ):
-            self._staged_consent_revocation = False
-            self._execute_scrub_and_purge()
 
         sw_ai_assisted_val = self._read_switch_value(
             "#switch-ai-assisted-naming", "AI_ASSISTED_NAMING", default=False
@@ -2017,13 +2214,15 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     continue
                 if any(ch in cleaned for ch in ("*", "?", "[", "]")):
                     self._report_settings_error(
-                        f"Wildcard characters are not allowed in watched directory: '{cleaned}'"
+                        f"Wildcard characters are not allowed in watched directory: '{cleaned}'",
+                        widget_id="#input-watch-directories",
                     )
                     return
                 expanded = os.path.expanduser(cleaned)
                 if not os.path.isabs(expanded):
                     self._report_settings_error(
-                        f"Watched directory must be an absolute path: '{cleaned}'"
+                        f"Watched directory must be an absolute path: '{cleaned}'",
+                        widget_id="#input-watch-directories",
                     )
                     return
                 norm_w = os.path.abspath(expanded)
@@ -2056,7 +2255,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         if debounce_delay > max_debounce_delay:
             self._report_settings_error(
-                "Invalid daemon debounce timing: Debounce delay cannot exceed Max Debounce delay."
+                "Invalid daemon debounce timing: Debounce delay cannot exceed Max Debounce delay.",
+                widget_id="#input-debounce-delay",
             )
             return
 
@@ -2069,7 +2269,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
         if move_error_policy not in ("rollback", "partial_commit"):
             self._report_settings_error(
-                "Move Error Policy must be 'rollback' or 'partial_commit'."
+                "Move Error Policy must be 'rollback' or 'partial_commit'.",
+                widget_id="#select-move-error-policy",
             )
             return
 
@@ -2133,7 +2334,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             vision_engine = Settings.validate_vision_engine(vision_engine_raw)
         except ValueError as err:
-            self._report_settings_error(str(err))
+            self._report_settings_error(str(err), widget_id="#select-vision-engine")
             return
 
         ocr_languages_raw = self._read_input_text(
@@ -2142,7 +2343,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         try:
             ocr_languages = Settings.validate_ocr_languages(ocr_languages_raw)
         except ValueError as err:
-            self._report_settings_error(str(err))
+            self._report_settings_error(str(err), widget_id="#input-ocr-languages")
             return
 
         ocr_gpu_enabled = self._read_switch_value(
@@ -2214,7 +2415,6 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if tabular_max_characters is None:
             return
 
-        self._clear_settings_error()
         res = {
             "PROTECTED_PATHS": p_list,
             "IGNORED_DIRS": ign_dirs_list,
@@ -2260,6 +2460,21 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "AUTO_QUARANTINE_RATINGS": auto_quarantine_ratings,
             "QUARANTINE_DIR_NAME": q_dir_str,
         }
+
+        dry_run_err = self._dry_run_settings_model(res)
+        if dry_run_err is not None:
+            err_msg, widget_id = dry_run_err
+            self._report_settings_error(err_msg, widget_id=widget_id)
+            return
+
+        if not ai_consent and (
+            self._staged_consent_revocation
+            or getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
+        ):
+            self._staged_consent_revocation = False
+            self._execute_scrub_and_purge()
+
+        self._clear_settings_error()
         self.announce("Saved application settings.")
         self.dismiss(res)
 
