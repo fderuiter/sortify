@@ -121,6 +121,7 @@ def test_multi_user_isolation_startup_no_crash(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.real_abandoned_sessions
 async def test_session_recovery_scans_only_active_user_root(monkeypatch, tmp_path):
     """Verify find_abandoned_sessions restricts scanning strictly to the active user's session root."""
     monkeypatch.delenv("AUTOSORTER_APP_DIR", raising=False)

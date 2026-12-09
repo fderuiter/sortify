@@ -17,16 +17,6 @@ from app.ui.modals.settings import SettingsModal
 from app.ui.tui import AutoSorterTUI
 
 
-@pytest.fixture(autouse=True)
-def mock_abandoned_sessions(monkeypatch):
-    """Prevent session recovery modals from interrupting TUI tests."""
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 def test_disabled_keyword_rules_schema_validation(tmp_path):
     """Verify Settings and AppSettings validate and persist DISABLED_KEYWORD_RULES."""
     settings_file = tmp_path / "settings.json"
