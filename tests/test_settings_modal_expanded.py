@@ -359,3 +359,163 @@ def test_extraction_tab_responsive_layout(
             assert box.region.width <= size[0]
 
     asyncio.run(_run())
+
+
+def test_settings_modal_missing_widget_fallbacks(tmp_path: Path) -> None:
+    """Private read and parse helpers fall back to self.settings when widgets are absent."""
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.OCR_GPU_ENABLED = True
+    settings.MOVE_ERROR_POLICY = "partial_commit"
+    settings.OCR_LANGUAGES = "en,fr"
+    settings.MAX_WORKERS = 16
+    settings.MAX_FOLDERS = 25
+    settings.PDF_TEXT_DENSITY_THRESHOLD = 0
+    settings.COHERENCE_THRESHOLD = 0.75
+    settings.DEBOUNCE_DELAY = 1.25
+
+    # Unmounted SettingsModal raises NoMatches on query_one, exercising all fallback paths
+    modal = SettingsModal(settings)
+
+    assert (
+        modal._read_switch_value(
+            "#switch-ocr-gpu-enabled", "OCR_GPU_ENABLED", default=False
+        )
+        is True
+    )
+    assert modal._read_switch_value("#switch-missing", default=True) is True
+    assert (
+        modal._read_select_setting(
+            "#select-move-error-policy", "MOVE_ERROR_POLICY", "rollback"
+        )
+        == "partial_commit"
+    )
+    assert (
+        modal._read_input_text("#input-ocr-languages", "OCR_LANGUAGES", default="en")
+        == "en,fr"
+    )
+    assert (
+        modal._read_input_text("#input-missing", default="fallback_val")
+        == "fallback_val"
+    )
+    assert (
+        modal._parse_int_setting(
+            "#input-concurrency",
+            "MAX_WORKERS",
+            default=4,
+            min_value=1,
+            max_value=64,
+            error_message="Worker concurrency must be between 1 and 64.",
+        )
+        == 16
+    )
+    assert (
+        modal._parse_int_setting(
+            "#input-max-folders",
+            "MAX_FOLDERS",
+            default=12,
+            min_value=1,
+            max_value=50,
+            error_message="Max folders must be between 1 and 50.",
+        )
+        == 25
+    )
+    assert (
+        modal._parse_int_setting(
+            "#input-pdf-density-threshold",
+            "PDF_TEXT_DENSITY_THRESHOLD",
+            default=50,
+            min_value=0,
+            error_message="PDF text density threshold must be non-negative.",
+        )
+        == 0
+    )
+    assert modal._parse_float_setting(
+        "#input-coherence-threshold",
+        "COHERENCE_THRESHOLD",
+        default=0.5,
+        min_value=0.0,
+        max_value=1.0,
+        error_message="Coherence Threshold must be a number between 0.0 and 1.0.",
+    ) == pytest.approx(0.75)
+    assert modal._parse_float_setting(
+        "#input-debounce-delay",
+        "DEBOUNCE_DELAY",
+        default=0.6,
+        min_value=0.0,
+        exclusive_min=True,
+        error_message="Invalid daemon debounce timing: Debounce delays must be greater than 0.",
+    ) == pytest.approx(1.25)
+
+
+@pytest.mark.parametrize(
+    ("widget_id", "bad_value", "expected_substr"),
+    [
+        ("#input-concurrency", "0", "Worker concurrency"),
+        ("#input-concurrency", "65", "Worker concurrency"),
+        ("#input-max-folders", "0", "Max folders"),
+        ("#input-max-folders", "51", "Max folders"),
+        ("#input-pdf-density-threshold", "-1", "PDF text density threshold"),
+        ("#input-debounce-delay", "nan", "Invalid daemon debounce timing"),
+        ("#input-max-debounce-delay", "inf", "Invalid daemon debounce timing"),
+    ],
+)
+def test_numeric_helper_invalid_boundaries_block_save(
+    tmp_path: Path, widget_id: str, bad_value: str, expected_substr: str
+) -> None:
+    """Out-of-range MAX_WORKERS, MAX_FOLDERS, PDF_TEXT_DENSITY_THRESHOLD, and non-finite debounce block save."""
+
+    async def _run() -> None:
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 38)) as pilot:
+            app.action_open_settings()
+            modal = await _wait_for_modal(app, pilot)
+            modal.query_one(widget_id, Input).value = bad_value
+            await pilot.pause()
+
+            modal.query_one("#btn-save", Button).press()
+            await pilot.pause()
+
+            assert isinstance(app.screen, SettingsModal)
+            err_lbl = modal.query_one("#lbl-settings-error", Static)
+            assert not err_lbl.has_class("hidden")
+            assert expected_substr.lower() in str(err_lbl.render()).lower()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("workers", "folders", "density"),
+    [
+        (1, 1, 0),
+        (64, 50, 500),
+    ],
+)
+def test_numeric_helper_valid_boundaries_save(
+    tmp_path: Path, workers: int, folders: int, density: int
+) -> None:
+    """Lower and upper boundary values for MAX_WORKERS, MAX_FOLDERS, and PDF_TEXT_DENSITY_THRESHOLD save."""
+
+    async def _run() -> None:
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 38)) as pilot:
+            app.action_open_settings()
+            modal = await _wait_for_modal(app, pilot)
+            modal.query_one("#input-concurrency", Input).value = str(workers)
+            modal.query_one("#input-max-folders", Input).value = str(folders)
+            modal.query_one("#input-pdf-density-threshold", Input).value = str(density)
+            await pilot.pause()
+
+            modal.query_one("#btn-save", Button).press()
+            for _ in range(5):
+                await pilot.pause()
+                if not isinstance(app.screen, SettingsModal):
+                    break
+
+            assert not isinstance(app.screen, SettingsModal)
+            assert settings.MAX_WORKERS == workers
+            assert settings.MAX_FOLDERS == folders
+            assert settings.PDF_TEXT_DENSITY_THRESHOLD == density
+
+    asyncio.run(_run())

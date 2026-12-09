@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+import app.core.analyzer_strategies as analyzer_strategies
 from app.core.analyzer_strategies import (
     _NON_TEXT_MEDIA_EXTS,
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
+    _configure_worker_runtime,
+    _execute_worker_clustering_request,
     _is_supported_text_filepath,
     _send_worker_ipc_response,
     _unpack_worker_ipc_payload,
     decrypt_ipc_payload,
+    encrypt_ipc_payload,
+    recursive_kmeans_worker_main,
 )
-from app.core.crypto import EphemeralSessionCrypto
+from app.core.crypto import EphemeralSessionCrypto, VectorBuffer
+from app.core.domain_contracts import CorpusPreFetchBatchModel
 
 
 class TestWorkerIPCHelpers:
@@ -140,6 +148,440 @@ class TestWorkerIPCHelpers:
             "status": "success"
         }
         assert items[1] == {"status": "ok"}
+
+    def test_configure_worker_runtime_sets_env_torch_and_priority(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        for var in (
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "VECLIB_MAXIMUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+        torch_calls: list[int] = []
+        fake_torch = SimpleNamespace(set_num_threads=lambda n: torch_calls.append(n))
+        monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+        priority_calls: list[bool] = []
+        monkeypatch.setattr(
+            "app.core.semantic_embeddings.set_low_priority",
+            lambda: priority_calls.append(True),
+        )
+
+        configured = _configure_worker_runtime(3)
+
+        assert configured == 3
+        for var in (
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "VECLIB_MAXIMUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ):
+            assert os.environ[var] == "3"
+        assert torch_calls == [3]
+        assert priority_calls == [True]
+
+    def test_configure_worker_runtime_resolves_registry_and_falls_back(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "app.core.semantic_embeddings.set_low_priority", lambda: None
+        )
+
+        fake_registry = SimpleNamespace(get_thread_limit=lambda: 4)
+        monkeypatch.setattr(
+            "app.core.shared_registry.SharedModelRegistry.get_instance",
+            classmethod(lambda cls: fake_registry),
+        )
+        assert _configure_worker_runtime(None) == 4
+        assert os.environ["OMP_NUM_THREADS"] == "4"
+
+        def _raise_runtime(_cls: Any) -> Any:
+            raise RuntimeError("registry unavailable")
+
+        monkeypatch.setattr(
+            "app.core.shared_registry.SharedModelRegistry.get_instance",
+            classmethod(_raise_runtime),
+        )
+        assert _configure_worker_runtime(None) == 2
+        assert os.environ["OMP_NUM_THREADS"] == "2"
+
+    def test_execute_worker_clustering_request_zeros_buffers_and_unloads_non_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        captured_buffers: list[VectorBuffer] = []
+        captured_state: dict[str, Any] = {}
+        unload_calls: list[bool] = []
+
+        class FakeNonDefaultStrategy:
+            def __init__(self) -> None:
+                self.db: Any = "should-be-cleared"
+                self.base_dir: Any = "should-be-cleared"
+                self.pre_fetched_corpus: Any = None
+                self.model_path: Any = None
+                self.stop_words: set[str] = set()
+                self.max_folders: int = 0
+                self.max_depth: int = 0
+                self.max_features: int = 0
+                self._error: float = 0.0
+                self._vector_map: dict[str, Any] = {}
+                self.is_degraded: bool = True
+                self.degradation_state: str = "DEGRADED"
+                self.degradation_reason: str | None = "fallback"
+                self.suggested_recovery_action: str | None = "RETRY"
+
+            def _cluster_recursive(
+                self, filenames: list[str], documents: list[str], depth: int = 1
+            ) -> dict[str, Any]:
+                captured_state["db"] = self.db
+                captured_state["base_dir"] = self.base_dir
+                captured_state["model_path"] = self.model_path
+                captured_state["corpus"] = self.pre_fetched_corpus
+                captured_state["stop_words"] = self.stop_words
+                captured_state["depth"] = depth
+                for vb in self._vector_map.values():
+                    if isinstance(vb, VectorBuffer):
+                        captured_buffers.append(vb)
+                self._error = 0.25
+                return {"Cluster": dict(zip(filenames, documents))}
+
+            def unload(self) -> None:
+                unload_calls.append(True)
+
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "FakeNonDefaultStrategy",
+            FakeNonDefaultStrategy,
+            raising=False,
+        )
+
+        corpus = CorpusPreFetchBatchModel(historical_samples=[], centroids={})
+        res = _execute_worker_clustering_request(
+            {
+                "filenames": ["a.txt", "b.txt"],
+                "documents": ["alpha", "beta"],
+                "max_folders": 2,
+                "stop_words": ["the"],
+                "max_depth": 4,
+                "max_features": 2,
+                "pre_fetched_vectors": [[0.1, 0.2], [0.3, 0.4]],
+                "strategy_class_name": "FakeNonDefaultStrategy",
+                "has_model_path": True,
+                "model_path": "/tmp/custom.gguf",
+                "pre_fetched_corpus": corpus,
+            }
+        )
+
+        assert res == {
+            "status": "success",
+            "plan": {"Cluster": {"a.txt": "alpha", "b.txt": "beta"}},
+            "error": 0.25,
+            "is_degraded": True,
+            "degradation_state": "DEGRADED",
+            "degradation_reason": "fallback",
+            "suggested_recovery_action": "RETRY",
+        }
+        assert captured_state["db"] is None
+        assert captured_state["base_dir"] is None
+        assert captured_state["model_path"] == "/tmp/custom.gguf"
+        assert captured_state["corpus"] is corpus
+        assert captured_state["stop_words"] == {"the"}
+        assert captured_state["depth"] == 1
+        assert len(captured_buffers) == 2
+        assert all(len(vb) == 0 for vb in captured_buffers)
+        assert unload_calls == [True]
+
+    def test_execute_worker_clustering_request_cleans_up_on_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        captured_buffers: list[VectorBuffer] = []
+        unload_calls: list[bool] = []
+
+        class FailingStrategy:
+            def __init__(self) -> None:
+                self.db: Any = None
+                self.base_dir: Any = None
+                self.pre_fetched_corpus: Any = None
+                self.stop_words: set[str] = set()
+                self.max_folders: int = 0
+                self.max_depth: int = 0
+                self.max_features: int = 0
+                self._error: float = 0.0
+                self._vector_map: dict[str, Any] = {}
+
+            def _cluster_recursive(
+                self, _filenames: list[str], _documents: list[str], depth: int = 1
+            ) -> dict[str, Any]:
+                for vb in self._vector_map.values():
+                    if isinstance(vb, VectorBuffer):
+                        captured_buffers.append(vb)
+                raise RuntimeError("clustering boom")
+
+            def unload(self) -> None:
+                unload_calls.append(True)
+
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "FailingStrategy",
+            FailingStrategy,
+            raising=False,
+        )
+
+        with pytest.raises(RuntimeError, match="clustering boom"):
+            _execute_worker_clustering_request(
+                {
+                    "filenames": ["a.txt"],
+                    "documents": ["alpha"],
+                    "max_folders": 2,
+                    "pre_fetched_vectors": [[0.5, 0.6]],
+                    "strategy_class_name": "FailingStrategy",
+                }
+            )
+
+        assert len(captured_buffers) == 1
+        assert len(captured_buffers[0]) == 0
+        assert unload_calls == [True]
+
+    def test_recursive_kmeans_worker_main_one_shot_pipe_delegates_to_helpers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        crypto = EphemeralSessionCrypto()
+        assert crypto.session_key is not None
+        payload = {
+            "filenames": ["a.txt"],
+            "documents": ["alpha"],
+            "max_folders": 2,
+            "thread_limit": 3,
+        }
+        encrypted_in = encrypt_ipc_payload(payload, crypto.session_key)
+
+        sent: list[bytes] = []
+        closed = False
+
+        class DummyPipe:
+            def recv_bytes(self) -> bytes:
+                return encrypted_in
+
+            def send_bytes(self, raw: bytes) -> None:
+                sent.append(raw)
+
+            def close(self) -> None:
+                nonlocal closed
+                closed = True
+
+        runtime_calls: list[int | None] = []
+        exec_calls: list[dict[str, Any]] = []
+        exit_codes: list[int] = []
+
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "_configure_worker_runtime",
+            lambda limit: runtime_calls.append(limit) or 3,
+        )
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "_execute_worker_clustering_request",
+            lambda req: (
+                exec_calls.append(req)
+                or {"status": "success", "plan": {"A": {}}, "error": 0.0}
+            ),
+        )
+        monkeypatch.setattr(os, "_exit", lambda code: exit_codes.append(code))
+
+        recursive_kmeans_worker_main(DummyPipe(), crypto.session_key)
+
+        assert runtime_calls == [3]
+        assert exec_calls == [payload]
+        assert closed is True
+        assert exit_codes == [0]
+        assert len(sent) == 1
+        assert decrypt_ipc_payload(sent[0], crypto.session_key) == {
+            "status": "success",
+            "plan": {"A": {}},
+            "error": 0.0,
+        }
+
+    def test_recursive_kmeans_worker_main_one_shot_pipe_recv_error_sends_exact_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        crypto = EphemeralSessionCrypto()
+        assert crypto.session_key is not None
+        sent: list[bytes] = []
+        exit_codes: list[int] = []
+
+        class BrokenRecvPipe:
+            def recv_bytes(self) -> bytes:
+                raise EOFError("pipe closed early")
+
+            def send_bytes(self, raw: bytes) -> None:
+                sent.append(raw)
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr(os, "_exit", lambda code: exit_codes.append(code))
+
+        recursive_kmeans_worker_main(BrokenRecvPipe(), crypto.session_key)
+
+        assert len(sent) == 1
+        assert decrypt_ipc_payload(sent[0], crypto.session_key) == {
+            "status": "error",
+            "message": "Failed receiving IPC payload: pipe closed early",
+        }
+        assert 0 in exit_codes
+
+    def test_recursive_kmeans_worker_main_one_shot_queue_delegates_to_helpers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        crypto = EphemeralSessionCrypto()
+        assert crypto.session_key is not None
+        payload = {
+            "filenames": ["a.txt"],
+            "documents": ["alpha"],
+            "max_folders": 2,
+            "thread_limit": 2,
+        }
+        encrypted_in = encrypt_ipc_payload(payload, crypto.session_key)
+
+        class DummyInQueue:
+            def get(self) -> bytes:
+                return encrypted_in
+
+        out_items: list[Any] = []
+        out_closed = False
+        out_joined = False
+
+        class DummyOutQueue:
+            def put(self, item: Any) -> None:
+                out_items.append(item)
+
+            def close(self) -> None:
+                nonlocal out_closed
+                out_closed = True
+
+            def join_thread(self) -> None:
+                nonlocal out_joined
+                out_joined = True
+
+        runtime_calls: list[int | None] = []
+        exec_calls: list[dict[str, Any]] = []
+        exit_codes: list[int] = []
+
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "_configure_worker_runtime",
+            lambda limit: runtime_calls.append(limit) or 2,
+        )
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "_execute_worker_clustering_request",
+            lambda req: (
+                exec_calls.append(req)
+                or {"status": "success", "plan": {"Q": {}}, "error": 0.0}
+            ),
+        )
+        monkeypatch.setattr(os, "_exit", lambda code: exit_codes.append(code))
+
+        recursive_kmeans_worker_main(
+            DummyInQueue(), DummyOutQueue(), crypto.session_key
+        )
+
+        assert runtime_calls == [2]
+        assert exec_calls == [payload]
+        assert out_closed is True
+        assert out_joined is True
+        assert exit_codes == [0]
+        assert len(out_items) == 1
+        assert isinstance(out_items[0], bytes)
+        assert decrypt_ipc_payload(out_items[0], crypto.session_key) == {
+            "status": "success",
+            "plan": {"Q": {}},
+            "error": 0.0,
+        }
+
+    def test_recursive_kmeans_worker_main_direct_call_zeros_buffers_and_unloads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        captured_buffers: list[VectorBuffer] = []
+        unload_calls: list[bool] = []
+        runtime_calls: list[int | None] = []
+        exit_codes: list[int] = []
+
+        class DirectCallStrategy:
+            def __init__(self) -> None:
+                self.db: Any = None
+                self.base_dir: Any = None
+                self.pre_fetched_corpus: Any = None
+                self.stop_words: set[str] = set()
+                self.max_folders: int = 0
+                self.max_depth: int = 0
+                self.max_features: int = 0
+                self._error: float = 0.0
+                self._vector_map: dict[str, Any] = {}
+
+            def _cluster_recursive(
+                self, filenames: list[str], _documents: list[str], depth: int = 1
+            ) -> dict[str, Any]:
+                for vb in self._vector_map.values():
+                    if isinstance(vb, VectorBuffer):
+                        captured_buffers.append(vb)
+                return {"Direct": dict.fromkeys(filenames, depth)}
+
+            def unload(self) -> None:
+                unload_calls.append(True)
+
+        out_items: list[Any] = []
+
+        class DummyOutQueue:
+            def put(self, item: Any) -> None:
+                out_items.append(item)
+
+            def close(self) -> None:
+                pass
+
+            def join_thread(self) -> None:
+                pass
+
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "DirectCallStrategy",
+            DirectCallStrategy,
+            raising=False,
+        )
+        monkeypatch.setattr(
+            analyzer_strategies,
+            "_configure_worker_runtime",
+            lambda limit: runtime_calls.append(limit) or 1,
+        )
+        monkeypatch.setattr(os, "_exit", lambda code: exit_codes.append(code))
+
+        corpus = CorpusPreFetchBatchModel(historical_samples=[], centroids={})
+        recursive_kmeans_worker_main(
+            ["a.txt"],
+            ["alpha"],
+            2,
+            stop_words={"the"},
+            max_depth=3,
+            max_features=2,
+            pre_fetched_vectors=[[0.7, 0.8]],
+            output_queue=DummyOutQueue(),
+            strategy_class_name="DirectCallStrategy",
+            thread_limit=1,
+            pre_fetched_corpus=corpus,
+        )
+
+        assert runtime_calls == [1]
+        assert exit_codes == []
+        assert len(captured_buffers) == 1
+        assert len(captured_buffers[0]) == 0
+        assert unload_calls == [True]
+        assert len(out_items) == 1
+        assert out_items[0]["status"] == "success"
+        assert out_items[0]["plan"] == {"Direct": {"a.txt": 1}}
 
 
 class TestRecursiveKMeansHelpers:

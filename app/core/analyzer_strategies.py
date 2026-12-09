@@ -1005,10 +1005,6 @@ def recursive_kmeans_worker_main(
     session_key: bytes | str | None = None,
 ):
     """Worker process main loop that handles core recursive KMeans mathematical clustering calculations."""
-    import logging
-    import os
-    import sys
-
     is_pipe = hasattr(filenames_or_input_queue, "recv_bytes")
     if (
         is_pipe
@@ -1035,10 +1031,7 @@ def recursive_kmeans_worker_main(
     out_q = None
     conn = None
     key = None
-    strategy = None
-    vector_buffers = []
-    has_model_path = False
-    worker_model_path = None
+    payload: dict[str, Any] | None = None
 
     try:
         if is_pipe:
@@ -1058,123 +1051,32 @@ def recursive_kmeans_worker_main(
                 if is_ipc or is_pipe:
                     os._exit(0)
                 return
-
-            unpacked = _unpack_worker_ipc_payload(payload)
-            filenames = unpacked["filenames"]
-            documents = unpacked["documents"]
-            max_folders = unpacked["max_folders"]
-            stop_words = unpacked["stop_words"]
-            max_depth = unpacked["max_depth"]
-            max_features = unpacked["max_features"]
-            pre_fetched_vectors = unpacked["pre_fetched_vectors"]
-            strategy_class_name = unpacked["strategy_class_name"]
-            thread_limit = unpacked["thread_limit"]
-            has_model_path = unpacked["has_model_path"]
-            worker_model_path = unpacked["worker_model_path"]
-            pre_fetched_corpus = unpacked["pre_fetched_corpus"]
         elif is_ipc:
             input_q = filenames_or_input_queue
             out_q = documents_or_output_queue
             key = max_folders_or_key if session_key is None else session_key
             raw_encrypted = input_q.get()
             payload = decrypt_ipc_payload(raw_encrypted, cast("bytes | str", key))
-
-            unpacked = _unpack_worker_ipc_payload(payload)
-            filenames = unpacked["filenames"]
-            documents = unpacked["documents"]
-            max_folders = unpacked["max_folders"]
-            stop_words = unpacked["stop_words"]
-            max_depth = unpacked["max_depth"]
-            max_features = unpacked["max_features"]
-            pre_fetched_vectors = unpacked["pre_fetched_vectors"]
-            strategy_class_name = unpacked["strategy_class_name"]
-            thread_limit = unpacked["thread_limit"]
-            has_model_path = unpacked["has_model_path"]
-            worker_model_path = unpacked["worker_model_path"]
-            pre_fetched_corpus = unpacked["pre_fetched_corpus"]
         else:
-            filenames = filenames_or_input_queue
-            documents = documents_or_output_queue
-            max_folders = max_folders_or_key
             out_q = output_queue
             key = session_key
-            has_model_path = False
-            worker_model_path = None
+            payload = {
+                "filenames": filenames_or_input_queue,
+                "documents": documents_or_output_queue,
+                "max_folders": max_folders_or_key,
+                "stop_words": stop_words,
+                "max_depth": max_depth,
+                "max_features": max_features,
+                "pre_fetched_vectors": pre_fetched_vectors,
+                "strategy_class_name": strategy_class_name,
+                "thread_limit": thread_limit,
+                "has_model_path": False,
+                "model_path": None,
+                "pre_fetched_corpus": pre_fetched_corpus,
+            }
 
-        # 1. Respect configured CPU thread limits from global registry
-        if thread_limit is None:
-            try:
-                from app.core.shared_registry import SharedModelRegistry
-
-                thread_limit = SharedModelRegistry.get_instance().get_thread_limit()
-            except Exception:
-                thread_limit = 2
-
-        # Set thread limits for all math/vector libraries
-        limit_str = str(thread_limit)
-        os.environ["OMP_NUM_THREADS"] = limit_str
-        os.environ["MKL_NUM_THREADS"] = limit_str
-        os.environ["OPENBLAS_NUM_THREADS"] = limit_str
-        os.environ["VECLIB_MAXIMUM_THREADS"] = limit_str
-        os.environ["NUMEXPR_NUM_THREADS"] = limit_str
-
-        if "torch" in sys.modules:
-            try:
-                sys.modules["torch"].set_num_threads(thread_limit)
-            except Exception:
-                pass
-
-        # 2. Priority management
-        try:
-            from app.core.semantic_embeddings import set_low_priority
-
-            set_low_priority()
-        except Exception:
-            pass
-
-        # 3. Create the appropriate strategy instance and execute calculations
-        strategy_cls = globals().get(strategy_class_name)
-        if strategy_cls is not None:
-            strategy = strategy_cls()
-        else:
-            strategy = RecursiveKMeansStrategy()
-
-        # Prevent DB access in child process
-        strategy.db = None
-        strategy.base_dir = None
-        strategy.pre_fetched_corpus = pre_fetched_corpus
-        if has_model_path:
-            strategy.model_path = worker_model_path
-
-        # Callers always supply these, either directly or in the IPC payload.
-        strategy.stop_words = cast(set, stop_words)
-        strategy.max_folders = cast(int, max_folders)
-        strategy.max_depth = max_depth
-        strategy.max_features = max_features
-        strategy._error = 0.0
-
-        if pre_fetched_vectors is not None:
-            vector_buffers = [
-                VectorBuffer(v) if v is not None else None for v in pre_fetched_vectors
-            ]
-            strategy._vector_map = dict(zip(filenames, vector_buffers))
-        else:
-            strategy._vector_map = {}
-
-        # Perform the actual clustering calculation
-        plan = strategy._cluster_recursive(filenames, cast(list, documents), depth=1)
-
-        res_data = {
-            "status": "success",
-            "plan": plan,
-            "error": strategy._error,
-            "is_degraded": getattr(strategy, "is_degraded", False),
-            "degradation_state": getattr(strategy, "degradation_state", "HEALTHY"),
-            "degradation_reason": getattr(strategy, "degradation_reason", None),
-            "suggested_recovery_action": getattr(
-                strategy, "suggested_recovery_action", None
-            ),
-        }
+        _configure_worker_runtime(payload.get("thread_limit"))
+        res_data = _execute_worker_clustering_request(payload)
         _send_worker_ipc_response(
             res_data,
             conn=conn,
@@ -1197,19 +1099,7 @@ def recursive_kmeans_worker_main(
             suppress_send_errors=True,
         )
     finally:
-        # Guarantee memory zeroing of vector byte buffers on completion or failure
-        try:
-            zero_vector_buffer(vector_buffers)
-        except Exception:
-            pass
-        try:
-            if strategy is not None:
-                strategy.pre_fetched_corpus = None
-                if hasattr(strategy, "_vector_map") and strategy._vector_map:
-                    zero_vector_buffer(strategy._vector_map)
-                    strategy._vector_map.clear()
-        except Exception:
-            pass
+        payload = None
         pre_fetched_corpus = None
         key = None
         if out_q is not None:
@@ -1219,8 +1109,6 @@ def recursive_kmeans_worker_main(
             except Exception:
                 pass
         if is_ipc or is_pipe:
-            import os
-
             os._exit(0)
 
 

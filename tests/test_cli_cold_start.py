@@ -145,4 +145,72 @@ def test_cli_lazy_exports_remain_accessible() -> None:
     assert quarantine_cli.QuarantineInterceptorService.__name__ == (
         "QuarantineInterceptorService"
     )
+    assert callable(quarantine_cli.acquire_services)
+    assert callable(model_cli.is_onnxruntime_available)
     assert callable(model_cli.provision_model_cli)
+
+
+def test_pruned_cli_lazy_exports_raise_attribute_error() -> None:
+    """Removed unused lazy exports raise AttributeError while active seams remain intact."""
+    import app.cli.ledger_cli as ledger_cli
+    import app.cli.model_cli as model_cli
+    import app.cli.quarantine_cli as quarantine_cli
+    import app.cli.rules_cli as rules_cli
+
+    assert not hasattr(rules_cli, "__getattr__")
+    assert not hasattr(ledger_cli, "__getattr__")
+    assert not hasattr(quarantine_cli, "_resolve_app_settings_cls")
+
+    removed_exports = [
+        (
+            rules_cli,
+            (
+                "AppSettings",
+                "normalize_folder_scope_key",
+                "resolve_cli_settings_filepath",
+                "ImportResult",
+                "RuleConflict",
+                "RuleConflictAnalyzer",
+                "get_rule_importer",
+                "build_starter_template_import_result",
+                "build_starter_template_preview_rows",
+                "export_active_rules",
+                "get_starter_template_by_id",
+                "get_starter_template_status",
+                "get_starter_templates",
+                "plan_rule_export",
+            ),
+        ),
+        (
+            ledger_cli,
+            (
+                "MoveLedger",
+                "AuditExportError",
+                "AppSettings",
+            ),
+        ),
+        (
+            quarantine_cli,
+            (
+                "TERMINAL_QUARANTINE_STATES",
+                "UI_VISIBLE_QUARANTINE_STATES",
+                "VALID_QUARANTINE_STATES",
+                "AppSettings",
+            ),
+        ),
+        (
+            model_cli,
+            (
+                "get_ai_runtime_state",
+                "inspect_local_model_bundle",
+                "remove_local_model_bundle",
+                "DownloaderError",
+                "AppSettings",
+            ),
+        ),
+    ]
+
+    for mod, attr_names in removed_exports:
+        for attr_name in attr_names:
+            with pytest.raises(AttributeError):
+                getattr(mod, attr_name)

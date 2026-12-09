@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def __getattr__(name: str) -> Any:
-    """Lazily expose quarantine services and config for backward-compatible patching."""
+    """Lazily expose quarantine services for backward-compatible patching."""
     if name == "QuarantineInterceptorService":
         from app.core.quarantine_interceptor import QuarantineInterceptorService
 
@@ -29,18 +29,6 @@ def __getattr__(name: str) -> Any:
         from app.core.services import acquire_services
 
         return acquire_services
-    if name in (
-        "TERMINAL_QUARANTINE_STATES",
-        "UI_VISIBLE_QUARANTINE_STATES",
-        "VALID_QUARANTINE_STATES",
-    ):
-        from app.core import domain_contracts
-
-        return getattr(domain_contracts, name)
-    if name == "AppSettings":
-        from app.config import AppSettings
-
-        return AppSettings
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -62,16 +50,6 @@ def _resolve_acquire_services() -> Any:
     from app.core.services import acquire_services
 
     return acquire_services
-
-
-def _resolve_app_settings_cls() -> Any:
-    """Resolve ``AppSettings``, honoring test monkeypatches."""
-    override = globals().get("AppSettings")
-    if override is not None:
-        return override
-    from app.config import AppSettings
-
-    return AppSettings
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -434,9 +412,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
         elif quarantine_cmd == "process":
             job_ids = resolve_job_ids(args)
             timeout = getattr(args, "timeout", 300.0)
-            active_settings = (
-                settings if settings is not None else _resolve_app_settings_cls()()
-            )
+            if settings is not None:
+                active_settings = settings
+            else:
+                from app.config import AppSettings
+
+                active_settings = AppSettings()
 
             service = _resolve_quarantine_service_cls()(
                 db=db,
@@ -500,9 +481,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
             dest_dir_override = getattr(args, "dest_dir", None)
             conflict_policy = getattr(args, "conflict_policy", None)
             allow_external = getattr(args, "allow_external_dest", False)
-            active_settings = (
-                settings if settings is not None else _resolve_app_settings_cls()()
-            )
+            if settings is not None:
+                active_settings = settings
+            else:
+                from app.config import AppSettings
+
+                active_settings = AppSettings()
 
             service = _resolve_quarantine_service_cls()(
                 db=db,
@@ -667,9 +651,12 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
                     extra={"count": len(job_ids), "disposition": disposition},
                 )
 
-            active_settings = (
-                settings if settings is not None else _resolve_app_settings_cls()()
-            )
+            if settings is not None:
+                active_settings = settings
+            else:
+                from app.config import AppSettings
+
+                active_settings = AppSettings()
             service = _resolve_quarantine_service_cls()(
                 db=db,
                 runtime_settings=active_settings,
