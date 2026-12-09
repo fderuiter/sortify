@@ -464,6 +464,12 @@
       "title": "Proxy",
       "type": "string"
     },
+    "MODEL_URL": {
+      "default": "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx",
+      "description": "HTTPS source URL used to download verified ONNX embedding model weights (defaults to the official Hugging Face Hub ONNX artifact; supports allowlisted corporate mirrors).",
+      "title": "Model Url",
+      "type": "string"
+    },
     "SECURITY_ADVISORY_ENDPOINT": {
       "default": "https://huggingface.co/api/models",
       "description": "HTTPS endpoint queried for model repository security metadata and published advisories before downloading or loading weights (defaults to Hugging Face Hub models API; supports custom HTTPS mirrors).",
