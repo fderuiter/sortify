@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from app.config import AppSettings
 from app.core.daemon import start_daemon, validate_watch_directory
@@ -1140,5 +1140,501 @@ def test_daemon_watch_manager_modal_surfaces_partial_ipc_errors(
                 assert "Could not load recent file activity" in activity_2
                 assert "Unexpected recent_events payload" in activity_2
                 assert "No recent file activity recorded yet." not in activity_2
+
+    asyncio.run(_test())
+
+
+def test_daemon_watch_manager_remove_aborts_on_ipc_stop_error_or_alive_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removing a watched folder aborts on IPC stop error or lingering live PID and succeeds once exited."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    watch_dir = tmp_path / "running_inbox"
+    base_dir.mkdir()
+    watch_dir.mkdir()
+    watch_resolved = str(watch_dir.resolve())
+
+    scenario = {"stop_behavior": "timeout", "alive": True}
+    daemon_pid = 424242
+
+    def fake_read_pid(path: str):
+        if os.path.normcase(os.path.abspath(path)) == os.path.normcase(watch_resolved):
+            return {"pid": daemon_pid, "socket_path": "/fake/sock"}
+        return None
+
+    async def fake_send(
+        _self_client: DaemonIPCClient,
+        cmd: str,
+        params: dict | None = None,
+        timeout: float = 2.0,
+    ):
+        del params, timeout
+        if cmd == "health":
+            return {"status": "ok", "uptime_seconds": 10.0, "queue_depth": 0}
+        if cmd == "metrics":
+            return {"events_enqueued": 0, "events_processed": 0, "queue_depth": 0}
+        if cmd == "recent_events":
+            return {"events": []}
+        if cmd == "stop":
+            if scenario["stop_behavior"] == "timeout":
+                raise TimeoutError("IPC stop timed out")
+            if scenario["stop_behavior"] == "oserror":
+                raise OSError("IPC socket refused")
+            if scenario["stop_behavior"] == "succeed_and_exit":
+                scenario["alive"] = False
+            return {"status": "stopping"}
+        return {}
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.WATCH_DIRECTORIES = [watch_resolved]
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        with (
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch(
+                "app.core.ipc.is_process_alive",
+                side_effect=lambda _pid: bool(scenario["alive"]),
+            ),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                autospec=True,
+                side_effect=fake_send,
+            ),
+        ):
+            async with app.run_test(size=(100, 36)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app.screen, DaemonWatchManagerModal)
+                modal = app.screen
+                table = modal.query_one("#watch-dirs-table", DataTable)
+                err_lbl = modal.query_one("#lbl-daemon-error", Static)
+                assert table.row_count == 1
+
+                # 1. IPC stop TimeoutError aborts removal
+                scenario["stop_behavior"] = "timeout"
+                await pilot.click("#btn-daemon-remove")
+                await pilot.pause()
+                assert watch_resolved in modal._watch_dirs
+                assert watch_resolved in settings.WATCH_DIRECTORIES
+                assert table.row_count == 1
+                assert not err_lbl.has_class("hidden")
+                assert "IPC stop timed out" in str(err_lbl.render())
+
+                # 2. IPC stop OSError aborts removal
+                scenario["stop_behavior"] = "oserror"
+                await pilot.click("#btn-daemon-remove")
+                await pilot.pause()
+                assert watch_resolved in modal._watch_dirs
+                assert watch_resolved in settings.WATCH_DIRECTORIES
+                assert table.row_count == 1
+                assert not err_lbl.has_class("hidden")
+                assert "IPC socket refused" in str(err_lbl.render())
+
+                # 3. IPC stop succeeds but process stays alive -> aborts removal
+                scenario["stop_behavior"] = "succeed_stay_alive"
+                scenario["alive"] = True
+                await pilot.click("#btn-daemon-remove")
+                await pilot.pause(1.8)
+                assert watch_resolved in modal._watch_dirs
+                assert watch_resolved in settings.WATCH_DIRECTORIES
+                assert table.row_count == 1
+                assert not err_lbl.has_class("hidden")
+                assert str(daemon_pid) in str(err_lbl.render())
+                assert "still running" in str(err_lbl.render())
+
+                # 4. IPC stop succeeds and is_process_alive returns False -> removal succeeds
+                scenario["stop_behavior"] = "succeed_and_exit"
+                await pilot.click("#btn-daemon-remove")
+                await pilot.pause()
+                await pilot.pause()
+                assert watch_resolved not in modal._watch_dirs
+                assert watch_resolved not in settings.WATCH_DIRECTORIES
+                assert table.row_count == 0
+                assert err_lbl.has_class("hidden")
+
+    asyncio.run(_test())
+
+
+def test_daemon_watch_manager_flushes_settings_and_confirms_timing_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adding/removing folders and saving timing flush settings.json immediately and emit visible confirmation."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    watch_dir = tmp_path / "watched_flush"
+    base_dir.mkdir()
+    watch_dir.mkdir()
+    watch_resolved = str(watch_dir.resolve())
+    settings_file = tmp_path / "settings.json"
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=str(settings_file))
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+t")
+            await pilot.pause()
+            await pilot.pause()
+            assert isinstance(app.screen, DaemonWatchManagerModal)
+            modal = app.screen
+
+            # Add folder flushes immediately to settings.json (no 0.5s sleep)
+            modal.query_one("#input-watch-dir", Input).value = str(watch_dir)
+            await pilot.click("#btn-add-watch")
+            await pilot.pause()
+            disk_after_add = json.loads(settings_file.read_text(encoding="utf-8"))
+            assert watch_resolved in disk_after_add["WATCH_DIRECTORIES"]
+
+            # Save Timing flushes immediately, announces, and notifies visibly
+            modal.query_one("#input-debounce-delay", Input).value = "1.4"
+            modal.query_one("#input-max-debounce-delay", Input).value = "7.5"
+            with (
+                patch.object(modal, "notify", wraps=modal.notify) as spy_notify,
+                patch.object(modal, "announce", wraps=modal.announce) as spy_announce,
+            ):
+                await pilot.click("#btn-save-timing")
+                await pilot.pause()
+                status_lbl = modal.query_one("#lbl-daemon-status", Static)
+                assert not status_lbl.has_class("hidden")
+                assert "Saved daemon debounce timing" in str(status_lbl.render())
+                spy_notify.assert_called_once()
+                assert "Saved daemon debounce timing" in str(spy_notify.call_args[0][0])
+                assert spy_notify.call_args[1].get("severity") == "information"
+                assert any(
+                    "Saved daemon debounce timing" in str(call.args[0])
+                    for call in spy_announce.call_args_list
+                )
+
+            disk_after_timing = json.loads(settings_file.read_text(encoding="utf-8"))
+            assert disk_after_timing["DEBOUNCE_DELAY"] == pytest.approx(1.4)
+            assert disk_after_timing["MAX_DEBOUNCE_DELAY"] == pytest.approx(7.5)
+
+            # Remove folder flushes immediately to settings.json
+            await pilot.click("#btn-daemon-remove")
+            await pilot.pause()
+            await pilot.pause()
+            disk_after_remove = json.loads(settings_file.read_text(encoding="utf-8"))
+            assert watch_resolved not in disk_after_remove["WATCH_DIRECTORIES"]
+
+            # Flush failure surfaces inline in #lbl-daemon-error for Save Timing and Add Folder
+            err_lbl = modal.query_one("#lbl-daemon-error", Static)
+            with patch.object(AppSettings, "flush", side_effect=OSError("disk full")):
+                await pilot.click("#btn-save-timing")
+                await pilot.pause()
+                assert not err_lbl.has_class("hidden")
+                assert "disk full" in str(err_lbl.render())
+
+                modal.query_one("#input-watch-dir", Input).value = str(watch_dir)
+                await pilot.click("#btn-add-watch")
+                await pilot.pause()
+                assert not err_lbl.has_class("hidden")
+                assert "disk full" in str(err_lbl.render())
+
+    asyncio.run(_test())
+
+
+def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lifecycle buttons track row states on highlight/selection and after busy_state exits."""
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_state"))
+    base_dir = tmp_path / "workspace"
+    dir_active = tmp_path / "state_active"
+    dir_paused = tmp_path / "state_paused"
+    dir_degraded = tmp_path / "state_degraded"
+    dir_unreachable = tmp_path / "state_unreachable"
+    dir_stopped = tmp_path / "state_stopped"
+    for d in (
+        base_dir,
+        dir_active,
+        dir_paused,
+        dir_degraded,
+        dir_unreachable,
+        dir_stopped,
+    ):
+        d.mkdir()
+
+    active_norm = os.path.normcase(str(dir_active.resolve()))
+    paused_norm = os.path.normcase(str(dir_paused.resolve()))
+    degraded_norm = os.path.normcase(str(dir_degraded.resolve()))
+    unreachable_norm = os.path.normcase(str(dir_unreachable.resolve()))
+    stopped_norm = os.path.normcase(str(dir_stopped.resolve()))
+
+    # Mutable state for dir_stopped so we can also exercise Add -> Start -> Pause -> Resume -> Stop -> Remove
+    stopped_state = {"running": False, "paused": False}
+
+    def fake_read_pid(path: str):
+        key = os.path.normcase(os.path.abspath(path))
+        if key in (active_norm, paused_norm, degraded_norm, unreachable_norm):
+            return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+        if key == stopped_norm and stopped_state["running"]:
+            return {"pid": os.getpid(), "socket_path": "/fake/sock"}
+        return None
+
+    def fake_spawn(target_dir: str, _settings=None, **_kwargs):
+        if os.path.normcase(os.path.abspath(target_dir)) == stopped_norm:
+            stopped_state["running"] = True
+            stopped_state["paused"] = False
+        return {"status": "started", "pid": os.getpid(), "base_dir": target_dir}
+
+    async def fake_send(
+        self_client: DaemonIPCClient,
+        cmd: str,
+        params: dict | None = None,
+        timeout: float = 2.0,
+    ):
+        del params, timeout
+        key = os.path.normcase(os.path.abspath(self_client.base_dir))
+        if key == unreachable_norm:
+            raise TimeoutError("IPC socket timed out")
+        if key == active_norm and cmd == "health":
+            return {"status": "ok", "uptime_seconds": 60.0, "queue_depth": 0}
+        if key == paused_norm and cmd == "health":
+            return {"status": "paused", "is_paused": True, "uptime_seconds": 60.0}
+        if key == degraded_norm and cmd == "health":
+            return {
+                "status": "degraded",
+                "is_paused": False,
+                "last_error": "Queue overflow",
+                "queue_full": True,
+            }
+        if key == stopped_norm:
+            if cmd == "health":
+                return {
+                    "status": "paused" if stopped_state["paused"] else "ok",
+                    "is_paused": stopped_state["paused"],
+                    "uptime_seconds": 5.0,
+                }
+            if cmd == "pause":
+                stopped_state["paused"] = True
+                return {"status": "paused"}
+            if cmd == "resume":
+                stopped_state["paused"] = False
+                return {"status": "resumed"}
+            if cmd == "stop":
+                stopped_state["running"] = False
+                stopped_state["paused"] = False
+                return {"status": "stopping"}
+        if cmd == "metrics":
+            return {"events_enqueued": 1, "events_processed": 1, "queue_depth": 0}
+        if cmd == "recent_events":
+            return {"events": []}
+        return {}
+
+    def _btn_states(modal: DaemonWatchManagerModal) -> dict[str, object]:
+        btn_toggle = modal.query_one("#btn-daemon-toggle", Button)
+        return {
+            "start_disabled": modal.query_one("#btn-daemon-start", Button).disabled,
+            "stop_disabled": modal.query_one("#btn-daemon-stop", Button).disabled,
+            "toggle_disabled": btn_toggle.disabled,
+            "toggle_label": str(btn_toggle.label),
+            "remove_disabled": modal.query_one("#btn-daemon-remove", Button).disabled,
+        }
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(base_dir), skip_wizard=True)
+
+        with (
+            patch("app.core.daemon.spawn_detached_daemon", side_effect=fake_spawn),
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                autospec=True,
+                side_effect=fake_send,
+            ),
+        ):
+            # Part 1: Empty table disables remove/stop/toggle while keeping start enabled
+            async with app.run_test(size=(100, 36)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app.screen, DaemonWatchManagerModal)
+                modal = app.screen
+                assert _btn_states(modal) == {
+                    "start_disabled": False,
+                    "stop_disabled": True,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": True,
+                }
+
+                # Add a Stopped folder -> Start & Remove enabled, Stop & Toggle disabled
+                modal.query_one("#input-watch-dir", Input).value = str(dir_stopped)
+                await pilot.click("#btn-add-watch")
+                await pilot.pause()
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": False,
+                    "stop_disabled": True,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Start -> Active: Start disabled, Stop/Toggle(Pause)/Remove enabled
+                await pilot.click("#btn-daemon-start")
+                await pilot.pause()
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": False,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Pause -> Paused: Start disabled, Stop/Toggle(Resume)/Remove enabled
+                await pilot.click("#btn-daemon-toggle")
+                await pilot.pause(0.25)
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": False,
+                    "toggle_label": "Resume",
+                    "remove_disabled": False,
+                }
+
+                # Resume -> Active: Toggle label returns to Pause
+                await pilot.click("#btn-daemon-toggle")
+                await pilot.pause(0.25)
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": False,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Stop -> Stopped: Start/Remove enabled, Stop/Toggle disabled
+                await pilot.click("#btn-daemon-stop")
+                await pilot.pause(0.3)
+                assert _btn_states(modal) == {
+                    "start_disabled": False,
+                    "stop_disabled": True,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Remove -> Empty table: Remove/Stop/Toggle disabled
+                await pilot.click("#btn-daemon-remove")
+                await pilot.pause()
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": False,
+                    "stop_disabled": True,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": True,
+                }
+                await pilot.click("#btn-close")
+                await pilot.pause()
+
+            # Part 2: Cursor movement across Active, Paused, Degraded, Unreachable, Stopped + Refresh
+            settings._settings_model.WATCH_DIRECTORIES = [
+                str(dir_active.resolve()),
+                str(dir_paused.resolve()),
+                str(dir_degraded.resolve()),
+                str(dir_unreachable.resolve()),
+                str(dir_stopped.resolve()),
+            ]
+            app_part2 = AutoSorterTUI(
+                settings=settings, base_dir=str(base_dir), skip_wizard=True
+            )
+            async with app_part2.run_test(size=(100, 36)) as pilot:
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app_part2.screen, DaemonWatchManagerModal)
+                modal = app_part2.screen
+                table = modal.query_one("#watch-dirs-table", DataTable)
+                assert [
+                    str(table.get_row_at(i)[0]) for i in range(table.row_count)
+                ] == [
+                    "Active",
+                    "Paused",
+                    "Degraded",
+                    "Unreachable",
+                    "Stopped",
+                ]
+
+                # Row 0: Active
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": False,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Row 1: Paused
+                table.move_cursor(row=1)
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": False,
+                    "toggle_label": "Resume",
+                    "remove_disabled": False,
+                }
+
+                # Row 2: Degraded (not paused)
+                table.move_cursor(row=2)
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": False,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Row 3: Unreachable
+                table.move_cursor(row=3)
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Row 4: Stopped
+                table.move_cursor(row=4)
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": False,
+                    "stop_disabled": True,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
+
+                # Refresh on Unreachable row preserves Unreachable button states after busy_state exits
+                table.move_cursor(row=3)
+                await pilot.pause()
+                await pilot.click("#btn-daemon-refresh")
+                await pilot.pause()
+                await pilot.pause()
+                assert _btn_states(modal) == {
+                    "start_disabled": True,
+                    "stop_disabled": False,
+                    "toggle_disabled": True,
+                    "toggle_label": "Pause",
+                    "remove_disabled": False,
+                }
 
     asyncio.run(_test())
