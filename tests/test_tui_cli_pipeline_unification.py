@@ -248,6 +248,7 @@ def test_shared_drop_helpers_validation_grouping_and_reroot_restore(
     nested.mkdir(parents=True)
     (nested / "invoice_1.txt").write_text("Invoice billing statement 100")
 
+    settings._settings_model.SCAN_MAX_DEPTH = 1
     group_root, rel_files = expand_drop_scope_files(
         str(incoming_dir), settings=settings
     )

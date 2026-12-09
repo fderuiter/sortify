@@ -276,3 +276,161 @@ def test_tui_shortcut_g_launches_playground(tmp_path):
             assert isinstance(app.screen, SamplePlaygroundModal)
 
     asyncio.run(_test())
+
+
+def test_simulate_corpus_classification_stage_disabled_flag():
+    """Verify simulate_corpus_classification returns staged vs active rule state per document."""
+    settings = AppSettings()
+    settings.KEYWORD_RULES = {}
+    settings.POLICIES = []
+
+    staged = simulate_corpus_classification(
+        selected_packs=["financial_tax"],
+        settings=settings,
+        stage_disabled=True,
+    )
+    active = simulate_corpus_classification(
+        selected_packs=["financial_tax"],
+        settings=settings,
+        stage_disabled=False,
+    )
+
+    assert staged["demo_finance.txt"]["from_selected_pack"] is True
+    assert staged["demo_finance.txt"]["staged_disabled"] is True
+    assert staged["demo_finance.txt"]["rule_state"] == "staged"
+
+    assert active["demo_finance.txt"]["from_selected_pack"] is True
+    assert active["demo_finance.txt"]["staged_disabled"] is False
+    assert active["demo_finance.txt"]["rule_state"] == "active"
+
+    # Non-pack semantic fallback and unmatched docs are not marked staged
+    assert staged["demo_tech.txt"]["from_selected_pack"] is False
+    assert staged["demo_tech.txt"]["staged_disabled"] is False
+    assert staged["demo_tech.txt"]["rule_state"] == "active"
+    assert staged["empty.txt"]["rule_state"] == "none"
+    assert staged["empty.txt"]["staged_disabled"] is False
+
+
+def test_sample_playground_stage_disabled_toggle_updates_matrix_and_note(tmp_path):
+    """Toggling #chk-playground-stage-disabled immediately updates [Staged] indicators and note."""
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.KEYWORD_RULES = {}
+        settings.POLICIES = []
+        workspace = str(tmp_path / "stage_toggle_ws")
+        os.makedirs(workspace, exist_ok=True)
+
+        app = AutoSorterTUI(settings=settings, base_dir=workspace, skip_wizard=True)
+        async with app.run_test() as pilot:
+            modal = SamplePlaygroundModal(
+                settings,
+                target_dir=workspace,
+                initial_selected_packs=["financial_tax"],
+            )
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            matrix = modal.query_one("#playground-prediction-matrix", DataTable)
+            note = modal.query_one("#playground-stage-note", Static)
+            chk_stage = modal.query_one("#chk-playground-stage-disabled", Checkbox)
+
+            def _finance_rule_cell() -> str:
+                row = matrix.get_row("demo_finance.txt")
+                return str(row[-1])
+
+            assert chk_stage.value is True
+            assert note.display is True
+            assert "Active Rule Manager" in str(note.render())
+            assert _finance_rule_cell().startswith("[Staged] ")
+
+            # Uncheck staging -> matrix switches immediately to active preview and note hides
+            chk_stage.value = False
+            await pilot.pause(0.05)
+            assert note.display is False
+            assert not _finance_rule_cell().startswith("[Staged] ")
+
+            # Re-check staging -> [Staged] indicator and note return immediately
+            chk_stage.value = True
+            await pilot.pause(0.05)
+            assert note.display is True
+            assert _finance_rule_cell().startswith("[Staged] ")
+
+    asyncio.run(_test())
+
+
+@pytest.mark.parametrize(
+    "failure_target",
+    ["generate_sample_corpus", "apply_starter_templates", "settings_save"],
+)
+def test_sample_playground_commit_errors_keep_modal_open_and_skip_scan(
+    tmp_path, monkeypatch, failure_target
+):
+    """Commit failures show inline error and toast, keep SamplePlaygroundModal open, and skip scan."""
+    from unittest.mock import patch
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        initial_ws = str(tmp_path / "initial_ws")
+        target_ws = str(tmp_path / "target_ws")
+        os.makedirs(initial_ws, exist_ok=True)
+        os.makedirs(target_ws, exist_ok=True)
+
+        app = AutoSorterTUI(settings=settings, base_dir=initial_ws, skip_wizard=True)
+        scan_called: list[bool] = []
+        toasts: list[tuple[str, str]] = []
+
+        def _fake_notify(message: str, **kwargs):
+            toasts.append((str(message), str(kwargs.get("severity", "information"))))
+
+        if failure_target == "generate_sample_corpus":
+            monkeypatch.setattr(
+                "app.core.sample_corpus.generate_sample_corpus",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    PermissionError("Disk write denied")
+                ),
+            )
+        elif failure_target == "apply_starter_templates":
+            monkeypatch.setattr(
+                "app.core.rule_templates.apply_starter_templates",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    RuntimeError("Template apply failed")
+                ),
+            )
+        elif failure_target == "settings_save":
+            monkeypatch.setattr(AppSettings, "_trigger_save", lambda self: None)
+            monkeypatch.setattr(
+                AppSettings,
+                "_save",
+                lambda self: (_ for _ in ()).throw(OSError("Settings write failed")),
+            )
+
+        async with app.run_test() as pilot:
+            with (
+                patch.object(
+                    app,
+                    "action_scan_directory",
+                    side_effect=lambda: scan_called.append(True),
+                ),
+                patch.object(app, "notify", side_effect=_fake_notify),
+            ):
+                modal = SamplePlaygroundModal(
+                    settings,
+                    target_dir=target_ws,
+                    initial_selected_packs=["financial_tax"],
+                )
+                app.push_screen(modal)
+                await pilot.pause(0.05)
+
+                modal.query_one("#btn-commit-playground", Button).press()
+                await pilot.pause(0.1)
+
+                assert isinstance(app.screen, SamplePlaygroundModal)
+                err_banner = modal.query_one("#lbl-error", Static)
+                assert err_banner.display is True
+                assert "Failed to commit sample workspace" in str(err_banner.render())
+                assert any(sev == "error" for _, sev in toasts)
+                assert app.base_dir == initial_ws
+                assert len(scan_called) == 0
+
+    asyncio.run(_test())
