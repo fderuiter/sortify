@@ -1048,8 +1048,6 @@ class WizardModal(ResponsiveModalScreen[None]):
 
         target_dir = chosen_dir
         if gen_sample:
-            from app.core.sample_corpus import generate_sample_corpus
-
             is_demo_preset = os.path.normpath(chosen_dir).endswith(
                 os.path.normpath("sandbox/demo_workspace")
             )
@@ -1077,74 +1075,60 @@ class WizardModal(ResponsiveModalScreen[None]):
                     )
 
             target_dir = sample_target
-            try:
-                generate_sample_corpus(target_dir, overwrite=False)
-                self.announce(f"Generated sample document corpus in '{target_dir}'.")
-            except FileExistsError:
-                self.announce(f"Using the existing sample dataset in '{target_dir}'.")
-            except Exception as exc:
-                logger.error(f"Failed to generate sample corpus: {exc}")
 
-        from app.config import resolve_scoped_settings
-        from app.core.rule_templates import apply_starter_templates
+        from app.core.sample_corpus import commit_sample_workspace
 
         selected_packs = self._get_selected_pack_ids()
         stage_disabled = self._is_stage_disabled()
 
-        applied_starter_ok = True
+        try:
+            commit_result = commit_sample_workspace(
+                target_dir,
+                self.settings,
+                selected_packs,
+                stage_disabled=stage_disabled,
+                generate_files=gen_sample,
+                save_settings=True,
+                validate_path=False,
+            )
+        except Exception as exc:
+            logger.error(f"Failed to finalize onboarding workspace: {exc}")
+            err_msg = f"Failed to save onboarding workspace: {exc}"
+            self._show_error(err_msg)
+            notify_fn = getattr(self.app, "notify", None)
+            if callable(notify_fn):
+                notify_fn(err_msg, severity="error")
+            return
+
+        target_dir = commit_result.target_dir
+        if gen_sample:
+            if commit_result.reused_existing_files:
+                self.announce(f"Using the existing sample dataset in '{target_dir}'.")
+            else:
+                self.announce(f"Generated sample document corpus in '{target_dir}'.")
+
         toast_msg = "Saved onboarding settings (0 starter rules added)."
         if selected_packs:
-            try:
-                scoped_settings = resolve_scoped_settings(
-                    self.settings, target_dir, fallback_to_global=True
+            pack_count = len(commit_result.applied_packs)
+            state_word = "staged" if stage_disabled else "active"
+            action_word = "Staged" if stage_disabled else "Applied"
+            if commit_result.added_keywords > 0 or commit_result.added_policies > 0:
+                toast_msg = (
+                    f"{action_word} {pack_count} starter pack(s): "
+                    f"added {commit_result.added_keywords} keyword rule(s) "
+                    f"and {commit_result.added_policies} policy rule(s)."
                 )
-                prev_kw_count = len(
-                    getattr(scoped_settings, "KEYWORD_RULES", {}) or {}
-                ) + len(getattr(scoped_settings, "DISABLED_KEYWORD_RULES", {}) or {})
-                prev_pol_count = len(getattr(scoped_settings, "POLICIES", []) or [])
-                new_keywords, new_policies = apply_starter_templates(
-                    scoped_settings,
-                    selected_packs,
-                    stage_disabled=stage_disabled,
+            else:
+                toast_msg = (
+                    f"Saved {pack_count} starter pack(s) "
+                    f"({commit_result.total_keywords} keyword rule(s) and "
+                    f"{commit_result.total_policies} policy rule(s) {state_word})."
                 )
-                after_kw_count = len(new_keywords) + len(
-                    getattr(scoped_settings, "DISABLED_KEYWORD_RULES", {}) or {}
-                )
-                added_kw = max(0, after_kw_count - prev_kw_count)
-                added_pol = max(0, len(new_policies) - prev_pol_count)
-                pack_count, total_kw, total_pol = self._selected_pack_rule_totals(
-                    selected_packs
-                )
-                state_word = "staged" if stage_disabled else "active"
-                action_word = "Staged" if stage_disabled else "Applied"
-                if added_kw > 0 or added_pol > 0:
-                    toast_msg = (
-                        f"{action_word} {pack_count} starter pack(s): "
-                        f"added {added_kw} keyword rule(s) and {added_pol} policy rule(s)."
-                    )
-                else:
-                    toast_msg = (
-                        f"Saved {pack_count} starter pack(s) "
-                        f"({total_kw} keyword rule(s) and {total_pol} policy rule(s) {state_word})."
-                    )
-            except Exception as exc:
-                applied_starter_ok = False
-                logger.error(f"Failed to apply starter templates: {exc}")
-                err_msg = f"Failed to apply starter rule template pack(s): {exc}"
-                self.announce(err_msg)
-                if hasattr(self.app, "notify"):
-                    self.app.notify(err_msg, severity="error")
 
-        if applied_starter_ok:
-            self.announce(toast_msg)
-            if hasattr(self.app, "notify"):
-                self.app.notify(toast_msg)
-
-        if hasattr(self.settings, "_save"):
-            try:
-                self.settings._save()
-            except Exception as e:
-                logger.error(f"Error saving consent setting: {e}")
+        self.announce(toast_msg)
+        notify_fn = getattr(self.app, "notify", None)
+        if callable(notify_fn):
+            notify_fn(toast_msg)
 
         if consent and not defer_download:
             try:

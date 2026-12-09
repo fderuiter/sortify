@@ -264,3 +264,79 @@ def test_wizard_modal_sample_corpus_safe_delegation_non_empty_folder(tmp_path):
             assert len(scan_called) == 1
 
     asyncio.run(_test())
+
+
+@pytest.mark.parametrize(
+    "failure_target",
+    ["generate_sample_corpus", "apply_starter_templates", "settings_save"],
+)
+def test_wizard_modal_finish_errors_keep_open_and_skip_scan(
+    tmp_path, monkeypatch, failure_target
+):
+    """Corpus, template, or settings save failures keep WizardModal open with inline error and skip scan."""
+    from unittest.mock import patch
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        initial_ws = str(tmp_path / "initial_ws")
+        target_ws = str(tmp_path / "target_ws")
+        os.makedirs(initial_ws, exist_ok=True)
+        os.makedirs(target_ws, exist_ok=True)
+
+        app = AutoSorterTUI(settings=settings, base_dir=initial_ws, skip_wizard=True)
+        scan_called: list[bool] = []
+        toasts: list[tuple[str, str]] = []
+
+        def _fake_notify(message: str, **kwargs):
+            toasts.append((str(message), str(kwargs.get("severity", "information"))))
+
+        if failure_target == "generate_sample_corpus":
+            monkeypatch.setattr(
+                "app.core.sample_corpus.generate_sample_corpus",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    PermissionError("Corpus write denied")
+                ),
+            )
+        elif failure_target == "apply_starter_templates":
+            monkeypatch.setattr(
+                "app.core.rule_templates.apply_starter_templates",
+                lambda *a, **kw: (_ for _ in ()).throw(
+                    RuntimeError("Starter pack error")
+                ),
+            )
+        elif failure_target == "settings_save":
+            monkeypatch.setattr(AppSettings, "_trigger_save", lambda self: None)
+            monkeypatch.setattr(
+                AppSettings,
+                "_save",
+                lambda self: (_ for _ in ()).throw(OSError("Config save failed")),
+            )
+
+        async with app.run_test() as pilot:
+            with (
+                patch.object(
+                    app,
+                    "action_scan_directory",
+                    side_effect=lambda: scan_called.append(True),
+                ),
+                patch.object(app, "notify", side_effect=_fake_notify),
+            ):
+                modal = WizardModal(settings, current_dir=target_ws)
+                app.push_screen(modal)
+                await pilot.pause(0.05)
+
+                modal.query_one("#chk-sample-corpus", Checkbox).value = True
+                modal.query_one("#chk-template-financial_tax", Checkbox).value = True
+                await pilot.pause(0.05)
+
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+
+                assert isinstance(app.screen, WizardModal)
+                err_lbl = modal.query_one("#lbl-error", Static)
+                assert "Failed to save onboarding workspace" in str(err_lbl.render())
+                assert any(sev == "error" for _, sev in toasts)
+                assert app.base_dir == initial_ws
+                assert len(scan_called) == 0
+
+    asyncio.run(_test())
