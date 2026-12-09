@@ -311,6 +311,8 @@ class SortingPlanNodeModel(DictCompatMixin, BaseModel):
     duplicate_group_id: str | None = None
     duplicate_action: str | None = None
     policy_action: str | None = None
+    policy_regex: bool | None = None
+    policy_case_sensitive: bool | None = None
     post_unarchive_action: str | None = None
     post_unarchive_target: str | None = None
     is_excluded: bool | None = None

@@ -2447,14 +2447,19 @@ def _execute_special_policy_move(
 
     if policy_action == "redact":
         from app.core.extractor import get_file_hash
-        from app.core.quarantine_interceptor import _redact_document_to_path
+        from app.core.quarantine_interceptor import (
+            _redact_document_to_path,
+            _redaction_hold_details,
+        )
         from app.core.resilient_file_ops import resilient_remove
 
         routed_by_val = str(_get_val(content, "routed_by") or "").lower()
         match_expr = _get_val(content, "match") or _get_val(content, "keyword")
-        extra_regex = (
-            str(match_expr) if routed_by_val == "regex" and match_expr else None
+        is_regex_policy = bool(_get_val(content, "policy_regex")) or (
+            routed_by_val == "regex"
         )
+        is_case_sensitive = bool(_get_val(content, "policy_case_sensitive"))
+        extra_regex = str(match_expr) if is_regex_policy and match_expr else None
 
         staged_redacted_path = os.path.join(
             overwrite_backup_dir(base_dir, session_id),
@@ -2465,6 +2470,7 @@ def _execute_special_policy_move(
             source_path,
             staged_redacted_path,
             extra_regex=extra_regex,
+            case_sensitive=is_case_sensitive,
         )
         if not was_redacted:
             if os.path.exists(staged_redacted_path):
@@ -2505,9 +2511,8 @@ def _execute_special_policy_move(
                         "QUARANTINED",
                         {
                             "policy_action": "redact",
-                            "details": (
-                                "Binary or PDF container cannot be safely text-redacted in place; "
-                                "held intact in quarantine for manual review"
+                            "details": _redaction_hold_details(
+                                extra_regex, case_sensitive=is_case_sensitive
                             ),
                         },
                     ),
