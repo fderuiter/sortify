@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import time
 from typing import Any
 
 from textual import on, work
@@ -129,6 +130,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     .timing-field {
         width: 1fr;
+        height: auto;
         margin-right: 1;
     }
     #btn-save-timing {
@@ -138,6 +140,11 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     .daemon-error {
         color: $error;
+        margin-top: 0;
+        width: 100%;
+    }
+    .daemon-status {
+        color: $success;
         margin-top: 0;
         width: 100%;
     }
@@ -266,19 +273,25 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         return result
 
-    def _persist_watch_dirs(self) -> None:
-        """Persist updated WATCH_DIRECTORIES to settings."""
+    def _persist_watch_dirs(self) -> bool:
+        """Persist updated WATCH_DIRECTORIES to settings and flush immediately."""
         if self.settings is None:
-            return
+            return True
         try:
             self.settings.WATCH_DIRECTORIES = list(self._watch_dirs)
-            if hasattr(self.settings, "save") and callable(self.settings.save):
+            if hasattr(self.settings, "flush") and callable(self.settings.flush):
+                self.settings.flush()
+            elif hasattr(self.settings, "save") and callable(self.settings.save):
                 self.settings.save()
         except (OSError, ValueError, RuntimeError, AttributeError) as err:
             self._set_error(f"Failed to save watched folders: {err}")
+            return False
+        return True
 
     def _set_error(self, message: str) -> None:
         """Display or hide inline validation/IPC error text."""
+        if message:
+            self._set_status("")
         with contextlib.suppress(NoMatches, LookupError, AttributeError):
             lbl = self.query_one("#lbl-daemon-error", Static)
             lbl.update(message)
@@ -288,6 +301,16 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 lbl.add_class("hidden")
         if message:
             self.announce(message, priority="assertive")
+
+    def _set_status(self, message: str) -> None:
+        """Display or hide inline success/status confirmation text."""
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            lbl = self.query_one("#lbl-daemon-status", Static)
+            lbl.update(message)
+            if message:
+                lbl.remove_class("hidden")
+            else:
+                lbl.add_class("hidden")
 
     def compose(self) -> ComposeResult:
         """Compose the watched folders table, add/timing inputs, and lifecycle controls."""
@@ -403,6 +426,12 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "",
                     id="lbl-daemon-error",
                     classes="daemon-error hidden",
+                    markup=False,
+                )
+                yield Static(
+                    "",
+                    id="lbl-daemon-status",
+                    classes="daemon-status hidden",
                     markup=False,
                 )
 
@@ -673,61 +702,119 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         with contextlib.suppress(NoMatches, LookupError, AttributeError):
             self.query_one("#watcher-activity-log", Static).update(activity_text)
 
+    def _sync_lifecycle_buttons(self, folder: str | None = None) -> None:
+        """Synchronize lifecycle button disabled states and toggle label with the selected row."""
+        if self.is_busy:
+            return
+
+        target = folder if folder is not None else self._get_selected_dir()
+        if not target or target not in self._row_states:
+            start_disabled = False
+            remove_disabled = True
+            stop_disabled = True
+            toggle_disabled = True
+            toggle_label = "Pause"
+        else:
+            state = self._row_states[target]
+            status_label = str(state.get("status", "Stopped"))
+            is_paused = bool(state.get("paused", False))
+
+            if status_label == "Stopped":
+                start_disabled = False
+                remove_disabled = False
+                stop_disabled = True
+                toggle_disabled = True
+                toggle_label = "Pause"
+            elif status_label == "Unreachable":
+                start_disabled = True
+                remove_disabled = False
+                stop_disabled = False
+                toggle_disabled = True
+                toggle_label = "Pause"
+            elif status_label == "Paused" or is_paused:
+                start_disabled = True
+                remove_disabled = False
+                stop_disabled = False
+                toggle_disabled = False
+                toggle_label = "Resume"
+            else:
+                # Active or Degraded (not paused)
+                start_disabled = True
+                remove_disabled = False
+                stop_disabled = False
+                toggle_disabled = False
+                toggle_label = "Pause"
+
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#btn-daemon-start", Button).disabled = start_disabled
+            self.query_one("#btn-daemon-remove", Button).disabled = remove_disabled
+            self.query_one("#btn-daemon-stop", Button).disabled = stop_disabled
+            btn_toggle = self.query_one("#btn-daemon-toggle", Button)
+            btn_toggle.disabled = toggle_disabled
+            btn_toggle.label = toggle_label
+
     async def _refresh_watchers(
         self, *, busy_message: str = "Refreshing watched folders..."
     ) -> None:
         """Reload watcher status rows in the DataTable and update the detail pane."""
-        async with self.busy_state(
-            busy_message,
-            disable_selectors=self._BUSY_CONTROL_SELECTORS,
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            banner_selector="#lbl-daemon-busy",
-        ):
-            prev_selected = self._get_selected_dir()
-            table = self.query_one("#watch-dirs-table", DataTable)
-            table.clear()
-            self._row_paths = list(self._watch_dirs)
-            self._row_states.clear()
+        try:
+            async with self.busy_state(
+                busy_message,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                prev_selected = self._get_selected_dir()
+                table = self.query_one("#watch-dirs-table", DataTable)
+                table.clear()
+                self._row_paths = list(self._watch_dirs)
+                self._row_states.clear()
 
-            if self._row_paths:
-                states = await asyncio.gather(
-                    *(self._query_watcher_state(folder) for folder in self._row_paths)
-                )
+                if self._row_paths:
+                    states = await asyncio.gather(
+                        *(
+                            self._query_watcher_state(folder)
+                            for folder in self._row_paths
+                        )
+                    )
+                    if not self.is_mounted:
+                        return
+                    for folder, state in zip(self._row_paths, states, strict=True):
+                        self._row_states[folder] = state
+                        table.add_row(state["status"], state["pid"], folder)
+
                 if not self.is_mounted:
                     return
-                for folder, state in zip(self._row_paths, states, strict=True):
-                    self._row_states[folder] = state
-                    table.add_row(state["status"], state["pid"], folder)
 
-            if not self.is_mounted:
-                return
+                selected_target: str | None = None
+                if prev_selected and prev_selected in self._row_paths:
+                    idx = self._row_paths.index(prev_selected)
+                    selected_target = prev_selected
+                    with contextlib.suppress(IndexError, ValueError, AttributeError):
+                        table.move_cursor(row=idx)
+                elif self._row_paths:
+                    selected_target = self._row_paths[0]
 
-            selected_target: str | None = None
-            if prev_selected and prev_selected in self._row_paths:
-                idx = self._row_paths.index(prev_selected)
-                selected_target = prev_selected
-                with contextlib.suppress(IndexError, ValueError, AttributeError):
-                    table.move_cursor(row=idx)
-            elif self._row_paths:
-                selected_target = self._row_paths[0]
-
-            self._render_detail_pane(selected_target)
+                self._render_detail_pane(selected_target)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
 
     @on(DataTable.RowHighlighted, "#watch-dirs-table")
     def on_watch_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        """Update the detail pane when the user moves the table cursor."""
+        """Update the detail pane and lifecycle buttons when the user moves the table cursor."""
         idx = int(event.cursor_row)
-        if 0 <= idx < len(self._row_paths):
-            self._render_detail_pane(self._row_paths[idx])
-        else:
-            self._render_detail_pane(None)
+        target = self._row_paths[idx] if 0 <= idx < len(self._row_paths) else None
+        self._render_detail_pane(target)
+        self._sync_lifecycle_buttons(target)
 
     @on(DataTable.RowSelected, "#watch-dirs-table")
     def on_watch_row_selected(self, event: DataTable.RowSelected) -> None:
-        """Update the detail pane when the user selects a table row."""
+        """Update the detail pane and lifecycle buttons when the user selects a table row."""
         idx = int(event.cursor_row)
-        if 0 <= idx < len(self._row_paths):
-            self._render_detail_pane(self._row_paths[idx])
+        target = self._row_paths[idx] if 0 <= idx < len(self._row_paths) else None
+        self._render_detail_pane(target)
+        self._sync_lifecycle_buttons(target)
 
     @on(Button.Pressed, "#btn-daemon-refresh")
     async def action_refresh_watchers(self) -> None:
@@ -802,26 +889,33 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._set_error(str(err))
             return
 
-        async with self.busy_state(
-            f"Adding watched folder {validated}... Press Esc to close.",
-            disable_selectors=self._BUSY_CONTROL_SELECTORS,
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            banner_selector="#lbl-daemon-busy",
-        ):
-            norm_key = os.path.normcase(validated)
-            if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
-                self._watch_dirs.append(validated)
-                self._persist_watch_dirs()
-            inp.value = ""
-            await self._refresh_watchers(
-                busy_message=f"Adding watched folder {validated}... Press Esc to close."
-            )
-        self.announce(f"Added watched folder: {validated}", priority="assertive")
+        persisted = True
+        try:
+            async with self.busy_state(
+                f"Adding watched folder {validated}... Press Esc to close.",
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                norm_key = os.path.normcase(validated)
+                if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
+                    self._watch_dirs.append(validated)
+                    persisted = self._persist_watch_dirs()
+                inp.value = ""
+                await self._refresh_watchers(
+                    busy_message=f"Adding watched folder {validated}... Press Esc to close."
+                )
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
+        if persisted:
+            self.announce(f"Added watched folder: {validated}", priority="assertive")
 
     @on(Button.Pressed, "#btn-save-timing")
     def action_save_timing(self) -> None:
         """Validate and persist DEBOUNCE_DELAY and MAX_DEBOUNCE_DELAY."""
         self._set_error("")
+        self._set_status("")
         deb_str = self.query_one("#input-debounce-delay", Input).value.strip()
         max_deb_str = self.query_one("#input-max-debounce-delay", Input).value.strip()
         try:
@@ -847,13 +941,18 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 else:
                     self.settings.DEBOUNCE_DELAY = debounce
                     self.settings.MAX_DEBOUNCE_DELAY = max_debounce
-                if hasattr(self.settings, "save") and callable(self.settings.save):
+                if hasattr(self.settings, "flush") and callable(self.settings.flush):
+                    self.settings.flush()
+                elif hasattr(self.settings, "save") and callable(self.settings.save):
                     self.settings.save()
             except (OSError, ValueError, RuntimeError, AttributeError) as err:
                 self._set_error(f"Failed to save timing settings: {err}")
                 return
 
-        self.announce("Saved daemon debounce timing.", priority="assertive")
+        msg = f"Saved daemon debounce timing ({debounce:g}s / max {max_debounce:g}s)."
+        self._set_status(msg)
+        self.announce(msg, priority="assertive")
+        self.notify(msg, severity="information")
 
     @on(Button.Pressed, "#btn-daemon-start")
     async def action_start_selected(self) -> None:
@@ -879,26 +978,30 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
 
         busy_msg = f"Starting daemon for {target}... Press Esc to close."
-        async with self.busy_state(
-            busy_msg,
-            disable_selectors=self._BUSY_CONTROL_SELECTORS,
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            banner_selector="#lbl-daemon-busy",
-        ):
-            try:
-                info = await asyncio.to_thread(
-                    spawn_detached_daemon, target, self.settings
-                )
-            except (ValueError, RuntimeError, OSError) as err:
-                self._set_error(f"Failed to start daemon: {err}")
-                return
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                try:
+                    info = await asyncio.to_thread(
+                        spawn_detached_daemon, target, self.settings
+                    )
+                except (ValueError, RuntimeError, OSError) as err:
+                    self._set_error(f"Failed to start daemon: {err}")
+                    return
 
-            norm_key = os.path.normcase(target)
-            if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
-                self._watch_dirs.append(target)
-                self._persist_watch_dirs()
+                norm_key = os.path.normcase(target)
+                if not any(os.path.normcase(p) == norm_key for p in self._watch_dirs):
+                    self._watch_dirs.append(target)
+                    self._persist_watch_dirs()
 
-            await self._refresh_watchers(busy_message=busy_msg)
+                await self._refresh_watchers(busy_message=busy_msg)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
         self.announce(
             f"Started watchdog daemon (PID {info.get('pid')}) for {target}.",
             priority="assertive",
@@ -922,28 +1025,32 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "Resuming" if (cached_state and cached_state.get("paused")) else "Pausing"
         )
         busy_msg = f"{verb} daemon for {target}... Press Esc to close."
-        async with self.busy_state(
-            busy_msg,
-            disable_selectors=self._BUSY_CONTROL_SELECTORS,
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            banner_selector="#lbl-daemon-busy",
-        ):
-            state = await self._query_watcher_state(target)
-            if not state.get("running"):
-                self._set_error(
-                    f"No running watcher for '{target}'. Click Start first."
-                )
-                return
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                state = await self._query_watcher_state(target)
+                if not state.get("running"):
+                    self._set_error(
+                        f"No running watcher for '{target}'. Click Start first."
+                    )
+                    return
 
-            client = DaemonIPCClient(target)
-            cmd = "resume" if state.get("paused") else "pause"
-            try:
-                await client.send_command(cmd, timeout=2.0)
-            except (TimeoutError, OSError, RuntimeError, ValueError) as err:
-                self._set_error(f"Failed to {cmd} daemon: {err}")
-                return
+                client = DaemonIPCClient(target)
+                cmd = "resume" if state.get("paused") else "pause"
+                try:
+                    await client.send_command(cmd, timeout=2.0)
+                except (TimeoutError, OSError, RuntimeError, ValueError) as err:
+                    self._set_error(f"Failed to {cmd} daemon: {err}")
+                    return
 
-            await self._refresh_watchers(busy_message=busy_msg)
+                await self._refresh_watchers(busy_message=busy_msg)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
         msg = (
             "Watchdog daemon resumed." if cmd == "resume" else "Watchdog daemon paused."
         )
@@ -963,34 +1070,38 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
 
         busy_msg = f"Stopping daemon for {target}... Press Esc to close."
-        async with self.busy_state(
-            busy_msg,
-            disable_selectors=self._BUSY_CONTROL_SELECTORS,
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            banner_selector="#lbl-daemon-busy",
-        ):
-            state = self._row_states.get(target) or await self._query_watcher_state(
-                target
-            )
-            if not state.get("running"):
-                self._set_error(f"Watcher is already stopped for '{target}'.")
-                return
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                state = self._row_states.get(target) or await self._query_watcher_state(
+                    target
+                )
+                if not state.get("running"):
+                    self._set_error(f"Watcher is already stopped for '{target}'.")
+                    return
 
-            client = DaemonIPCClient(target)
-            try:
-                await client.send_command("stop", timeout=2.0)
-            except (TimeoutError, OSError, RuntimeError, ValueError) as err:
-                self._set_error(f"Failed to stop daemon: {err}")
-                return
+                client = DaemonIPCClient(target)
+                try:
+                    await client.send_command("stop", timeout=2.0)
+                except (TimeoutError, OSError, RuntimeError, ValueError) as err:
+                    self._set_error(f"Failed to stop daemon: {err}")
+                    return
 
-            await asyncio.sleep(0.15)
-            await self._refresh_watchers(busy_message=busy_msg)
+                await asyncio.sleep(0.15)
+                await self._refresh_watchers(busy_message=busy_msg)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
         self.announce(f"Stopped watchdog daemon for {target}.", priority="assertive")
 
     @on(Button.Pressed, "#btn-daemon-remove")
     async def action_remove_selected(self) -> None:
         """Stop if active and remove the selected folder from WATCH_DIRECTORIES."""
-        from app.core.ipc import DaemonIPCClient
+        from app.core.ipc import DaemonIPCClient, is_process_alive, read_pid_file
 
         if self.is_busy:
             return
@@ -1001,29 +1112,61 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
 
         busy_msg = f"Removing watched folder {target}... Press Esc to close."
-        async with self.busy_state(
-            busy_msg,
-            disable_selectors=self._BUSY_CONTROL_SELECTORS,
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            banner_selector="#lbl-daemon-busy",
-        ):
-            state = self._row_states.get(target) or await self._query_watcher_state(
-                target
-            )
-            if state.get("running"):
-                with contextlib.suppress(
-                    TimeoutError, OSError, RuntimeError, ValueError
-                ):
-                    await DaemonIPCClient(target).send_command("stop", timeout=2.0)
-                    await asyncio.sleep(0.15)
+        persisted = True
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                state = self._row_states.get(target) or await self._query_watcher_state(
+                    target
+                )
+                if state.get("running"):
+                    try:
+                        await DaemonIPCClient(target).send_command("stop", timeout=2.0)
+                    except (TimeoutError, OSError, RuntimeError, ValueError) as err:
+                        self._set_error(
+                            f"Cannot remove '{target}': failed to stop running watcher ({err}). "
+                            "Stop the daemon manually or retry."
+                        )
+                        return
 
-            norm_key = os.path.normcase(target)
-            self._watch_dirs = [
-                p for p in self._watch_dirs if os.path.normcase(p) != norm_key
-            ]
-            self._persist_watch_dirs()
-            await self._refresh_watchers(busy_message=busy_msg)
-        self.announce(f"Removed watched folder: {target}.", priority="assertive")
+                    deadline = time.monotonic() + 1.5
+                    alive_pid: int | None = None
+                    while True:
+                        pid_info = await asyncio.to_thread(read_pid_file, target)
+                        if not pid_info:
+                            alive_pid = None
+                            break
+                        pid = pid_info.get("pid")
+                        if not isinstance(pid, int) or not is_process_alive(pid):
+                            alive_pid = None
+                            break
+                        alive_pid = pid
+                        if time.monotonic() >= deadline:
+                            break
+                        await asyncio.sleep(0.15)
+
+                    if alive_pid is not None:
+                        self._set_error(
+                            f"Cannot remove '{target}': watcher (PID {alive_pid}) is still running "
+                            "after stop request. Stop the process manually and try again."
+                        )
+                        return
+
+                norm_key = os.path.normcase(target)
+                self._watch_dirs = [
+                    p for p in self._watch_dirs if os.path.normcase(p) != norm_key
+                ]
+                persisted = self._persist_watch_dirs()
+                await self._refresh_watchers(busy_message=busy_msg)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
+        if persisted:
+            self.announce(f"Removed watched folder: {target}.", priority="assertive")
 
     @on(Button.Pressed, "#btn-close")
     def action_cancel(self) -> None:
