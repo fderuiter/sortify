@@ -9,7 +9,10 @@ from textual.widgets import Tree
 from app.ui.modals.edit import RenameModal, RenameResult
 from app.ui.tui import AutoSorterTUI
 
-pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_modals_rules"),
+    pytest.mark.usefixtures("isolated_app_dir"),
+]
 
 
 class MockSettings:
@@ -19,13 +22,6 @@ class MockSettings:
         self.language = "en"
         self.ai_status_badge = "ON"
         self.AI_CONSENT_GRANTED = False
-
-
-@pytest.fixture(autouse=True)
-def _isolate_tui_env(tmp_path, monkeypatch):
-    """Isolate per-test app directory and session catalog to prevent startup modal races."""
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setattr("app.core.session_catalog.find_abandoned_sessions", lambda: [])
 
 
 @pytest.fixture

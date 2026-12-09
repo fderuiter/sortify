@@ -8,9 +8,7 @@ from app.ui.tui import AutoSorterTUI
 
 
 @pytest.fixture
-def sample_tui_app(tmp_path, monkeypatch):
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setattr("app.core.session_catalog.find_abandoned_sessions", lambda: [])
+def sample_tui_app(isolated_app_dir, tmp_path):
     settings = AppSettings()
     app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
     app.plan = {

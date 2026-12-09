@@ -9,7 +9,7 @@ from app.core.db import Database
 from app.core.db_worker import DBWorker
 from app.core.history import HistoryManager
 from app.core.link_manager import LinkManager
-from app.core.mover import execute_moves
+from app.core.mover import _resolve_pending_links, execute_moves
 from app.core.scanner import get_files_recursively
 
 pytestmark = pytest.mark.cross_platform
@@ -386,3 +386,166 @@ def test_windows_shortcut_update_exception(test_history_env: HistoryEnv, caplog)
 
         assert "Failed to atomically update Windows shortcut" in caplog.text
         assert "Mocked Windows shortcut exception" in caplog.text
+
+
+def test_symlink_rollback_cleans_up_shadow_and_distinct_dest(tmp_path, caplog):
+    if sys.platform == "win32":
+        pytest.skip("Windows requires admin privileges to create symlinks")
+
+    target_file = tmp_path / "target.txt"
+    target_file.write_text("data", encoding="utf-8")
+
+    source_link = tmp_path / "source_link.txt"
+    os.symlink(str(target_file), source_link)
+
+    dest_dir = tmp_path / "dest_dir"
+    dest_dir.mkdir()
+    dest_link = dest_dir / "dest_link.txt"
+    os.symlink(str(target_file), dest_link)
+
+    pending_links = [
+        {
+            "source_path": str(source_link),
+            "dest_path": str(dest_link),
+            "link_info": {"type": "symlink", "target": str(target_file)},
+        }
+    ]
+
+    with (
+        patch(
+            "app.core.mover._safe_replace_link",
+            side_effect=OSError("simulated symlink replace failure"),
+        ),
+        pytest.raises(OSError, match="simulated symlink replace failure"),
+    ):
+        _resolve_pending_links(pending_links, {})
+
+    assert not os.path.lexists(dest_link)
+    assert os.path.lexists(source_link)
+    assert not any(".shadow_" in p.name for p in dest_dir.iterdir())
+    assert f"Failed to atomically update symlink {dest_link}" in caplog.text
+
+
+def test_symlink_rollback_preserves_in_place_dest(tmp_path, caplog):
+    if sys.platform == "win32":
+        pytest.skip("Windows requires admin privileges to create symlinks")
+
+    old_target = tmp_path / "old_target.txt"
+    new_target = tmp_path / "new_target.txt"
+    old_target.write_text("data", encoding="utf-8")
+    new_target.write_text("data", encoding="utf-8")
+
+    link_path = tmp_path / "in_place_link.txt"
+    os.symlink(str(old_target), link_path)
+
+    path_map = {
+        os.path.normcase(os.path.abspath(str(old_target))): os.path.abspath(
+            str(new_target)
+        )
+    }
+    pending_links = [
+        {
+            "source_path": str(link_path),
+            "dest_path": str(link_path),
+            "link_info": {"type": "symlink", "target": str(old_target)},
+        }
+    ]
+
+    with (
+        patch(
+            "app.core.mover._safe_replace_link",
+            side_effect=OSError("simulated in-place symlink failure"),
+        ),
+        pytest.raises(OSError, match="simulated in-place symlink failure"),
+    ):
+        _resolve_pending_links(pending_links, path_map)
+
+    assert os.path.lexists(link_path)
+    assert not any(".shadow_" in p.name for p in tmp_path.iterdir())
+    assert f"Failed to atomically update symlink {link_path}" in caplog.text
+
+
+def test_windows_shortcut_parse_and_replace_rollback_cleans_up_distinct_dest(
+    tmp_path, caplog
+):
+    target_file = tmp_path / "app.exe"
+    target_file.write_text("exe", encoding="utf-8")
+
+    source_lnk = str(tmp_path / "source.lnk")
+    dest_dir = tmp_path / "moved"
+    dest_dir.mkdir()
+    dest_lnk = str(dest_dir / "dest.lnk")
+
+    pending_links = [
+        {
+            "source_path": source_lnk,
+            "dest_path": dest_lnk,
+            "link_info": {"type": "lnk", "target": str(target_file)},
+        }
+    ]
+
+    # 1. pylnk3.parse failure must trigger rollback and log exact shortcut label
+    mock_pylnk3_parse_fail = MagicMock()
+    mock_pylnk3_parse_fail.parse.side_effect = ValueError("corrupt shortcut")
+
+    original_exists = os.path.exists
+
+    def exists_for_parse_fail(path):
+        if is_same_path(path, source_lnk) or is_same_path(path, dest_lnk):
+            return True
+        return original_exists(path)
+
+    removed_on_parse_fail: list[str] = []
+    with (
+        patch("app.core.mover.pylnk3", mock_pylnk3_parse_fail),
+        patch("app.core.mover.os.path.exists", side_effect=exists_for_parse_fail),
+        patch("app.core.mover.os.path.lexists", side_effect=exists_for_parse_fail),
+        patch(
+            "app.core.resilient_file_ops.resilient_remove",
+            side_effect=removed_on_parse_fail.append,
+        ),
+        pytest.raises(ValueError, match="corrupt shortcut"),
+    ):
+        _resolve_pending_links(pending_links, {})
+
+    assert removed_on_parse_fail == [dest_lnk]
+    assert f"Failed to atomically update Windows shortcut {dest_lnk}" in caplog.text
+
+    # 2. _safe_replace_link failure must clean up both shadow_name and distinct dest_path
+    caplog.clear()
+    created_shadows: list[str] = []
+    mock_pylnk3_replace_fail = MagicMock()
+    mock_pylnk3_replace_fail.parse.return_value = None
+    mock_pylnk3_replace_fail.for_file.side_effect = lambda *a, **k: (
+        created_shadows.append(k["lnk_name"])
+    )
+
+    def exists_for_replace_fail(path):
+        if (
+            is_same_path(path, source_lnk)
+            or is_same_path(path, dest_lnk)
+            or str(path) in created_shadows
+        ):
+            return True
+        return original_exists(path)
+
+    removed_on_replace_fail: list[str] = []
+    with (
+        patch("app.core.mover.pylnk3", mock_pylnk3_replace_fail),
+        patch("app.core.mover.os.path.exists", side_effect=exists_for_replace_fail),
+        patch("app.core.mover.os.path.lexists", side_effect=exists_for_replace_fail),
+        patch(
+            "app.core.mover._safe_replace_link",
+            side_effect=OSError("simulated shortcut replace failure"),
+        ),
+        patch(
+            "app.core.resilient_file_ops.resilient_remove",
+            side_effect=removed_on_replace_fail.append,
+        ),
+        pytest.raises(OSError, match="simulated shortcut replace failure"),
+    ):
+        _resolve_pending_links(pending_links, {})
+
+    assert len(created_shadows) == 1
+    assert removed_on_replace_fail == [created_shadows[0], dest_lnk]
+    assert f"Failed to atomically update Windows shortcut {dest_lnk}" in caplog.text

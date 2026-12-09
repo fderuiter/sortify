@@ -19,15 +19,6 @@ from app.ui.tui import AutoSorterTUI
 pytestmark = pytest.mark.xdist_group(name="tui_tree_filters")
 
 
-@pytest.fixture(autouse=True)
-def mock_find_abandoned_sessions(monkeypatch):
-    import app.core.session_catalog
-
-    monkeypatch.setattr(
-        app.core.session_catalog, "find_abandoned_sessions", lambda *a, **k: []
-    )
-
-
 @pytest.mark.anyio
 async def test_command_palette_modal_mount_and_widgets(tmp_path):
     """Verify CommandPaletteModal mounts with input field, list, and status label."""

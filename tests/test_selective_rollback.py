@@ -36,7 +36,7 @@ async def wait_for_count(pilot, label: Label, expected_substr: str) -> None:
 
 
 @pytest.fixture
-def selective_env(tmp_path, monkeypatch):
+def selective_env(isolated_app_dir, tmp_path):
     """Fixture providing a test environment with a sorting session of 3 files."""
     base_dir = tmp_path / "workspace"
     base_dir.mkdir()
@@ -48,13 +48,7 @@ def selective_env(tmp_path, monkeypatch):
     file2.write_text("file 2 content")
     file3.write_text("file 3 content")
 
-    app_dir = tmp_path / "app"
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setattr(
-        "app.core.session_catalog.find_abandoned_sessions", lambda *a, **k: []
-    )
-
-    store = open_store(app_dir, legacy_session_root=tmp_path / "none")
+    store = open_store(isolated_app_dir, legacy_session_root=tmp_path / "none")
     db_worker = DBWorker()
     autosorter_db = store.database(db_worker)
     history_mgr = store.history(autosorter_db, store.cache(db_worker))

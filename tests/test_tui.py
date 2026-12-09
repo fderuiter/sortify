@@ -25,27 +25,10 @@ from app.ui.tui import (
     WizardModal,
 )
 
-pytestmark = pytest.mark.xdist_group(name="tui_core")
-
-
-@pytest.fixture(autouse=True)
-def isolated_app_dir(monkeypatch, tmp_path):
-    """Ensure AppSettings is isolated from persistent disk configuration changes."""
-    import app.config
-    import app.core.session_catalog
-
-    monkeypatch.setenv("FORCE_COLOR", "1")
-    monkeypatch.setenv("COLORTERM", "truecolor")
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path))
-    monkeypatch.setattr(app.config, "get_app_dir", lambda: tmp_path)
-    monkeypatch.setattr(
-        app.config.AppSettings, "_trigger_save", lambda self: self._save()
-    )
-    monkeypatch.setattr(app.core.session_catalog, "find_abandoned_sessions", lambda: [])
-    monkeypatch.delenv("AUTOSORTER_PROTECTED_PATHS", raising=False)
-    monkeypatch.delenv("AUTOSORTER_IGNORED_EXTENSIONS", raising=False)
+pytestmark = [
+    pytest.mark.xdist_group(name="tui_core"),
+    pytest.mark.usefixtures("isolated_tui_env"),
+]
 
 
 @pytest.fixture
