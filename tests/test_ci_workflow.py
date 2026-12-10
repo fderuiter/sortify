@@ -2090,6 +2090,8 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("ci.yml", "heavy-tests"): {"ml"},
         ("ci.yml", "verify-offline-bundle"): {"offline-bundle"},
         ("docs.yml", "build-docs"): {"docs"},
+        ("readme-maintenance.yml", "readme-lint"): {"dev"},
+        ("readme-maintenance.yml", "refresh-assets"): {"dev"},
         ("release.yml", "build-binaries"): {"ml-build"},
         ("ruleset-sync.yml", "audit-live-ruleset"): {"dev"},
         ("ruleset-sync.yml", "sync-main-ruleset"): {"dev"},
