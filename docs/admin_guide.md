@@ -2484,7 +2484,8 @@ usage: smart-autosorter rules add [-h]
                                   [--kind {keyword,learned,extension,policy}]
                                   [--type {keyword,pattern,override,action,compliance,unarchive,duplicate,age,modified_date,created_date,exif_date,size,glob,regex,extension}]
                                   [--action {move,copy,rename,quarantine,archive,unarchive,retain,redact,trash,duplicate}]
-                                  [--priority PRIORITY] [--no-halting]
+                                  [--priority PRIORITY]
+                                  [--halting | --no-halting]
                                   [--rename-pattern RENAME_PATTERN]
                                   [--disabled]
                                   [PATTERN] [TARGET]
@@ -2535,8 +2536,10 @@ options:
                         quarantine)
   --priority PRIORITY   Evaluation priority (0-100) when --kind=policy
                         (default: 75)
-  --no-halting          Continue evaluating lower-priority policies after
-                        match
+  --halting             Stop evaluating lower-priority rules if this policy
+                        does not match (when --kind=policy)
+  --no-halting          Continue evaluating lower-priority rules if this
+                        policy does not match (default)
   --rename-pattern RENAME_PATTERN
                         Optional rename template when --kind=policy
   --disabled            Create the rule in disabled state

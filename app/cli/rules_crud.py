@@ -153,12 +153,20 @@ def register_crud_subparsers(
         default=75,
         help="Evaluation priority (0-100) when --kind=policy (default: 75)",
     )
-    p_add.add_argument(
+    halting_group = p_add.add_mutually_exclusive_group()
+    halting_group.add_argument(
+        "--halting",
+        action="store_true",
+        dest="halting",
+        default=False,
+        help="Stop evaluating lower-priority rules if this policy does not match (when --kind=policy)",
+    )
+    halting_group.add_argument(
         "--no-halting",
         action="store_false",
         dest="halting",
-        default=True,
-        help="Continue evaluating lower-priority policies after match",
+        default=argparse.SUPPRESS,
+        help="Continue evaluating lower-priority rules if this policy does not match (default)",
     )
     p_add.add_argument(
         "--rename-pattern",
@@ -765,7 +773,7 @@ def handle_rules_crud_subcommand(
                     "expression": pattern,
                     "target_path": target_str,
                     "priority": int(getattr(args, "priority", 75)),
-                    "halting": bool(getattr(args, "halting", True)),
+                    "halting": bool(getattr(args, "halting", False)),
                     "enabled": not as_disabled,
                 }
                 if pol_action:
