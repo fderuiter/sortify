@@ -789,7 +789,12 @@ def test_wizard_playground_sync_works_while_starter_packs_collapsed(tmp_path):
             assert starter_col.collapsed is True
 
             modal.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, SamplePlaygroundModal) and app.screen.query(
+                    "#chk-playground-stage-disabled"
+                ):
+                    break
             assert isinstance(app.screen, SamplePlaygroundModal)
 
             pg = app.screen
@@ -871,7 +876,12 @@ def test_wizard_open_playground_preserves_explicit_packs_and_staging_state(tmp_p
             await pilot.pause(0.05)
 
             modal.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, SamplePlaygroundModal) and app.screen.query(
+                    "#chk-playground-stage-disabled"
+                ):
+                    break
 
             assert isinstance(app.screen, SamplePlaygroundModal)
             pg = app.screen

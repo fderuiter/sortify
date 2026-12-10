@@ -224,10 +224,14 @@ def test_tui_ctrl_z_after_selective_undo_opens_rollback_modal_without_crash_prom
 
             # Trigger Ctrl+Z (action_undo_last_sort)
             app.action_undo_last_sort()
-            await pilot.pause()
+            await _drain_workers(app, pilot)
 
             assert isinstance(app.screen, RollbackConfirmModal)
             modal: RollbackConfirmModal = app.screen
+            for _ in range(40):
+                if not modal._preflight_loading:
+                    break
+                await pilot.pause(0.05)
             assert modal.session_info["session_id"] == session_id
             assert len(modal.all_items) == 1
             assert os.path.basename(modal.all_items[0]["source_path"]) == "notes_b.txt"
