@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Smart AutoSorter AI Pro System Pipeline Architecture</title>
+  <desc id="arch-desc">Data flow from directory scan and text extraction through rules and clustering to dry-run verification, journaled moves, and SQLCipher undo ledger.</desc>
+  <style>
+    :root {
+      --bg: #f6f8fa;
+      --border: #d0d7de;
+      --card: #ffffff;
+      --card-border: #c5d4e3;
+      --primary: #0178d4;
+      --primary-bg: #e6f2fc;
+      --accent: #c26a00;
+      --accent-bg: #fff4e0;
+      --cyan: #00708a;
+      --cyan-bg: #e3f6fa;
+      --green: #1a7f37;
+      --green-bg: #e6f6ea;
+      --text: #0f172a;
+      --muted: #475569;
+      --arrow: #57606a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --border: #2b3645;
+        --card: #161b22;
+        --card-border: #303d4f;
+        --primary: #58a6ff;
+        --primary-bg: #0d2b49;
+        --accent: #ffa62b;
+        --accent-bg: #33220a;
+        --cyan: #58d1eb;
+        --cyan-bg: #0b2d36;
+        --green: #98e024;
+        --green-bg: #172e13;
+        --text: #f0f6fc;
+        --muted: #9fb0c3;
+        --arrow: #8b949e;
+      }
+    }
+    .sans {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--arrow)" />
+    </marker>
+    <marker id="arr-primary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="var(--primary)" />
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="358" rx="14" fill="var(--bg)" stroke="var(--border)" stroke-width="2" />
+
+  <!-- Header bar -->
+  <text x="28" y="34" class="sans" font-size="16" font-weight="700" fill="var(--text)">Local-First Sorting Pipeline</text>
+  <text x="28" y="53" class="sans" font-size="12.5" fill="var(--muted)">Entry points share one composition root (app/core/pipeline.py) and one encrypted ledger.</text>
+
+  <!-- Top row: Entry points -->
+  <g transform="translate(28, 72)">
+    <rect x="0" y="0" width="160" height="44" rx="8" fill="var(--primary-bg)" stroke="var(--primary)" stroke-width="1.5" />
+    <text x="14" y="20" class="mono" font-size="12" font-weight="700" fill="var(--primary)">Textual TUI</text>
+    <text x="14" y="35" class="sans" font-size="11" fill="var(--muted)">app/ui/tui.py</text>
+
+    <rect x="180" y="0" width="160" height="44" rx="8" fill="var(--primary-bg)" stroke="var(--primary)" stroke-width="1.5" />
+    <text x="194" y="20" class="mono" font-size="12" font-weight="700" fill="var(--primary)">Scriptable CLI</text>
+    <text x="194" y="35" class="sans" font-size="11" fill="var(--muted)">app/main.py, app/cli/</text>
+
+    <rect x="360" y="0" width="180" height="44" rx="8" fill="var(--primary-bg)" stroke="var(--primary)" stroke-width="1.5" />
+    <text x="374" y="20" class="mono" font-size="12" font-weight="700" fill="var(--primary)">Watchdog Daemon</text>
+    <text x="374" y="35" class="sans" font-size="11" fill="var(--muted)">app/core/daemon.py</text>
+
+    <rect x="576" y="0" width="328" height="44" rx="8" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.5" />
+    <text x="590" y="20" class="mono" font-size="12" font-weight="700" fill="var(--accent)">Layered Settings</text>
+    <text x="590" y="35" class="sans" font-size="11" fill="var(--muted)">Defaults &gt; SORTIFY_* env &gt; settings.json &gt; CLI flags</text>
+  </g>
+
+  <!-- Vertical connector into pipeline -->
+  <line x1="288" y1="116" x2="288" y2="146" stroke="var(--primary)" stroke-width="2" marker-end="url(#arr-primary)" />
+
+  <!-- Middle row: 4-stage pipeline -->
+  <g transform="translate(28, 152)">
+    <!-- Stage 1 -->
+    <rect x="0" y="0" width="206" height="92" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.6" />
+    <rect x="0" y="0" width="206" height="24" rx="10" fill="var(--cyan-bg)" />
+    <rect x="0" y="14" width="206" height="10" fill="var(--cyan-bg)" />
+    <text x="12" y="16" class="mono" font-size="11" font-weight="700" fill="var(--cyan)">1. SCAN &amp; EXTRACT</text>
+    <text x="12" y="44" class="sans" font-size="12" font-weight="600" fill="var(--text)">scanner.py + extractor.py</text>
+    <text x="12" y="62" class="sans" font-size="11" fill="var(--muted)">PDF, Office, CSV, JSON, text</text>
+    <text x="12" y="78" class="sans" font-size="11" fill="var(--muted)">Optional OCR &amp; Whisper</text>
+
+    <line x1="206" y1="46" x2="230" y2="46" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arr)" />
+
+    <!-- Stage 2 -->
+    <rect x="234" y="0" width="214" height="92" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.6" />
+    <rect x="234" y="0" width="214" height="24" rx="10" fill="var(--accent-bg)" />
+    <rect x="234" y="14" width="214" height="10" fill="var(--accent-bg)" />
+    <text x="246" y="16" class="mono" font-size="11" font-weight="700" fill="var(--accent)">2. RULES &amp; CLUSTERING</text>
+    <text x="246" y="44" class="sans" font-size="12" font-weight="600" fill="var(--text)">policy_engine + analyzer</text>
+    <text x="246" y="62" class="sans" font-size="11" fill="var(--muted)">Locks, compliance, keywords</text>
+    <text x="246" y="78" class="sans" font-size="11" fill="var(--muted)">TF-IDF / ONNX KMeans child</text>
+
+    <line x1="448" y1="46" x2="472" y2="46" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arr)" />
+
+    <!-- Stage 3 -->
+    <rect x="476" y="0" width="206" height="92" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.6" />
+    <rect x="476" y="0" width="206" height="24" rx="10" fill="var(--primary-bg)" />
+    <rect x="476" y="14" width="206" height="10" fill="var(--primary-bg)" />
+    <text x="488" y="16" class="mono" font-size="11" font-weight="700" fill="var(--primary)">3. DRY-RUN VERIFIER</text>
+    <text x="488" y="44" class="sans" font-size="12" font-weight="600" fill="var(--text)">verifier.py</text>
+    <text x="488" y="62" class="sans" font-size="11" fill="var(--muted)">Checks collisions, path length</text>
+    <text x="488" y="78" class="sans" font-size="11" fill="var(--muted)">Enforces workspace boundary</text>
+
+    <line x1="682" y1="46" x2="706" y2="46" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arr)" />
+
+    <!-- Stage 4 -->
+    <rect x="710" y="0" width="194" height="92" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.6" />
+    <rect x="710" y="0" width="194" height="24" rx="10" fill="var(--green-bg)" />
+    <rect x="710" y="14" width="194" height="10" fill="var(--green-bg)" />
+    <text x="722" y="16" class="mono" font-size="11" font-weight="700" fill="var(--green)">4. JOURNALED MOVE</text>
+    <text x="722" y="44" class="sans" font-size="12" font-weight="600" fill="var(--text)">mover.py + ledger.py</text>
+    <text x="722" y="62" class="sans" font-size="11" fill="var(--muted)">SHA-256 verified writes</text>
+    <text x="722" y="78" class="sans" font-size="11" fill="var(--muted)">Full session rollback via undo</text>
+  </g>
+
+  <!-- Bottom row: Persistent encrypted state & Quarantine -->
+  <g transform="translate(28, 276)">
+    <rect x="0" y="0" width="440" height="58" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.5" />
+    <text x="14" y="23" class="mono" font-size="12" font-weight="700" fill="var(--green)">Encrypted Local Store (SQLCipher + OS Keyring)</text>
+    <text x="14" y="43" class="sans" font-size="11.5" fill="var(--muted)">db.py + crypto.py + history.py: single-writer DB thread, column encryption</text>
+
+    <rect x="464" y="0" width="440" height="58" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1.5" />
+    <text x="478" y="23" class="mono" font-size="12" font-weight="700" fill="var(--accent)">Compliance Quarantine &amp; Audit Reports</text>
+    <text x="478" y="43" class="sans" font-size="11.5" fill="var(--muted)">quarantine_interceptor.py + clinical TMF/ISF plugin + CSV/JSON exports</text>
+  </g>
+
+  <!-- Connectors to bottom row -->
+  <line x1="130" y1="244" x2="130" y2="270" stroke="var(--arrow)" stroke-width="1.8" marker-end="url(#arr)" />
+  <line x1="820" y1="244" x2="820" y2="270" stroke="var(--arrow)" stroke-width="1.8" marker-end="url(#arr)" />
+  <line x1="360" y1="244" x2="360" y2="270" stroke="var(--arrow)" stroke-width="1.8" marker-end="url(#arr)" />
+</svg>

@@ -1,0 +1,227 @@
+"""Editorial anti-slop, typography, and structural linter for README and assets.
+
+Enforces zero em/en dashes, zero banned AI buzzwords or structural cliches,
+valid local asset paths and internal Markdown heading anchors, and bounded
+GitHub Alert counts across repository entry-point docs and top-level SVGs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+DEFAULT_MARKDOWN_TARGETS = [
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+]
+
+# Banned AI buzzwords (whole-word, case-insensitive).
+BANNED_WORDS = (
+    "delve",
+    "delves",
+    "delving",
+    "tapestry",
+    "seamless",
+    "seamlessly",
+    "leverage",
+    "leveraging",
+    "utilize",
+    "utilizes",
+    "utilizing",
+    "robust",
+    "empower",
+    "empowers",
+    "empowering",
+    "game-changer",
+    "elevate",
+    "elevating",
+    "revolutionize",
+    "revolutionizing",
+    "supercharge",
+    "supercharging",
+    "streamline",
+    "streamlining",
+    "effortless",
+    "effortlessly",
+    "cutting-edge",
+    "next-gen",
+    "holistic",
+    "synergy",
+    "unlock",
+    "unleash",
+    "foster",
+    "paramount",
+    "pivotal",
+    "realm",
+    "landscape",
+    "vibrant",
+    "meticulous",
+    "meticulously",
+    "comprehensive",
+)
+
+BANNED_PHRASES = (
+    r"\bnot\s+just\b[^.\n]{1,60}\bit'?s\b",
+    r"\bmore\s+than\s+just\b",
+    r"\bin\s+today'?s\s+(?:fast-paced|modern|digital)\b",
+    r"\bwhether\s+you'?re\s+a\b",
+)
+
+DASH_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("\u2014", "U+2014 em dash"),
+    ("\u2013", "U+2013 en dash"),
+    ("&mdash;", "HTML &mdash; entity"),
+    ("&#8212;", "HTML &#8212; entity"),
+    ("&#x2014;", "HTML &#x2014; entity"),
+)
+
+GITHUB_ALERT_RE = re.compile(
+    r"^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$",
+    re.MULTILINE,
+)
+
+
+def strip_fenced_code(text: str) -> str:
+    """Replace fenced code blocks with blank lines to avoid false positives on code."""
+    lines: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if re.match(r"^\s*```", line):
+            in_fence = not in_fence
+            lines.append("")
+            continue
+        lines.append("" if in_fence else line)
+    return "\n".join(lines)
+
+
+def github_heading_slug(heading: str) -> str:
+    """Compute a GitHub-flavored Markdown heading anchor slug."""
+    cleaned = re.sub(r"`([^`]*)`", r"\1", heading)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = cleaned.strip().lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    cleaned = re.sub(r"\s+", "-", cleaned)
+    return cleaned
+
+
+def collect_heading_slugs(markdown: str) -> set[str]:
+    """Collect all valid GitHub heading anchor slugs in a Markdown document."""
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in strip_fenced_code(markdown).splitlines():
+        m = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+        if not m:
+            continue
+        base = github_heading_slug(m.group(1))
+        if not base:
+            continue
+        seen = counts.get(base, 0)
+        counts[base] = seen + 1
+        slugs.add(base if seen == 0 else f"{base}-{seen}")
+    return slugs
+
+
+def lint_text_file(path: Path, is_readme: bool = False) -> list[str]:
+    """Check a Markdown or SVG file for typography, buzzword, and structure issues."""
+    errors: list[str] = []
+    rel = path.relative_to(REPO_ROOT).as_posix()
+    text = path.read_text(encoding="utf-8")
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        for token, label in DASH_PATTERNS:
+            if token in line:
+                errors.append(f"{rel}:{line_no}: forbidden {label}")
+
+    prose = strip_fenced_code(text) if path.suffix == ".md" else text
+    word_re = re.compile(
+        r"\b(" + "|".join(re.escape(w) for w in BANNED_WORDS) + r")\b",
+        re.IGNORECASE,
+    )
+    for line_no, line in enumerate(prose.splitlines(), start=1):
+        for match in word_re.finditer(line):
+            errors.append(f"{rel}:{line_no}: banned AI vocabulary '{match.group(1)}'")
+        for phrase in BANNED_PHRASES:
+            if re.search(phrase, line, re.IGNORECASE):
+                errors.append(
+                    f"{rel}:{line_no}: banned structural cliche matching /{phrase}/"
+                )
+
+    if is_readme:
+        alerts = GITHUB_ALERT_RE.findall(prose)
+        if len(alerts) > 2:
+            errors.append(
+                f"{rel}: found {len(alerts)} GitHub Alerts (maximum allowed is 2)"
+            )
+
+        slugs = collect_heading_slugs(text)
+        # Validate internal anchor links and local file/asset references.
+        for match in re.finditer(r"\]\(([^)\s]+)\)", prose):
+            target = match.group(1)
+            if target.startswith("#"):
+                anchor = target[1:]
+                if anchor not in slugs:
+                    errors.append(f"{rel}: broken internal anchor '#{anchor}'")
+            elif not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                file_part = target.split("#", 1)[0]
+                if file_part and not (REPO_ROOT / file_part).exists():
+                    errors.append(f"{rel}: missing local link target '{file_part}'")
+
+        for match in re.finditer(r'(?:src|srcset)="([^"]+)"', text):
+            raw_ref = match.group(1).strip().split()[0]
+            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw_ref):
+                continue
+            if not (REPO_ROOT / raw_ref).exists():
+                errors.append(f"{rel}: missing local asset '{raw_ref}'")
+
+    return errors
+
+
+def main() -> int:
+    """Run editorial and structural checks on README, health files, and top-level SVGs."""
+    parser = argparse.ArgumentParser(
+        description="Lint README, governance docs, and top-level SVGs for anti-slop rules."
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="Optional explicit files to lint (defaults to README/CONTRIBUTING/SECURITY + docs/assets/*.svg).",
+    )
+    args = parser.parse_args()
+
+    targets: list[Path] = []
+    if args.paths:
+        targets = [(REPO_ROOT / p).resolve() for p in args.paths]
+    else:
+        for rel in DEFAULT_MARKDOWN_TARGETS:
+            candidate = REPO_ROOT / rel
+            if candidate.is_file():
+                targets.append(candidate)
+        assets_dir = REPO_ROOT / "docs" / "assets"
+        if assets_dir.is_dir():
+            targets.extend(sorted(assets_dir.glob("*.svg")))
+
+    all_errors: list[str] = []
+    for target in targets:
+        all_errors.extend(
+            lint_text_file(target, is_readme=(target.name == "README.md"))
+        )
+
+    if all_errors:
+        for err in all_errors:
+            print(err, file=sys.stderr)
+        print(
+            f"Editorial lint failed with {len(all_errors)} issue(s).", file=sys.stderr
+        )
+        return 1
+
+    print(f"Editorial lint passed ({len(targets)} file(s) checked, 0 issues).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
