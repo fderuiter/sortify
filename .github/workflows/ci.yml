@@ -661,6 +661,15 @@ jobs:
             console.log("Job status results:", JSON.stringify(needsResults, null, 2));
             console.log("Change gating outputs:", JSON.stringify(changesOutputs, null, 2));
 
+            const expectedJobs = [
+              'changes',
+              'static-checks',
+              'build-and-test',
+              'coverage-gate',
+              'build-lite-executable',
+              'heavy-tests',
+              'verify-offline-bundle',
+            ];
             const gatedByFlag = {
               'build-and-test': 'run_tests',
               'coverage-gate': 'run_tests',
@@ -668,15 +677,25 @@ jobs:
               'heavy-tests': 'run_heavy',
               'verify-offline-bundle': 'run_offline',
             };
+            const changesSucceeded = Boolean(
+              needsResults.changes && needsResults.changes.result === 'success'
+            );
 
             const failedJobs = [];
-            for (const [jobName, jobData] of Object.entries(needsResults)) {
-              const result = jobData ? jobData.result : 'unknown/missing';
+            const allJobNames = new Set([...expectedJobs, ...Object.keys(needsResults)]);
+            for (const jobName of allJobNames) {
+              const jobData = needsResults[jobName];
+              const result = jobData && jobData.result ? jobData.result : 'missing';
               if (result === 'success') {
                 continue;
               }
               const gateFlag = gatedByFlag[jobName];
-              if (result === 'skipped' && gateFlag && changesOutputs[gateFlag] === 'false') {
+              if (
+                changesSucceeded &&
+                result === 'skipped' &&
+                gateFlag &&
+                changesOutputs[gateFlag] === 'false'
+              ) {
                 console.log(`Job '${jobName}' intentionally skipped (${gateFlag}=false).`);
                 continue;
               }

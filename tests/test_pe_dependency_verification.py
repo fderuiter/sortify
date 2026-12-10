@@ -523,3 +523,112 @@ def test_windows_pe_utils_harvester_filters_arch_debug_and_pruned_dirs(tmp_path:
     for src in harvested_sources:
         dests = {dest for s, dest in harvested if Path(s).resolve() == src}
         assert dests == {".", "sqlcipher3"}
+
+
+def test_windows_pe_utils_harvester_rejects_debug_crt_companions_and_debug_imports(
+    tmp_path: Path,
+):
+    """Verify companion MSVC debug CRT DLLs and any DLL importing a debug CRT are never harvested."""
+    from scripts.windows_pe_utils import (
+        PE_MACHINE_X64,
+        harvest_windows_dlls,
+        is_debug_crt_dll,
+        is_intended_windows_runtime_dll,
+    )
+
+    # Companion MSVC debug CRT DLLs (installed into System32 by VS 2022) must be rejected
+    for debug_name in (
+        "vcruntime140d.dll",
+        "vcruntime140_1d.dll",
+        "vcruntime140d_1.dll",
+        "vcruntime140d_threads.dll",
+        "msvcp140d.dll",
+        "msvcp140_1d.dll",
+        "msvcp140_2d.dll",
+        "msvcp140d_atomic_wait.dll",
+        "msvcp140d_codecvt_ids.dll",
+        "ucrtbased.dll",
+        "concrt140d.dll",
+        "vcomp140d.dll",
+        "mfc140ud.dll",
+    ):
+        assert is_debug_crt_dll(debug_name) is True, debug_name
+        assert is_intended_windows_runtime_dll(debug_name) is False, debug_name
+
+    # Intended release runtime DLLs must be accepted
+    for release_name in (
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "msvcp140_atomic_wait.dll",
+        "msvcp140_codecvt_ids.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "vcruntime140_threads.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+        "ucrtbase.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "libcrypto-3-x64.dll",
+        "libssl-3-x64.dll",
+        "sqlite3.dll",
+    ):
+        assert is_debug_crt_dll(release_name) is False, release_name
+        assert is_intended_windows_runtime_dll(release_name) is True, release_name
+
+    # Unintended CLR/enclave or random DLLs matching loose substrings must not be selected
+    assert is_intended_windows_runtime_dll("ucrtbase_enclave.dll") is False
+    assert is_intended_windows_runtime_dll("vcruntime140_clr0400.dll") is False
+
+    # Simulate System32 containing both release and debug companion DLLs, plus a
+    # debug-linked libcrypto in an earlier directory and a release libcrypto later.
+    dir_debug_first = tmp_path / "dir_debug_first"
+    dir_debug_first.mkdir()
+    debug_libcrypto = dir_debug_first / "libcrypto-3-x64.dll"
+    debug_libcrypto.write_bytes(b"MZ_debug_crypto")
+    for companion in (
+        "msvcp140_1d.dll",
+        "msvcp140_2d.dll",
+        "msvcp140d_atomic_wait.dll",
+        "msvcp140d_codecvt_ids.dll",
+        "vcruntime140d_threads.dll",
+        "ucrtbase_enclave.dll",
+    ):
+        (dir_debug_first / companion).write_bytes(b"MZ_unintended")
+
+    dir_release = tmp_path / "dir_release"
+    dir_release.mkdir()
+    release_libcrypto = dir_release / "libcrypto-3-x64.dll"
+    release_libcrypto.write_bytes(b"MZ_release_crypto")
+    release_msvcp = dir_release / "msvcp140_atomic_wait.dll"
+    release_msvcp.write_bytes(b"MZ_release_msvcp")
+
+    pe_by_path = {
+        str(debug_libcrypto.resolve()): _make_mock_pe(
+            PE_MACHINE_X64, [b"kernel32.dll", b"vcruntime140d.dll", b"ucrtbased.dll"]
+        ),
+        str(release_libcrypto.resolve()): _make_mock_pe(
+            PE_MACHINE_X64, [b"kernel32.dll", b"vcruntime140.dll"]
+        ),
+        str(release_msvcp.resolve()): _make_mock_pe(
+            PE_MACHINE_X64, [b"kernel32.dll", b"msvcp140.dll", b"vcruntime140.dll"]
+        ),
+    }
+
+    def _pe_factory(path_str: str, fast_load: bool = True) -> MagicMock:
+        key = str(Path(path_str).resolve())
+        if key in pe_by_path:
+            return pe_by_path[key]
+        return _make_mock_pe(PE_MACHINE_X64, [b"vcruntime140d.dll", b"ucrtbased.dll"])
+
+    with patch("pefile.PE", side_effect=_pe_factory):
+        harvested = harvest_windows_dlls(
+            [dir_debug_first, dir_release],
+            expected_arch="x64",
+        )
+
+    harvested_sources = {Path(src).resolve() for src, _ in harvested}
+    assert harvested_sources == {
+        release_libcrypto.resolve(),
+        release_msvcp.resolve(),
+    }

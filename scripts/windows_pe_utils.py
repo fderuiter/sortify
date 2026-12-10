@@ -8,6 +8,7 @@ architecture checks and debug CRT filtering stay consistent.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -43,11 +44,27 @@ DEBUG_CRT_DLLS: frozenset[str] = frozenset(
     {
         "vcruntime140d.dll",
         "vcruntime140_1d.dll",
+        "vcruntime140d_1.dll",
+        "vcruntime140d_threads.dll",
         "msvcp140d.dll",
+        "msvcp140_1d.dll",
+        "msvcp140_2d.dll",
+        "msvcp140d_atomic_wait.dll",
+        "msvcp140d_codecvt_ids.dll",
         "ucrtbased.dll",
         "concrt140d.dll",
         "vcomp140d.dll",
+        "vccorlib140d.dll",
+        "vcamp140d.dll",
     }
+)
+
+# Catch MSVC debug runtime DLL naming variants (e.g. msvcp140d_*.dll,
+# msvcp140_1d.dll, vcruntime140d_threads.dll, mfc140ud.dll) without matching
+# release runtimes like msvcp140_atomic_wait.dll or msvcp140_codecvt_ids.dll.
+_DEBUG_CRT_DLL_RE = re.compile(
+    r"^(?:msvcp|vcruntime|concrt|vcomp|vccorlib|vcamp|mfc|mfcm)\d+"
+    r"(?:d(?:_[a-z0-9_]+)?|_[0-9]+d|ud)\.dll$"
 )
 
 # Subdirectory names under MSVC/Windows Kits Redist trees that must never be walked.
@@ -56,6 +73,8 @@ PRUNED_REDIST_DIR_NAMES: frozenset[str] = frozenset(
         "arm64",
         "x86",
         "onecore",
+        "debug",
+        "debugcrt",
         "debug_nonredist",
         "spectre",
     }
@@ -80,6 +99,33 @@ COMMON_REDIST_DIRS: tuple[str, ...] = (
     r"C:\Program Files (x86)\Windows Kits\10\Redist",
     r"C:\Program Files\Windows Kits\10\Redist",
     r"C:\Windows\System32",
+)
+
+# Exact release MSVC / UCRT runtime DLL filenames intended for bundling.
+WINDOWS_RELEASE_CRT_DLLS: frozenset[str] = frozenset(
+    {
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "msvcp140_atomic_wait.dll",
+        "msvcp140_codecvt_ids.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "vcruntime140_threads.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+        "ucrtbase.dll",
+    }
+)
+
+# Prefix-matched release runtime / OpenSSL / SQLCipher DLL families.
+WINDOWS_RELEASE_DLL_PREFIXES: tuple[str, ...] = (
+    "api-ms-win-crt-",
+    "libcrypto",
+    "libssl",
+    "sqlcipher",
+    "libsqlcipher",
+    "sqlite3",
 )
 
 WINDOWS_DLL_PATTERNS: tuple[str, ...] = (
@@ -124,7 +170,17 @@ def format_pe_machine(machine: int) -> str:
 def is_debug_crt_dll(dll_name: str) -> bool:
     """Return True when ``dll_name`` is a non-redistributable debug CRT DLL."""
     basename = os.path.basename(dll_name.replace("\\", "/")).lower()
-    return basename in DEBUG_CRT_DLLS
+    return basename in DEBUG_CRT_DLLS or bool(_DEBUG_CRT_DLL_RE.match(basename))
+
+
+def is_intended_windows_runtime_dll(dll_name: str) -> bool:
+    """Return True when ``dll_name`` is an intended release Windows runtime, OpenSSL, or SQLCipher DLL."""
+    basename = os.path.basename(dll_name.replace("\\", "/")).lower()
+    if not basename.endswith(".dll") or is_debug_crt_dll(basename):
+        return False
+    if basename in WINDOWS_RELEASE_CRT_DLLS:
+        return True
+    return basename.startswith(WINDOWS_RELEASE_DLL_PREFIXES)
 
 
 def should_prune_redist_dir(dir_name: str) -> bool:
@@ -133,7 +189,8 @@ def should_prune_redist_dir(dir_name: str) -> bool:
     if name_lower in PRUNED_REDIST_DIR_NAMES or name_lower == "syswow64":
         return True
     return any(
-        token in name_lower for token in ("debug_nonredist", "spectre", "onecore")
+        token in name_lower
+        for token in ("debug_nonredist", "debugcrt", "spectre", "onecore")
     )
 
 
@@ -238,17 +295,20 @@ def harvest_windows_dlls(
     *,
     sqlcipher_dir: str | Path | None = None,
     expected_arch: str = "x64",
-    dll_patterns: Iterable[str] = WINDOWS_DLL_PATTERNS,
+    dll_patterns: Iterable[str] | None = None,
 ) -> list[tuple[str, str]]:
     """Harvest release Windows DLLs matching ``expected_arch`` into ``.`` and ``sqlcipher3``.
 
-    Each candidate DLL is checked against debug CRT exclusions and PE
-    ``FILE_HEADER.Machine`` *before* its filename is recorded in
+    Each candidate DLL is checked against debug CRT exclusions, PE
+    ``FILE_HEADER.Machine``, and its PE import table (rejecting any DLL that
+    imports a debug CRT runtime) *before* its filename is recorded in
     ``found_dll_names``, so wrong-architecture or debug DLLs never block valid
     target-architecture release DLLs discovered later.
     """
     expected_machine = resolve_expected_machine(expected_arch)
-    patterns = tuple(p.lower() for p in dll_patterns)
+    custom_patterns = (
+        tuple(p.lower() for p in dll_patterns) if dll_patterns is not None else None
+    )
     found_dll_names: set[str] = set()
     harvested_binaries: list[tuple[str, str]] = []
 
@@ -261,10 +321,12 @@ def harvest_windows_dlls(
         if file_lower in found_dll_names:
             return
         try:
-            machine = read_pe_machine(dll_path)
+            machine, imports = inspect_pe_binary(dll_path)
         except (OSError, ValueError, pefile.PEFormatError):
             return
         if machine != expected_machine:
+            return
+        if any(is_debug_crt_dll(imp) for imp in imports):
             return
 
         abs_path = os.path.abspath(str(dll_path))
@@ -280,7 +342,7 @@ def harvest_windows_dlls(
             for filename in sorted(files):
                 _try_harvest(Path(root) / filename, " from sqlcipher3 package")
 
-    # 2. Check standard search directories for matching DLL patterns.
+    # 2. Check standard search directories for intended release runtime DLLs.
     for raw_dir in search_dirs:
         dir_str = str(raw_dir)
         if (
@@ -298,9 +360,13 @@ def harvest_windows_dlls(
             continue
         for filename in files_in_dir:
             file_lower = filename.lower()
-            if file_lower.endswith(".dll") and any(
-                pat in file_lower for pat in patterns
-            ):
+            if not file_lower.endswith(".dll"):
+                continue
+            if custom_patterns is None:
+                matches_candidate = is_intended_windows_runtime_dll(file_lower)
+            else:
+                matches_candidate = any(pat in file_lower for pat in custom_patterns)
+            if matches_candidate:
                 _try_harvest(Path(dir_str) / filename, "")
 
     return harvested_binaries

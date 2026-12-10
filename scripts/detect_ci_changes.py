@@ -19,10 +19,42 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from scripts.check_release_changes import (  # noqa: E402
+    BUNDLED_ASSET_GLOBS,
+    RELEASE_PACKAGING_GLOBS,
+    RELEASE_PACKAGING_PATHS,
     _matches_glob,
     _normalize_rel_path,
 )
 from scripts.detect_docs_build_flag import _git_output  # noqa: E402
+
+# Explicit allowlist of non-code, non-packaging documentation and repo metadata
+# files that are verified safe to skip unit/ML/offline/executable jobs.
+# Any changed path outside this allowlist and the explicit code/test/packaging/
+# asset categories fails closed (enables all CI jobs).
+SAFE_DOCS_EXACT_PATHS = frozenset(
+    {
+        ".editorconfig",
+        ".gitattributes",
+        ".github/pull_request_template.md",
+        ".gitignore",
+        ".markdownlint-cli2.jsonc",
+        "AGENTS.md",
+        "CHANGELOG.md",
+        "CLAUDE.md",
+        "CONTEXT.md",
+        "CONTRIBUTING.md",
+        "PRIVACY.md",
+        "README.md",
+        "SECURITY.md",
+        "mkdocs.yml",
+    }
+)
+
+SAFE_DOCS_GLOBS: tuple[str, ...] = (
+    ".github/ISSUE_TEMPLATE/**",
+    "docs/assets/*.svg",
+    "docs/assets/*.png",
+)
 
 CODE_EXACT_PATHS = frozenset(
     {
@@ -31,6 +63,7 @@ CODE_EXACT_PATHS = frozenset(
         ".github/actionlint.yaml",
         ".github/dependabot.yml",
         ".pre-commit-config.yaml",
+        ".python-version",
         "network_rules.json",
         "pyproject.toml",
         "sandbox_cli.py",
@@ -51,33 +84,24 @@ CODE_GLOBS: tuple[str, ...] = (
 TESTS_GLOBS: tuple[str, ...] = ("tests/**",)
 
 ML_OR_PACKAGING_EXACT_PATHS = frozenset(
-    {
+    RELEASE_PACKAGING_PATHS
+    | {
         ".github/workflows/ci.yml",
-        "LICENSE",
+        ".github/workflows/maintenance.yml",
+        ".python-version",
         "app/core/analyzer.py",
         "app/core/classifier.py",
-        "app/core/hashes_registry.py",
         "app/core/ocr.py",
-        "app/core/path_utils.py",
-        "app/core/resilient_file_ops.py",
         "app/core/verifier.py",
-        "app/frozen_runtime.py",
         "pyproject.toml",
-        "scripts/build.py",
         "scripts/install_offline.py",
-        "scripts/offline_bundle_utils.py",
         "scripts/prepare_offline.py",
-        "scripts/pyinstaller_rthook_sqlite3.py",
-        "scripts/verify_compiled_executable.py",
-        "scripts/verify_pe_dependencies.py",
-        "scripts/windows_pe_utils.py",
-        "smart-autosorter.spec",
-        "uv.lock",
     }
 )
 
 ML_OR_PACKAGING_GLOBS: tuple[str, ...] = (
-    ".github/actions/setup-python-uv/**",
+    *RELEASE_PACKAGING_GLOBS,
+    ".github/actions/**",
     "app/core/ml_*.py",
     "app/core/model_*.py",
     "app/core/onnx*.py",
@@ -91,6 +115,9 @@ ML_OR_PACKAGING_GLOBS: tuple[str, ...] = (
     "tests/test_heavy*.py",
     "tests/test_verifier*.py",
     "tests/test_model*.py",
+    "tests/test_release*.py",
+    "tests/test_pe_*.py",
+    "tests/test_lite_build.py",
 )
 
 CLI_EXACT_PATHS = frozenset(
@@ -115,7 +142,10 @@ README_EXACT_PATHS = frozenset(
     }
 )
 
-README_GLOBS: tuple[str, ...] = ("docs/assets/**",)
+README_GLOBS: tuple[str, ...] = (
+    "docs/assets/*.svg",
+    "docs/assets/*.png",
+)
 
 ALL_TRUE_FLAGS: dict[str, bool] = {
     "code": True,
@@ -131,6 +161,16 @@ ALL_TRUE_FLAGS: dict[str, bool] = {
 }
 
 
+def _matches_path(
+    path: str,
+    exact: frozenset[str],
+    globs: tuple[str, ...],
+) -> bool:
+    if path in exact:
+        return True
+    return any(_matches_glob(path, pattern) for pattern in globs)
+
+
 def _matches_any(
     paths: set[str],
     exact: frozenset[str],
@@ -141,10 +181,31 @@ def _matches_any(
     return any(_matches_glob(path, pattern) for path in paths for pattern in globs)
 
 
+def _is_known_path(path: str) -> bool:
+    """Return True when ``path`` belongs to an explicitly classified category or safe-docs allowlist."""
+    return (
+        _matches_path(path, SAFE_DOCS_EXACT_PATHS, SAFE_DOCS_GLOBS)
+        or _matches_path(path, CODE_EXACT_PATHS, CODE_GLOBS)
+        or _matches_path(path, frozenset(), TESTS_GLOBS)
+        or _matches_path(path, ML_OR_PACKAGING_EXACT_PATHS, ML_OR_PACKAGING_GLOBS)
+        or _matches_path(path, CLI_EXACT_PATHS, CLI_GLOBS)
+        or _matches_path(path, README_EXACT_PATHS, README_GLOBS)
+        or _matches_path(path, frozenset(), BUNDLED_ASSET_GLOBS)
+    )
+
+
 def classify_changed_paths(changed_files: Iterable[str]) -> dict[str, bool]:
-    """Classify changed repository paths into CI category and job-gating booleans."""
+    """Classify changed repository paths into CI category and job-gating booleans.
+
+    Fails closed (returns all-True) when ``changed_files`` is empty or contains
+    any unrecognized path outside the explicit safe-docs allowlist and known
+    code, test, packaging, CLI, README, and bundled-asset categories.
+    """
     normalized = {norm for path in changed_files if (norm := _normalize_rel_path(path))}
     if not normalized:
+        return dict(ALL_TRUE_FLAGS)
+
+    if any(not _is_known_path(path) for path in normalized):
         return dict(ALL_TRUE_FLAGS)
 
     code = _matches_any(normalized, CODE_EXACT_PATHS, CODE_GLOBS)
@@ -154,6 +215,7 @@ def classify_changed_paths(changed_files: Iterable[str]) -> dict[str, bool]:
     )
     cli = _matches_any(normalized, CLI_EXACT_PATHS, CLI_GLOBS)
     readme = _matches_any(normalized, README_EXACT_PATHS, README_GLOBS)
+    bundled_assets = _matches_any(normalized, frozenset(), BUNDLED_ASSET_GLOBS)
 
     return {
         "code": code,
@@ -161,10 +223,10 @@ def classify_changed_paths(changed_files: Iterable[str]) -> dict[str, bool]:
         "ml_or_packaging": ml_or_packaging,
         "cli": cli,
         "readme": readme,
-        "run_tests": code or tests,
+        "run_tests": code or tests or ml_or_packaging,
         "run_heavy": ml_or_packaging,
         "run_offline": ml_or_packaging,
-        "run_lite": ml_or_packaging or cli,
+        "run_lite": ml_or_packaging or cli or bundled_assets,
         "run_readme_lint": readme,
     }
 

@@ -3278,25 +3278,64 @@ def test_cross_platform_marker_registered_and_tui_xdist_groups_balanced() -> Non
 
 
 def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
-    """Verify scripts/detect_ci_changes.py classifies PR paths accurately and fails closed on merge_group/dispatch."""
+    """Verify scripts/detect_ci_changes.py uses an explicit safe-docs allowlist and fails closed on unknown paths."""
     from scripts.detect_ci_changes import classify_changed_paths, detect_ci_changes
 
-    # Docs-only PR skips tests, heavy, offline, lite, and readme_lint
-    docs_only = classify_changed_paths(["docs/architecture.md", "docs/user_guide.md"])
-    assert docs_only["run_tests"] is False
-    assert docs_only["run_heavy"] is False
-    assert docs_only["run_offline"] is False
-    assert docs_only["run_lite"] is False
-    assert docs_only["run_readme_lint"] is False
+    # Verified safe-docs-only PR skips tests, heavy, offline, lite, and readme_lint
+    safe_docs_only = classify_changed_paths(["CHANGELOG.md", "AGENTS.md", "mkdocs.yml"])
+    assert safe_docs_only["run_tests"] is False
+    assert safe_docs_only["run_heavy"] is False
+    assert safe_docs_only["run_offline"] is False
+    assert safe_docs_only["run_lite"] is False
+    assert safe_docs_only["run_readme_lint"] is False
 
     # README-only PR runs readme_lint only
-    readme_only = classify_changed_paths(["README.md"])
+    readme_only = classify_changed_paths(["README.md", "docs/assets/hero-banner.svg"])
     assert readme_only["readme"] is True
     assert readme_only["run_readme_lint"] is True
     assert readme_only["run_tests"] is False
     assert readme_only["run_heavy"] is False
     assert readme_only["run_offline"] is False
     assert readme_only["run_lite"] is False
+
+    # Checked-in assets bundled into the executable must trigger executable build verification
+    bundled_doc_pr = classify_changed_paths(["docs/user_guide.md"])
+    assert bundled_doc_pr["run_lite"] is True
+    assert bundled_doc_pr["run_tests"] is False
+    assert bundled_doc_pr["run_heavy"] is False
+    assert bundled_doc_pr["run_offline"] is False
+
+    bundled_diagram_pr = classify_changed_paths(
+        ["docs/assets/diagrams/architecture.svg"]
+    )
+    assert bundled_diagram_pr["run_lite"] is True
+    assert bundled_diagram_pr["run_tests"] is False
+    assert bundled_diagram_pr["run_heavy"] is False
+    assert bundled_diagram_pr["run_offline"] is False
+
+    license_pr = classify_changed_paths(["LICENSE"])
+    assert license_pr["ml_or_packaging"] is True
+    assert license_pr["run_tests"] is True
+    assert license_pr["run_heavy"] is True
+    assert license_pr["run_offline"] is True
+    assert license_pr["run_lite"] is True
+
+    # Release tooling and packaging workflow changes must trigger full packaging coverage
+    for release_path in (
+        ".github/workflows/release.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/maintenance.yml",
+        ".github/actions/setup-python-uv/action.yml",
+        "scripts/check_release_changes.py",
+        "scripts/windows_pe_utils.py",
+        "scripts/verify_pe_dependencies.py",
+    ):
+        rel_flags = classify_changed_paths([release_path])
+        assert rel_flags["ml_or_packaging"] is True, release_path
+        assert rel_flags["run_tests"] is True, release_path
+        assert rel_flags["run_heavy"] is True, release_path
+        assert rel_flags["run_offline"] is True, release_path
+        assert rel_flags["run_lite"] is True, release_path
 
     # Core app code PR runs tests, skips heavy/offline/lite
     code_pr = classify_changed_paths(["app/core/sorter.py", "tests/test_sorter.py"])
@@ -3324,6 +3363,18 @@ def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
     assert ml_pr["run_offline"] is True
     assert ml_pr["run_lite"] is True
 
+    # Unknown / unrecognized paths must fail closed (both alone and mixed with safe docs)
+    for unknown_paths in (
+        ["unrecognized_manifest.yaml"],
+        ["README.md", "new_assets/runtime_blob.bin"],
+    ):
+        unknown_flags = classify_changed_paths(unknown_paths)
+        assert unknown_flags["run_tests"] is True, unknown_paths
+        assert unknown_flags["run_heavy"] is True, unknown_paths
+        assert unknown_flags["run_offline"] is True, unknown_paths
+        assert unknown_flags["run_lite"] is True, unknown_paths
+        assert unknown_flags["run_readme_lint"] is True, unknown_paths
+
     # Non-PR events (merge_group, workflow_dispatch) fail closed and run all gates
     for event_name in ("merge_group", "workflow_dispatch", "push"):
         flags = detect_ci_changes(
@@ -3346,7 +3397,7 @@ def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
 
 
 def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> None:
-    """Execute the Required CI github-script gate under node to verify intentional skips pass and failures/unexpected skips fail."""
+    """Execute the Required CI github-script gate under node to verify intentional skips pass and failures/unexpected skips/missing jobs fail."""
     import json
 
     node = shutil.which("node")
@@ -3443,3 +3494,50 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
     )
     assert rc != 0
     assert "static-checks: skipped" in out
+
+    # 4. Missing planned job in needsResults fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "success"},
+            "heavy-tests": {"result": "success"},
+            "verify-offline-bundle": {"result": "success"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "true",
+            "run_offline": "true",
+        },
+    )
+    assert rc != 0
+    assert "build-and-test: missing" in out
+
+    # 5. Empty needsResults fails closed
+    rc, out = _run_gate({}, {})
+    assert rc != 0
+    assert "static-checks: missing" in out
+
+    # 6. Failed changes job disallows gated skips
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "failure"},
+            "static-checks": {"result": "success"},
+            "build-and-test": {"result": "skipped"},
+            "coverage-gate": {"result": "skipped"},
+            "build-lite-executable": {"result": "skipped"},
+            "heavy-tests": {"result": "skipped"},
+            "verify-offline-bundle": {"result": "skipped"},
+        },
+        {
+            "run_tests": "false",
+            "run_lite": "false",
+            "run_heavy": "false",
+            "run_offline": "false",
+        },
+    )
+    assert rc != 0
+    assert "changes: failure" in out
+    assert "build-and-test: skipped" in out
