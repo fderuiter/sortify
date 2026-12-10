@@ -11,6 +11,7 @@ flowchart TD
         core_services["app.core.services"]
         core_daemon["app.core.daemon"]
         core_ipc["app.core.ipc"]
+        core_os_scheduler["app.core.os_scheduler"]
         core_domain_contracts["app.core.domain_contracts"]
     end
     subgraph ingestion_extraction ["Ingestion & Extraction Engine (app.core)"]
@@ -107,6 +108,7 @@ flowchart TD
     core_session --> core_move_retry
     core_daemon --> core_session
     core_daemon --> core_ipc
+    core_os_scheduler --> core_ipc
     core_extractor --> core_extractor_strategies
     core_extractor --> core_forensic_scanner
     core_extractor --> core_offline_loader

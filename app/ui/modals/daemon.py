@@ -12,7 +12,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Button, DataTable, Input, Label, Static
+from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
@@ -109,6 +109,40 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         width: 100%;
         margin-bottom: 0;
     }
+    #chk-start-on-add {
+        width: auto;
+        height: auto;
+        margin-bottom: 0;
+    }
+    .batch-row {
+        layout: grid;
+        grid-size: 4;
+        grid-columns: 1fr 1fr 1fr 1fr;
+        grid-gutter: 0 1;
+        height: auto;
+        width: 100%;
+        margin-bottom: 1;
+    }
+    .batch-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    .automation-row {
+        layout: horizontal;
+        height: auto;
+        width: 100%;
+        align: left middle;
+        margin-bottom: 1;
+    }
+    #chk-daemon-autostart {
+        width: auto;
+        height: auto;
+        margin-right: 1;
+    }
+    #select-daemon-schedule {
+        width: 1fr;
+    }
     #input-watch-dir {
         width: 1fr;
     }
@@ -163,13 +197,24 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         min-width: 0;
         margin: 0;
     }
-    Button:focus, Input:focus, DataTable:focus {
+    Button:focus, Input:focus, DataTable:focus, Checkbox:focus, Select:focus {
         border: heavy $accent;
         text-style: bold;
     }
     DaemonWatchManagerModal {
         &.compact .button-row {
             margin-top: 0;
+        }
+        &.compact .batch-row {
+            margin-bottom: 0;
+        }
+        &.compact .batch-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+        }
+        &.compact .automation-row {
+            margin-bottom: 0;
         }
         &.compact #watch-dirs-table {
             height: 6;
@@ -194,10 +239,20 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             grid-size: 2;
             grid-columns: 1fr 1fr;
         }
+        &.narrow .batch-row {
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+        }
         &.narrow .detail-header-row,
         &.narrow .add-row,
-        &.narrow .timing-row {
+        &.narrow .timing-row,
+        &.narrow .automation-row {
             layout: vertical;
+        }
+        &.narrow #chk-daemon-autostart,
+        &.narrow #select-daemon-schedule {
+            width: 100%;
+            margin-right: 0;
         }
         &.narrow #btn-daemon-refresh,
         &.narrow #btn-browse-watch,
@@ -222,6 +277,19 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         "#btn-daemon-toggle",
         "#btn-daemon-stop",
         "#btn-daemon-remove",
+        "#btn-daemon-start-all",
+        "#btn-daemon-pause-all",
+        "#btn-daemon-resume-all",
+        "#btn-daemon-stop-all",
+        "#chk-daemon-autostart",
+        "#select-daemon-schedule",
+    )
+    _SCHEDULE_OPTIONS: tuple[tuple[str, str], ...] = (
+        ("Schedule: Off", "off"),
+        ("Schedule: Every 30 min", "every-30m"),
+        ("Schedule: Hourly", "hourly"),
+        ("Schedule: Daily (02:00)", "daily"),
+        ("Schedule: Weekly (Sun 02:00)", "weekly"),
     )
     _LOADING_TARGET_SELECTORS: tuple[str, ...] = (
         "#watch-dirs-table",
@@ -242,6 +310,8 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._watch_dirs: list[str] = []
         self._row_paths: list[str] = []
         self._row_states: dict[str, dict[str, Any]] = {}
+        self._applied_autostart: bool = False
+        self._applied_schedule: str = "off"
 
     def _load_initial_watch_dirs(self) -> list[str]:
         """Collect deduplicated watched directories from settings and active daemons."""
@@ -336,6 +406,55 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 table.add_columns("Status", "PID", "Directory")
                 yield table
 
+                with Horizontal(classes="batch-row"):
+                    btn_start_all = Button(
+                        "Start All", id="btn-daemon-start-all", variant="success"
+                    )
+                    btn_start_all.tooltip = "Start detached background watchers for all configured watched folders"
+                    yield btn_start_all
+                    btn_pause_all = Button(
+                        "Pause All", id="btn-daemon-pause-all", variant="warning"
+                    )
+                    btn_pause_all.tooltip = (
+                        "Pause all currently active background watchers"
+                    )
+                    yield btn_pause_all
+                    btn_resume_all = Button(
+                        "Resume All", id="btn-daemon-resume-all", variant="default"
+                    )
+                    btn_resume_all.tooltip = (
+                        "Resume all currently paused background watchers"
+                    )
+                    yield btn_resume_all
+                    btn_stop_all = Button(
+                        "Stop All", id="btn-daemon-stop-all", variant="error"
+                    )
+                    btn_stop_all.tooltip = (
+                        "Stop all currently running background watchers"
+                    )
+                    yield btn_stop_all
+
+                yield Label(
+                    "OS Login Autostart & Scheduled Sweeps:",
+                    classes="field-label",
+                )
+                with Horizontal(classes="automation-row"):
+                    chk_autostart = Checkbox(
+                        "Start at OS Login",
+                        value=False,
+                        id="chk-daemon-autostart",
+                    )
+                    chk_autostart.tooltip = "Register a user-level OS startup entry to run daemon start --all on login"
+                    yield chk_autostart
+                    sel_schedule: Select[str] = Select(
+                        self._SCHEDULE_OPTIONS,
+                        value="off",
+                        allow_blank=False,
+                        id="select-daemon-schedule",
+                    )
+                    sel_schedule.tooltip = "Configure a user-level OS timer to run periodic daemon run-all sweeps"
+                    yield sel_schedule
+
                 with Horizontal(classes="detail-header-row"):
                     yield Label(
                         "Selected Watcher Telemetry & Recent Activity:",
@@ -386,6 +505,15 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                     btn_add.tooltip = "Validate and add folder to watched directories"
                     yield btn_add
+                chk_start_now = Checkbox(
+                    "Start watcher now",
+                    value=False,
+                    id="chk-start-on-add",
+                )
+                chk_start_now.tooltip = (
+                    "Immediately launch a background watcher when adding this folder"
+                )
+                yield chk_start_now
 
                 with Horizontal(classes="timing-row"):
                     with Vertical(classes="timing-field"):
@@ -753,6 +881,65 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             btn_toggle.disabled = toggle_disabled
             btn_toggle.label = toggle_label
 
+        any_stopped = any(
+            not bool(st.get("running", False)) for st in self._row_states.values()
+        )
+        any_running = any(
+            bool(st.get("running", False)) for st in self._row_states.values()
+        )
+        any_active_unpaused = any(
+            bool(st.get("running", False))
+            and bool(st.get("reachable", False))
+            and not bool(st.get("paused", False))
+            for st in self._row_states.values()
+        )
+        any_paused = any(
+            bool(st.get("running", False)) and bool(st.get("paused", False))
+            for st in self._row_states.values()
+        )
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#btn-daemon-start-all", Button).disabled = (
+                not self._watch_dirs or not any_stopped
+            )
+            self.query_one(
+                "#btn-daemon-pause-all", Button
+            ).disabled = not any_active_unpaused
+            self.query_one("#btn-daemon-resume-all", Button).disabled = not any_paused
+            self.query_one("#btn-daemon-stop-all", Button).disabled = not any_running
+
+    async def _sync_automation_controls(self) -> None:
+        """Query OS autostart and schedule status without triggering change handlers."""
+        from app.core.os_scheduler import get_autostart_status, get_schedule_status
+
+        auto_info, sched_info = await asyncio.gather(
+            asyncio.to_thread(get_autostart_status),
+            asyncio.to_thread(get_schedule_status),
+        )
+        if not self.is_mounted:
+            return
+
+        autostart_enabled = bool(auto_info.get("enabled", False))
+        sched_interval = (
+            str(sched_info.get("interval") or "off")
+            if sched_info.get("enabled")
+            else "off"
+        )
+        valid_values = {val for _, val in self._SCHEDULE_OPTIONS}
+        if sched_interval not in valid_values:
+            sched_interval = "off"
+
+        self._applied_autostart = autostart_enabled
+        self._applied_schedule = sched_interval
+
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            chk = self.query_one("#chk-daemon-autostart", Checkbox)
+            if chk.value != autostart_enabled:
+                chk.value = autostart_enabled
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            sel = self.query_one("#select-daemon-schedule", Select)
+            if sel.value != sched_interval:
+                sel.value = sched_interval
+
     async def _refresh_watchers(
         self, *, busy_message: str = "Refreshing watched folders..."
     ) -> None:
@@ -796,6 +983,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     selected_target = self._row_paths[0]
 
                 self._render_detail_pane(selected_target)
+                await self._sync_automation_controls()
         finally:
             if self.is_mounted:
                 self._sync_lifecycle_buttons()
@@ -876,7 +1064,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-add-watch")
     async def action_add_folder(self) -> None:
         """Validate and add a folder from the input field into WATCH_DIRECTORIES."""
-        from app.core.daemon import validate_watch_directory
+        from app.core.daemon import spawn_detached_daemon, validate_watch_directory
 
         if self.is_busy:
             return
@@ -889,7 +1077,13 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._set_error(str(err))
             return
 
+        start_now = False
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            start_now = bool(self.query_one("#chk-start-on-add", Checkbox).value)
+
         persisted = True
+        started_pid: int | None = None
+        start_error: str | None = None
         try:
             async with self.busy_state(
                 f"Adding watched folder {validated}... Press Esc to close.",
@@ -902,13 +1096,29 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     self._watch_dirs.append(validated)
                     persisted = self._persist_watch_dirs()
                 inp.value = ""
+                if persisted and start_now:
+                    try:
+                        info = await asyncio.to_thread(
+                            spawn_detached_daemon, validated, self.settings
+                        )
+                        pid_val = info.get("pid")
+                        if isinstance(pid_val, int):
+                            started_pid = pid_val
+                    except (ValueError, RuntimeError, OSError) as err:
+                        start_error = str(err)
                 await self._refresh_watchers(
                     busy_message=f"Adding watched folder {validated}... Press Esc to close."
                 )
         finally:
             if self.is_mounted:
                 self._sync_lifecycle_buttons()
-        if persisted:
+        if start_error:
+            self._set_error(f"Added folder, but failed to start watcher: {start_error}")
+        elif persisted and started_pid is not None:
+            msg = f"Added and started watcher (PID {started_pid}) for {validated}."
+            self._set_status(msg)
+            self.announce(msg, priority="assertive")
+        elif persisted:
             self.announce(f"Added watched folder: {validated}", priority="assertive")
 
     @on(Button.Pressed, "#btn-save-timing")
@@ -1167,6 +1377,187 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self._sync_lifecycle_buttons()
         if persisted:
             self.announce(f"Removed watched folder: {target}.", priority="assertive")
+
+    @on(Button.Pressed, "#btn-daemon-start-all")
+    async def action_start_all(self) -> None:
+        """Start detached background watchers for all configured WATCH_DIRECTORIES."""
+        from app.core.daemon import start_all_daemons
+
+        if self.is_busy:
+            return
+        self._set_error("")
+        self._set_status("")
+        if not self._watch_dirs:
+            self._set_error("No watched folders configured to start.")
+            return
+
+        busy_msg = "Starting all watched folders... Press Esc to close."
+        res: dict[str, Any] = {}
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                self._persist_watch_dirs()
+                res = await asyncio.to_thread(start_all_daemons, self.settings)
+                await self._refresh_watchers(busy_message=busy_msg)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
+
+        started = int(res.get("succeeded", 0))
+        skipped = int(res.get("skipped", 0))
+        failed = int(res.get("failed", 0))
+        summary = f"Start All: {started} started, {skipped} skipped, {failed} failed."
+        if failed > 0:
+            self._set_error(summary)
+        else:
+            self._set_status(summary)
+            self.announce(summary, priority="assertive")
+
+    async def _run_batch_control(self, action: str, label: str) -> None:
+        """Execute pause/resume/stop across all active watchers and refresh table."""
+        from app.core.daemon import control_all_daemons
+
+        if self.is_busy:
+            return
+        self._set_error("")
+        self._set_status("")
+        busy_msg = f"{label}... Press Esc to close."
+        res: dict[str, Any] = {}
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                res = await asyncio.to_thread(
+                    control_all_daemons, action, self.settings
+                )
+                if action == "stop":
+                    await asyncio.sleep(0.15)
+                await self._refresh_watchers(busy_message=busy_msg)
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
+
+        succeeded = int(res.get("succeeded", 0))
+        skipped = int(res.get("skipped", 0))
+        failed = int(res.get("failed", 0))
+        summary = f"{label}: {succeeded} succeeded, {skipped} skipped, {failed} failed."
+        if failed > 0:
+            self._set_error(summary)
+        else:
+            self._set_status(summary)
+            self.announce(summary, priority="assertive")
+
+    @on(Button.Pressed, "#btn-daemon-pause-all")
+    async def action_pause_all(self) -> None:
+        """Pause all active background watchers."""
+        await self._run_batch_control("pause", "Pause All")
+
+    @on(Button.Pressed, "#btn-daemon-resume-all")
+    async def action_resume_all(self) -> None:
+        """Resume all paused background watchers."""
+        await self._run_batch_control("resume", "Resume All")
+
+    @on(Button.Pressed, "#btn-daemon-stop-all")
+    async def action_stop_all(self) -> None:
+        """Stop all running background watchers."""
+        await self._run_batch_control("stop", "Stop All")
+
+    @on(Checkbox.Changed, "#chk-daemon-autostart")
+    async def on_autostart_toggled(self, event: Checkbox.Changed) -> None:
+        """Enable or disable user-level OS login autostart when checkbox changes."""
+        from app.core.os_scheduler import disable_autostart, enable_autostart
+
+        desired = bool(event.value)
+        if desired == self._applied_autostart:
+            return
+        self._set_error("")
+        self._set_status("")
+        busy_msg = (
+            "Enabling OS login autostart..."
+            if desired
+            else "Disabling OS login autostart..."
+        )
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                if desired:
+                    res = await asyncio.to_thread(enable_autostart, self.settings)
+                else:
+                    res = await asyncio.to_thread(disable_autostart)
+                self._applied_autostart = bool(res.get("enabled", desired))
+        except (OSError, ValueError, RuntimeError) as err:
+            self._set_error(f"Failed to update autostart: {err}")
+            with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                self.query_one(
+                    "#chk-daemon-autostart", Checkbox
+                ).value = self._applied_autostart
+            return
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
+
+        msg = (
+            f"Enabled OS login autostart ({res.get('backend', 'os')})."
+            if self._applied_autostart
+            else "Disabled OS login autostart."
+        )
+        self._set_status(msg)
+        self.announce(msg, priority="assertive")
+
+    @on(Select.Changed, "#select-daemon-schedule")
+    async def on_schedule_changed(self, event: Select.Changed) -> None:
+        """Register or clear user-level OS scheduled sweeps when selector changes."""
+        from app.core.os_scheduler import clear_schedule, set_schedule
+
+        val = str(event.value) if event.value is not None else "off"
+        if val == self._applied_schedule:
+            return
+        self._set_error("")
+        self._set_status("")
+        busy_msg = (
+            "Clearing scheduled sweep..."
+            if val == "off"
+            else f"Setting scheduled sweep ({val})..."
+        )
+        try:
+            async with self.busy_state(
+                busy_msg,
+                disable_selectors=self._BUSY_CONTROL_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                banner_selector="#lbl-daemon-busy",
+            ):
+                if val == "off":
+                    await asyncio.to_thread(clear_schedule)
+                    self._applied_schedule = "off"
+                    msg = "Cleared OS scheduled sweep."
+                else:
+                    res = await asyncio.to_thread(set_schedule, val, self.settings)
+                    self._applied_schedule = str(res.get("interval", val))
+                    msg = f"Scheduled OS sweep: {self._applied_schedule} ({res.get('backend', 'os')})."
+        except (OSError, ValueError, RuntimeError) as err:
+            self._set_error(f"Failed to update schedule: {err}")
+            with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                self.query_one(
+                    "#select-daemon-schedule", Select
+                ).value = self._applied_schedule
+            return
+        finally:
+            if self.is_mounted:
+                self._sync_lifecycle_buttons()
+
+        self._set_status(msg)
+        self.announce(msg, priority="assertive")
 
     @on(Button.Pressed, "#btn-close")
     def action_cancel(self) -> None:

@@ -937,13 +937,18 @@ usage: smart-autosorter daemon [-h]
                                [--no-contextual-renaming]
                                [--export-report EXPORT_REPORT]
                                [--report-format {html,json}] [--target TARGET]
-                               [--foreground] [--watch]
-                               [action] [directory]
+                               [--all] [--foreground] [--watch] [--dry-run]
+                               [--flush-trash] [--time TIME] [--day DAY]
+                               [--backend {auto,systemd,xdg}]
+                               [action] [directory] [value]
 
 positional arguments:
   action                Action (start, stop, status, pause, resume, health,
-                        metrics, list)
-  directory             Directory to watch or control
+                        metrics, list, run-all, autostart, schedule)
+  directory             Directory to watch/control, or subaction for autostart
+                        (enable|disable|status) / schedule (set|clear|status)
+  value                 Optional subcommand value (e.g., schedule interval:
+                        every-30m, hourly, daily, weekly)
 
 options:
   -h, --help            show this help message and exit
@@ -1005,9 +1010,21 @@ options:
   --report-format {html,json}
                         Format for exported simulation report (html or json)
   --target TARGET       Target directory to watch or control
+  --all                 Apply start, stop, pause, or resume across all
+                        WATCH_DIRECTORIES / active daemons
   --foreground          Run daemon in the foreground instead of detaching into
                         the background
   --watch               Continuously monitor status telemetry in real time
+  --dry-run             Preview daemon run-all sweep without executing file
+                        moves
+  --flush-trash         Export staged duplicate copies to OS Trash during
+                        daemon run-all
+  --time TIME           24-hour HH:MM time for daily or weekly daemon schedule
+                        set (default: 02:00)
+  --day DAY             Weekday (sun..sat) for weekly daemon schedule set
+                        (default: sun)
+  --backend {auto,systemd,xdg}
+                        Linux autostart backend override (auto, systemd, xdg)
 ```
 
 ##### `undo`

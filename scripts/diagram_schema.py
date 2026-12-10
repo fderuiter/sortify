@@ -570,6 +570,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
                     "core_services",
                     "core_daemon",
                     "core_ipc",
+                    "core_os_scheduler",
                     "core_domain_contracts",
                 ],
             ),
@@ -691,6 +692,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramNode(id="core_services", label="app.core.services"),
             DiagramNode(id="core_daemon", label="app.core.daemon"),
             DiagramNode(id="core_ipc", label="app.core.ipc"),
+            DiagramNode(id="core_os_scheduler", label="app.core.os_scheduler"),
             DiagramNode(id="core_domain_contracts", label="app.core.domain_contracts"),
             # Ingestion & Extraction
             DiagramNode(id="core_extractor", label="app.core.extractor"),
@@ -812,6 +814,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
             DiagramEdge(source="core_session", target="core_move_retry"),
             DiagramEdge(source="core_daemon", target="core_session"),
             DiagramEdge(source="core_daemon", target="core_ipc"),
+            DiagramEdge(source="core_os_scheduler", target="core_ipc"),
             DiagramEdge(source="core_extractor", target="core_extractor_strategies"),
             DiagramEdge(source="core_extractor", target="core_forensic_scanner"),
             DiagramEdge(source="core_extractor", target="core_offline_loader"),

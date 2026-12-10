@@ -349,7 +349,40 @@ smart-autosorter daemon start ~/Downloads
 smart-autosorter daemon status
 smart-autosorter daemon stop
 ```
-`pause`, `resume`, `health` and `metrics` are also available.
+`pause`, `resume`, `health`, `metrics`, and `list` are also available.
+
+### Multi-Folder Batch Controls & One-Shot Sweeps
+
+When multiple folders are configured in `WATCH_DIRECTORIES` (via config or the TUI **Background Watchers & Daemon Manager** `[Ctrl+T]`), you can manage every isolated watcher together or run a single bounded sweep:
+```bash
+smart-autosorter daemon start --all
+smart-autosorter daemon pause --all
+smart-autosorter daemon resume --all
+smart-autosorter daemon stop --all
+smart-autosorter daemon run-all
+```
+- Batch lifecycle commands (`--all`) are idempotent: `daemon start --all` skips folders that already have a live watcher PID instead of failing the batch, and every command supports `--json` for structured per-folder reporting.
+- `daemon run-all` executes a single bounded sorting pass across every folder in `WATCH_DIRECTORIES`, honoring per-folder `FolderLock` concurrency guards and scoped rules (`--dry-run` and `--flush-trash` are supported).
+
+### OS Login Autostart & Scheduled Sweeps
+
+All OS startup and timer registrations run strictly at **user scope** (no administrator or root privileges required) and work for both packaged binaries and source checkouts:
+```bash
+# Automatically launch all WATCH_DIRECTORIES watchers at user login
+smart-autosorter daemon autostart enable
+smart-autosorter daemon autostart status
+smart-autosorter daemon autostart disable
+
+# Schedule periodic multi-folder sweeps (every-30m, hourly, daily, weekly)
+smart-autosorter daemon schedule set daily --time 02:00
+smart-autosorter daemon schedule set weekly --day sun --time 03:30
+smart-autosorter daemon schedule status
+smart-autosorter daemon schedule clear
+```
+- **macOS**: writes user-level `launchd` LaunchAgents under `~/Library/LaunchAgents/`.
+- **Linux**: writes `systemd --user` units/timers under `~/.config/systemd/user/` (with XDG `~/.config/autostart/` fallback for login autostart, or `--backend xdg`).
+- **Windows**: registers user-level Task Scheduler tasks (`SortifyAutostart` and `SortifyScheduledSweep`) at least-privilege interactive user scope.
+- You can also toggle login autostart, pick a sweep cadence, run **Start All / Pause All / Resume All / Stop All**, and optionally start a watcher immediately when adding a folder inside the TUI **Background Watchers & Daemon Manager** (`[Ctrl+T]`).
 
 ![Watchdog Event Aggregation & Debounce State Machine](assets/diagrams/user_guide_watchdog_state.svg)
 
