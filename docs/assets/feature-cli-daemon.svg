@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 120" width="440" height="120" role="img" aria-labelledby="fc-title">
+  <title id="fc-title">Textual TUI, Scriptable CLI, and Watchdog Daemon</title>
+  <style>
+    :root { --bg:#f6f8fa; --b:#d0d7de; --card:#fff; --pri:#0178d4; --acc:#c26a00; --cyn:#00708a; --txt:#0f172a; --mut:#475569; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0d1117; --b:#2b3645; --card:#161b22; --pri:#58a6ff; --acc:#ffa62b; --cyn:#58d1eb; --txt:#f0f6fc; --mut:#9fb0c3; }
+    }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; }
+    .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  </style>
+  <rect x="1" y="1" width="438" height="118" rx="10" fill="var(--bg)" stroke="var(--b)" stroke-width="1.5" />
+  <rect x="16" y="20" width="126" height="80" rx="8" fill="var(--card)" stroke="var(--pri)" stroke-width="1.5" />
+  <text x="28" y="45" class="m" font-size="11.5" fill="var(--pri)">TUI</text>
+  <text x="28" y="65" class="s" font-size="11" fill="var(--txt)">Interactive tree</text>
+  <text x="28" y="82" class="s" font-size="11" fill="var(--mut)">80-col ready</text>
+
+  <rect x="157" y="20" width="126" height="80" rx="8" fill="var(--card)" stroke="var(--acc)" stroke-width="1.5" />
+  <text x="169" y="45" class="m" font-size="11.5" fill="var(--acc)">CLI</text>
+  <text x="169" y="65" class="s" font-size="11" fill="var(--txt)">10 subcommands</text>
+  <text x="169" y="82" class="s" font-size="11" fill="var(--mut)">--json &amp; scripts</text>
+
+  <rect x="298" y="20" width="126" height="80" rx="8" fill="var(--card)" stroke="var(--cyn)" stroke-width="1.5" />
+  <text x="310" y="45" class="m" font-size="11.5" fill="var(--cyn)">DAEMON</text>
+  <text x="310" y="65" class="s" font-size="11" fill="var(--txt)">Folder watcher</text>
+  <text x="310" y="82" class="s" font-size="11" fill="var(--mut)">Background sort</text>
+</svg>

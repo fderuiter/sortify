@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="sp-title sp-desc">
+  <title id="sp-title">Smart AutoSorter AI Pro Social Preview</title>
+  <desc id="sp-desc">Local, offline-first Python document organizer with Textual TUI, CLI, rules, content clustering, and SQLCipher undo.</desc>
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+  </style>
+  <defs>
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117" />
+      <stop offset="100%" stop-color="#111d2c" />
+    </linearGradient>
+    <pattern id="sp-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1d2c3d" stroke-width="1" opacity="0.6" />
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#sp-bg)" />
+  <rect width="1280" height="640" fill="url(#sp-grid)" />
+
+  <!-- Top accent bar -->
+  <rect x="0" y="0" width="1280" height="6" fill="#0178d4" />
+  <rect x="920" y="0" width="360" height="6" fill="#ffa62b" />
+
+  <!-- Left column -->
+  <g transform="translate(88, 96)">
+    <!-- Repo badge -->
+    <rect x="0" y="0" width="232" height="36" rx="18" fill="#0c2d4d" stroke="#58a6ff" stroke-width="1.5" />
+    <text x="18" y="23" class="mono" font-size="16" font-weight="600" fill="#58a6ff">fderuiter/sortify</text>
+
+    <text x="0" y="108" class="sans" font-size="64" font-weight="800" fill="#f0f6fc" letter-spacing="-1">Sortify AI Pro</text>
+    <text x="0" y="156" class="sans" font-size="26" font-weight="500" fill="#9fb0c3">Local, offline-first file organizer</text>
+    <text x="0" y="192" class="sans" font-size="26" font-weight="500" fill="#9fb0c3">with rules, clustering, and undo.</text>
+
+    <!-- Feature badges -->
+    <g transform="translate(0, 240)">
+      <rect x="0" y="0" width="196" height="42" rx="10" fill="#161b22" stroke="#2d3c4e" stroke-width="1.5" />
+      <circle cx="22" cy="21" r="6" fill="#58a6ff" />
+      <text x="38" y="26" class="mono" font-size="16" font-weight="600" fill="#f0f6fc">Textual TUI</text>
+
+      <rect x="214" y="0" width="214" height="42" rx="10" fill="#161b22" stroke="#2d3c4e" stroke-width="1.5" />
+      <circle cx="236" cy="21" r="6" fill="#ffa62b" />
+      <text x="252" y="26" class="mono" font-size="16" font-weight="600" fill="#f0f6fc">10 CLI Commands</text>
+
+      <rect x="0" y="58" width="218" height="42" rx="10" fill="#161b22" stroke="#2d3c4e" stroke-width="1.5" />
+      <circle cx="22" cy="79" r="6" fill="#98e024" />
+      <text x="38" y="84" class="mono" font-size="16" font-weight="600" fill="#f0f6fc">SQLCipher Undo</text>
+
+      <rect x="236" y="58" width="212" height="42" rx="10" fill="#161b22" stroke="#2d3c4e" stroke-width="1.5" />
+      <circle cx="258" cy="79" r="6" fill="#58d1eb" />
+      <text x="274" y="84" class="mono" font-size="16" font-weight="600" fill="#f0f6fc">Python 3.12+</text>
+    </g>
+
+    <text x="0" y="420" class="mono" font-size="16" fill="#7d8ea3">GPL-3.0-only  |  Zero cloud processing  |  Windows, macOS, Linux</text>
+  </g>
+
+  <!-- Right column: Terminal plan preview -->
+  <g transform="translate(730, 108)">
+    <rect x="0" y="0" width="462" height="416" rx="16" fill="#161b22" stroke="#303d4f" stroke-width="2" />
+    <rect x="0" y="0" width="462" height="44" rx="16" fill="#1f2937" />
+    <rect x="0" y="28" width="462" height="16" fill="#1f2937" />
+    <circle cx="24" cy="22" r="6" fill="#ef4444" />
+    <circle cx="46" cy="22" r="6" fill="#f59e0b" />
+    <circle cx="68" cy="22" r="6" fill="#22c55e" />
+    <text x="96" y="27" class="mono" font-size="14" fill="#9fb0c3">smart-autosorter scan ~/Downloads</text>
+
+    <text x="24" y="84" class="mono" font-size="16" fill="#58a6ff">$ uv run smart-autosorter scan</text>
+    <text x="24" y="116" class="mono" font-size="14" fill="#8b949e">Scanned 5 file(s). No files moved.</text>
+
+    <text x="24" y="158" class="mono" font-size="16" font-weight="700" fill="#ffa62b">Finance/</text>
+    <text x="48" y="186" class="mono" font-size="14.5" fill="#e6edf3">q1_invoice.pdf</text>
+    <text x="240" y="186" class="mono" font-size="13.5" fill="#58d1eb">[RULE: keyword]</text>
+    <text x="48" y="212" class="mono" font-size="14.5" fill="#e6edf3">q2_budget.xlsx</text>
+    <text x="240" y="212" class="mono" font-size="13.5" fill="#58d1eb">[RULE: cluster]</text>
+
+    <text x="24" y="254" class="mono" font-size="16" font-weight="700" fill="#ffa62b">Legal-Contracts/</text>
+    <text x="48" y="282" class="mono" font-size="14.5" fill="#e6edf3">vendor_nda.docx</text>
+    <text x="240" y="282" class="mono" font-size="13.5" fill="#98e024">[RULE: policy]</text>
+
+    <rect x="24" y="318" width="414" height="72" rx="10" fill="#0d1117" stroke="#263547" stroke-width="1.5" />
+    <text x="40" y="346" class="mono" font-size="14" font-weight="700" fill="#98e024">Dry-Run Verifier: PASS</text>
+    <text x="40" y="372" class="mono" font-size="13" fill="#9fb0c3">0 collisions  |  Journaled for undo --latest</text>
+  </g>
+</svg>

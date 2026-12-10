@@ -1,65 +1,218 @@
-# Smart AutoSorter AI Pro
+<div align="center">
 
-Smart AutoSorter AI Pro (package `smart-autosorter`, shown as "Sortify AI Pro" in the terminal UI) is a local, offline-first document organizer. It scans a folder, extracts the text of each file, routes files by rules or by content clustering, and moves them into a generated folder tree. Every run is recorded so it can be undone.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-banner.svg" />
+  <img alt="Smart AutoSorter AI Pro (Sortify) banner" src="docs/assets/hero-banner.svg" width="960" />
+</picture>
+
+<h1>Smart AutoSorter AI Pro</h1>
+
+<p>Local, offline-first file organizer that sorts folders by rules and content clustering, with full undo.</p>
+
+<p>
+  <a href="https://github.com/fderuiter/sortify/actions/workflows/ci.yml"><img src="https://github.com/fderuiter/sortify/actions/workflows/ci.yml/badge.svg" alt="CI Pipeline" /></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12%2B-0178d4?style=flat" alt="Python 3.12+" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-1a7f37?style=flat" alt="License GPL-3.0-only" /></a>
+  <a href="PRIVACY.md"><img src="https://img.shields.io/badge/processing-100%25%20local-c26a00?style=flat" alt="100% Local Processing" /></a>
+</p>
+
+<p>
+  <a href="#features">Features</a> &middot;
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#roadmap-and-status">Roadmap</a> &middot;
+  <a href="#contributing">Contributing</a>
+</p>
+
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui-plan-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/tui-plan-light.svg" />
+  <img alt="Sortify AI Pro Textual terminal UI showing a proposed sorting plan and side-by-side path comparison" src="docs/assets/tui-plan-light.svg" width="100%" />
+</picture>
+
+`smart-autosorter` (shown as **Sortify AI Pro** in the terminal UI) scans a folder, extracts text from each file, routes documents through your rules or content clustering, and moves them into a clean directory tree. Every move is verified before it touches disk and journaled so you can roll back an entire run.
 
 ## Features
 
-- **Rules first, clustering second.** Locked paths, compliance policies, a sensitivity classifier, keyword and learned rules, extension categories and previous placements are applied before anything is clustered.
-- **Content clustering.** Remaining documents are vectorized with TF-IDF (or ONNX sentence embeddings when the optional model is installed) and grouped with `MiniBatchKMeans`, recursing into sub-folders. Folders are named from each cluster's top TF-IDF terms, or by a local LLM when AI-assisted naming is enabled.
-- **Many formats.** Text is extracted from `.txt`, `.md`, `.rst`, `.log`, `.docx`, `.pptx`, `.odt`, `.rtf`, `.eml`, `.csv`, `.tsv`, `.json`, `.yaml`, `.yml`, `.html`, `.htm`, `.xml`, `.xlsx`, `.xls` and `.pdf`; images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp`) via offline EasyOCR (requires `uv sync --extra ml` and local `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_PATH`) and audio (`.mp3`, `.wav`, `.m4a`) via Whisper (`openai-whisper` in `uv sync --extra ml` plus `ffmpeg` on `PATH`). Other files are sorted into extension categories.
-- **Safe moves.** A dry-run verifier checks the plan for collisions, path-length and boundary problems before anything moves; moves are journaled and can be rolled back with `undo`.
-- **Encrypted local state.** Extracted text and vectors live in a SQLCipher database with column-level encryption; the key is kept in the OS keyring, with a permission-restricted key file as fallback.
-- **Three ways to run it:** a Textual terminal UI, a scriptable CLI, and a folder-watching daemon.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/feature-pipeline.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-pipeline.svg" />
+        <img alt="Rules-first routing and content clustering diagram" src="docs/assets/feature-pipeline.svg" width="100%" />
+      </picture>
+      <h3>Rules First, Clustering Second</h3>
+      <p>Locked paths, compliance policies, a sensitivity classifier, keyword and learned rules, extension categories, and prior placements all run before clustering touches a file. Leftover documents are vectorized with TF-IDF (or optional ONNX embeddings) and grouped with recursive <code>MiniBatchKMeans</code>, with folder names derived from top TF-IDF terms or an optional local LLM.</p>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/feature-safety.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-safety.svg" />
+        <img alt="Dry-run verifier and journaled undo diagram" src="docs/assets/feature-safety.svg" width="100%" />
+      </picture>
+      <h3>Dry-Run Verification and Undo</h3>
+      <p>Before a single file moves, <code>verifier.py</code> checks the plan for name collisions, OS path-length limits, and workspace boundary escapes. Executed moves verify byte integrity with SHA-256 and write to a single move ledger so <code>undo --latest</code> or <code>ledger reconcile</code> can recover cleanly.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/feature-cli-daemon.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-cli-daemon.svg" />
+        <img alt="Textual TUI, scriptable CLI, and watchdog daemon diagram" src="docs/assets/feature-cli-daemon.svg" width="100%" />
+      </picture>
+      <h3>TUI, 10-Command CLI, and Daemon</h3>
+      <p>Inspect and edit plans interactively in the Textual terminal UI, script headless pipelines with <code>--json</code> across 10 CLI subcommands, or leave <code>smart-autosorter daemon</code> watching an inbox folder in the background. Extracts text from PDF, Office, CSV, JSON, YAML, HTML, email, and plain text out of the box.</p>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/feature-privacy.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-privacy.svg" />
+        <img alt="SQLCipher local state and zero telemetry diagram" src="docs/assets/feature-privacy.svg" width="100%" />
+      </picture>
+      <h3>Encrypted Local State, Zero Telemetry</h3>
+      <p>Extracted text, vectors, and move history stay on your machine inside a SQLCipher database with column-level encryption. Keys live in your OS keyring with a permission-restricted local key file fallback. No document content, filename, or usage metric ever leaves your host.</p>
+    </td>
+  </tr>
+</table>
 
-## Installing
+## Quick Start
 
-No release has been published yet, so run it from source. You need [uv](https://docs.astral.sh/uv/) and Python 3.12 (uv installs it for you from `.python-version`).
+Install from source with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
 
 ```bash
 git clone https://github.com/fderuiter/sortify.git
 cd sortify
-uv sync                 # core install
-uv sync --extra ml      # optional: OCR, audio transcription, embeddings, LLM naming
+uv sync
 ```
 
-Once tagged releases exist, the release workflow publishes self-contained archives for Windows, Linux and macOS (`smart-autosorter-<OS>` with a SHA-256 checksum and SBOM).
-
-## Usage
+Preview a sort plan against the bundled golden dataset without moving any files or downloading optional models:
 
 ```bash
-uv run smart-autosorter                         # open the terminal UI
-uv run smart-autosorter sort ~/Downloads --dry-run
-uv run smart-autosorter scan ~/Downloads        # print the plan as a tree, never moves files
-uv run smart-autosorter undo --latest
-uv run smart-autosorter --demo                  # sorts a generated sample corpus
-uv run smart-autosorter --help                  # all subcommands and flags
+uv run smart-autosorter scan sandbox/dataset_golden --decline-ai-consent --no-color
 ```
 
-Subcommands: `sort`, `scan`, `config`, `daemon`, `undo`, `drop`, `ledger`, `quarantine`, `rules` and `model`. Settings are layered: defaults, then `SORTIFY_`-prefixed environment variables (or `~/.autosorter/.env`), then `~/.autosorter/settings.json`, then CLI flags (for example `--max-folders`, which caps folders per level and defaults to 12).
+Expected output:
 
-The first run asks for consent before downloading the optional ~80 MB embedding model from Hugging Face. Pass `--decline-ai-consent` to stay fully offline with TF-IDF clustering. See the [User Guide](docs/user_guide.md) and [Troubleshooting](docs/troubleshooting.md).
+```text
+Scanned 5 file(s) in 'sandbox/dataset_golden'. No files were moved.
+Would move 5 file(s) into 4 folder(s) in 'sandbox/dataset_golden':
+Age-30/
+  sample.csv  [RULE: clustering "age, 30, 25"]
+  sample.xlsx  [RULE: clustering "age, 30, 25"]
+Sample-Is/
+  Golden-File/
+    sample.txt  [RULE: clustering "golden, file, dataset"]
+  Sample-Document/
+    sample.docx  [RULE: clustering "sample, document, is"]
+    sample.pdf  [RULE: clustering "sample, document, is"]
+```
 
-## Project layout
+Ready for interactive mode or a real folder?
 
-| Path | What lives there |
+```bash
+uv run smart-autosorter                            # launch the Textual TUI
+uv run smart-autosorter --demo                     # run an end-to-end sort in sandbox/demo_workspace
+uv run smart-autosorter sort ~/Downloads --dry-run # preview a real folder without moving files
+uv run smart-autosorter undo --latest              # roll back the most recent sort session
+```
+
+> [!TIP]
+> Always test new rules or folder layouts with `smart-autosorter scan <dir>` or `sort <dir> --dry-run` first. If you change your mind after a real run, `smart-autosorter undo --latest` replays the move ledger in reverse.
+
+<details>
+<summary>All 10 CLI subcommands</summary>
+
+| Subcommand | What it does |
 |---|---|
-| `app/main.py` | CLI entry point and argument parser |
-| `app/cli/` | Subcommand handlers (`ledger`, `quarantine`) and the docs generator |
-| `app/core/` | Pipeline: scanning, extraction, analysis, verification, moves, history, database, crypto, daemon |
-| `app/ui/` | Textual terminal UI and notifications |
-| `app/plugins/` | Bundled plugins (clinical TMF/ISF compliance) |
-| `app/config.py` | Pydantic settings model (`config_schema.json` is its JSON schema) |
-| `scripts/` | Build, docs, diagram and repository validation tools |
-| `tests/` | Pytest suite, including TUI snapshot tests under `tests/snapshots/` |
-| `docs/` | MkDocs site sources |
+| `sort` | Scan, plan, verify, and move files (`--dry-run` previews without moving) |
+| `scan` | Print the proposed folder tree without moving any files |
+| `undo` | Roll back a full session (`--latest`, `--session-id`) or specific files |
+| `rules` | Manage routing rules (`list`, `add`, `remove`, `enable`, `disable`, `import`, `export`, `templates`) |
+| `quarantine` | Inspect, process, release, or dismiss compliance-quarantined files |
+| `ledger` | Inspect, reconcile, retry, purge, or export move transaction records |
+| `daemon` | Start, stop, or run the background folder-watching daemon |
+| `drop` | Stage files into the drop-zone workflow |
+| `model` | Check status, download, SHA-256 verify, or remove local ONNX model weights |
+| `config` | Inspect or update layered configuration values |
 
-The [architecture guide](docs/architecture.md) walks through the data flow.
+Run `uv run smart-autosorter <subcommand> --help` for flags, profiles (`--profile`), and `--json` output options.
 
-![Core Architecture Diagram](docs/assets/diagrams/core_architecture.svg)
+</details>
+
+<details>
+<summary>Optional ML extras (OCR, audio transcription, embeddings, local LLM naming)</summary>
+
+Core installs handle `.txt`, `.md`, `.rst`, `.log`, `.docx`, `.pptx`, `.odt`, `.rtf`, `.eml`, `.csv`, `.tsv`, `.json`, `.yaml`, `.yml`, `.html`, `.htm`, `.xml`, `.xlsx`, `.xls`, and `.pdf` with TF-IDF clustering.
+
+To add image OCR (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp` via offline EasyOCR), audio transcription (`.mp3`, `.wav`, `.m4a` via Whisper + `ffmpeg` on `PATH`), ONNX sentence embeddings, and local LLM folder naming:
+
+```bash
+uv sync --extra ml
+```
+
+EasyOCR looks for local `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_PATH`.
+
+</details>
+
+<details>
+<summary>Layered configuration and environment variables</summary>
+
+Settings resolve in order from lowest to highest precedence:
+
+1. Built-in defaults in `app/config.py` (`app/config_schema.json`)
+2. `SORTIFY_`-prefixed environment variables or `~/.autosorter/.env`
+3. `~/.autosorter/settings.json` (or `--profile <name>` / `--settings-file <path>`)
+4. CLI flags (such as `--max-folders`, which caps folders per level and defaults to `12`)
+
+In headless or CI environments without a desktop keyring daemon, set `PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring` to skip keyring discovery upfront and use the permission-restricted local key file.
+
+</details>
+
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-flow.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-flow.svg" />
+  <img alt="Smart AutoSorter AI Pro local-first sorting pipeline architecture" src="docs/assets/architecture-flow.svg" width="100%" />
+</picture>
+
+> [!NOTE]
+> First run prompts for consent before downloading the optional ~80 MB ONNX embedding model from Hugging Face. Pass `--decline-ai-consent` to stay completely offline with TF-IDF clustering.
+
+### Repository Map
+
+| Path | Responsibility |
+|---|---|
+| `app/main.py` | CLI entry point, global flags, and subcommand dispatch |
+| `app/cli/` | Subcommand handlers (`rules`, `quarantine`, `ledger`, `undo`, `model`) |
+| `app/core/` | Pipeline composition root, scanning, extraction, clustering, verifier, mover, ledger, SQLCipher DB, crypto, daemon |
+| `app/ui/` | Textual terminal UI, modals, accessibility catalog, and notifications |
+| `app/plugins/` | Bundled compliance plugins (clinical TMF/ISF) |
+| `app/config.py` | Pydantic settings model paired with `app/config_schema.json` |
+| `scripts/` | Build, docs generation, diagram toolchain, asset capture, and repository validators |
+| `tests/` | Pytest suite including deterministic Textual SVG snapshots under `tests/snapshots/` |
+| `docs/` | MkDocs documentation source, ADRs, tutorials, and runbooks |
+
+Deep dives live under `docs/`: [Architecture & Internals](docs/architecture.md), [Architecture Decision Records](docs/adr/0001-local-first-no-cloud-processing.md), [User Guide](docs/user_guide.md), [Keyboard Shortcuts](docs/keyboard_shortcuts.md), [Administrator Guide](docs/admin_guide.md), and [Troubleshooting](docs/troubleshooting.md).
+
+## Roadmap and Status
+
+Sortify is currently at `0.1.0` (Alpha) and runs from source via `uv`. Once tagged releases are cut, the release workflow (`.github/workflows/release.yml`) publishes self-contained Windows, Linux, and macOS archives (`smart-autosorter-<OS>`) with SHA-256 checksums, provenance attestations, and SBOMs.
+
+Current focus areas:
+
+- Hardening cross-platform file moves, ledger reconciliation, and quarantine workflows across Windows, macOS, and Linux
+- Expanding rule import/export packs (Sortify JSON, Hazel, DropIt INI, organize YAML) and starter templates
+- Keeping local-only TF-IDF and optional ONNX/OCR paths fast with strict branch coverage floors on data-safety modules
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and pull request conventions. The short version:
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full hook list, baseline update commands, and pull request conventions. The short version:
 
 ```bash
 uv sync --all-groups
@@ -67,10 +220,12 @@ uv run python scripts/install_git_hooks.py
 uv run pytest -m "not slow"
 ```
 
-## Security and privacy
+### Security and Privacy
 
-Documents are processed on your machine. Network access is limited to the optional model download and a security-advisory lookup for that model; see [PRIVACY.md](PRIVACY.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+Documents are processed locally on your machine. Network access is restricted to the optional consented model download and its Hugging Face security-advisory lookup; see [PRIVACY.md](PRIVACY.md) for details and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
-## License
+---
 
-Smart AutoSorter AI Pro is licensed under the [GNU General Public License v3.0](LICENSE).
+<div align="center">
+  <p>Licensed under the <a href="LICENSE">GNU General Public License v3.0</a> (<code>SPDX-License-Identifier: GPL-3.0-only</code>).</p>
+</div>

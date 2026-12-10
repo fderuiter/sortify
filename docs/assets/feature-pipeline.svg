@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 120" width="440" height="120" role="img" aria-labelledby="fp-title">
+  <title id="fp-title">Rules-First Routing and Content Clustering</title>
+  <style>
+    :root { --bg:#f6f8fa; --b:#d0d7de; --card:#fff; --pri:#0178d4; --pri-bg:#e6f2fc; --acc:#c26a00; --acc-bg:#fff4e0; --txt:#0f172a; --mut:#475569; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0d1117; --b:#2b3645; --card:#161b22; --pri:#58a6ff; --pri-bg:#0d2b49; --acc:#ffa62b; --acc-bg:#33220a; --txt:#f0f6fc; --mut:#9fb0c3; }
+    }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; }
+    .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  </style>
+  <rect x="1" y="1" width="438" height="118" rx="10" fill="var(--bg)" stroke="var(--b)" stroke-width="1.5" />
+  <rect x="18" y="20" width="122" height="80" rx="8" fill="var(--pri-bg)" stroke="var(--pri)" stroke-width="1.5" />
+  <text x="30" y="46" class="m" font-size="11.5" fill="var(--pri)">1. RULES</text>
+  <text x="30" y="66" class="s" font-size="11" fill="var(--txt)">Locks &amp; policy</text>
+  <text x="30" y="83" class="s" font-size="11" fill="var(--mut)">Keywords &amp; ext</text>
+  <path d="M 146 60 L 164 60" stroke="var(--mut)" stroke-width="2" />
+  <polygon points="164,55 172,60 164,65" fill="var(--mut)" />
+  <rect x="176" y="20" width="124" height="80" rx="8" fill="var(--acc-bg)" stroke="var(--acc)" stroke-width="1.5" />
+  <text x="188" y="46" class="m" font-size="11.5" fill="var(--acc)">2. CLUSTER</text>
+  <text x="188" y="66" class="s" font-size="11" fill="var(--txt)">TF-IDF / ONNX</text>
+  <text x="188" y="83" class="s" font-size="11" fill="var(--mut)">MiniBatchKMeans</text>
+  <path d="M 306 60 L 324 60" stroke="var(--mut)" stroke-width="2" />
+  <polygon points="324,55 332,60 324,65" fill="var(--mut)" />
+  <rect x="336" y="20" width="86" height="80" rx="8" fill="var(--card)" stroke="var(--b)" stroke-width="1.5" />
+  <text x="348" y="46" class="m" font-size="11" fill="var(--txt)">TREE</text>
+  <text x="348" y="66" class="s" font-size="11" fill="var(--mut)">Named</text>
+  <text x="348" y="83" class="s" font-size="11" fill="var(--mut)">folders</text>
+</svg>
