@@ -120,14 +120,70 @@ def extract_pe_imports(pe_path: Path) -> list[str]:
     return imports
 
 
-def _resolve_loader_search_dirs(pe_file: Path, bundle_root: Path) -> tuple[Path, ...]:
+_PACKAGE_DLL_SUBDIRS: tuple[str, ...] = ("lib", "libs", ".libs", "capi", "bin")
+
+
+def _collect_package_dll_dirs(bundle_root: Path) -> tuple[Path, ...]:
+    """Discover package-registered DLL directories under ``_internal``.
+
+    Python packages on Windows (``torch``, ``llama_cpp``, ``onnxruntime``, and
+    ``delvewheel`` wheels such as ``numpy.libs``, ``scipy.libs``,
+    ``scikit_learn.libs``, ``pillow.libs``, ``shapely.libs``) register their
+    shared library directories at import time via ``os.add_dll_directory()``.
+    """
+    internal_dir = bundle_root / "_internal"
+    if not internal_dir.is_dir():
+        return ()
+
+    discovered: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(candidate: Path) -> None:
+        resolved = candidate.resolve()
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            discovered.append(resolved)
+
+    _add(internal_dir / "sqlcipher3")
+
+    try:
+        children = sorted(internal_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return tuple(discovered)
+
+    for child in children:
+        if not child.is_dir():
+            continue
+        name_lower = child.name.lower()
+        if name_lower.endswith((".libs", "_raw")):
+            _add(child)
+        for sub in _PACKAGE_DLL_SUBDIRS:
+            sub_dir = child / sub
+            if sub_dir.is_dir():
+                _add(sub_dir)
+
+    return tuple(discovered)
+
+
+def _resolve_loader_search_dirs(
+    pe_file: Path,
+    bundle_root: Path,
+    *,
+    package_dll_dirs: tuple[Path, ...] = (),
+) -> tuple[Path, ...]:
     """Return the directories searched by the Windows loader for ``pe_file``."""
-    return (
-        pe_file.parent.resolve(),
+    internal_dir = (bundle_root / "_internal").resolve()
+    pe_resolved = pe_file.resolve()
+    base_dirs: list[Path] = [
+        pe_resolved.parent,
         bundle_root,
-        bundle_root / "_internal",
+        internal_dir,
         bundle_root / "sqlcipher3",
-    )
+        internal_dir / "sqlcipher3",
+    ]
+    if package_dll_dirs and pe_resolved.is_relative_to(internal_dir):
+        base_dirs.extend(package_dll_dirs)
+    return tuple(dict.fromkeys(base_dirs))
 
 
 def verify_pe_dependencies(
@@ -175,6 +231,7 @@ def verify_pe_dependencies(
 
     missing_deps: list[tuple[str, str]] = []
     total_checks = 0
+    package_dll_dirs = _collect_package_dll_dirs(bundle_root)
 
     for pe_file in pe_candidates:
         rel_pe_path = pe_file.relative_to(bundle_dir).as_posix()
@@ -204,7 +261,9 @@ def verify_pe_dependencies(
                 f"Inspecting {rel_pe_path} ({format_pe_machine(machine)}, {len(imported_dlls)} imported DLLs)..."
             )
 
-        loader_search_dirs = _resolve_loader_search_dirs(pe_file, bundle_root)
+        loader_search_dirs = _resolve_loader_search_dirs(
+            pe_file, bundle_root, package_dll_dirs=package_dll_dirs
+        )
         for dll in imported_dlls:
             total_checks += 1
             if is_debug_crt_dll(dll):
@@ -264,6 +323,7 @@ def verify_pe_dependencies(
         print(
             "\nPlease ensure all Visual C++ and Universal C Runtime libraries are release x64 binaries harvested into valid loader search paths.",
             file=sys.stderr,
+            flush=True,
         )
 
     return success, missing_deps

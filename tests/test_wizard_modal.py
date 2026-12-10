@@ -789,7 +789,12 @@ def test_wizard_playground_sync_works_while_starter_packs_collapsed(tmp_path):
             assert starter_col.collapsed is True
 
             modal.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, SamplePlaygroundModal) and app.screen.query(
+                    "#chk-playground-stage-disabled"
+                ):
+                    break
             assert isinstance(app.screen, SamplePlaygroundModal)
 
             pg = app.screen
@@ -871,13 +876,84 @@ def test_wizard_open_playground_preserves_explicit_packs_and_staging_state(tmp_p
             await pilot.pause(0.05)
 
             modal.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
+            for _ in range(60):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, SamplePlaygroundModal) and app.screen.query(
+                    "#chk-playground-stage-disabled"
+                ):
+                    break
 
             assert isinstance(app.screen, SamplePlaygroundModal)
             pg = app.screen
             assert pg._get_selected_pack_ids() == ["medical_health"]
             assert (
                 pg.query_one("#chk-playground-stage-disabled", Checkbox).value is True
+            )
+
+    asyncio.run(_test())
+
+
+def test_wizard_modal_import_external_rules_button_and_summary_refresh(tmp_path):
+    """Verify WizardModal exposes Import External Rules button, opens RuleImportModal, and refreshes summary."""
+    from textual.widgets import Button, Input
+
+    from app.ui.modals.rules import RuleImportModal
+
+    yaml_path = tmp_path / "onboarding_organize.yaml"
+    yaml_path.write_text(
+        """
+rules:
+  - name: "Move statements"
+    filters:
+      - name: statement
+    actions:
+      - move: Finance/Statements
+""",
+        encoding="utf-8",
+    )
+
+    async def _test():
+        ws = tmp_path / "wizard_import_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 34)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.1)
+
+            btn_import = modal.query_one("#btn-import-rules", Button)
+            assert "Import External Rules" in str(btn_import.label)
+
+            # 1. Open RuleImportModal and cancel cleanly back to WizardModal
+            modal.action_import_rules()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, RuleImportModal)
+            app.screen.action_cancel()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, WizardModal)
+
+            # 2. Open RuleImportModal, parse & merge organize YAML, verify summary refresh
+            modal.action_import_rules()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, RuleImportModal)
+            import_modal = app.screen
+            import_modal.query_one("#input-rule-file-path", Input).value = str(
+                yaml_path
+            )
+            import_modal.action_parse_file()
+            await pilot.pause(0.1)
+            import_modal.action_merge_rules()
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, WizardModal)
+            summary_text = str(
+                modal.query_one("#lbl-wizard-rule-summary", Label).render()
+            )
+            assert "+1 imported rule" in summary_text
+            assert (
+                settings.DISABLED_KEYWORD_RULES.get("statement") == "Finance/Statements"
             )
 
     asyncio.run(_test())

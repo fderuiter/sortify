@@ -17,6 +17,7 @@ from typing import Any
 from xml.parsers.expat import ExpatError
 
 import defusedxml.ElementTree as ET
+import yaml
 from defusedxml.common import DefusedXmlException
 
 from app.core.path_utils import validate_target_path
@@ -25,6 +26,7 @@ from app.core.policy_engine import (
     VALID_MATCH_MODES,
     canonicalize_condition_node,
     summarize_policy_conditions,
+    validate_metadata_expression,
     validate_policy_conditions,
     validate_safe_regex,
 )
@@ -5611,6 +5613,880 @@ class SortifyRuleImporter(BaseRuleImporter):
         return result
 
 
+class OrganizeRuleImporter(BaseRuleImporter):
+    """Rule importer for ``organize`` (tfeldmann/organize) YAML configurations."""
+
+    _VALID_FILTER_MODES = frozenset({"all", "any", "none"})
+    _UNSUPPORTED_SCRIPT_ACTIONS = frozenset({"shell", "python"})
+    _WINDOWS_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
+    _ENV_VAR_RE = re.compile(
+        r"(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)"
+    )
+
+    @staticmethod
+    def _contains_jinja_template(value: Any) -> bool:
+        """Return True if a value recursively contains Jinja2 template markers."""
+        if isinstance(value, str):
+            return "{{" in value or "{%" in value
+        if isinstance(value, list):
+            return any(
+                OrganizeRuleImporter._contains_jinja_template(item) for item in value
+            )
+        if isinstance(value, dict):
+            return any(
+                OrganizeRuleImporter._contains_jinja_template(k)
+                or OrganizeRuleImporter._contains_jinja_template(v)
+                for k, v in value.items()
+            )
+        return False
+
+    @staticmethod
+    def _normalize_extension_token(
+        raw_ext: str, *, case_sensitive: bool = False
+    ) -> str:
+        """Normalize an extension filter value to leading-dot form, preserving case when requested."""
+        cleaned = str(raw_ext).strip()
+        if not case_sensitive:
+            cleaned = cleaned.lower()
+        if cleaned.startswith("*"):
+            cleaned = cleaned[1:]
+        if cleaned and not cleaned.startswith("."):
+            cleaned = f".{cleaned}"
+        return cleaned
+
+    def _parse_locations(
+        self,
+        rule_entry: dict[str, Any],
+        *,
+        rule_name: str,
+        result: ImportResult,
+    ) -> tuple[bool, list[str]]:
+        """Parse ``organize`` rule ``locations`` into canonical Sortify folder scope keys.
+
+        Returns ``(True, [])`` for unscoped rules, ``(True, [scope_key, ...])`` for
+        representable location scopes, or ``(False, [])`` after recording a warning and
+        ``unsupported`` entry when the location scope cannot be safely represented.
+        """
+        from app.core.rule_scopes import normalize_folder_scope_key
+
+        def _skip(reason: str) -> tuple[bool, list[str]]:
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return False, []
+
+        if rule_entry.get("subfolders") is True:
+            return _skip(
+                "Rule option 'subfolders: true' cannot be represented in Sortify folder scopes."
+            )
+
+        has_locations = "locations" in rule_entry
+        has_location = "location" in rule_entry
+        if not has_locations and not has_location:
+            return True, []
+
+        raw_locations = (
+            rule_entry.get("locations") if has_locations else rule_entry.get("location")
+        )
+        if raw_locations is None:
+            return True, []
+
+        if self._contains_jinja_template(raw_locations):
+            return _skip(
+                "Location scope uses unsupported Jinja template syntax and cannot be represented."
+            )
+
+        entries: list[Any]
+        if isinstance(raw_locations, (str, dict)):
+            entries = [raw_locations]
+        elif isinstance(raw_locations, list):
+            if not raw_locations:
+                return _skip("Rule defines an empty 'locations' list.")
+            entries = raw_locations
+        else:
+            return _skip("Unsupported 'locations' format in organize rule.")
+
+        candidate_paths: list[str] = []
+        for entry in entries:
+            if isinstance(entry, str):
+                candidate_paths.append(entry)
+            elif isinstance(entry, dict):
+                extra_keys = [
+                    str(k)
+                    for k, v in entry.items()
+                    if str(k) != "path" and v is not None and v is not False
+                ]
+                if extra_keys:
+                    return _skip(
+                        "Unsupported location option(s) "
+                        f"({', '.join(sorted(extra_keys))}) cannot be represented in Sortify folder scopes."
+                    )
+                raw_path = entry.get("path")
+                if isinstance(raw_path, str):
+                    candidate_paths.append(raw_path)
+                elif (
+                    isinstance(raw_path, list)
+                    and raw_path
+                    and all(isinstance(item, str) for item in raw_path)
+                ):
+                    candidate_paths.extend(raw_path)
+                else:
+                    return _skip("Location mapping is missing a valid 'path' value.")
+            else:
+                return _skip("Malformed entry in organize rule 'locations'.")
+
+        scope_keys: list[str] = []
+        seen_keys: set[str] = set()
+        for raw_loc in candidate_paths:
+            loc_str = raw_loc.strip()
+            if not loc_str:
+                return _skip("Location path is empty.")
+            if any(ch in loc_str for ch in ("*", "?", "[", "]")):
+                return _skip(
+                    f"Location path '{loc_str}' uses wildcards/globs which cannot be represented as a Sortify folder scope."
+                )
+            if self._ENV_VAR_RE.search(loc_str):
+                return _skip(
+                    f"Location path '{loc_str}' uses environment variable expansion which cannot be represented reliably."
+                )
+            is_anchored = loc_str.startswith(("~", "/", "\\\\")) or bool(
+                self._WINDOWS_DRIVE_RE.match(loc_str)
+            )
+            if not is_anchored:
+                return _skip(
+                    f"Relative location path '{loc_str}' cannot be represented as an absolute Sortify folder scope."
+                )
+            try:
+                norm_key = normalize_folder_scope_key(loc_str)
+            except ValueError as exc:
+                return _skip(f"Invalid location path '{loc_str}': {exc}")
+            if norm_key not in seen_keys:
+                seen_keys.add(norm_key)
+                scope_keys.append(norm_key)
+
+        if not scope_keys:
+            return _skip("Rule defines no valid source locations.")
+        return True, scope_keys
+
+    def can_import(self, file_path: str | Path) -> bool:
+        """Return True if the file is a valid ``organize`` YAML rule configuration."""
+        p = Path(file_path)
+        if p.suffix.lower() not in (".yaml", ".yml"):
+            return False
+        if not p.exists() or not p.is_file():
+            return False
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+        except (OSError, yaml.YAMLError, UnicodeDecodeError, ValueError):
+            return False
+        return isinstance(data, dict) and isinstance(data.get("rules"), list)
+
+    def _parse_extension_filter(
+        self,
+        raw_val: Any,
+        *,
+        negated: bool,
+        rule_name: str,
+        result: ImportResult,
+    ) -> dict[str, Any] | None:
+        """Translate an ``organize`` extension filter into a Sortify condition node."""
+        case_sensitive = False
+        values: list[str] = []
+
+        if isinstance(raw_val, str):
+            values = [v.strip() for v in raw_val.split(",") if v.strip()]
+        elif isinstance(raw_val, list):
+            for item in raw_val:
+                if isinstance(item, (str, int, float)):
+                    s = str(item).strip()
+                    if s:
+                        values.append(s)
+        elif isinstance(raw_val, dict):
+            allowed_keys = {"extensions", "extension", "values", "case_sensitive"}
+            unknown_keys = set(raw_val.keys()) - allowed_keys
+            if unknown_keys:
+                reason = f"Unsupported extension filter option(s): {', '.join(sorted(unknown_keys))}"
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                return None
+            case_sensitive = bool(raw_val.get("case_sensitive", False))
+            raw_items = (
+                raw_val.get("extensions")
+                or raw_val.get("extension")
+                or raw_val.get("values")
+            )
+            if isinstance(raw_items, str):
+                values = [v.strip() for v in raw_items.split(",") if v.strip()]
+            elif isinstance(raw_items, list):
+                values = [
+                    str(v).strip()
+                    for v in raw_items
+                    if isinstance(v, (str, int, float)) and str(v).strip()
+                ]
+        else:
+            reason = "Unsupported extension filter value format."
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return None
+
+        norm_exts = [
+            tok
+            for tok in (
+                self._normalize_extension_token(v, case_sensitive=case_sensitive)
+                for v in values
+            )
+            if tok and len(tok) > 1
+        ]
+        if not norm_exts:
+            reason = "Extension filter contains no valid extensions."
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return None
+
+        if len(norm_exts) == 1:
+            clause: dict[str, Any] = {
+                "field": "extension",
+                "operator": "equals",
+                "value": norm_exts[0],
+            }
+            if negated:
+                clause["negate"] = True
+            if case_sensitive:
+                clause["case_sensitive"] = True
+            return clause
+
+        sub_clauses: list[dict[str, Any]] = []
+        for ext in norm_exts:
+            c: dict[str, Any] = {
+                "field": "extension",
+                "operator": "equals",
+                "value": ext,
+            }
+            if case_sensitive:
+                c["case_sensitive"] = True
+            sub_clauses.append(c)
+        group: dict[str, Any] = {
+            "match_mode": "any",
+            "conditions": sub_clauses,
+        }
+        if negated:
+            group["negate"] = True
+        return group
+
+    def _parse_name_filter(
+        self,
+        raw_val: Any,
+        *,
+        negated: bool,
+        rule_name: str,
+        result: ImportResult,
+    ) -> tuple[list[dict[str, Any]] | None, str | None]:
+        """Translate an ``organize`` name filter into condition nodes and optional simple keyword."""
+        clauses: list[dict[str, Any]] = []
+        simple_keyword: str | None = None
+
+        def _make_clause(
+            op: str,
+            val: str,
+            *,
+            case_sensitive: bool,
+            clause_negate: bool,
+        ) -> dict[str, Any]:
+            c: dict[str, Any] = {"field": "name", "operator": op, "value": val}
+            if clause_negate:
+                c["negate"] = True
+            if case_sensitive:
+                c["case_sensitive"] = True
+            return c
+
+        def _make_list_or_single(
+            op: str,
+            items: list[str],
+            *,
+            case_sensitive: bool,
+            clause_negate: bool,
+        ) -> dict[str, Any]:
+            if len(items) == 1:
+                return _make_clause(
+                    op,
+                    items[0],
+                    case_sensitive=case_sensitive,
+                    clause_negate=clause_negate,
+                )
+            grp: dict[str, Any] = {
+                "match_mode": "any",
+                "conditions": [
+                    _make_clause(
+                        op,
+                        item,
+                        case_sensitive=case_sensitive,
+                        clause_negate=False,
+                    )
+                    for item in items
+                ],
+            }
+            if clause_negate:
+                grp["negate"] = True
+            return grp
+
+        if isinstance(raw_val, str):
+            val = raw_val.strip()
+            if not val:
+                reason = "Name filter value is empty."
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                return None, None
+            if any(ch in val for ch in ("*", "?")):
+                clauses.append(
+                    _make_clause(
+                        "glob", val, case_sensitive=False, clause_negate=negated
+                    )
+                )
+            else:
+                clauses.append(
+                    _make_clause(
+                        "contains", val, case_sensitive=False, clause_negate=negated
+                    )
+                )
+                if not negated:
+                    simple_keyword = val
+            return clauses, simple_keyword
+
+        if isinstance(raw_val, list):
+            items = [str(v).strip() for v in raw_val if str(v).strip()]
+            if not items:
+                reason = "Name filter list is empty."
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                return None, None
+            op = (
+                "glob"
+                if any(any(ch in item for ch in ("*", "?")) for item in items)
+                else "contains"
+            )
+            clauses.append(
+                _make_list_or_single(
+                    op, items, case_sensitive=False, clause_negate=negated
+                )
+            )
+            return clauses, None
+
+        if isinstance(raw_val, dict):
+            op_map = {
+                "contains": "contains",
+                "startswith": "starts_with",
+                "endswith": "ends_with",
+                "match": "equals",
+            }
+            allowed_keys = set(op_map.keys()) | {"case_sensitive"}
+            unknown_keys = set(raw_val.keys()) - allowed_keys
+            if unknown_keys:
+                reason = f"Unsupported name filter option(s): {', '.join(sorted(unknown_keys))}"
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                return None, None
+            case_sensitive = bool(raw_val.get("case_sensitive", False))
+            active_ops = [k for k in raw_val if k in op_map]
+            if not active_ops:
+                reason = "Name filter dictionary has no supported matching keys."
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                return None, None
+            for k in active_ops:
+                v = raw_val[k]
+                if isinstance(v, str):
+                    items = [v.strip()] if v.strip() else []
+                elif isinstance(v, list):
+                    items = [str(item).strip() for item in v if str(item).strip()]
+                else:
+                    items = []
+                if not items:
+                    reason = f"Name filter '{k}' value is empty."
+                    result.warnings.append(
+                        f"Organize rule '{rule_name}' skipped: {reason}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    return None, None
+                mapped_op = op_map[k]
+                if k == "match" and any(
+                    any(ch in item for ch in ("*", "?")) for item in items
+                ):
+                    mapped_op = "glob"
+                clauses.append(
+                    _make_list_or_single(
+                        mapped_op,
+                        items,
+                        case_sensitive=case_sensitive,
+                        clause_negate=negated,
+                    )
+                )
+                if (
+                    len(active_ops) == 1
+                    and k == "contains"
+                    and len(items) == 1
+                    and not negated
+                    and not case_sensitive
+                ):
+                    simple_keyword = items[0]
+            return clauses, simple_keyword
+
+        reason = "Unsupported name filter format."
+        result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+        result.unsupported.append({"rule": rule_name, "reason": reason})
+        return None, None
+
+    def _parse_regex_like_filter(
+        self,
+        raw_val: Any,
+        *,
+        field_name: str,
+        filter_label: str,
+        negated: bool,
+        rule_name: str,
+        result: ImportResult,
+    ) -> dict[str, Any] | None:
+        """Translate an ``organize`` regex or filecontent filter into a validated condition."""
+        case_sensitive = False
+        pattern = ""
+        if isinstance(raw_val, str):
+            pattern = raw_val.strip()
+        elif isinstance(raw_val, dict):
+            pattern = str(raw_val.get("expr") or raw_val.get("pattern") or "").strip()
+            case_sensitive = bool(raw_val.get("case_sensitive", False))
+        if not pattern:
+            reason = f"{filter_label} filter pattern is empty."
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return None
+        try:
+            validate_safe_regex(pattern, case_sensitive=case_sensitive)
+        except ValueError as exc:
+            reason = f"Invalid or unsafe {filter_label} regex '{pattern}': {exc}"
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return None
+        clause: dict[str, Any] = {
+            "field": field_name,
+            "operator": "regex",
+            "value": pattern,
+        }
+        if negated:
+            clause["negate"] = True
+        if case_sensitive:
+            clause["case_sensitive"] = True
+        return clause
+
+    def _parse_actions(
+        self,
+        raw_actions: Any,
+        *,
+        rule_name: str,
+        result: ImportResult,
+    ) -> list[tuple[str, str]]:
+        """Parse ``organize`` action entries into ``(action_kind, target_path)`` tuples."""
+        if not isinstance(raw_actions, list) or not raw_actions:
+            reason = "Rule defines no actions."
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return []
+
+        supported_actions: list[tuple[str, str]] = []
+        for entry in raw_actions:
+            if isinstance(entry, str):
+                act_name = entry.strip().lower()
+                act_val: Any = None
+            elif isinstance(entry, dict) and len(entry) == 1:
+                raw_key, act_val = next(iter(entry.items()))
+                act_name = str(raw_key).strip().lower()
+            else:
+                reason = "Malformed action entry in organize rule."
+                result.warnings.append(f"Organize rule '{rule_name}': {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                continue
+
+            if act_name == "trash":
+                supported_actions.append(("trash", ""))
+                continue
+
+            if act_name == "move":
+                raw_dest = ""
+                if isinstance(act_val, str):
+                    raw_dest = act_val.strip()
+                elif isinstance(act_val, dict):
+                    raw_dest = str(
+                        act_val.get("dest") or act_val.get("destination") or ""
+                    ).strip()
+                if not raw_dest:
+                    reason = "Move action is missing a destination path."
+                    result.warnings.append(
+                        f"Organize rule '{rule_name}' skipped move action: {reason}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    continue
+                if self._contains_jinja_template(raw_dest):
+                    reason = (
+                        f"Jinja template destination '{raw_dest}' is not supported "
+                        "and was skipped."
+                    )
+                    result.warnings.append(f"Organize rule '{rule_name}': {reason}")
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    continue
+                resolved = self._resolve_safe_destination(
+                    raw_dest,
+                    rule_name,
+                    result,
+                    "Organize rule",
+                )
+                if resolved:
+                    supported_actions.append(("move", resolved))
+                continue
+
+            if act_name in self._UNSUPPORTED_SCRIPT_ACTIONS:
+                reason = (
+                    f"Unsupported '{act_name}' script action is not executed or "
+                    "imported by Sortify."
+                )
+            elif self._contains_jinja_template(act_val):
+                reason = (
+                    f"Unsupported action '{act_name}' with Jinja template syntax "
+                    "was skipped."
+                )
+            else:
+                reason = f"Unsupported organize action '{act_name}' was skipped."
+            result.warnings.append(f"Organize rule '{rule_name}': {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+
+        return supported_actions
+
+    def parse_file(self, file_path: str | Path) -> ImportResult:
+        """Parse an ``organize`` YAML rule configuration into an ``ImportResult``."""
+        result = ImportResult(source_format="Organize YAML")
+        p = Path(file_path)
+
+        if not p.exists():
+            result.warnings.append(f"File not found: '{file_path}'")
+            return result
+
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+        except (
+            OSError,
+            yaml.YAMLError,
+            UnicodeDecodeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            logger.warning(
+                "Failed to parse Organize YAML file '%s': %s",
+                file_path,
+                exc,
+                exc_info=True,
+            )
+            result.warnings.append(
+                f"Failed to parse Organize YAML file '{p.name}': {exc}"
+            )
+            return result
+
+        if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+            result.warnings.append(
+                f"Invalid Organize YAML structure in '{p.name}': expected top-level 'rules' list."
+            )
+            return result
+
+        raw_rules = data["rules"]
+        if not raw_rules:
+            result.warnings.append(f"Organize YAML file '{p.name}' contains no rules.")
+            return result
+
+        for idx, rule_entry in enumerate(raw_rules, start=1):
+            if not isinstance(rule_entry, dict):
+                result.warnings.append(
+                    f"Organize rule #{idx} skipped: expected mapping entry."
+                )
+                continue
+
+            rule_name = (
+                str(rule_entry.get("name") or "").strip() or f"Organize Rule #{idx}"
+            )
+            is_enabled = rule_entry.get("enabled", True) is not False
+
+            raw_targets = str(rule_entry.get("targets", "files")).strip().lower()
+            if raw_targets == "dirs":
+                reason = "Directory-only targeting ('targets: dirs') is not supported."
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                continue
+
+            loc_ok, location_scopes = self._parse_locations(
+                rule_entry,
+                rule_name=rule_name,
+                result=result,
+            )
+            if not loc_ok:
+                continue
+
+            filter_mode = str(rule_entry.get("filter_mode", "all")).strip().lower()
+            if filter_mode not in self._VALID_FILTER_MODES:
+                reason = f"Unsupported filter_mode '{filter_mode}'."
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                continue
+
+            raw_filters = rule_entry.get("filters")
+            if not isinstance(raw_filters, list) or not raw_filters:
+                reason = "Rule defines no filters; skipped fail-closed to avoid catch-all matching."
+                result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+                result.unsupported.append({"rule": rule_name, "reason": reason})
+                continue
+
+            conditions: list[dict[str, Any]] = []
+            simple_keyword: str | None = None
+            standalone_meta: tuple[str, str, bool] | None = None
+            filter_failed = False
+
+            for f_entry in raw_filters:
+                if isinstance(f_entry, str):
+                    raw_key = f_entry.strip()
+                    f_val: Any = True
+                elif isinstance(f_entry, dict) and len(f_entry) == 1:
+                    raw_key_obj, f_val = next(iter(f_entry.items()))
+                    raw_key = str(raw_key_obj).strip()
+                else:
+                    reason = "Malformed filter entry in organize rule."
+                    result.warnings.append(
+                        f"Organize rule '{rule_name}' skipped: {reason}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    filter_failed = True
+                    break
+
+                negated = False
+                key_lower = raw_key.lower()
+                if key_lower.startswith("not "):
+                    negated = True
+                    key_lower = key_lower[4:].strip()
+
+                if self._contains_jinja_template(f_val):
+                    reason = (
+                        f"Filter '{raw_key}' uses unsupported Jinja template syntax."
+                    )
+                    result.warnings.append(
+                        f"Organize rule '{rule_name}' skipped: {reason}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    filter_failed = True
+                    break
+
+                if key_lower in ("extension", "ext"):
+                    node = self._parse_extension_filter(
+                        f_val,
+                        negated=negated,
+                        rule_name=rule_name,
+                        result=result,
+                    )
+                    if node is None:
+                        filter_failed = True
+                        break
+                    conditions.append(node)
+                elif key_lower == "name":
+                    nodes, kw_cand = self._parse_name_filter(
+                        f_val,
+                        negated=negated,
+                        rule_name=rule_name,
+                        result=result,
+                    )
+                    if nodes is None:
+                        filter_failed = True
+                        break
+                    conditions.extend(nodes)
+                    if len(raw_filters) == 1 and kw_cand:
+                        simple_keyword = kw_cand
+                elif key_lower == "regex":
+                    node = self._parse_regex_like_filter(
+                        f_val,
+                        field_name="name",
+                        filter_label="regex",
+                        negated=negated,
+                        rule_name=rule_name,
+                        result=result,
+                    )
+                    if node is None:
+                        filter_failed = True
+                        break
+                    conditions.append(node)
+                elif key_lower == "filecontent":
+                    node = self._parse_regex_like_filter(
+                        f_val,
+                        field_name="content",
+                        filter_label="filecontent",
+                        negated=negated,
+                        rule_name=rule_name,
+                        result=result,
+                    )
+                    if node is None:
+                        filter_failed = True
+                        break
+                    conditions.append(node)
+                elif key_lower == "size" and len(raw_filters) == 1:
+                    size_expr = str(f_val).strip() if isinstance(f_val, str) else ""
+                    if not size_expr:
+                        reason = "Unsupported size filter format."
+                        result.warnings.append(
+                            f"Organize rule '{rule_name}' skipped: {reason}"
+                        )
+                        result.unsupported.append({"rule": rule_name, "reason": reason})
+                        filter_failed = True
+                        break
+                    try:
+                        validate_metadata_expression("size", size_expr)
+                    except ValueError as exc:
+                        reason = (
+                            f"Unsupported size filter expression '{size_expr}': {exc}"
+                        )
+                        result.warnings.append(
+                            f"Organize rule '{rule_name}' skipped: {reason}"
+                        )
+                        result.unsupported.append({"rule": rule_name, "reason": reason})
+                        filter_failed = True
+                        break
+                    standalone_meta = ("size", size_expr, negated)
+                elif key_lower == "duplicate" and len(raw_filters) == 1:
+                    if negated or filter_mode == "none":
+                        reason = (
+                            "Negated duplicate filter ('filter_mode: none' or 'not duplicate') "
+                            "is not supported by Sortify."
+                        )
+                        result.warnings.append(
+                            f"Organize rule '{rule_name}' skipped: {reason}"
+                        )
+                        result.unsupported.append({"rule": rule_name, "reason": reason})
+                        filter_failed = True
+                        break
+                    standalone_meta = ("duplicate", "*", False)
+                else:
+                    reason = f"Unsupported organize filter '{raw_key}'."
+                    result.warnings.append(
+                        f"Organize rule '{rule_name}' skipped: {reason}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    filter_failed = True
+                    break
+
+            if filter_failed:
+                continue
+
+            parsed_actions = self._parse_actions(
+                rule_entry.get("actions"),
+                rule_name=rule_name,
+                result=result,
+            )
+            if not parsed_actions:
+                continue
+
+            def _emit_keyword(kw_key: str, dest: str) -> None:
+                if location_scopes:
+                    table_key = (
+                        "KEYWORD_RULES" if is_enabled else "DISABLED_KEYWORD_RULES"
+                    )
+                    for scope_key in location_scopes:
+                        scope_bucket = result.folder_rule_scopes.setdefault(
+                            scope_key, {}
+                        )
+                        scope_bucket.setdefault(table_key, {})[kw_key] = dest
+                elif is_enabled:
+                    result.keyword_rules[kw_key] = dest
+                else:
+                    result.disabled_keyword_rules[kw_key] = dest
+
+            def _emit_policy(pol: dict[str, Any]) -> None:
+                if location_scopes:
+                    for scope_key in location_scopes:
+                        scope_bucket = result.folder_rule_scopes.setdefault(
+                            scope_key, {}
+                        )
+                        scope_bucket.setdefault("POLICIES", []).append(
+                            copy.deepcopy(pol)
+                        )
+                else:
+                    result.policies.append(pol)
+
+            for act_kind, target_path in parsed_actions:
+                if (
+                    simple_keyword is not None
+                    and filter_mode == "all"
+                    and act_kind == "move"
+                    and target_path
+                ):
+                    _emit_keyword(simple_keyword.lower(), target_path)
+                    continue
+
+                if standalone_meta is not None:
+                    meta_type, meta_expr, meta_negated = standalone_meta
+                    pol_meta: dict[str, Any] = {
+                        "type": meta_type,
+                        "expression": meta_expr,
+                        "target_path": target_path,
+                        "priority": 75,
+                        "halting": False,
+                    }
+                    if filter_mode == "none" and not meta_negated:
+                        pol_meta["match_mode"] = "none"
+                    elif meta_negated and filter_mode != "none":
+                        pol_meta["negate"] = True
+                    if act_kind == "trash":
+                        pol_meta["action"] = "trash"
+                    if not is_enabled:
+                        pol_meta["enabled"] = False
+                    _emit_policy(pol_meta)
+                    continue
+
+                effective_mode = filter_mode
+                effective_conditions = conditions
+                if (
+                    len(conditions) == 1
+                    and "conditions" in conditions[0]
+                    and filter_mode == "all"
+                    and not conditions[0].get("negate")
+                ):
+                    effective_mode = str(conditions[0].get("match_mode", "all"))
+                    effective_conditions = list(conditions[0]["conditions"])
+
+                try:
+                    norm_conds = validate_policy_conditions(
+                        effective_conditions,
+                        max_depth=MAX_CONDITION_NESTING_LEVELS,
+                    )
+                except ValueError as exc:
+                    reason = f"Invalid converted conditions: {exc}"
+                    result.warnings.append(
+                        f"Organize rule '{rule_name}' skipped: {reason}"
+                    )
+                    result.unsupported.append({"rule": rule_name, "reason": reason})
+                    continue
+
+                summary_expr = summarize_policy_conditions(
+                    norm_conds,
+                    match_mode=effective_mode,
+                )
+                pol_out: dict[str, Any] = {
+                    "type": "pattern",
+                    "expression": summary_expr,
+                    "target_path": target_path,
+                    "priority": 75,
+                    "halting": False,
+                    "match_mode": effective_mode,
+                    "conditions": norm_conds,
+                }
+                if act_kind == "trash":
+                    pol_out["action"] = "trash"
+                if not is_enabled:
+                    pol_out["enabled"] = False
+                _emit_policy(pol_out)
+
+        return result
+
+
 def get_rule_importer(file_path: str | Path) -> BaseRuleImporter:
     """Return auto-detected rule importer strategy for the given file path.
 
@@ -5631,12 +6507,16 @@ def get_rule_importer(file_path: str | Path) -> BaseRuleImporter:
     """
     p = Path(file_path)
     sortify_importer = SortifyRuleImporter()
+    organize_importer = OrganizeRuleImporter()
     tagspaces_importer = TagSpacesRuleImporter()
     hazel_importer = HazelRuleImporter()
     dropit_importer = DropItRuleImporter()
 
     if sortify_importer.can_import(p):
         return sortify_importer
+
+    if organize_importer.can_import(p):
+        return organize_importer
 
     if tagspaces_importer.can_import(p):
         return tagspaces_importer
@@ -5654,11 +6534,13 @@ def get_rule_importer(file_path: str | Path) -> BaseRuleImporter:
         or "taggroup" in p.name.lower()
     ):
         return tagspaces_importer
+    elif ext in (".yaml", ".yml"):
+        return organize_importer
     elif ext in (".hazelrules", ".plist"):
         return hazel_importer
     elif ext in (".xml", ".json", ".dropit", ".ini"):
         return dropit_importer
 
     raise ValueError(
-        f"Unsupported rule file format for '{p.name}'. Expected .hazelrules, .plist, .xml, .json, .dropit, or .ini."
+        f"Unsupported rule file format for '{p.name}'. Expected .hazelrules, .plist, .xml, .json, .dropit, .ini, .yaml, or .yml."
     )

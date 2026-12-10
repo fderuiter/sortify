@@ -685,3 +685,67 @@ def test_rule_import_modal_tabbed_preview_extensions_scopes_and_no_conflict_tab(
             assert "0 conflicts" in status_text
 
     asyncio.run(_run())
+
+
+def test_rule_import_modal_organize_yaml_labels_and_end_to_end_import(tmp_path):
+    """Verify RuleImportModal exposes .yaml/.yml labels and imports organize configs end to end."""
+    import asyncio
+
+    from textual.widgets import Button, Input, Label
+
+    from app.ui.tui import AutoSorterTUI
+
+    settings = AppSettings(filepath=str(tmp_path / "organize_modal_settings.json"))
+    settings.AI_CONSENT_GRANTED = True
+
+    yaml_path = tmp_path / "organize.yaml"
+    yaml_path.write_text(
+        """
+rules:
+  - name: "Receipts"
+    filters:
+      - name: receipt
+    actions:
+      - move: Finance/Receipts
+  - name: "PDFs"
+    filters:
+      - extension: pdf
+    actions:
+      - move: Docs/PDFs
+""",
+        encoding="utf-8",
+    )
+
+    async def _run() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(120, 36)) as pilot:
+            modal = RuleImportModal(settings)
+            await app.push_screen(modal)
+            await pilot.pause()
+
+            labels_text = " ".join(str(lbl.render()) for lbl in modal.query(Label))
+            assert ".yaml" in labels_text and ".yml" in labels_text
+
+            inp = modal.query_one("#input-rule-file-path", Input)
+            assert "yaml" in inp.placeholder.lower()
+
+            btn_browse = modal.query_one("#btn-browse-rule-file", Button)
+            assert ".yaml" in str(btn_browse.tooltip)
+            assert ".yml" in str(btn_browse.tooltip)
+
+            inp.value = str(yaml_path)
+            modal.action_parse_file()
+            await pilot.pause()
+
+            assert modal.current_result is not None
+            assert modal.current_result.source_format == "Organize YAML"
+            assert modal.current_result.keyword_rules == {"receipt": "Finance/Receipts"}
+            assert len(modal.current_result.policies) == 1
+
+            modal.action_merge_rules()
+            await pilot.pause()
+
+            assert settings.DISABLED_KEYWORD_RULES.get("receipt") == "Finance/Receipts"
+            assert any(p.get("target_path") == "Docs/PDFs" for p in settings.POLICIES)
+
+    asyncio.run(_run())

@@ -21,6 +21,20 @@ from app.ui.tui import AutoSorterTUI
 pytestmark = pytest.mark.xdist_group(name="tui_onboarding_models")
 
 
+async def _wait_for_playground_mounted(
+    app: AutoSorterTUI, pilot, *, max_steps: int = 60
+) -> SamplePlaygroundModal:
+    """Wait until SamplePlaygroundModal is active and its DOM widgets are mounted."""
+    for _ in range(max_steps):
+        await pilot.pause(0.05)
+        if isinstance(app.screen, SamplePlaygroundModal) and app.screen.query(
+            "#chk-playground-stage-disabled"
+        ):
+            return app.screen
+    assert isinstance(app.screen, SamplePlaygroundModal)
+    return app.screen
+
+
 def test_get_sample_corpus_items():
     """Verify get_sample_corpus_items returns in-memory sample files covering all starter packs."""
     items = get_sample_corpus_items()
@@ -544,10 +558,7 @@ def test_wizard_playground_preserves_staging_state(tmp_path, stage_disabled):
             await pilot.pause(0.05)
 
             wizard.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
-
-            assert isinstance(app.screen, SamplePlaygroundModal)
-            pg = app.screen
+            pg = await _wait_for_playground_mounted(app, pilot)
             assert (
                 pg.query_one("#chk-playground-stage-disabled", Checkbox).value
                 is stage_disabled
@@ -589,10 +600,7 @@ def test_wizard_clean_profile_loads_default_playground_packs_and_escape_leaves_w
             assert wizard._get_selected_pack_ids() == []
 
             wizard.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
-
-            assert isinstance(app.screen, SamplePlaygroundModal)
-            pg = app.screen
+            pg = await _wait_for_playground_mounted(app, pilot)
             assert set(pg._get_selected_pack_ids()) == {
                 "financial_tax",
                 "personal_admin",

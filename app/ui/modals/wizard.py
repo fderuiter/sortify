@@ -2,6 +2,7 @@
 
 import logging
 import os
+from typing import Any
 
 from textual import events, on
 from textual.app import ComposeResult
@@ -223,6 +224,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         self._sample_auto_enabled_by_demo: bool = False
         self._packs_auto_suggested_by_preset: set[str] = set()
         self._updating_preset_packs: bool = False
+        self._imported_rules_count: int = 0
 
     def compose(self) -> ComposeResult:
         """Compose modal dialog children."""
@@ -335,6 +337,14 @@ class WizardModal(ResponsiveModalScreen[None]):
                     "Preview sample documents and live rule classification matrix"
                 )
                 yield btn_pg
+
+                btn_import = Button(
+                    "Import External Rules",
+                    id="btn-import-rules",
+                    variant="default",
+                )
+                btn_import.tooltip = "Import existing rules from Hazel, DropIt, Organize YAML, TagSpaces, or Sortify JSON"
+                yield btn_import
 
                 from app.core.rule_templates import get_starter_templates
 
@@ -602,8 +612,12 @@ class WizardModal(ResponsiveModalScreen[None]):
             f"Selected: {kw_count} keyword {rule_word}, "
             f"{pol_count} {pol_word} ({pack_count} {pack_word})"
         )
+        imported_suffix = ""
+        if self._imported_rules_count > 0:
+            imp_word = "rule" if self._imported_rules_count == 1 else "rules"
+            imported_suffix = f" (+{self._imported_rules_count} imported {imp_word})"
         if not ids:
-            return base
+            return f"{base}{imported_suffix}"
 
         is_staged = (
             self._is_stage_disabled()
@@ -611,7 +625,7 @@ class WizardModal(ResponsiveModalScreen[None]):
             else bool(stage_disabled)
         )
         mode_label = "staged disabled" if is_staged else "active"
-        base_with_mode = f"{base} [{mode_label}]"
+        base_with_mode = f"{base}{imported_suffix} [{mode_label}]"
 
         targets: list[str] = []
         id_set = set(ids)
@@ -965,6 +979,35 @@ class WizardModal(ResponsiveModalScreen[None]):
                 initial_stage_disabled=self._is_stage_disabled(),
             )
         )
+
+    @on(Button.Pressed, "#btn-import-rules")
+    def action_import_rules(self) -> None:
+        """Open external rule importer modal from the onboarding wizard."""
+        from app.ui.modals.rules import RuleImportModal
+
+        self.announce("Opening external rule importer modal.")
+
+        def on_import_closed(result: Any | None = None) -> None:
+            if result is not None:
+                imported_total = (
+                    len(getattr(result, "keyword_rules", {}) or {})
+                    + len(getattr(result, "disabled_keyword_rules", {}) or {})
+                    + len(getattr(result, "learned_rules", {}) or {})
+                    + len(getattr(result, "disabled_learned_rules", {}) or {})
+                    + len(getattr(result, "policies", []) or {})
+                    + len(getattr(result, "extension_categories", {}) or {})
+                    + len(getattr(result, "disabled_extension_categories", {}) or {})
+                )
+                self._imported_rules_count += imported_total
+                self._refresh_rule_summary_label()
+                rule_word = "rule" if imported_total == 1 else "rules"
+                self.announce(
+                    f"Imported {imported_total} external {rule_word} into settings."
+                )
+            else:
+                self.announce("Returned to onboarding wizard.")
+
+        self.app.push_screen(RuleImportModal(self.settings), on_import_closed)
 
     @on(Button.Pressed, "#btn-finish")
     def action_finish(self) -> None:

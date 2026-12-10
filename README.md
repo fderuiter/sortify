@@ -207,7 +207,7 @@ Sortify is currently at `0.1.0` (Alpha) and runs from source via `uv`. Once tagg
 Current focus areas:
 
 - Hardening cross-platform file moves, ledger reconciliation, and quarantine workflows across Windows, macOS, and Linux
-- Expanding rule import/export packs (Sortify JSON, Hazel, DropIt INI) and starter templates
+- Expanding rule import/export packs (Sortify JSON, Hazel, DropIt INI, organize YAML) and starter templates
 - Keeping local-only TF-IDF and optional ONNX/OCR paths fast with strict branch coverage floors on data-safety modules
 
 ## Contributing

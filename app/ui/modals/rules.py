@@ -785,6 +785,19 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         width: 100%;
         height: auto;
     }
+    .input-row {
+        height: auto;
+        margin-top: 1;
+        width: 100%;
+    }
+    .input-row Input {
+        width: 1fr;
+    }
+    .input-row Button {
+        width: auto;
+        min-width: 11;
+        margin-left: 1;
+    }
     Button:focus, Input:focus, Select:focus {
         border: heavy $accent;
         text-style: bold;
@@ -798,8 +811,13 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         &.compact .error-text,
         &.compact .summary-text,
         &.compact .skipped-callout,
-        &.compact .export-hint {
+        &.compact .export-hint,
+        &.compact .input-row {
             margin-top: 0;
+        }
+        &.narrow #btn-browse-export-path {
+            min-width: 0;
+            padding: 0 1;
         }
     }
     """
@@ -809,10 +827,32 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         "hazel": "Hazel (.hazelrules)",
         "dropit_ini": "DropIt (.ini)",
     }
+    _FORMAT_EXTENSIONS = {
+        "sortify_json": ".json",
+        "hazel": ".hazelrules",
+        "dropit_ini": ".ini",
+    }
 
     def __init__(self, settings: Any):
         super().__init__()
         self.settings = settings
+
+    def _resolve_default_export_dir(self) -> Path:
+        """Return active workspace directory when available, otherwise user home."""
+        app_ref = getattr(self, "app", None)
+        base_dir = getattr(app_ref, "base_dir", None) if app_ref is not None else None
+        if base_dir:
+            raw_base = str(base_dir).strip()
+            if raw_base:
+                cand = Path(raw_base).expanduser()
+                if cand.is_dir():
+                    return cand.resolve()
+        return Path.home()
+
+    def _default_export_path(self, fmt: str = "sortify_json") -> str:
+        """Build a workspace-rooted default export file path for ``fmt``."""
+        ext = self._FORMAT_EXTENSIONS.get(fmt, ".json")
+        return str(self._resolve_default_export_dir() / f"exported_rules{ext}")
 
     @staticmethod
     def _format_preflight_summary(plan: Any) -> str:
@@ -946,11 +986,22 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
                 yield skipped_box
 
                 yield Label("Destination File Path:", classes="field-label")
-                yield Input(
-                    placeholder="/path/to/exported_rules.json",
-                    value="exported_rules.json",
-                    id="input-export-path",
-                )
+                default_export_path = self._default_export_path("sortify_json")
+                with Horizontal(classes="input-row"):
+                    yield Input(
+                        placeholder=default_export_path,
+                        value=default_export_path,
+                        id="input-export-path",
+                    )
+                    btn_browse_export = Button(
+                        "Browse...",
+                        id="btn-browse-export-path",
+                        variant="default",
+                    )
+                    btn_browse_export.tooltip = (
+                        "Choose destination file path using the native Save-As dialog"
+                    )
+                    yield btn_browse_export
 
                 hint_lbl = Label(
                     "Need a lossless full backup? Switch format to Sortify JSON (*.json).",
@@ -995,11 +1046,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
         if _is_select_blank(event.value):
             return
         fmt = str(event.value)
-        ext_map = {
-            "sortify_json": ".json",
-            "hazel": ".hazelrules",
-            "dropit_ini": ".ini",
-        }
+        ext_map = self._FORMAT_EXTENSIONS
         new_ext = ext_map.get(fmt, ".json")
         fmt_label = self._FORMAT_LABELS.get(fmt, fmt)
         plan = self._refresh_preflight_display(fmt)
@@ -1012,7 +1059,7 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
                 f"Selected export format: {fmt_label}. Will write {plan.written_count}."
             )
 
-        try:
+        with contextlib.suppress(NoMatches):
             inp = self.query_one("#input-export-path", Input)
             val = inp.value.strip()
             if val:
@@ -1022,10 +1069,89 @@ class ExportRulesModal(_CancelToCloseMixin, ResponsiveModalScreen[Path | None]):
                 else:
                     inp.value = f"{val}{new_ext}"
             else:
-                inp.value = f"exported_rules{new_ext}"
-            inp.placeholder = f"/path/to/exported_rules{new_ext}"
-        except Exception:
-            pass
+                inp.value = self._default_export_path(fmt)
+            inp.placeholder = self._default_export_path(fmt)
+
+    @on(Button.Pressed, "#btn-browse-export-path")
+    def action_browse_export_path(self) -> None:
+        """Open native OS Save-As dialog to pick an export destination path."""
+        fmt = "sortify_json"
+        with contextlib.suppress(NoMatches):
+            sel_val = self.query_one("#select-export-format", Select).value
+            if not _is_select_blank(sel_val):
+                fmt = str(sel_val)
+
+        ext = self._FORMAT_EXTENSIONS.get(fmt, ".json")
+        initial_dir = str(self._resolve_default_export_dir())
+        default_filename = f"exported_rules{ext}"
+
+        with contextlib.suppress(NoMatches):
+            raw_val = self.query_one("#input-export-path", Input).value.strip()
+            if raw_val:
+                cand = Path(raw_val).expanduser()
+                if cand.is_dir():
+                    initial_dir = str(cand)
+                else:
+                    if cand.name:
+                        default_filename = cand.name
+                    if cand.parent.exists() and cand.parent.is_dir():
+                        initial_dir = str(cand.parent)
+
+        self._browse_export_path_worker(initial_dir, default_filename, ext)
+
+    @work(thread=True)
+    def _browse_export_path_worker(
+        self,
+        initial_dir: str | None,
+        default_filename: str,
+        ext: str,
+    ) -> None:
+        """Launch native Save-As file picker on a worker thread without blocking the TUI."""
+        from app.core.native_dialog import (
+            NativeDialogError,
+            select_native_save_file,
+        )
+
+        try:
+            selected = select_native_save_file(
+                initial_dir=initial_dir,
+                default_filename=default_filename,
+                title="Export Active Rules",
+                extensions=(ext,),
+            )
+        except (NativeDialogError, OSError, RuntimeError, ValueError) as exc:
+            self.app.call_from_thread(self._handle_export_browse_fallback, str(exc))
+            return
+
+        if selected:
+            self.app.call_from_thread(self._apply_selected_export_path, selected)
+        else:
+            self.app.call_from_thread(self.announce, "Export file selection cancelled.")
+
+    def _apply_selected_export_path(self, selected_path: str) -> None:
+        """Populate selected Save-As path into the export destination input."""
+        with contextlib.suppress(NoMatches):
+            inp = self.query_one("#input-export-path", Input)
+            inp.value = selected_path
+            lbl_status = self.query_one("#lbl-export-status", Label)
+            lbl_status.update("")
+            lbl_status.remove_class("error-text")
+            lbl_status.add_class("status-text")
+        self.announce(f"Selected export destination: {selected_path}")
+
+    def _handle_export_browse_fallback(self, reason: str) -> None:
+        """Fall back to manual path input when native Save-As dialog is unavailable."""
+        msg = (
+            f"Native Save-As picker unavailable ({reason}). "
+            "Please enter the destination file path manually."
+        )
+        with contextlib.suppress(NoMatches):
+            lbl_status = self.query_one("#lbl-export-status", Label)
+            lbl_status.update(msg)
+            lbl_status.remove_class("error-text")
+            lbl_status.add_class("status-text")
+            self.query_one("#input-export-path", Input).focus()
+        self.announce(msg)
 
     @on(Button.Pressed, "#btn-do-export")
     @on(Input.Submitted, "#input-export-path")
@@ -1241,18 +1367,18 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             )
             with Vertical(classes="modal-body"):
                 yield Label(
-                    "Select a Hazel (.hazelrules/.plist), DropIt (.ini/.xml/.json/.dropit), TagSpaces (taggroup.json), or Sortify JSON file to import:"
+                    "Select a Hazel (.hazelrules/.plist), DropIt (.ini/.xml/.json/.dropit), Organize (.yaml/.yml), TagSpaces (taggroup.json), or Sortify JSON file to import:"
                 )
 
                 with Horizontal(classes="input-row"):
                     yield Input(
-                        placeholder="/path/to/rules.hazelrules, profile.ini/xml/json/dropit, or taggroup.json",
+                        placeholder="/path/to/rules.hazelrules, profile.ini/xml/json/dropit, organize.yaml/yml, or taggroup.json",
                         id="input-rule-file-path",
                     )
                     btn_browse = Button(
                         "Browse...", id="btn-browse-rule-file", variant="default"
                     )
-                    btn_browse.tooltip = "Select a rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit) using the native file dialog"
+                    btn_browse.tooltip = "Select a rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit, .yaml, .yml) using the native file dialog"
                     yield btn_browse
                     btn_parse = Button(
                         "Parse File", id="btn-parse-rule-file", variant="primary"

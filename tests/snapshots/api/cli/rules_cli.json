@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "879b80bb5db711d5c608ff88ccece61847a846539d307eb63fdcf764e5065391"
+    "checksum": "fd0fa6150e5672e9f4682ad48a195b410f9e1a3bca28f301a9f0a43e127dcd72"
   },
   "classes": [],
   "cli": [
@@ -107,7 +107,7 @@
       "caller": "p_import",
       "keywords": {
         "default": null,
-        "help": "Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit)",
+        "help": "Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit, .yaml, .yml)",
         "metavar": "FILE",
         "nargs": "?"
       },
@@ -122,7 +122,7 @@
       "keywords": {
         "default": null,
         "dest": "file_opt",
-        "help": "Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit)",
+        "help": "Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit, .yaml, .yml)",
         "type": "str"
       },
       "method": "add_argument"

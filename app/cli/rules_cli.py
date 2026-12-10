@@ -110,7 +110,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         nargs="?",
         default=None,
         metavar="FILE",
-        help="Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit)",
+        help="Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit, .yaml, .yml)",
     )
     p_import.add_argument(
         "-f",
@@ -118,7 +118,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         dest="file_opt",
         type=str,
         default=None,
-        help="Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit)",
+        help="Path to rule file (.hazelrules, .plist, .ini, .xml, .json, .dropit, .yaml, .yml)",
     )
     _add_staging_args(
         p_import,

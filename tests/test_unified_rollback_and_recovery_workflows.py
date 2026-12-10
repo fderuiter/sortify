@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 from textual.widgets import Button, Checkbox, DataTable, Label, Select, TabbedContent
+from textual.worker import WorkerCancelled
 
 from app.cli.undo_cli import execute_undo_command
 from app.config import AppSettings
@@ -37,6 +38,25 @@ from app.ui.tui import AutoSorterTUI
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+async def _wait_for_preflight_ready(
+    app: AutoSorterTUI,
+    modal: RollbackConfirmModal,
+    pilot: Any,
+    *,
+    max_steps: int = 60,
+) -> None:
+    """Wait for RollbackConfirmModal background preflight worker to finish and update the UI."""
+    for _ in range(max_steps):
+        await pilot.pause(0.02)
+        try:
+            await app.workers.wait_for_complete()
+        except WorkerCancelled:
+            continue
+        await pilot.pause(0.02)
+        if not modal._preflight_loading:
+            return
 
 
 @pytest.fixture
@@ -155,7 +175,7 @@ async def test_preflight_hash_mismatch_parity_between_cli_dry_run_and_tui_modal(
 
         modal = RollbackConfirmModal(session_info=target_sess)
         app.push_screen(modal, _capture)
-        await pilot.pause()
+        await _wait_for_preflight_ready(app, modal, pilot)
 
         assert "Total: 3" in str(modal.query_one("#lbl-summary-total", Label).render())
         assert "Clean: 1" in str(modal.query_one("#lbl-summary-clean", Label).render())
@@ -330,10 +350,11 @@ async def test_force_cli_and_allow_missing_tui_finalize_rolled_back(
 
         assert isinstance(app.screen, RollbackConfirmModal)
         confirm_modal = app.screen
+        await _wait_for_preflight_ready(app, confirm_modal, pilot)
         chk = confirm_modal.query_one("#chk-ignore-missing", Checkbox)
         assert chk.value is False
         chk.value = True
-        await pilot.pause()
+        await _wait_for_preflight_ready(app, confirm_modal, pilot)
 
         confirm_modal.query_one("#btn-confirm-rollback", Button).press()
         await pilot.pause()

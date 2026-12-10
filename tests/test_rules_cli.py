@@ -1172,3 +1172,69 @@ def test_rule_edit_modal_halting_copy_and_default():
             assert "when this rule matches" not in tooltip_text
 
     asyncio.run(_check())
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_cli_import_organize_yaml_dry_run_and_apply(tmp_path):
+    """Verify CLI rules import supports organize .yaml/.yml files with --dry-run, warnings, and disabled staging."""
+    settings_path = tmp_path / "organize_cli_settings.json"
+    organize_file = tmp_path / "config.yaml"
+    organize_file.write_text(
+        """
+rules:
+  - name: "Invoice mover"
+    filters:
+      - name: invoice
+    actions:
+      - move: Finance/Invoices
+  - name: "Shell warning"
+    filters:
+      - extension: log
+    actions:
+      - shell: "rm -rf /tmp/test"
+""",
+        encoding="utf-8",
+    )
+
+    code_help, out_help, err_help = run_cli(["rules", "import", "--help"])
+    assert code_help == 0, err_help
+    assert ".yaml" in out_help and ".yml" in out_help
+
+    code_dry, out_dry, err_dry = run_cli(
+        [
+            "rules",
+            "import",
+            str(organize_file),
+            "--settings-file",
+            str(settings_path),
+            "--dry-run",
+            "--json",
+        ]
+    )
+    assert code_dry == 0, err_dry
+    dry_payload = json.loads(out_dry)
+    assert dry_payload["status"] == "preview"
+    assert dry_payload["dry_run"] is True
+    assert dry_payload["source_format"] == "Organize YAML"
+    assert dry_payload["keyword_rules"].get("invoice") == "Finance/Invoices"
+    assert any("shell" in w.lower() for w in dry_payload["warnings"])
+    reloaded_after_dry = AppSettings(filepath=str(settings_path))
+    assert "invoice" not in reloaded_after_dry.KEYWORD_RULES
+    assert "invoice" not in reloaded_after_dry.DISABLED_KEYWORD_RULES
+
+    code_live, out_live, err_live = run_cli(
+        [
+            "rules",
+            "import",
+            str(organize_file),
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_live == 0, err_live
+    live_payload = json.loads(out_live)
+    assert live_payload["import_disabled"] is True
+    saved = AppSettings(filepath=str(settings_path))
+    assert saved.DISABLED_KEYWORD_RULES.get("invoice") == "Finance/Invoices"
+    assert "invoice" not in saved.KEYWORD_RULES

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e58ef71f4297dbc597ff1327a80459a1c09aab01dbdb65f5a6ab1b2e1a765f2f"
+    "checksum": "ffd7eac52db2cb2c64d92e88bce492e300ac7373f0cadba0e0ec55e7bb4c8ff7"
   },
   "classes": [
     {
@@ -98,6 +98,62 @@
         {
           "annotation": "str",
           "default": "'Select Rule File'",
+          "name": "title"
+        },
+        {
+          "annotation": "Sequence[str] | None",
+          "default": "None",
+          "name": "extensions"
+        }
+      ],
+      "returns": "str | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "select_native_save_file",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "initial_dir"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "default_filename"
+        },
+        {
+          "annotation": "str",
+          "default": "'Export Rules'",
+          "name": "title"
+        },
+        {
+          "annotation": "Sequence[str] | None",
+          "default": "None",
+          "name": "extensions"
+        }
+      ],
+      "returns": "str | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "select_native_save_file_powershell",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "initial_dir"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "default_filename"
+        },
+        {
+          "annotation": "str",
+          "default": "'Export Rules'",
           "name": "title"
         },
         {

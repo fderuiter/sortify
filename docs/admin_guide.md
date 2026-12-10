@@ -2163,7 +2163,7 @@ usage: smart-autosorter rules import [-h]
 
 positional arguments:
   FILE                  Path to rule file (.hazelrules, .plist, .ini, .xml,
-                        .json, .dropit)
+                        .json, .dropit, .yaml, .yml)
 
 options:
   -h, --help            show this help message and exit
@@ -2195,7 +2195,7 @@ options:
   --folder FOLDER       Scope rule operation to a specific target directory
   -f FILE_OPT, --file FILE_OPT
                         Path to rule file (.hazelrules, .plist, .ini, .xml,
-                        .json, .dropit)
+                        .json, .dropit, .yaml, .yml)
   --dry-run             Preview extracted rules, path conversions, warnings,
                         and conflicts without saving
   --conflict-strategy {keep_existing,overwrite,skip_conflicting}
