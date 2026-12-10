@@ -95,6 +95,7 @@ _LAST_SCAN_DIAGNOSTICS: ContextVar[dict[str, Any] | None] = ContextVar(
     "_LAST_SCAN_DIAGNOSTICS", default=None
 )
 _MAX_DEPTH_PROBE_FILE_CAP = 500
+_MAX_DEPTH_PROBE_ENTRY_CAP = 1000
 
 
 class ScanDiagnostics:
@@ -107,6 +108,7 @@ class ScanDiagnostics:
         self._quarantine_files: int = 0
         self._max_depth_files: int = 0
         self._max_depth_files_capped: bool = False
+        self._max_depth_probe_entries: int = 0
 
     def reset(self, effective_max_depth: int | None = None) -> None:
         """Clear recorded exclusion counts and samples for a new scan pass."""
@@ -117,16 +119,29 @@ class ScanDiagnostics:
         self._quarantine_files = 0
         self._max_depth_files = 0
         self._max_depth_files_capped = False
+        self._max_depth_probe_entries = 0
 
     def record_quarantine_files(self, count: int) -> None:
         """Add the number of held files discovered inside a skipped quarantine folder."""
         if isinstance(count, int) and not isinstance(count, bool) and count > 0:
             self._quarantine_files += count
 
-    def _record_max_depth_files(self, count: int, *, capped: bool = False) -> None:
+    def _record_max_depth_files(
+        self,
+        count: int,
+        *,
+        capped: bool = False,
+        entries_visited: int = 0,
+    ) -> None:
         """Add bounded nested-file count discovered inside depth-skipped subfolders."""
         if isinstance(count, int) and not isinstance(count, bool) and count > 0:
             self._max_depth_files += count
+        if (
+            isinstance(entries_visited, int)
+            and not isinstance(entries_visited, bool)
+            and entries_visited > 0
+        ):
+            self._max_depth_probe_entries += entries_visited
         if capped:
             self._max_depth_files_capped = True
 
@@ -159,6 +174,7 @@ class ScanDiagnostics:
                 self.effective_max_depth = other.effective_max_depth
             self._quarantine_files += other._quarantine_files
             self._max_depth_files += other._max_depth_files
+            self._max_depth_probe_entries += other._max_depth_probe_entries
             if other._max_depth_files_capped:
                 self._max_depth_files_capped = True
             for key in SCAN_EXCLUSION_REASONS:
@@ -253,7 +269,7 @@ def format_scan_diagnostics_items(diag: dict[str, Any] | None) -> list[str]:
         nested_files = int(diag.get("max_depth_files") or 0)
         nested_capped = bool(diag.get("max_depth_files_capped", False))
         nested_part = ""
-        if nested_files > 0:
+        if nested_files > 0 or nested_capped:
             if nested_capped:
                 nested_part = f"{nested_files}+ nested files"
             else:
@@ -1805,30 +1821,39 @@ def _count_skipped_nested_files(
     entry_path: str,
     *,
     max_files: int = _MAX_DEPTH_PROBE_FILE_CAP,
-) -> tuple[int, bool]:
-    """Count regular files inside a depth-skipped subfolder up to ``max_files`` without following symlinks."""
-    if not entry_path or max_files < 0:
-        return 0, False
+    max_entries: int = _MAX_DEPTH_PROBE_ENTRY_CAP,
+) -> tuple[int, bool, int]:
+    """Count regular files inside a depth-skipped subfolder up to file and entry budgets without following symlinks."""
+    if not entry_path or max_files < 0 or max_entries < 0:
+        return 0, False, 0
+    if max_entries == 0:
+        return 0, True, 0
     try:
         st = os.lstat(entry_path)
     except OSError:
-        return 0, False
+        return 0, False, 0
     if stat.S_ISLNK(st.st_mode):
-        return 0, False
+        return 0, False, 0
     if not stat.S_ISDIR(st.st_mode):
         if stat.S_ISREG(st.st_mode):
             if max_files == 0:
-                return 0, True
-            return 1, False
-        return 0, False
+                return 0, True, 1
+            return 1, False, 1
+        return 0, False, 1
 
     count = 0
+    visited = 0
     stack = [entry_path]
     while stack:
+        if visited >= max_entries:
+            return count, True, visited
         current = stack.pop()
         try:
             with os.scandir(current) as entries:
                 for child in entries:
+                    if visited >= max_entries:
+                        return count, True, visited
+                    visited += 1
                     if is_junction_entry(child) or child.is_symlink():
                         continue
                     try:
@@ -1836,13 +1861,13 @@ def _count_skipped_nested_files(
                             stack.append(child.path)
                         elif child.is_file(follow_symlinks=False):
                             if count >= max_files:
-                                return count, True
+                                return count, True, visited
                             count += 1
                     except OSError:
                         continue
         except OSError:
             continue
-    return count, False
+    return count, False, visited
 
 
 def _scan_dir_recursive(
@@ -1917,18 +1942,27 @@ def _scan_dir_recursive(
                             dir_exclusion[0] == "max_depth"
                             and not scan_filter.diagnostics._max_depth_files_capped
                         ):
-                            remaining_budget = max(
+                            remaining_files = max(
                                 0,
                                 _MAX_DEPTH_PROBE_FILE_CAP
                                 - scan_filter.diagnostics._max_depth_files,
                             )
-                            nested_count, capped = _count_skipped_nested_files(
-                                entry_abs_path,
-                                max_files=remaining_budget,
+                            remaining_entries = max(
+                                0,
+                                _MAX_DEPTH_PROBE_ENTRY_CAP
+                                - scan_filter.diagnostics._max_depth_probe_entries,
+                            )
+                            nested_count, capped, entries_visited = (
+                                _count_skipped_nested_files(
+                                    entry_abs_path,
+                                    max_files=remaining_files,
+                                    max_entries=remaining_entries,
+                                )
                             )
                             scan_filter.diagnostics._record_max_depth_files(
                                 nested_count,
                                 capped=capped,
+                                entries_visited=entries_visited,
                             )
                         continue
                     files.extend(

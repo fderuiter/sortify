@@ -1873,7 +1873,7 @@ class AutoSorterTUI(
 
         if (
             self._is_character_gated_action(action, parameters)
-            and action not in {"open_cheat_sheet", "scan_subfolders"}
+            and action != "open_cheat_sheet"
             and not self._tree_has_focus()
         ):
             return False

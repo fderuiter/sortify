@@ -812,7 +812,7 @@ def _emit_depth_hint_stderr(
 
     dir_noun = "subfolder" if skipped_dirs == 1 else "subfolders"
     sample_part = f" ({', '.join(s_list)})" if s_list else ""
-    if nested_files > 0:
+    if nested_files > 0 or nested_capped:
         if nested_capped:
             nested_str = f"{nested_files}+ nested files"
         else:

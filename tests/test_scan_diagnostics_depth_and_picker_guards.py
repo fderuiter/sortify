@@ -929,20 +929,32 @@ def test_bounded_nested_file_counting_cap_and_symlink_safety(
 
     monkeypatch.setattr(scanner_mod, "is_junction_entry", _fake_is_junction)
 
-    count, capped = _count_skipped_nested_files(str(sub), max_files=500)
+    count, capped, visited = _count_skipped_nested_files(str(sub), max_files=500)
     assert count == 3
     assert capped is False
+    assert visited >= 3
 
-    # Direct cap test
-    cap_count, cap_flag = _count_skipped_nested_files(str(sub), max_files=2)
+    # Direct file cap test
+    cap_count, cap_flag, cap_visited = _count_skipped_nested_files(
+        str(sub), max_files=2
+    )
     assert cap_count == 2
     assert cap_flag is True
+    assert cap_visited >= 2
 
-    # Symlink root returns (0, False)
+    # Direct entry cap test
+    entry_count, entry_capped, entry_visited = _count_skipped_nested_files(
+        str(sub), max_files=500, max_entries=2
+    )
+    assert entry_capped is True
+    assert entry_visited <= 2
+    assert entry_count <= 2
+
+    # Symlink root returns (0, False, 0)
     sym_root = tmp_path / "sym_root"
     try:
         sym_root.symlink_to(sub, target_is_directory=True)
-        assert _count_skipped_nested_files(str(sym_root)) == (0, False)
+        assert _count_skipped_nested_files(str(sym_root)) == (0, False, 0)
     except OSError:
         pass
 
@@ -973,6 +985,31 @@ def test_bounded_nested_file_counting_cap_and_symlink_safety(
     merged_dict = merged.to_dict()
     assert merged_dict["max_depth_files"] == 500
     assert merged_dict["max_depth_files_capped"] is True
+
+    # 3. Shared per-scan entry budget stops probing skipped subtrees full of empty directories
+    empty_tree_ws = tmp_path / "empty_dirs_ws"
+    skipped_empty_a = empty_tree_ws / "Many_Empty_A"
+    skipped_empty_b = empty_tree_ws / "Many_Empty_B"
+    skipped_empty_a.mkdir(parents=True)
+    skipped_empty_b.mkdir(parents=True)
+    (empty_tree_ws / "top_level.txt").write_text("top level doc", encoding="utf-8")
+    entry_cap = scanner_mod._MAX_DEPTH_PROBE_ENTRY_CAP
+    for idx in range(entry_cap + 100):
+        (skipped_empty_a / f"empty_{idx:04d}").mkdir()
+    (skipped_empty_b / "unreached.txt").write_text(
+        "should not be probed", encoding="utf-8"
+    )
+
+    empty_filter = ScanFilter(base_dir=str(empty_tree_ws), max_depth=0)
+    discovered = get_files_recursively(str(empty_tree_ws), scan_filter=empty_filter)
+    assert len(discovered) == 1
+    assert empty_filter.diagnostics._max_depth_probe_entries <= entry_cap
+    empty_diag = empty_filter.diagnostics.to_dict()
+    assert empty_diag["max_depth"] == 2
+    assert empty_diag["max_depth_files"] == 0
+    assert empty_diag["max_depth_files_capped"] is True
+    empty_items = format_scan_diagnostics_items(empty_diag)
+    assert any("0+ nested files" in item for item in empty_items)
 
 
 def test_cli_non_empty_mixed_folder_skipped_subfolder_notices(
@@ -1186,14 +1223,15 @@ def test_tui_mixed_folder_depth_badge_summary_footer_and_rescan(
         app.announce = _capture_announce  # type: ignore[method-assign]
 
         async with app.run_test(size=(80, 24)) as pilot:
-            # Verify footer exposes the primary D Scan Subfolders binding
+            # Verify footer keeps ? Help in shown bindings without crowding it out with D
             footer = app.query_one(Footer)
             shown_bindings = [
                 (b.key, b.description)
                 for (_, b, _enabled, _tip) in app.screen.active_bindings.values()
                 if b.show
             ]
-            assert ("D", "Scan Subfolders") in shown_bindings
+            assert ("question_mark", "Help") in shown_bindings
+            assert ("D", "Scan Subfolders") not in shown_bindings
             assert footer.region.width == 80
 
             # Initial scan at default depth 0 on mixed folder
@@ -1207,8 +1245,13 @@ def test_tui_mixed_folder_depth_badge_summary_footer_and_rescan(
                 for m in announcements
             )
 
-            summary_text = str(app.query_one("#tree-summary-label", Static).render())
-            assert "1 subfolder skipped [D]" in summary_text
+            summary_lbl = app.query_one("#tree-summary-label", Static)
+            summary_text = str(summary_lbl.render())
+            assert (
+                "1 skipped [D]" in summary_text
+                or "1 subfolder skipped [D]" in summary_text
+            )
+            assert len(summary_text) <= summary_lbl.region.width
 
             # Calling update_status with prior depth badge text does not duplicate badge
             app.update_status(status_text)
@@ -1236,5 +1279,37 @@ def test_tui_mixed_folder_depth_badge_summary_footer_and_rescan(
             # Persisted settings.json remains untouched at default depth 0
             reloaded = AppSettings(filepath=str(settings_file))
             assert reloaded.SCAN_MAX_DEPTH == 0
+
+        # Also verify 100-column layout: footer keeps ? Help visible/unclipped and tree summary shows readable [D] hint
+        from app.ui.modals.edit import NewFolderModal
+
+        settings_100 = AppSettings(filepath=str(settings_file))
+        settings_100._settings_model.AI_CONSENT_GRANTED = False
+        app_100 = AutoSorterTUI(
+            settings=settings_100,
+            base_dir=str(ws),
+            skip_wizard=True,
+        )
+        async with app_100.run_test(size=(100, 30)) as pilot:
+            app_100.action_scan_directory()
+            await _wait_for_scan(app_100, pilot)
+
+            summary_100 = app_100.query_one("#tree-summary-label", Static)
+            summary_100_text = str(summary_100.render())
+            assert "1 subfolder skipped [D]" in summary_100_text
+            assert len(summary_100_text) <= summary_100.region.width
+
+            # Open NewFolderModal (matching the 100-column modal snapshot) and confirm ? Help fits unclipped
+            app_100.push_screen(NewFolderModal("NewFolder"))
+            await pilot.pause(0.1)
+            footer_100 = app_100.query_one(Footer)
+            help_keys = [
+                child
+                for child in footer_100.children
+                if getattr(child, "key", "") == "question_mark"
+                and getattr(child, "description", "") == "Help"
+            ]
+            assert len(help_keys) == 1
+            assert help_keys[0].region.right <= 100
 
     asyncio.run(_run())

@@ -678,7 +678,7 @@ class SortPipelineMixin:
                 md_word = "subfolder" if md_skipped == 1 else "subfolders"
                 md_files = int((scan_diag or {}).get("max_depth_files") or 0)
                 md_capped = bool((scan_diag or {}).get("max_depth_files_capped", False))
-                if md_files > 0:
+                if md_files > 0 or md_capped:
                     if md_capped:
                         mf_str = f"{md_files}+ nested files"
                     else:
