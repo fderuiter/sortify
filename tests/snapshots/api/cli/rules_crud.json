@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7dc895013f26e20af212ddb4bb1a2858c4c4f722abdbf7477a4beb3cb306df10"
+    "checksum": "3155d5efb4d34696dd668f11e8d710aaea5b500c6ccf657b638ad13f62ca4bf4"
   },
   "classes": [],
   "cli": [
@@ -163,14 +163,27 @@
     },
     {
       "args": [
+        "--halting"
+      ],
+      "caller": "halting_group",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "dest": "halting",
+        "help": "Stop evaluating lower-priority rules if this policy does not match (when --kind=policy)"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
         "--no-halting"
       ],
-      "caller": "p_add",
+      "caller": "halting_group",
       "keywords": {
         "action": "store_false",
-        "default": true,
+        "default": "argparse.SUPPRESS",
         "dest": "halting",
-        "help": "Continue evaluating lower-priority policies after match"
+        "help": "Continue evaluating lower-priority rules if this policy does not match (default)"
       },
       "method": "add_argument"
     },

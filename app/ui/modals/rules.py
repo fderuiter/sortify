@@ -2567,13 +2567,11 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     yield inp_action
 
                     chk_halt = Checkbox(
-                        "Halting (stop evaluating lower-priority rules on match)",
+                        "Halting (stop evaluating lower-priority rules on non-match)",
                         value=self.initial_halting,
                         id="chk-policy-halting",
                     )
-                    chk_halt.tooltip = (
-                        "Stop evaluating lower-priority policies when this rule matches"
-                    )
+                    chk_halt.tooltip = "Stop evaluating lower-priority rules when this rule does not match"
                     yield chk_halt
 
                 with Vertical(id="rule-preview-box", classes="preview-box"):

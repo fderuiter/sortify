@@ -1040,3 +1040,135 @@ def test_rules_import_cli_honors_learned_and_extension_resolutions(tmp_path):
         "Spreadsheets": [".csv"],
         "Archive": [".pdf", ".epub"],
     }
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_policy_halting_default_and_flags(tmp_path):
+    """Verify `rules add --kind policy` defaults halting=False, supports --halting/--no-halting, and documents non-match behavior."""
+    settings_path = tmp_path / "policy_halting_settings.json"
+
+    # 1. Default policy creation saves halting=False
+    code_def, out_def, err_def = run_cli(
+        [
+            "rules",
+            "add",
+            "invoice",
+            "Finance/Invoices",
+            "--kind",
+            "policy",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_def == 0, err_def
+    assert json.loads(out_def)["status"] == "added"
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    assert len(reloaded.POLICIES) == 1
+    assert reloaded.POLICIES[0]["expression"] == "invoice"
+    assert reloaded.POLICIES[0]["halting"] is False
+
+    # 2. Explicit --halting saves halting=True
+    code_halt, out_halt, err_halt = run_cli(
+        [
+            "rules",
+            "add",
+            "confidential",
+            "Legal/Confidential",
+            "--kind",
+            "policy",
+            "--halting",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_halt == 0, err_halt
+    assert json.loads(out_halt)["status"] == "added"
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    by_expr = {p["expression"]: p for p in reloaded.POLICIES}
+    assert by_expr["confidential"]["halting"] is True
+
+    # 3. Backward-compatible --no-halting succeeds and saves halting=False
+    code_no_halt, out_no_halt, err_no_halt = run_cli(
+        [
+            "rules",
+            "add",
+            "receipt",
+            "Finance/Receipts",
+            "--kind",
+            "policy",
+            "--no-halting",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_no_halt == 0, err_no_halt
+    assert json.loads(out_no_halt)["status"] == "added"
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    by_expr = {p["expression"]: p for p in reloaded.POLICIES}
+    assert by_expr["receipt"]["halting"] is False
+
+    # 4. Passing both --halting and --no-halting is rejected as mutually exclusive
+    code_conflict, _, err_conflict = run_cli(
+        [
+            "rules",
+            "add",
+            "conflict",
+            "Finance/Other",
+            "--kind",
+            "policy",
+            "--halting",
+            "--no-halting",
+            "--settings-file",
+            str(settings_path),
+        ]
+    )
+    assert code_conflict == 2
+    assert "not allowed with argument" in err_conflict
+
+    # 5. Help text accurately describes stopping on non-match
+    code_help, out_help, err_help = run_cli(["rules", "add", "--help"])
+    assert code_help == 0, err_help
+    normalized_help = " ".join(out_help.split())
+    assert "--halting" in normalized_help
+    assert "--no-halting" in normalized_help
+    assert "does not match" in normalized_help
+    assert "after match" not in normalized_help
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rule_edit_modal_halting_copy_and_default():
+    """Verify RuleEditModal #chk-policy-halting defaults to False and describes stopping on non-match."""
+    import asyncio
+
+    from textual.app import App
+    from textual.widgets import Checkbox
+
+    from app.ui.modals.rules import RuleEditModal
+
+    class _Harness(App[None]):
+        pass
+
+    async def _check() -> None:
+        app = _Harness()
+        async with app.run_test(size=(100, 36)) as pilot:
+            modal = RuleEditModal(rule_kind="policy")
+            app.push_screen(modal)
+            await pilot.pause()
+
+            chk = modal.query_one("#chk-policy-halting", Checkbox)
+            assert modal.initial_halting is False
+            assert chk.value is False
+            label_text = str(chk.label).lower()
+            tooltip_text = str(chk.tooltip or "").lower()
+            assert "non-match" in label_text
+            assert "on match" not in label_text
+            assert "does not match" in tooltip_text
+            assert "when this rule matches" not in tooltip_text
+
+    asyncio.run(_check())
