@@ -1831,7 +1831,7 @@ def _count_skipped_nested_files(
     try:
         st = os.lstat(entry_path)
     except OSError:
-        return 0, False, 0
+        return 0, False, 1
     if stat.S_ISLNK(st.st_mode):
         return 0, False, 0
     if not stat.S_ISDIR(st.st_mode):
@@ -1842,12 +1842,14 @@ def _count_skipped_nested_files(
         return 0, False, 1
 
     count = 0
-    visited = 0
+    visited = 1
     stack = [entry_path]
+    is_root = True
     while stack:
-        if visited >= max_entries:
-            return count, True, visited
         current = stack.pop()
+        if not is_root and visited >= max_entries:
+            return count, True, visited
+        is_root = False
         try:
             with os.scandir(current) as entries:
                 for child in entries:

@@ -791,6 +791,24 @@ def _emit_quarantine_hint_stderr(
         )
 
 
+_MAX_SUPPORTED_SCAN_DEPTH = 20
+
+
+def _recommended_rescan_depth(effective_max_depth: Any) -> int | None:
+    """Return a supported --max-depth greater than effective_max_depth, or None at the ceiling."""
+    if effective_max_depth is None:
+        return 5
+    try:
+        eff = int(effective_max_depth)
+    except (TypeError, ValueError):
+        return 5
+    if eff >= _MAX_SUPPORTED_SCAN_DEPTH:
+        return None
+    if eff < 5:
+        return 5
+    return min(_MAX_SUPPORTED_SCAN_DEPTH, eff + 5)
+
+
 def _emit_depth_hint_stderr(
     scan_diagnostics: dict[str, Any] | None,
 ) -> None:
@@ -826,9 +844,14 @@ def _emit_depth_hint_stderr(
         if eff_depth is not None
         else " due to Max Scan Depth"
     )
+    recommended_depth = _recommended_rescan_depth(eff_depth)
+    tip_part = (
+        f" Tip: Pass --max-depth {recommended_depth} to include nested subfolders."
+        if recommended_depth is not None
+        else ""
+    )
     print(
-        f"Skipped {skipped_dirs} {dir_noun}{sample_part}{nested_part}{depth_part}. "
-        "Tip: Pass --max-depth 5 to include nested subfolders.",
+        f"Skipped {skipped_dirs} {dir_noun}{sample_part}{nested_part}{depth_part}.{tip_part}",
         file=sys.stderr,
     )
 
@@ -844,10 +867,14 @@ def _emit_scan_filter_diagnostics_stderr(
         return
     print(f"Skipped by scan filters: {diag_summary}.", file=sys.stderr)
     if int((scan_diagnostics or {}).get("max_depth") or 0) > 0:
-        print(
-            "Tip: Pass --max-depth 5 to include nested subfolders.",
-            file=sys.stderr,
+        recommended_depth = _recommended_rescan_depth(
+            (scan_diagnostics or {}).get("effective_max_depth")
         )
+        if recommended_depth is not None:
+            print(
+                f"Tip: Pass --max-depth {recommended_depth} to include nested subfolders.",
+                file=sys.stderr,
+            )
     _emit_quarantine_hint_stderr(scan_diagnostics)
 
 

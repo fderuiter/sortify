@@ -1011,6 +1011,42 @@ def test_bounded_nested_file_counting_cap_and_symlink_safety(
     empty_items = format_scan_diagnostics_items(empty_diag)
     assert any("0+ nested files" in item for item in empty_items)
 
+    # 4. Shared entry budget also charges each skipped root so >1000 empty sibling dirs stay bounded
+    siblings_ws = tmp_path / "empty_siblings_ws"
+    siblings_ws.mkdir()
+    (siblings_ws / "top_level.txt").write_text("top level doc", encoding="utf-8")
+    sibling_count = entry_cap + 50
+    for idx in range(sibling_count):
+        (siblings_ws / f"sib_{idx:04d}").mkdir()
+
+    probed_roots: list[str] = []
+    real_scandir = os.scandir
+
+    def _tracking_scandir(path: Any = ".") -> Any:
+        path_str = os.fspath(path)
+        if os.path.dirname(os.path.abspath(path_str)) == os.path.abspath(
+            str(siblings_ws)
+        ):
+            probed_roots.append(path_str)
+        return real_scandir(path)
+
+    monkeypatch.setattr(scanner_mod.os, "scandir", _tracking_scandir)
+    siblings_filter = ScanFilter(base_dir=str(siblings_ws), max_depth=0)
+    siblings_discovered = get_files_recursively(
+        str(siblings_ws), scan_filter=siblings_filter
+    )
+    assert siblings_discovered == ["top_level.txt"]
+    assert len(probed_roots) <= entry_cap
+    assert siblings_filter.diagnostics._max_depth_probe_entries <= entry_cap
+    siblings_diag = siblings_filter.diagnostics.to_dict()
+    assert siblings_diag["max_depth"] == sibling_count
+    assert siblings_diag["max_depth_files"] == 0
+    assert siblings_diag["max_depth_files_capped"] is True
+    assert any(
+        "0+ nested files" in item
+        for item in format_scan_diagnostics_items(siblings_diag)
+    )
+
 
 def test_cli_non_empty_mixed_folder_skipped_subfolder_notices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1162,6 +1198,95 @@ def test_cli_non_empty_mixed_folder_skipped_subfolder_notices(
     assert "loose_invoice.txt" in out_live_q
     assert "--max-depth 5" not in err_live_q
     assert "Skipped 1 subfolder" not in err_live_q
+
+    # 7. At --max-depth 5 with a subfolder beyond depth 5, notice recommends a higher supported depth
+    ws_deep5 = tmp_path / "mixed_depth5"
+    deep5_sub = ws_deep5 / "d1" / "d2" / "d3" / "d4" / "d5" / "d6"
+    deep5_sub.mkdir(parents=True)
+    (ws_deep5 / "root_invoice.txt").write_text(
+        "Quarterly invoice billing statement payment due", encoding="utf-8"
+    )
+    (deep5_sub / "deep_report.txt").write_text(
+        "Deep financial report beyond depth five", encoding="utf-8"
+    )
+    code, out_d5, err_d5 = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_deep5),
+            "--max-depth",
+            "5",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "root_invoice.txt" in out_d5
+    assert "deep_report.txt" not in out_d5
+    assert "Skipped 1 subfolder" in err_d5
+    assert "at Max Scan Depth 5" in err_d5
+    assert "--max-depth 5" not in err_d5
+    assert "--max-depth 10" in err_d5
+
+    # Following the recommended --max-depth 10 reaches the previously skipped subfolder
+    code, out_d10, err_d10 = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_deep5),
+            "--max-depth",
+            "10",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "root_invoice.txt" in out_d10
+    assert "deep_report.txt" in out_d10
+    assert "Skipped 1 subfolder" not in err_d10
+
+    # 8. At the maximum supported depth (20), notice omits the --max-depth rescan tip
+    ws_deep20 = tmp_path / "mixed_depth20"
+    deep20_sub = ws_deep20
+    for level in range(1, 22):
+        deep20_sub = deep20_sub / f"l{level:02d}"
+    deep20_sub.mkdir(parents=True)
+    (ws_deep20 / "root_doc.txt").write_text(
+        "Quarterly invoice billing statement payment due", encoding="utf-8"
+    )
+    (deep20_sub / "abyss_doc.txt").write_text(
+        "Financial report beyond maximum supported depth", encoding="utf-8"
+    )
+    code, out_d20, err_d20 = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_deep20),
+            "--max-depth",
+            "20",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "root_doc.txt" in out_d20
+    assert "abyss_doc.txt" not in out_d20
+    assert "Skipped 1 subfolder" in err_d20
+    assert "at Max Scan Depth 20" in err_d20
+    assert "--max-depth" not in err_d20
+    assert "Tip:" not in err_d20
 
 
 def test_tui_mixed_folder_depth_badge_summary_footer_and_rescan(
