@@ -34,6 +34,46 @@ class SessionResolution:
     matches: tuple[dict[str, Any], ...] = ()
 
 
+RollbackErrorKind = Literal[
+    "none",
+    "invalid_session",
+    "hash_mismatch",
+    "missing_target",
+    "permission_error",
+    "os_error",
+    "unknown",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryRollbackResult:
+    """Structured outcome of rolling back an abandoned session."""
+
+    ok: bool
+    session_id: str | None = None
+    error_kind: RollbackErrorKind = "none"
+    message: str = ""
+    restored_count: int = 0
+    conflict_paths: tuple[str, ...] = ()
+    missing_targets: tuple[str, ...] = ()
+    rollback_completed: bool = False
+
+    def __bool__(self) -> bool:
+        """Return True when the recovery rollback succeeded."""
+        return self.ok
+
+
+def session_requires_conflict_review(session_info: dict[str, Any] | None) -> bool:
+    """Return True when recovering ``session_info`` requires interactive conflict review."""
+    if not session_info or not isinstance(session_info, dict):
+        return False
+    if session_info.get("recovery_kind") == "incomplete_undo":
+        return True
+    if int(session_info.get("conflict_count") or 0) > 0:
+        return True
+    return bool(session_info.get("conflict_paths"))
+
+
 def _count(conn, table: str, session_id: str) -> int:
     try:
         row = conn.execute(
@@ -430,21 +470,75 @@ def mark_session_abandoned(session_id: str, store=None) -> None:
         services.worker.execute_write(_write)
 
 
+def _classify_rollback_error_text(
+    message: str,
+    *,
+    has_missing_targets: bool = False,
+) -> RollbackErrorKind:
+    """Classify a rollback failure message into a structured error category."""
+    lower = message.lower()
+    if any(
+        tok in lower
+        for tok in ("hash mismatch", "undo conflict", "changed since the sort")
+    ):
+        return "hash_mismatch"
+    if any(
+        tok in lower
+        for tok in (
+            "permission denied",
+            "permissionerror",
+            "access is denied",
+            "operation not permitted",
+            "read-only file system",
+            "locked",
+        )
+    ):
+        return "permission_error"
+    if has_missing_targets or any(
+        tok in lower
+        for tok in (
+            "missing target",
+            "no such file",
+            "file not found",
+            "cannot find the file",
+        )
+    ):
+        return "missing_target"
+    return "unknown"
+
+
+def _classify_rollback_exception(exc: BaseException) -> RollbackErrorKind:
+    """Classify an exception raised during abandoned-session rollback."""
+    if isinstance(exc, PermissionError):
+        return "permission_error"
+    if isinstance(exc, FileNotFoundError):
+        return "missing_target"
+    msg = str(exc) or ""
+    inferred = _classify_rollback_error_text(msg)
+    if inferred != "unknown":
+        return inferred
+    if isinstance(exc, OSError):
+        return "os_error"
+    return "unknown"
+
+
 def roll_back_abandoned_session(
     settings,
     session_info: dict,
     *,
     allow_missing: bool = False,
     ignore_missing: bool = False,
-) -> bool:
+    selected_step_ids: Collection[int | str] | None = None,
+) -> RecoveryRollbackResult:
     """Undo an unfinished session's moves and delete its session folder.
 
     The folder is deleted only when every move was undone, so a failed or
     partial rollback leaves the session files and safety storage in place.
-    Returns whether the rollback succeeded without errors.
+    Returns a structured :class:`RecoveryRollbackResult` (truthy when ``ok``).
     """
     import shutil
 
+    from app.core.path_utils import scrub_user_home_paths
     from app.core.pipeline import SortPipeline
     from app.core.session import AppSession
 
@@ -452,29 +546,103 @@ def roll_back_abandoned_session(
     base_dir = session_info.get("base_dir")
     session_id = session_info.get("session_id")
     if not (base_dir and session_id):
-        return False
+        return RecoveryRollbackResult(
+            ok=False,
+            session_id=str(session_id) if session_id else None,
+            error_kind="invalid_session",
+            message="Missing session ID or target directory.",
+            rollback_completed=False,
+        )
+
+    undo_kwargs: dict[str, Any] = {
+        "ignore_missing": effective_allow_missing,
+        "allow_missing": effective_allow_missing,
+    }
+    if selected_step_ids is not None:
+        undo_kwargs["selected_step_ids"] = list(selected_step_ids)
+
     try:
         temp_session = AppSession(settings, base_dir, session_id=session_id)
         try:
             result = SortPipeline(temp_session).undo(
                 session_id,
-                ignore_missing=effective_allow_missing,
-                allow_missing=effective_allow_missing,
+                **undo_kwargs,
             )
         finally:
             temp_session.close()
     except Exception as e:  # noqa: BLE001 - a failed rollback must keep the session files, whatever the cause
         logger.error(f"Error during session rollback: {e}")
-        return False
-    if not result.ok:
-        logger.error(f"Session rollback left files in place: {result.failed}")
-        return False
+        error_kind = _classify_rollback_exception(e)
+        raw_msg = str(e).strip() or type(e).__name__
+        return RecoveryRollbackResult(
+            ok=False,
+            session_id=str(session_id),
+            error_kind=error_kind,
+            message=scrub_user_home_paths(raw_msg),
+            conflict_paths=tuple(
+                scrub_user_home_paths(str(p))
+                for p in (session_info.get("conflict_paths") or ())
+                if str(p).strip()
+            ),
+            rollback_completed=False,
+        )
 
-    if getattr(result, "rollback_completed", True):
+    raw_summary = getattr(result, "summary", None)
+    summary = raw_summary if isinstance(raw_summary, dict) else {}
+    missing_targets = tuple(
+        scrub_user_home_paths(str(p))
+        for p in (summary.get("missing_targets") or ())
+        if str(p).strip()
+    )
+    restored_count = int(
+        summary.get("restored") or len(getattr(result, "moved", ()) or ())
+    )
+
+    if not result.ok:
+        failed_entries = list(getattr(result, "failed", ()) or ())
+        logger.error(f"Session rollback left files in place: {failed_entries}")
+        raw_error = str(summary.get("error") or "").strip()
+        if not raw_error and failed_entries:
+            first = failed_entries[0]
+            if isinstance(first, tuple) and len(first) >= 2 and first[1]:
+                raw_error = str(first[1]).strip()
+            else:
+                raw_error = f"Rollback left {len(failed_entries)} file(s) in place."
+        if not raw_error:
+            raw_error = "Rollback could not restore all files."
+        error_kind = _classify_rollback_error_text(
+            raw_error,
+            has_missing_targets=bool(missing_targets),
+        )
+        return RecoveryRollbackResult(
+            ok=False,
+            session_id=str(session_id),
+            error_kind=error_kind,
+            message=scrub_user_home_paths(raw_error),
+            restored_count=restored_count,
+            conflict_paths=tuple(
+                scrub_user_home_paths(str(p))
+                for p in (session_info.get("conflict_paths") or ())
+                if str(p).strip()
+            ),
+            missing_targets=missing_targets,
+            rollback_completed=False,
+        )
+
+    rollback_completed = bool(getattr(result, "rollback_completed", True))
+    if rollback_completed:
         session_dir = session_info.get("session_dir")
         if session_dir and os.path.exists(session_dir):
             shutil.rmtree(session_dir, ignore_errors=True)
-    return True
+    return RecoveryRollbackResult(
+        ok=True,
+        session_id=str(session_id),
+        error_kind="none",
+        message=f"Rolled back session '{session_id}'.",
+        restored_count=restored_count,
+        missing_targets=missing_targets,
+        rollback_completed=rollback_completed,
+    )
 
 
 def forget_abandoned_session(session_info: dict, store=None) -> None:

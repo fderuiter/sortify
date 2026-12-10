@@ -1,9 +1,37 @@
 {
   "_metadata": {
-    "checksum": "f3ab5c80f051900abbf92bddeb2ff9c8b28494bbfb957e2a5dbf95bf07db58e3"
+    "checksum": "57a15c416295e0fac8bd5b3ce2ec3a7e4bda9054e3fe08693af497703c8673bc"
   },
   "classes": [],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_persisted_failed_audit_report",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "base_dir"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "ledger"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "db_path"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "session_id"
+        }
+      ],
+      "returns": "dict[str, Any] | None"
+    },
     {
       "async": false,
       "decorators": [],

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "2a5e86b23058e5cb09e5af957bcef9e80b1a1b243014d067539e798fdc4a3131"
+    "checksum": "c04c134f9c0ebf95eed750a0b1dad8413f9e3282d5522b9324d3f31e51e4239f"
   },
   "classes": [
     {
@@ -499,6 +499,34 @@
     {
       "async": false,
       "decorators": [],
+      "name": "filter_unresolved_failed_entries",
+      "parameters": [
+        {
+          "annotation": "MoveLedger",
+          "default": null,
+          "name": "ledger"
+        },
+        {
+          "annotation": "list[dict[str, Any]]",
+          "default": null,
+          "name": "pending_failed"
+        },
+        {
+          "annotation": "Sequence[str] | None",
+          "default": "None",
+          "name": "entry_ids"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "latest"
+        }
+      ],
+      "returns": "list[dict[str, Any]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "format_move_failure",
       "parameters": [
         {
@@ -513,6 +541,39 @@
         }
       ],
       "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_unresolved_failed_entries",
+      "parameters": [
+        {
+          "annotation": "MoveLedger | None",
+          "default": "None",
+          "name": "ledger"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "db_path"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "session_id"
+        },
+        {
+          "annotation": "Sequence[str] | None",
+          "default": "None",
+          "name": "entry_ids"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "latest"
+        }
+      ],
+      "returns": "list[dict[str, Any]]"
     },
     {
       "async": false,

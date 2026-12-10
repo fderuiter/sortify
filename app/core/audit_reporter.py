@@ -124,7 +124,7 @@ def generate_audit_report(
         )
         filename = os.path.basename(dst or src)
 
-        rec = {
+        rec: dict[str, Any] = {
             "filename": filename,
             "relative_source": rel_src,
             "relative_destination": rel_dst,
@@ -137,6 +137,10 @@ def generate_audit_report(
             "error": err_msg,
             "error_description": err_msg,
         }
+        for meta_key in ("session_id", "entry_id", "base_dir"):
+            meta_val = item.get(meta_key)
+            if isinstance(meta_val, str) and meta_val:
+                rec[meta_key] = meta_val
         processed_records.append(rec)
         if status in (MISMATCH_FAIL, MOVE_FAIL) or err_msg:
             failed_items.append(rec)
@@ -157,6 +161,92 @@ def generate_audit_report(
     }
     if session_id is not None:
         report["session_id"] = session_id
+    return report
+
+
+def build_persisted_failed_audit_report(
+    base_dir: str | None = None,
+    *,
+    ledger: Any = None,
+    db_path: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Synthesize an audit report from unresolved failed ``MoveLedger`` entries.
+
+    Parameters
+    ----------
+    base_dir : str | None, optional
+        Preferred base directory for relative path display. Falls back to the
+        persisted ledger entry's ``base_dir`` or source parent directory.
+    ledger : MoveLedger | None, optional
+        Optional active ``MoveLedger`` instance to query.
+    db_path : str | None, optional
+        Optional explicit SQLite store path when ``ledger`` is omitted.
+    session_id : str | None, optional
+        Optional session ID filter.
+
+    Returns
+    -------
+    dict[str, Any] | None
+        Audit report dictionary populated with unresolved ``MOVE_FAIL`` records,
+        or ``None`` when no unresolved failed entries exist.
+    """
+    from app.core.moves import get_unresolved_failed_entries
+    from app.core.path_utils import scrub_user_home_paths
+
+    unresolved = get_unresolved_failed_entries(
+        ledger=ledger,
+        db_path=db_path,
+        session_id=session_id,
+    )
+    if not unresolved:
+        return None
+
+    records: list[dict[str, Any]] = []
+    session_ids: list[str] = []
+    fallback_base = ""
+    for entry in unresolved:
+        src = str(entry.get("source_path") or "")
+        dst = str(entry.get("dest_path") or "")
+        entry_base = str(entry.get("base_dir") or "").strip()
+        if not entry_base and src:
+            entry_base = os.path.dirname(os.path.abspath(src))
+        if entry_base:
+            fallback_base = entry_base
+        entry_sid = str(entry.get("session_id") or "").strip()
+        if entry_sid and entry_sid not in session_ids:
+            session_ids.append(entry_sid)
+        raw_reason = str(entry.get("failure_reason") or "").strip()
+        scrubbed_reason = (
+            scrub_user_home_paths(raw_reason)
+            if raw_reason
+            else "File relocation operation failed"
+        )
+        rec_item: dict[str, Any] = {
+            "source_path": src,
+            "destination_path": dst,
+            "pre_hash": str(entry.get("file_hash") or ""),
+            "post_hash": None,
+            "status": MOVE_FAIL,
+            "error": scrubbed_reason,
+        }
+        if entry_sid:
+            rec_item["session_id"] = entry_sid
+        entry_id = str(entry.get("entry_id") or "").strip()
+        if entry_id:
+            rec_item["entry_id"] = entry_id
+        if entry_base:
+            rec_item["base_dir"] = entry_base
+        records.append(rec_item)
+
+    effective_base = (base_dir or "").strip() or fallback_base
+    effective_sid = session_id or (session_ids[0] if len(session_ids) == 1 else None)
+    report = generate_audit_report(
+        effective_base,
+        records,
+        session_id=effective_sid,
+    )
+    report["persisted_ledger"] = True
     return report
 
 
