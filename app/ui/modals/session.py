@@ -27,6 +27,40 @@ from app.ui.notifications import TROUBLESHOOTING_URL, notify
 
 logger = logging.getLogger(__name__)
 
+_MAX_RECOVERY_CONFLICT_PATHS = 5
+_MAX_MULTI_RECOVERY_CONFLICT_PATHS = 3
+
+
+def _format_conflict_paths(
+    conflict_paths: Any,
+    *,
+    max_items: int = _MAX_RECOVERY_CONFLICT_PATHS,
+    inline: bool = False,
+) -> str | None:
+    """Format scrubbed conflict paths capped at ``max_items`` with an overflow count."""
+    if not isinstance(conflict_paths, (list, tuple, set)):
+        return None
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in conflict_paths:
+        text = scrub_user_home_paths(str(raw or "").strip())
+        if text and text not in seen:
+            seen.add(text)
+            cleaned.append(text)
+    if not cleaned:
+        return None
+    shown = cleaned[:max_items]
+    overflow = len(cleaned) - len(shown)
+    if inline:
+        joined = ", ".join(shown)
+        if overflow > 0:
+            joined = f"{joined} (+{overflow} more)"
+        return f"Modified files: {joined}"
+    lines = [f"  - {path}" for path in shown]
+    if overflow > 0:
+        lines.append(f"  (+{overflow} more)")
+    return "Modified files left in place:\n" + "\n".join(lines)
+
 
 class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
     """Modal dialog for recovering interrupted file sorting sessions."""
@@ -49,6 +83,13 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
         height: auto;
         color: $warning;
         text-style: bold;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    .conflict-paths {
+        width: 100%;
+        height: auto;
+        color: $text-muted;
         margin-top: 0;
         margin-bottom: 0;
     }
@@ -82,7 +123,16 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
             if is_incomplete_undo
             else "Interrupted Session Detected"
         )
-        conflict_summary = self.session_info.get("conflict_summary")
+        raw_conflict_summary = self.session_info.get("conflict_summary")
+        conflict_summary = (
+            scrub_user_home_paths(str(raw_conflict_summary))
+            if raw_conflict_summary
+            else None
+        )
+        conflict_paths_text = _format_conflict_paths(
+            self.session_info.get("conflict_paths"),
+            max_items=_MAX_RECOVERY_CONFLICT_PATHS,
+        )
         btn_row_classes = None if can_resume else "no-resume"
 
         with ModalBox(classes="modal-box"):
@@ -105,6 +155,12 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
                         f"Conflict Cause: {conflict_summary}",
                         id="lbl-recovery-conflict",
                         classes="conflict-reason",
+                    )
+                if conflict_paths_text:
+                    yield Label(
+                        conflict_paths_text,
+                        id="lbl-recovery-conflict-paths",
+                        classes="conflict-paths",
                     )
                 yield Heading("Select session recovery action:", level=2)
 
@@ -144,7 +200,12 @@ class SessionRecoveryModal(ResponsiveModalScreen[str | None]):
         """Focus Cancel safely on mount and emit screen reader announcement."""
         super().on_mount()
         can_resume = self._can_resume()
-        conflict_summary = self.session_info.get("conflict_summary")
+        raw_conflict_summary = self.session_info.get("conflict_summary")
+        conflict_summary = (
+            scrub_user_home_paths(str(raw_conflict_summary))
+            if raw_conflict_summary
+            else None
+        )
         if can_resume:
             msg = "Opened interrupted session recovery dialog."
             if conflict_summary:
@@ -239,7 +300,14 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
     #lbl-selected-session {
         text-style: bold;
         color: $accent;
+        margin-bottom: 0;
+    }
+    #lbl-selected-conflict-paths {
+        width: 100%;
+        height: auto;
+        color: $warning;
         margin-bottom: 1;
+        display: none;
     }
     .actions-heading {
         margin-top: 1;
@@ -307,6 +375,7 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         self.sessions: list[dict[str, Any]] = list(sessions)
         self.settings = settings
         self.selected_index: int = 0
+        self._rollback_in_progress: bool = False
 
     def compose(self) -> ComposeResult:
         """Compose multi-session recovery modal widgets."""
@@ -329,6 +398,11 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
                 yield Label(
                     "Selected: None",
                     id="lbl-selected-session",
+                )
+                yield Label(
+                    "",
+                    id="lbl-selected-conflict-paths",
+                    classes="conflict-paths",
                 )
 
             with Vertical(classes="modal-footer"):
@@ -388,10 +462,9 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         self._refresh_table()
         count = len(self.sessions)
         selected = self.get_selected_session()
+        raw_conflict = selected.get("conflict_summary") if selected else None
         conflict_note = (
-            f" {selected['conflict_summary']}"
-            if selected and selected.get("conflict_summary")
-            else ""
+            f" {scrub_user_home_paths(str(raw_conflict))}" if raw_conflict else ""
         )
         self.announce(
             f"Opened multi-session recovery dialog. Detected {count} abandoned sessions.{conflict_note}"
@@ -454,16 +527,35 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         sess = self.get_selected_session()
         if not sess:
             lbl.update("Selected: No sessions remaining.")
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                conflict_lbl = self.query_one("#lbl-selected-conflict-paths", Label)
+                conflict_lbl.update("")
+                conflict_lbl.display = False
             return
         sid = sess.get("session_id", "Unknown")
         b_dir = scrub_user_home_paths(str(sess.get("base_dir") or "Unknown"))
         steps = sess.get("step_count", 0)
         status = sess.get("status", "Unknown")
-        conflict = sess.get("conflict_summary")
+        raw_conflict = sess.get("conflict_summary")
+        conflict = scrub_user_home_paths(str(raw_conflict)) if raw_conflict else None
         text = f"Selected: {sid} | Target: {b_dir} | Steps: {steps} | Status: {status}"
         if conflict:
             text = f"{text} | Cause: {conflict}"
         lbl.update(text)
+
+        conflict_paths_text = _format_conflict_paths(
+            sess.get("conflict_paths"),
+            max_items=_MAX_MULTI_RECOVERY_CONFLICT_PATHS,
+            inline=True,
+        )
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            conflict_lbl = self.query_one("#lbl-selected-conflict-paths", Label)
+            if conflict_paths_text:
+                conflict_lbl.update(conflict_paths_text)
+                conflict_lbl.display = True
+            else:
+                conflict_lbl.update("")
+                conflict_lbl.display = False
 
         can_resume = self._session_can_resume(sess)
         with contextlib.suppress(QueryError, AppError, ScreenError):
@@ -481,7 +573,10 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
             self._update_selected_session_display()
             sess = self.sessions[self.selected_index]
             sid = sess.get("session_id", "Unknown")
-            conflict = sess.get("conflict_summary")
+            raw_conflict = sess.get("conflict_summary")
+            conflict = (
+                scrub_user_home_paths(str(raw_conflict)) if raw_conflict else None
+            )
             if conflict:
                 self.announce(f"Selected session '{sid}'. {conflict}")
             else:
@@ -550,40 +645,151 @@ class MultiSessionRecoveryModal(ResponsiveModalScreen[Any | None]):
         if not self.sessions:
             self.dismiss(RecoveryResult("clean", session=selected, sessions=[]))
 
+    def _set_rollback_controls_disabled(self, disabled: bool) -> None:
+        """Toggle rollback action buttons while a background rollback worker is running."""
+        for btn_id in ("#btn-rollback", "#btn-rollback-all"):
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                self.query_one(btn_id, Button).disabled = disabled
+
     @on(Button.Pressed, "#btn-rollback")
     def action_rollback(self) -> None:
         """Rollback currently selected session."""
+        if self._rollback_in_progress:
+            return
         selected = self.get_selected_session()
         if not selected:
             return
-        sid = selected.get("session_id", "Unknown")
-        app_rollback = getattr(self.app, "_do_recovery_rollback", None)
-        if callable(app_rollback):
-            outcome = app_rollback(selected)
-            succeeded = outcome is not False
+
+        from app.core.session_catalog import session_requires_conflict_review
+
+        if session_requires_conflict_review(selected):
+            self._open_conflict_rollback_confirm(selected)
+            return
+
+        self._rollback_in_progress = True
+        self._set_rollback_controls_disabled(True)
+        self._run_single_rollback_worker(dict(selected))
+
+    def _open_conflict_rollback_confirm(self, selected: dict[str, Any]) -> None:
+        """Route conflicted or incomplete-undo session recovery through RollbackConfirmModal."""
+        sid = str(selected.get("session_id") or "Unknown")
+
+        def _on_confirm(result: dict[str, Any] | None) -> None:
+            if not result or not result.get("confirmed"):
+                return
+            allow_missing = bool(
+                result.get("allow_missing") or result.get("ignore_missing")
+            )
+            selected_step_ids = result.get("selected_step_ids")
+            app_obj = getattr(self, "app", None)
+            run_undo = getattr(app_obj, "run_undo_worker", None)
+            if callable(run_undo):
+                raw_base = selected.get("base_dir")
+                if (
+                    app_obj is not None
+                    and not getattr(app_obj, "base_dir", None)
+                    and isinstance(raw_base, str)
+                    and raw_base
+                ):
+                    app_obj.base_dir = raw_base
+                run_undo(
+                    str(result.get("session_id") or sid),
+                    ignore_missing=allow_missing,
+                    allow_missing=allow_missing,
+                    selected_step_ids=selected_step_ids,
+                )
+                self.sessions = [s for s in self.sessions if s.get("session_id") != sid]
+                self._refresh_table()
+                if not self.sessions:
+                    self.dismiss(
+                        RecoveryResult("rollback", session=selected, sessions=[])
+                    )
+            else:
+                self._rollback_in_progress = True
+                self._set_rollback_controls_disabled(True)
+                self._run_single_rollback_worker(
+                    dict(selected),
+                    allow_missing=allow_missing,
+                    selected_step_ids=selected_step_ids,
+                )
+
+        self.app.push_screen(
+            RollbackConfirmModal(session_info=selected, auto_select_clean_only=True),
+            _on_confirm,
+        )
+
+    @work(thread=True, exclusive=True, group="multi_recovery_rollback")
+    def _run_single_rollback_worker(
+        self,
+        selected: dict[str, Any],
+        *,
+        allow_missing: bool = False,
+        selected_step_ids: list[Any] | None = None,
+    ) -> None:
+        """Execute abandoned-session rollback off the UI thread."""
+        from app.core.session_catalog import (
+            RecoveryRollbackResult,
+            roll_back_abandoned_session,
+        )
+
+        sid = str(selected.get("session_id") or "Unknown")
+        app_obj = getattr(self, "app", None)
+        settings = getattr(self, "settings", None) or getattr(app_obj, "settings", None)
+        info = {
+            **selected,
+            "base_dir": selected.get("base_dir") or getattr(app_obj, "base_dir", None),
+        }
+        if settings is None:
+            outcome = RecoveryRollbackResult(
+                ok=False,
+                session_id=sid,
+                error_kind="invalid_session",
+                message="Application settings are unavailable for session rollback.",
+            )
         else:
-            from app.core.session_catalog import roll_back_abandoned_session
-
-            settings = getattr(self, "settings", None) or getattr(
-                self.app, "settings", None
+            outcome = roll_back_abandoned_session(
+                settings,
+                info,
+                allow_missing=allow_missing,
+                selected_step_ids=selected_step_ids,
             )
-            succeeded = (
-                bool(roll_back_abandoned_session(settings, selected))
-                if settings
-                else False
-            )
-            action_scan = getattr(self.app, "action_scan_directory", None)
-            if callable(action_scan):
-                try:
-                    action_scan()
-                except Exception:
-                    pass
 
+        call_from_thread = getattr(app_obj, "call_from_thread", None)
+        if callable(call_from_thread):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+                call_from_thread(
+                    self._on_single_rollback_complete,
+                    selected,
+                    outcome,
+                )
+
+    def _on_single_rollback_complete(
+        self,
+        selected: dict[str, Any],
+        outcome: Any,
+    ) -> None:
+        """Handle single-session recovery rollback completion on the UI thread."""
+        self._rollback_in_progress = False
+        self._set_rollback_controls_disabled(False)
+        if not self.is_mounted:
+            return
+
+        sid = str(selected.get("session_id") or "Unknown")
+        succeeded = bool(outcome)
         if not succeeded:
+            raw_reason = (
+                getattr(outcome, "message", None) or "Rollback did not complete."
+            )
+            reason = scrub_user_home_paths(str(raw_reason))
             self.announce(
-                f"Session recovery failed for '{sid}': write/permission error. Session files and safety storage preserved."
+                f"Session recovery failed for '{sid}': {reason} Session files and safety storage preserved."
             )
             return
+
+        action_scan = getattr(self.app, "action_scan_directory", None)
+        if callable(action_scan) and getattr(self.app, "base_dir", None):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, OSError):
+                action_scan()
 
         self.announce(f"Rolled back session '{sid}'.")
         self.sessions = [s for s in self.sessions if s.get("session_id") != sid]
@@ -830,9 +1036,15 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         "CLEAN": ("Ready", "bold green"),
     }
 
-    def __init__(self, session_info: dict[str, Any]):
+    def __init__(
+        self,
+        session_info: dict[str, Any],
+        *,
+        auto_select_clean_only: bool = False,
+    ):
         super().__init__()
         self.session_info = session_info
+        self.auto_select_clean_only = bool(auto_select_clean_only)
         self.all_items: list[dict[str, Any]] = list(session_info.get("items") or [])
         self.selected_step_ids: set[Any] = set()
         self.filtered_items: list[dict[str, Any]] = []
@@ -1099,7 +1311,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 items=loaded_items,
             )
 
-        if not self.is_mounted:
+        if not (self.is_mounted or self.is_attached):
             return
         try:
             app_obj = self.app
@@ -1154,21 +1366,35 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self.announce(self.history_error, priority="assertive")
 
         self._step_preview_by_id = step_map
+        auto_clean_applied = False
+        if (
+            is_initial_load
+            and self.history_error is None
+            and self.auto_select_clean_only
+        ):
+            self.selected_step_ids = self._compute_clean_step_ids()
+            auto_clean_applied = True
         self._refresh_table()
 
         if is_initial_load and self.history_error is None:
-            raw_mount_summ = (self.preview_data or {}).get("summary")
-            summ = raw_mount_summ if isinstance(raw_mount_summ, dict) else {}
-            mismatch_cnt = int(summ.get("hash_mismatch") or 0)
-            missing_cnt = int(summ.get("missing_target") or 0)
-            collision_cnt = int(summ.get("collision") or 0)
-            if mismatch_cnt or missing_cnt or collision_cnt:
+            if auto_clean_applied:
                 self.announce(
-                    f"Opened pre-flight undo review: {mismatch_cnt} hash mismatch(es), "
-                    f"{missing_cnt} missing target(s), {collision_cnt} collision(s)."
+                    f"Opened pre-flight undo review with Select Clean Only applied: "
+                    f"{len(self.selected_step_ids)} clean restorable item(s) selected."
                 )
             else:
-                self.announce("Opened undo confirmation modal dialog.")
+                raw_mount_summ = (self.preview_data or {}).get("summary")
+                summ = raw_mount_summ if isinstance(raw_mount_summ, dict) else {}
+                mismatch_cnt = int(summ.get("hash_mismatch") or 0)
+                missing_cnt = int(summ.get("missing_target") or 0)
+                collision_cnt = int(summ.get("collision") or 0)
+                if mismatch_cnt or missing_cnt or collision_cnt:
+                    self.announce(
+                        f"Opened pre-flight undo review: {mismatch_cnt} hash mismatch(es), "
+                        f"{missing_cnt} missing target(s), {collision_cnt} collision(s)."
+                    )
+                else:
+                    self.announce("Opened undo confirmation modal dialog.")
 
     def _run_full_preflight(
         self,
@@ -1482,9 +1708,8 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._refresh_table()
         self.announce("Inverted item selection.")
 
-    @on(Button.Pressed, "#btn-select-clean")
-    def action_select_clean_only(self) -> None:
-        """Select only steps without hash mismatches or missing targets."""
+    def _compute_clean_step_ids(self) -> set[Any]:
+        """Return step IDs whose pre-flight status is clean, identical, or non-destructive collision."""
         clean_ids: set[Any] = set()
         for item in self.all_items:
             sid = item["step_id"]
@@ -1492,6 +1717,12 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             st = str(step_prev.get("status") or "CLEAN").upper()
             if st in ("CLEAN", "IDENTICAL_EXISTS", "COLLISION"):
                 clean_ids.add(sid)
+        return clean_ids
+
+    @on(Button.Pressed, "#btn-select-clean")
+    def action_select_clean_only(self) -> None:
+        """Select only steps without hash mismatches or missing targets."""
+        clean_ids = self._compute_clean_step_ids()
         self.selected_step_ids = clean_ids
         self._refresh_table()
         self.announce(

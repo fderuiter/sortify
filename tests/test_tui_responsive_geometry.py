@@ -541,15 +541,15 @@ def test_rollback_and_audit_report_modals_geometry(
                 )
 
             _assert_datatable_min_rows(
-                audit_modal.query_one("#audit-table", DataTable), min_rows=3
+                audit_modal.query_one("#failed-items-table", DataTable), min_rows=3
             )
 
             tabs = audit_modal.query_one("#audit-tabs", TabbedContent)
             tabs.query_one("Tabs").focus()
-            await pilot.press("right")
+            await pilot.press("left")
             await pilot.pause(0.2)
             _assert_datatable_min_rows(
-                audit_modal.query_one("#failed-items-table", DataTable), min_rows=3
+                audit_modal.query_one("#audit-table", DataTable), min_rows=3
             )
 
             for btn_id in (

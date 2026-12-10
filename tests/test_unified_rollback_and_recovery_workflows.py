@@ -535,12 +535,25 @@ async def test_audit_report_modal_move_fail_filter_and_active_tab_row_key_retry(
             app.push_screen(modal)
             await pilot.pause()
 
-            # Hidden #failed-items-table has cursor_row == 0 pointing to mismatch_first.pdf!
+            # AuditReportModal opens directly on #tab-failed-queue when failed items exist
+            tabs = modal.query_one("#audit-tabs", TabbedContent)
+            assert tabs.active == "tab-failed-queue"
+
             failed_table = modal.query_one("#failed-items-table", DataTable)
             assert failed_table.row_count == 2
             assert failed_table.cursor_row == 0
 
-            # Filter #audit-table on active #tab-all-records to MOVE_FAIL -> only locked_move_second.pdf is shown at row 0!
+            # Retry Selected on #tab-failed-queue retries mismatch_first.pdf at row 0
+            modal.action_retry_selected()
+            assert len(retried_batches) == 1
+            assert retried_batches[0][0]["filename"] == "mismatch_first.pdf"
+
+            # Switch to #tab-all-records, filter to MOVE_FAIL -> only locked_move_second.pdf is shown at row 0!
+            tabs.query_one("Tabs").focus()
+            await pilot.press("left")
+            await pilot.pause(0.2)
+            assert tabs.active == "tab-all-records"
+
             status_sel = modal.query_one("#audit-status-filter", Select)
             status_sel.value = "MOVE_FAIL"
             await pilot.pause()
@@ -552,20 +565,8 @@ async def test_audit_report_modal_move_fail_filter_and_active_tab_row_key_retry(
 
             # Retry Selected on active #tab-all-records MUST retry locked_move_second.pdf, NOT mismatch_first.pdf!
             modal.action_retry_selected()
-            assert len(retried_batches) == 1
-            assert retried_batches[0][0]["filename"] == "locked_move_second.pdf"
-
-            # Switching to #tab-failed-queue and selecting row 0 retries mismatch_first.pdf
-            tabs = modal.query_one("#audit-tabs", TabbedContent)
-            tabs.query_one("Tabs").focus()
-            await pilot.press("right")
-            await pilot.pause(0.2)
-            assert tabs.active == "tab-failed-queue"
-            failed_table.move_cursor(row=0)
-            await pilot.pause()
-            modal.action_retry_selected()
             assert len(retried_batches) == 2
-            assert retried_batches[1][0]["filename"] == "mismatch_first.pdf"
+            assert retried_batches[1][0]["filename"] == "locked_move_second.pdf"
 
 
 @pytest.mark.anyio

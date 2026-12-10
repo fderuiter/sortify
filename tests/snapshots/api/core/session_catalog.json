@@ -1,8 +1,15 @@
 {
   "_metadata": {
-    "checksum": "bd3909f06b73a838ee4dafb67ae7969624616f6c44a0f8440325a2da18cbed19"
+    "checksum": "4325b2f563e254dceedc7210c17c601f11976a448dc5c8c6db709137f8ea326d"
   },
   "classes": [
+    {
+      "class_name": "RecoveryRollbackResult",
+      "decorators": [
+        "@dataclass(frozen=True, slots=True)"
+      ],
+      "methods": []
+    },
     {
       "class_name": "SessionResolution",
       "decorators": [
@@ -218,6 +225,24 @@
           "annotation": "bool",
           "default": "False",
           "name": "ignore_missing"
+        },
+        {
+          "annotation": "Collection[int | str] | None",
+          "default": "None",
+          "name": "selected_step_ids"
+        }
+      ],
+      "returns": "RecoveryRollbackResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "session_requires_conflict_review",
+      "parameters": [
+        {
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "name": "session_info"
         }
       ],
       "returns": "bool"

@@ -1760,3 +1760,138 @@ class MoveLedger(LifecycleTelemetryMixin):
                 updated_at=time.time(),
             )
         return rowcount == 1
+
+
+def _norm_ledger_path(path: str) -> str:
+    """Normalize a filesystem path for cross-entry ledger matching."""
+    return os.path.normcase(os.path.abspath(path)) if path else ""
+
+
+def filter_unresolved_failed_entries(
+    ledger: MoveLedger,
+    pending_failed: list[dict[str, Any]],
+    *,
+    entry_ids: Sequence[str] | None = None,
+    latest: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter failed ledger entries to unresolved items lacking a newer verified move.
+
+    Parameters
+    ----------
+    ledger : MoveLedger
+        Ledger instance used to inspect session moves for newer verified outcomes.
+    pending_failed : list[dict[str, Any]]
+        Failed entries returned by ``MoveLedger.get_pending_entries(failed_only=True)``.
+    entry_ids : Sequence[str] | None, optional
+        Explicit entry IDs (``<session_id>:<seq>``) to retain without deduplication.
+    latest : bool, optional
+        When ``True``, restrict results to the most recent session with failures.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        Unresolved failed ledger entries ordered from oldest to newest.
+    """
+    if not pending_failed:
+        return []
+
+    max_verified_seq: dict[tuple[str, str], int] = {}
+    seen_sessions: set[str] = set()
+    for entry in pending_failed:
+        sid = str(entry.get("session_id") or "")
+        if not sid or sid in seen_sessions:
+            continue
+        seen_sessions.add(sid)
+        for move in ledger.list_moves(sid):
+            if move.state in (VERIFIED, EXPORTED_TO_TRASH):
+                key = (sid, _norm_ledger_path(move.src))
+                prev = max_verified_seq.get(key, -1)
+                if move.seq > prev:
+                    max_verified_seq[key] = move.seq
+
+    unresolved: list[dict[str, Any]] = []
+    for entry in pending_failed:
+        sid = str(entry.get("session_id") or "")
+        src = str(entry.get("source_path") or "")
+        seq = int(entry.get("seq", -1))
+        if max_verified_seq.get((sid, _norm_ledger_path(src)), -1) > seq:
+            continue
+        unresolved.append(entry)
+
+    if entry_ids:
+        wanted = {str(eid).strip() for eid in entry_ids if str(eid).strip()}
+        unresolved = [e for e in unresolved if str(e.get("entry_id") or "") in wanted]
+    else:
+        latest_by_src: dict[tuple[str, str], dict[str, Any]] = {}
+        order: list[tuple[str, str]] = []
+        for entry in unresolved:
+            key = (
+                str(entry.get("session_id") or ""),
+                _norm_ledger_path(str(entry.get("source_path") or "")),
+            )
+            if key not in latest_by_src:
+                order.append(key)
+            latest_by_src[key] = entry
+        unresolved = [latest_by_src[k] for k in order]
+
+    if latest and unresolved:
+        latest_sid = str(unresolved[-1].get("session_id") or "")
+        unresolved = [
+            e for e in unresolved if str(e.get("session_id") or "") == latest_sid
+        ]
+
+    return unresolved
+
+
+def get_unresolved_failed_entries(
+    ledger: MoveLedger | None = None,
+    *,
+    db_path: str | None = None,
+    session_id: str | None = None,
+    entry_ids: Sequence[str] | None = None,
+    latest: bool = False,
+) -> list[dict[str, Any]]:
+    """Query ``MoveLedger`` for unresolved failed move entries shared by CLI and TUI.
+
+    Parameters
+    ----------
+    ledger : MoveLedger | None, optional
+        Existing ledger instance. When omitted, opens a read-only ``MoveLedger``
+        pointing at ``db_path`` or the default app store database.
+    db_path : str | None, optional
+        Explicit SQLite store path when ``ledger`` is not supplied.
+    session_id : str | None, optional
+        Optional session ID filter.
+    entry_ids : Sequence[str] | None, optional
+        Optional explicit entry IDs to retain.
+    latest : bool, optional
+        When ``True``, restrict to the latest session with unresolved failures.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        Deduplicated unresolved failed ledger entries.
+    """
+    active_ledger = ledger
+    if active_ledger is None:
+        if db_path is None:
+            from app.config import get_app_dir
+            from app.core.store import STORE_FILENAME
+
+            resolved_path = str(get_app_dir() / STORE_FILENAME)
+        else:
+            resolved_path = db_path
+        if not resolved_path or not os.path.exists(resolved_path):
+            return []
+        active_ledger = MoveLedger(db_path=resolved_path, auto_init=False)
+
+    raw_failed = active_ledger.get_pending_entries(
+        session_id=session_id,
+        failed_only=True,
+    )
+    return filter_unresolved_failed_entries(
+        active_ledger,
+        raw_failed,
+        entry_ids=entry_ids,
+        latest=latest,
+    )

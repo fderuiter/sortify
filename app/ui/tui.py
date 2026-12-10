@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events, on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, ScreenStackError
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
@@ -965,13 +965,13 @@ class AutoSorterTUI(
 
     def _show_progress_row(self, *, cancellable: bool = True) -> None:
         """Display the inline progress bar row and optional Cancel button."""
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             row = self.query_one("#progress-row", Horizontal)
             row.display = True
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             pb = self.query_one("#main-progress-bar", ProgressBar)
             pb.display = True
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             btn_cancel = self.query_one("#btn-cancel-operation", Button)
             if not self._get_cancel_event().is_set():
                 btn_cancel.label = "Cancel \\[Esc]"
@@ -980,7 +980,7 @@ class AutoSorterTUI(
 
     def _set_cancel_button_cancelling(self) -> None:
         """Switch the inline Cancel button into its cancelling state."""
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             btn_cancel = self.query_one("#btn-cancel-operation", Button)
             btn_cancel.label = "Cancelling..."
             btn_cancel.disabled = True
@@ -1046,17 +1046,19 @@ class AutoSorterTUI(
 
     def reset_progress_bar(self) -> None:
         """Reset progress bar to idle state and hide component."""
-        with contextlib.suppress(NoMatches, LookupError, RuntimeError):
+        with contextlib.suppress(
+            NoMatches, ScreenStackError, LookupError, RuntimeError
+        ):
             pb = self.query_one("#main-progress-bar", ProgressBar)
             pb.progress = 0.0
             pb.total = 100
             pb.display = False
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             btn_cancel = self.query_one("#btn-cancel-operation", Button)
             btn_cancel.label = "Cancel \\[Esc]"
             btn_cancel.disabled = False
             btn_cancel.display = False
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             self.query_one("#progress-row", Horizontal).display = False
 
     def _update_layout(self, width: int, height: int | None = None) -> None:
@@ -1242,12 +1244,40 @@ class AutoSorterTUI(
                         for sess in sessions_to_clean:
                             self._do_recovery_clean(sess)
                     elif action == "rollback_all":
-                        sessions_to_rollback = getattr(choice, "sessions", abandoned)
-                        for sess in sessions_to_rollback:
-                            self._do_recovery_rollback(sess)
-                        if self.base_dir:
-                            self.action_scan_directory()
-                            self.rebuild_tree()
+                        from app.core.session_catalog import (
+                            session_requires_conflict_review,
+                        )
+
+                        sessions_to_rollback = list(
+                            getattr(choice, "sessions", abandoned)
+                        )
+                        skipped_conflicts = [
+                            sess
+                            for sess in sessions_to_rollback
+                            if session_requires_conflict_review(sess)
+                        ]
+                        runnable = [
+                            sess
+                            for sess in sessions_to_rollback
+                            if not session_requires_conflict_review(sess)
+                        ]
+                        if skipped_conflicts:
+                            skipped_ids = ", ".join(
+                                str(s.get("session_id") or "Unknown")
+                                for s in skipped_conflicts
+                            )
+                            self.announce(
+                                f"Skipped {len(skipped_conflicts)} conflicted session(s) requiring review: {skipped_ids}."
+                            )
+                        if runnable:
+                            if "_do_recovery_rollback" in self.__dict__:
+                                for sess in runnable:
+                                    self._do_recovery_rollback(sess)
+                                if self.base_dir:
+                                    self.action_scan_directory()
+                                    self.rebuild_tree()
+                            else:
+                                self._run_batch_recovery_rollback_worker(runnable)
                     elif action == "resume" and target_session:
                         self._do_recovery_resume(target_session)
                     elif action == "rollback" and target_session:
@@ -1313,26 +1343,140 @@ class AutoSorterTUI(
         self._pending_resume = True
         self.action_execute_sort()
 
-    def _do_recovery_rollback(self, session_info: dict[str, Any]) -> bool:
-        """Rollback interrupted sorting operation."""
+    def _open_recovery_rollback_confirm(self, session_info: dict[str, Any]) -> None:
+        """Open RollbackConfirmModal with Select Clean Only pre-applied for conflicted recovery."""
+        raw_base = session_info.get("base_dir")
+        if not self.base_dir and isinstance(raw_base, str) and raw_base:
+            self.base_dir = raw_base
+
+        def _handle_confirm_result(result: dict[str, Any] | None) -> None:
+            if not result or not result.get("confirmed"):
+                return
+            sid = str(result.get("session_id") or session_info.get("session_id") or "")
+            if not sid:
+                return
+            allow_missing = bool(
+                result.get("allow_missing") or result.get("ignore_missing")
+            )
+            selected_step_ids = result.get("selected_step_ids")
+            self.run_undo_worker(
+                sid,
+                ignore_missing=allow_missing,
+                allow_missing=allow_missing,
+                selected_step_ids=selected_step_ids,
+            )
+
+        self.push_screen(
+            RollbackConfirmModal(
+                session_info=session_info,
+                auto_select_clean_only=True,
+            ),
+            _handle_confirm_result,
+        )
+
+    def _do_recovery_rollback(self, session_info: dict[str, Any]) -> Any:
+        """Rollback interrupted sorting operation asynchronously, routing conflicts to review."""
+        from app.core.session_catalog import session_requires_conflict_review
+
+        if session_requires_conflict_review(session_info):
+            self._open_recovery_rollback_confirm(session_info)
+            return None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            from app.core.session_catalog import roll_back_abandoned_session
+
+            info = {
+                **session_info,
+                "base_dir": session_info.get("base_dir") or self.base_dir,
+            }
+            outcome = roll_back_abandoned_session(self.settings, info)
+            self._on_recovery_rollback_complete(session_info, outcome)
+            return outcome
+        return self._run_recovery_rollback_worker(dict(session_info))
+
+    @work(thread=True, group="recovery_rollback")
+    def _run_recovery_rollback_worker(self, session_info: dict[str, Any]) -> None:
+        """Execute a single abandoned-session rollback on a background worker thread."""
         from app.core.session_catalog import roll_back_abandoned_session
 
-        session_id = session_info.get("session_id")
         info = {
             **session_info,
             "base_dir": session_info.get("base_dir") or self.base_dir,
         }
-        succeeded = bool(roll_back_abandoned_session(self.settings, info))
-        if succeeded:
+        outcome = roll_back_abandoned_session(self.settings, info)
+        call_from_thread = getattr(self, "call_from_thread", None)
+        if callable(call_from_thread):
+            call_from_thread(self._on_recovery_rollback_complete, session_info, outcome)
+        else:
+            self._on_recovery_rollback_complete(session_info, outcome)
+
+    def _on_recovery_rollback_complete(
+        self,
+        session_info: dict[str, Any],
+        outcome: Any,
+    ) -> None:
+        """Announce recovery rollback outcome and rescan on the main UI thread."""
+        from app.core.path_utils import scrub_user_home_paths
+
+        session_id = session_info.get("session_id")
+        if bool(outcome):
             self.announce(f"Rolled back session '{session_id}'.")
         else:
+            raw_reason = (
+                getattr(outcome, "message", None) or "Rollback did not complete."
+            )
+            reason = scrub_user_home_paths(str(raw_reason))
             self.announce(
-                f"Session recovery failed for '{session_id}': write/permission error. Session files and safety storage preserved."
+                f"Session recovery failed for '{session_id}': {reason} Session files and safety storage preserved."
             )
 
         if self.base_dir:
             self.action_scan_directory()
-        return succeeded
+
+    @work(thread=True, group="recovery_rollback")
+    def _run_batch_recovery_rollback_worker(
+        self, sessions_to_rollback: list[dict[str, Any]]
+    ) -> None:
+        """Execute batch abandoned-session rollbacks on a background worker thread."""
+        from app.core.session_catalog import roll_back_abandoned_session
+
+        outcomes: list[tuple[dict[str, Any], Any]] = []
+        for sess in sessions_to_rollback:
+            info = {
+                **sess,
+                "base_dir": sess.get("base_dir") or self.base_dir,
+            }
+            outcomes.append((sess, roll_back_abandoned_session(self.settings, info)))
+
+        call_from_thread = getattr(self, "call_from_thread", None)
+        if callable(call_from_thread):
+            call_from_thread(self._on_batch_recovery_rollback_complete, outcomes)
+        else:
+            self._on_batch_recovery_rollback_complete(outcomes)
+
+    def _on_batch_recovery_rollback_complete(
+        self, outcomes: list[tuple[dict[str, Any], Any]]
+    ) -> None:
+        """Announce batch recovery rollback outcomes and rescan on the main UI thread."""
+        from app.core.path_utils import scrub_user_home_paths
+
+        for sess, outcome in outcomes:
+            sid = sess.get("session_id")
+            if bool(outcome):
+                self.announce(f"Rolled back session '{sid}'.")
+            else:
+                raw_reason = (
+                    getattr(outcome, "message", None) or "Rollback did not complete."
+                )
+                reason = scrub_user_home_paths(str(raw_reason))
+                self.announce(
+                    f"Session recovery failed for '{sid}': {reason} Session files and safety storage preserved."
+                )
+
+        if self.base_dir:
+            self.action_scan_directory()
+            self.rebuild_tree()
 
     def _do_recovery_clean(self, session_info: dict[str, Any]) -> None:
         """Leave an abandoned session as it is and stop offering to recover it."""
@@ -3059,7 +3203,7 @@ class AutoSorterTUI(
     def action_open_audit_report(
         self, audit_report: dict[str, Any] | None = None
     ) -> None:
-        """Open the Audit Report Modal Screen."""
+        """Open the Audit Report Modal Screen from active plan or persisted MoveLedger."""
         if not audit_report and self.app_session and self.plan:
             from app.core.audit_reporter import resolve_audit_report
 
@@ -3067,13 +3211,33 @@ class AutoSorterTUI(
                 audit_report,
                 self.app_session.base_dir or ".",
                 self.plan,
+                session_id=getattr(self.app_session, "session_id", None),
+            )
+
+        if not audit_report:
+            from app.core.audit_reporter import build_persisted_failed_audit_report
+
+            active_history = (
+                getattr(self.app_session, "history_manager", None)
+                if self.app_session is not None
+                else None
+            )
+            active_ledger = (
+                getattr(active_history, "moves", None)
+                if active_history is not None
+                else None
+            )
+            audit_report = build_persisted_failed_audit_report(
+                base_dir=self.base_dir
+                or (self.app_session.base_dir if self.app_session else None),
+                ledger=active_ledger,
             )
 
         if audit_report:
             self.push_screen(AuditReportModal(audit_report, session=self.app_session))
         else:
             self.announce(
-                "No audit report available. Execute a sorting operation first."
+                "No audit report or unresolved failed moves available. Execute a sorting operation first."
             )
 
     def action_open_quarantine_vault(self) -> None:

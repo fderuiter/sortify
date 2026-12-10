@@ -1005,6 +1005,13 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         super().__init__()
         self.report_data = report_data or {}
         self.session = session
+        self._retry_in_progress: bool = False
+
+    def _has_failed_items(self) -> bool:
+        """Return True when the report contains failed moves or hash mismatches."""
+        if int(self.report_data.get("mismatch_fail_count") or 0) > 0:
+            return True
+        return bool(self._get_failed_records())
 
     def compose(self) -> ComposeResult:
         """Compose verification audit report modal widgets."""
@@ -1054,7 +1061,12 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                         markup=False,
                     )
 
-                with TabbedContent(initial="tab-all-records", id="audit-tabs"):
+                initial_tab = (
+                    "tab-failed-queue"
+                    if self._has_failed_items()
+                    else "tab-all-records"
+                )
+                with TabbedContent(initial=initial_tab, id="audit-tabs"):
                     with TabPane("All Verification Records", id="tab-all-records"):
                         with Horizontal(classes="filter-row"):
                             inp = Input(
@@ -1156,7 +1168,10 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
         skip_cnt = self.report_data.get("skipped_count", 0)
         unverified_cnt = self.report_data.get("unverified_count", 0)
-        self.query_one("#audit-search-input", Input).focus()
+        if self._has_failed_items():
+            self.query_one("#failed-items-table", DataTable).focus()
+        else:
+            self.query_one("#audit-search-input", Input).focus()
         self.announce(
             f"Opened Audit Verification Report dialog. {total} total files: "
             f"{pass_cnt} passed, {quarantined_cnt} quarantined, {fail_cnt} failed, "
@@ -1330,15 +1345,33 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
         self._execute_retry(failed_records)
 
+    def _set_retry_controls_disabled(self, disabled: bool) -> None:
+        """Toggle retry controls while an asynchronous retry worker is running."""
+        for btn_id in ("#btn-retry-selected", "#btn-retry-all"):
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                self.query_one(btn_id, Button).disabled = disabled
+
     def _execute_retry(self, items_to_retry: list[dict[str, Any]]) -> None:
-        """Execute mover retry for selected failed items via AppSession and refresh UI."""
+        """Disable retry controls and launch background worker for failed-move retries."""
+        if self._retry_in_progress or not items_to_retry:
+            return
+        self._retry_in_progress = True
+        self._set_retry_controls_disabled(True)
+        self._run_retry_worker(list(items_to_retry))
+
+    @work(thread=True, exclusive=True, group="audit_retry")
+    def _run_retry_worker(self, items_to_retry: list[dict[str, Any]]) -> None:
+        """Execute mover retry for selected failed items off the UI thread."""
         from app.config import AppSettings
         from app.core.audit_reporter import generate_audit_report
+        from app.core.path_utils import scrub_user_home_paths
         from app.core.session import AppSession
 
-        base_dir = self.report_data.get("base_dir", "")
-        session_id = self.report_data.get("session_id")
+        base_dir = str(self.report_data.get("base_dir") or "")
+        report_session_id = self.report_data.get("session_id")
         app_ref: Any = getattr(self, "app", None)
+        app_base_dir = str(getattr(app_ref, "base_dir", None) or "")
+        default_base = base_dir or app_base_dir or "."
 
         active_session: Any = None
         for cand in (self.session, getattr(app_ref, "app_session", None)):
@@ -1350,70 +1383,145 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 active_session = cand
                 break
 
-        effective_base = base_dir or getattr(app_ref, "base_dir", None) or "."
-        if active_session is not None:
-            retry_res = active_session.retry_failed_moves(
-                items_to_retry, session_id=session_id
-            )
-        else:
-            settings = getattr(app_ref, "settings", None) or AppSettings()
-            temp_session = AppSession(settings, effective_base)
-            try:
-                retry_res = temp_session.retry_failed_moves(
-                    items_to_retry, session_id=session_id
+        def _norm_abs(raw_path: str, ref_base: str) -> str:
+            return os.path.normcase(
+                os.path.normpath(
+                    os.path.abspath(
+                        os.path.join(ref_base, raw_path)
+                        if (ref_base and not os.path.isabs(raw_path))
+                        else raw_path
+                    )
                 )
-            finally:
-                temp_session.close()
+            )
 
-        new_audit = retry_res.get("audit_report", {})
-        effective_session_id = (
-            retry_res.get("session_id") or new_audit.get("session_id") or session_id
-        )
+        grouped: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
+        for item in items_to_retry:
+            item_base = str(item.get("base_dir") or "").strip() or default_base
+            raw_sid = item.get("session_id") or report_session_id
+            item_sid = (
+                str(raw_sid).strip()
+                if isinstance(raw_sid, str) and raw_sid.strip()
+                else None
+            )
+            grouped.setdefault((item_base, item_sid), []).append(item)
 
         retried_map: dict[str, dict[str, Any]] = {}
-        for r in new_audit.get("records", []):
-            raw_src = r.get("source_path")
-            if isinstance(raw_src, str) and raw_src:
-                retried_map[raw_src] = r
-                norm_src = os.path.normcase(
-                    os.path.normpath(
-                        os.path.abspath(
-                            os.path.join(base_dir, raw_src)
-                            if (base_dir and not os.path.isabs(raw_src))
-                            else raw_src
-                        )
-                    )
+        effective_session_id = report_session_id
+        passed_delta = 0
+        error_msg: str | None = None
+
+        try:
+            settings = getattr(app_ref, "settings", None) or AppSettings()
+            active_session_base = (
+                os.path.normcase(
+                    os.path.abspath(str(getattr(active_session, "base_dir", "") or ""))
                 )
-                retried_map[norm_src] = r
-
-        records = list(self.report_data.get("records", []))
-        for idx, rec in enumerate(records):
-            src = rec.get("source_path")
-            if isinstance(src, str) and src:
-                if src in retried_map:
-                    records[idx] = retried_map[src]
-                    continue
-                norm_rec_src = os.path.normcase(
-                    os.path.normpath(
-                        os.path.abspath(
-                            os.path.join(base_dir, src)
-                            if (base_dir and not os.path.isabs(src))
-                            else src
-                        )
-                    )
+                if active_session is not None
+                and getattr(active_session, "base_dir", None)
+                else ""
+            )
+            for (group_base, group_sid), group_items in grouped.items():
+                group_base_norm = (
+                    os.path.normcase(os.path.abspath(group_base)) if group_base else ""
                 )
-                if norm_rec_src in retried_map:
-                    records[idx] = retried_map[norm_rec_src]
+                use_active = active_session is not None and (
+                    not active_session_base
+                    or not group_base_norm
+                    or active_session_base == group_base_norm
+                )
+                if use_active:
+                    retry_res = active_session.retry_failed_moves(
+                        group_items, session_id=group_sid
+                    )
+                else:
+                    temp_session = AppSession(settings, group_base)
+                    try:
+                        retry_res = temp_session.retry_failed_moves(
+                            group_items, session_id=group_sid
+                        )
+                    finally:
+                        temp_session.close()
 
-        self.report_data = generate_audit_report(
-            base_dir, records, session_id=effective_session_id
-        )
+                new_audit = retry_res.get("audit_report", {})
+                passed_delta += int(new_audit.get("verified_pass_count") or 0)
+                if effective_session_id is None:
+                    effective_session_id = (
+                        retry_res.get("session_id")
+                        or new_audit.get("session_id")
+                        or group_sid
+                    )
+                for r in new_audit.get("records", []):
+                    raw_src = r.get("source_path")
+                    if isinstance(raw_src, str) and raw_src:
+                        rec_copy = dict(r)
+                        if group_sid and not rec_copy.get("session_id"):
+                            rec_copy["session_id"] = group_sid
+                        if group_base and not rec_copy.get("base_dir"):
+                            rec_copy["base_dir"] = group_base
+                        retried_map[raw_src] = rec_copy
+                        retried_map[_norm_abs(raw_src, group_base)] = rec_copy
+                        if base_dir and base_dir != group_base:
+                            retried_map[_norm_abs(raw_src, base_dir)] = rec_copy
 
+            records = list(self.report_data.get("records", []))
+            for idx, rec in enumerate(records):
+                src = rec.get("source_path")
+                if isinstance(src, str) and src:
+                    if src in retried_map:
+                        records[idx] = retried_map[src]
+                        continue
+                    rec_base = str(rec.get("base_dir") or "").strip() or base_dir
+                    norm_rec_src = _norm_abs(src, rec_base)
+                    if norm_rec_src in retried_map:
+                        records[idx] = retried_map[norm_rec_src]
+
+            updated_report = generate_audit_report(
+                base_dir, records, session_id=effective_session_id
+            )
+            if self.report_data.get("persisted_ledger"):
+                updated_report["persisted_ledger"] = True
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.error("Failed retrying audit items: %s", exc)
+            updated_report = None
+            error_msg = scrub_user_home_paths(str(exc) or type(exc).__name__)
+
+        call_from_thread = getattr(app_ref, "call_from_thread", None)
+        if callable(call_from_thread):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+                call_from_thread(
+                    self._apply_retry_result,
+                    len(items_to_retry),
+                    updated_report,
+                    passed_delta,
+                    error_msg,
+                )
+
+    def _apply_retry_result(
+        self,
+        retried_count: int,
+        updated_report: dict[str, Any] | None,
+        passed_delta: int,
+        error_msg: str | None,
+    ) -> None:
+        """Apply background retry results and re-enable controls on the UI thread."""
+        self._retry_in_progress = False
+        self._set_retry_controls_disabled(False)
+        if not self.is_mounted:
+            return
+
+        if error_msg is not None or updated_report is None:
+            msg = f"Retry failed: {error_msg or 'Unknown error'}"
+            self.announce(msg)
+            self.notify(msg, severity="error")
+            return
+
+        self.report_data = updated_report
         self._populate_table()
         self._update_stats_cards()
 
+        app_ref: Any = getattr(self, "app", None)
         if (
-            int(new_audit.get("verified_pass_count") or 0) > 0
+            passed_delta > 0
             and app_ref is not None
             and getattr(app_ref, "source_dirs", None)
             and callable(getattr(app_ref, "_start_scan", None))
@@ -1435,7 +1543,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
 
         pass_cnt = self.report_data.get("verified_pass_count", 0)
         fail_cnt = self.report_data.get("mismatch_fail_count", 0)
-        msg = f"Retried {len(items_to_retry)} item(s). Overall status: {pass_cnt} passed, {fail_cnt} failed."
+        msg = f"Retried {retried_count} item(s). Overall status: {pass_cnt} passed, {fail_cnt} failed."
         self.announce(msg)
         self.notify(msg, severity="information")
 

@@ -31,6 +31,58 @@ from app.ui.tui import AutoSorterTUI
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
 
+async def _wait_modal_idle(
+    pilot,
+    modal: DaemonWatchManagerModal,
+    *,
+    max_polls: int = 40,
+) -> None:
+    """Wait until DaemonWatchManagerModal finishes active workers and hides its busy banner."""
+    for _ in range(max_polls):
+        if not modal.is_attached or not modal.is_mounted:
+            return
+        busy_banner = modal.query_one("#lbl-daemon-busy", Static)
+        workers_running = any(w.is_running for w in modal.workers)
+        if (
+            not modal.is_busy
+            and not workers_running
+            and busy_banner.has_class("hidden")
+        ):
+            break
+        await pilot.pause(0.05)
+    await pilot.pause()
+
+
+async def _click_button_when_ready(
+    pilot,
+    modal: DaemonWatchManagerModal,
+    selector: str,
+    *,
+    max_polls: int = 40,
+) -> None:
+    """Wait until modal is idle and target button is visible/enabled/inactive, click, and settle."""
+    for _ in range(max_polls):
+        btn = modal.query_one(selector, Button)
+        busy_banner = modal.query_one("#lbl-daemon-busy", Static)
+        workers_running = any(w.is_running for w in modal.workers)
+        if (
+            not modal.is_busy
+            and not workers_running
+            and busy_banner.has_class("hidden")
+        ):
+            btn.scroll_visible(animate=False)
+            await pilot.pause()
+            cx, cy = btn.region.center
+            hit_widget = modal.get_widget_at(int(cx), int(cy))[0]
+            if not btn.disabled and not btn.has_class("-active") and hit_widget is btn:
+                break
+        await pilot.pause(0.05)
+    clicked = await pilot.click(selector)
+    assert clicked, f"Failed to click {selector!r} (occluded or offscreen)"
+    await pilot.pause(0.05)
+    await _wait_modal_idle(pilot, modal, max_polls=max_polls)
+
+
 def _run_cli(
     args: list[str],
     *,
@@ -635,17 +687,16 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
                 await pilot.pause()
                 assert isinstance(app.screen, DaemonWatchManagerModal)
                 modal = app.screen
+                await _wait_modal_idle(pilot, modal)
 
                 # Reject protected folder
                 modal.query_one("#input-watch-dir", Input).value = str(protected_dir)
-                await pilot.click("#btn-add-watch")
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-add-watch")
                 assert str(protected_dir) not in settings.WATCH_DIRECTORIES
 
                 # Add valid folder
                 modal.query_one("#input-watch-dir", Input).value = str(watch_dir)
-                await pilot.click("#btn-add-watch")
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-add-watch")
                 assert str(watch_dir.resolve()) in settings.WATCH_DIRECTORIES
                 table = modal.query_one("#watch-dirs-table", DataTable)
                 assert table.row_count == 1
@@ -653,38 +704,28 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
                 # Save debounce timing
                 modal.query_one("#input-debounce-delay", Input).value = "1.2"
                 modal.query_one("#input-max-debounce-delay", Input).value = "8.0"
-                await pilot.click("#btn-save-timing")
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-save-timing")
                 assert settings.DEBOUNCE_DELAY == pytest.approx(1.2)
                 assert settings.MAX_DEBOUNCE_DELAY == pytest.approx(8.0)
 
                 # Start, pause, resume, stop, remove
-                await pilot.click("#btn-daemon-start")
-                await pilot.pause()
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-start")
                 assert running_state["running"] is True
 
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert running_state["paused"] is True
 
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert running_state["paused"] is False
 
-                await pilot.click("#btn-daemon-stop")
-                await pilot.pause()
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-stop")
                 assert running_state["running"] is False
 
-                await pilot.click("#btn-daemon-remove")
-                await pilot.pause()
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-remove")
                 assert str(watch_dir.resolve()) not in settings.WATCH_DIRECTORIES
                 assert table.row_count == 0
 
-                await pilot.click("#btn-close")
-                await pilot.pause()
+                await _click_button_when_ready(pilot, modal, "#btn-close")
                 assert not isinstance(app.screen, DaemonWatchManagerModal)
 
     asyncio.run(_test())
@@ -1495,8 +1536,7 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
                 }
 
                 # Pause -> Paused: Start disabled, Stop/Toggle(Resume)/Remove enabled
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert _btn_states(modal) == {
                     "start_disabled": True,
                     "stop_disabled": False,
@@ -1506,8 +1546,7 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
                 }
 
                 # Resume -> Active: Toggle label returns to Pause
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert _btn_states(modal) == {
                     "start_disabled": True,
                     "stop_disabled": False,
