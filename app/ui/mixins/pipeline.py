@@ -861,13 +861,25 @@ class SortPipelineMixin:
             normalized_refreshed = self._normalize_plan_for_verification(
                 refreshed_exec, base_dir
             )
+            raw_conflict_policy = (
+                str(getattr(self.settings, "CONFLICT_POLICY", "rename") or "rename")
+                .strip()
+                .lower()
+            )
+            conflict_policy = (
+                raw_conflict_policy
+                if raw_conflict_policy in ("skip", "rename", "overwrite")
+                else "rename"
+            )
             collision_groups = VerificationEngine.get_collision_groups(
-                base_dir, normalized_refreshed
+                base_dir,
+                normalized_refreshed,
+                conflict_policy=conflict_policy,
             )
             if collision_groups:
 
                 def handle_collision_modal_result(
-                    col_selections: dict[str, str] | None,
+                    col_selections: dict[str, Any] | None,
                 ) -> None:
                     if col_selections is None:
                         self.announce(
@@ -892,7 +904,8 @@ class SortPipelineMixin:
 
                 self.push_screen(
                     InteractiveCollisionResolverModal(
-                        collision_groups=collision_groups
+                        collision_groups=collision_groups,
+                        conflict_policy=conflict_policy,
                     ),
                     handle_collision_modal_result,
                 )

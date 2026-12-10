@@ -3193,43 +3193,109 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
     APPLY_ALL_SCOPE_LABEL: str = "groups"
     CONFIRM_ANNOUNCEMENT: str = ""
     CANCEL_ANNOUNCEMENT: str = ""
+    PRIMARY_HONORING_ACTIONS: frozenset[str] = frozenset({"rename", "keep"})
+    DISK_PRIMARY_ROLE_TAG: str = "[Existing on Disk - Primary]"
+    DISK_NON_PRIMARY_ROLE_TAG: str = "[Existing on Disk]"
+    PRIMARY_ROLE_TAG: str = "[Primary]"
+    SECONDARY_ROLE_TAG: str = "[Colliding]"
+    INCOMING_ON_DISK_ROLE_TAG: str = ""
+    PRIMARY_OPTION_PREFIX: str = "Keep Primary:"
+    PRIMARY_SELECT_TOOLTIP_TEMPLATE: str = "Choose primary file for {target}"
+    PRIMARY_SELECT_ARIA_TEMPLATE: str = "Primary file for {target}"
+    PRIMARY_CHANGE_ANNOUNCEMENT_TEMPLATE: str = (
+        "Selected primary file for target: {rel_src}"
+    )
 
     duplicate_groups: list[dict[str, Any]]
     user_selections: dict[str, str]
+    selected_originals: dict[str, str]
+    primary_overrides: dict[str, str]
+    _group_item_meta: dict[str, list[dict[str, str]]]
+    _group_disk_meta: dict[str, dict[str, str]]
+    _group_existing_on_disk: dict[str, bool]
+    _initial_originals: dict[str, str]
     _visible_group_ids: set[str]
     _preview_paths: dict[str, str]
     _active_filter_query: str
 
     def __init__(self) -> None:
         super().__init__()
+        self.selected_originals = {}
+        self.primary_overrides = {}
+        self._group_item_meta = {}
+        self._group_disk_meta = {}
+        self._group_existing_on_disk = {}
+        self._initial_originals = {}
         self._visible_group_ids = set()
         self._preview_paths = {}
         self._active_filter_query = ""
+
+    def _action_honors_primary(self, action: str | None) -> bool:
+        """Return True when ``action`` honors a primary/original file selection."""
+        return bool(action) and str(action) in self.PRIMARY_HONORING_ACTIONS
 
     def _valid_action_values(self) -> set[str]:
         """Return valid action option values for this modal."""
         return {opt[1] for opt in self.ACTION_OPTIONS}
 
+    def _fallback_batch_action(self) -> str:
+        """Return fallback default action when no group provides a valid default_action."""
+        return self.DEFAULT_BATCH_ACTION
+
     def _resolve_default_action(self, group: dict[str, Any]) -> str:
-        """Return a valid default action for ``group``, falling back to ``DEFAULT_BATCH_ACTION``."""
+        """Return a valid default action for ``group``, falling back to ``_fallback_batch_action()``."""
         raw_default = group.get("default_action")
         return (
             str(raw_default)
             if raw_default in self._valid_action_values()
-            else self.DEFAULT_BATCH_ACTION
+            else self._fallback_batch_action()
         )
 
     def _init_user_selections(self, groups: list[dict[str, Any]]) -> dict[str, str]:
         """Build initial per-group action selection mapping."""
         valid_values = self._valid_action_values()
+        fallback = self._fallback_batch_action()
         return {
             g["group_id"]: (
                 str(g.get("default_action"))
                 if g.get("default_action") in valid_values
-                else self.DEFAULT_BATCH_ACTION
+                else fallback
             )
             for g in groups
         }
+
+    @staticmethod
+    def _item_original_value(item: dict[str, Any], idx: int) -> str:
+        """Return stable option value identifying a group member as the active primary file."""
+        return str(
+            item.get("source_path")
+            or item.get("node_key")
+            or item.get("relative_source")
+            or f"item_{idx}"
+        )
+
+    def _init_primary_selections(self, groups: list[dict[str, Any]]) -> None:
+        """Initialize default primary-file selections for non-disk multi-source groups."""
+        self.selected_originals = {}
+        self.primary_overrides = {}
+        self._initial_originals = {}
+        for g in groups:
+            gid = str(g["group_id"])
+            if g.get("existing_file_on_disk"):
+                continue
+            items = g.get("items", [])
+            if not items:
+                continue
+            default_primary = ""
+            for idx, item in enumerate(items):
+                cand_val = self._item_original_value(item, idx)
+                if item.get("is_primary") or (idx == 0 and not default_primary):
+                    default_primary = cand_val
+                    if item.get("is_primary"):
+                        break
+            if default_primary:
+                self.selected_originals[gid] = default_primary
+                self._initial_originals[gid] = default_primary
 
     def _has_warning_selection(self) -> bool:
         """Return True if any group currently selects the warning-triggering action."""
@@ -3253,10 +3319,17 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
     def _prepare_compose(self) -> None:
         """Reset per-compose state before yielding widgets."""
+        self._group_item_meta = {}
+        self._group_disk_meta = {}
+        self._group_existing_on_disk = {}
 
     def _initial_batch_action(self) -> str:
-        """Return the initial value for ``#batch-action-select``."""
-        return self.DEFAULT_BATCH_ACTION
+        """Derive initial ``#batch-action-select`` value from the first group's valid default_action."""
+        if self.duplicate_groups:
+            first_def = self.duplicate_groups[0].get("default_action")
+            if first_def in self._valid_action_values():
+                return str(first_def)
+        return self._fallback_batch_action()
 
     def _compose_group_card(self, group: dict[str, Any]) -> ComposeResult:
         """Yield a single group card inside ``#duplicate-groups-list``."""
@@ -3278,8 +3351,14 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             byte_size=byte_size,
             mtime=mtime,
         )
+        raw_disk_meta = f" ({disk_size}, modified {disk_mtime})"
+        self._group_disk_meta[gid] = {
+            "disk_path": disk_path,
+            "meta_text": raw_disk_meta,
+            "label_id": f"lbl-disk-{gid}",
+        }
         disk_tag = _escape_modal_markup(tag_text)
-        disk_meta = _escape_modal_markup(f" ({disk_size}, modified {disk_mtime})")
+        disk_meta = _escape_modal_markup(raw_disk_meta)
         with Horizontal(classes="file-row"):
             yield Label(
                 f"• {disk_tag} {_escape_modal_markup(disk_path)}{disk_meta}",
@@ -3316,6 +3395,168 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     src_path,
                     rel_src or os.path.basename(src_path),
                 )
+
+    def _compose_group_source_rows_and_primary_select(
+        self,
+        gid: str,
+        target_name: str,
+        items: list[dict[str, Any]],
+        *,
+        existing_on_disk: bool,
+        action: str | None = None,
+    ) -> ComposeResult:
+        """Yield source file rows with role badges and, for multi-source groups, a primary selector."""
+        self._group_existing_on_disk[gid] = existing_on_disk
+        active_action = action if action is not None else self.user_selections.get(gid)
+        honors_primary = self._action_honors_primary(active_action)
+        selected_orig = self.selected_originals.get(gid, "")
+        original_options: list[tuple[str, str]] = []
+        seen_opt_vals: set[str] = set()
+        item_meta_entries: list[dict[str, str]] = []
+
+        for idx, item in enumerate(items):
+            rel_src = str(item.get("relative_source") or item.get("source_path", ""))
+            src_p = str(item.get("source_path") or "")
+            opt_val = self._item_original_value(item, idx)
+            if opt_val in seen_opt_vals:
+                opt_val = f"{opt_val}#{idx}"
+            seen_opt_vals.add(opt_val)
+
+            if existing_on_disk:
+                role_label = self.INCOMING_ON_DISK_ROLE_TAG
+            elif not honors_primary:
+                role_label = self.SECONDARY_ROLE_TAG
+            else:
+                is_primary = (selected_orig and opt_val == selected_orig) or (
+                    not selected_orig and (bool(item.get("is_primary")) or idx == 0)
+                )
+                role_label = (
+                    self.PRIMARY_ROLE_TAG if is_primary else self.SECONDARY_ROLE_TAG
+                )
+
+            item_size, item_mtime = _resolve_file_metadata(
+                src_p,
+                byte_size=item.get("byte_size"),
+                mtime=item.get("mtime"),
+            )
+            meta_text = f" ({item_size}, modified {item_mtime})"
+            item_meta_entries.append(
+                {
+                    "opt_val": opt_val,
+                    "rel_src": rel_src,
+                    "meta_text": meta_text,
+                    "label_id": f"lbl-item-{gid}-{idx}",
+                }
+            )
+            original_options.append(
+                (
+                    f"{self.PRIMARY_OPTION_PREFIX} {rel_src} (modified {item_mtime})",
+                    opt_val,
+                )
+            )
+            yield from self._compose_source_item_row(
+                gid,
+                idx,
+                rel_src,
+                src_p,
+                meta_text,
+                role_tag=role_label,
+            )
+
+        self._group_item_meta[gid] = item_meta_entries
+
+        if not existing_on_disk and len(original_options) >= 2:
+            initial_orig_val = (
+                selected_orig
+                if any(v == selected_orig for _, v in original_options)
+                else original_options[0][1]
+            )
+            orig_sel = Select(
+                original_options,
+                value=initial_orig_val,
+                id=f"select-original-{gid}",
+                classes=(
+                    "original-select" if honors_primary else "original-select hidden"
+                ),
+                allow_blank=False,
+                disabled=not honors_primary,
+            )
+            orig_sel.tooltip = self.PRIMARY_SELECT_TOOLTIP_TEMPLATE.format(
+                target=target_name
+            )
+            setattr(
+                orig_sel,
+                "aria_label",
+                self.PRIMARY_SELECT_ARIA_TEMPLATE.format(target=target_name),
+            )
+            yield orig_sel
+
+    def _refresh_group_role_labels(
+        self,
+        gid: str,
+        chosen_orig: str | None = None,
+        *,
+        announce: bool = True,
+    ) -> None:
+        """Update primary/secondary/disk role labels immediately for a group."""
+        honors_primary = self._action_honors_primary(self.user_selections.get(gid))
+        disk_meta = self._group_disk_meta.get(gid)
+        if disk_meta is not None:
+            disk_tag = _escape_modal_markup(
+                self.DISK_PRIMARY_ROLE_TAG
+                if honors_primary
+                else self.DISK_NON_PRIMARY_ROLE_TAG
+            )
+            disk_text = (
+                f"• {disk_tag} {_escape_modal_markup(disk_meta['disk_path'])}"
+                f"{_escape_modal_markup(disk_meta['meta_text'])}"
+            )
+            with contextlib.suppress(LookupError, AttributeError):
+                for disk_lbl in self.query(f"#{disk_meta['label_id']}").results(Label):
+                    disk_lbl.update(disk_text)
+
+        if self._group_existing_on_disk.get(gid):
+            return
+
+        active_orig = (
+            chosen_orig
+            if chosen_orig is not None
+            else self.selected_originals.get(gid, "")
+        )
+        chosen_rel = ""
+        for idx, entry in enumerate(self._group_item_meta.get(gid, [])):
+            is_primary = honors_primary and (
+                (bool(active_orig) and entry["opt_val"] == active_orig)
+                or (not active_orig and idx == 0)
+            )
+            if is_primary:
+                chosen_rel = entry["rel_src"]
+            role_tag = _escape_modal_markup(
+                self.PRIMARY_ROLE_TAG if is_primary else self.SECONDARY_ROLE_TAG
+            )
+            new_text = (
+                f"• {role_tag} {_escape_modal_markup(entry['rel_src'])}"
+                f"{_escape_modal_markup(entry['meta_text'])}"
+            )
+            with contextlib.suppress(LookupError, AttributeError):
+                for lbl in self.query(f"#{entry['label_id']}").results(Label):
+                    lbl.update(new_text)
+        if announce and chosen_rel and self.PRIMARY_CHANGE_ANNOUNCEMENT_TEMPLATE:
+            self.announce(
+                self.PRIMARY_CHANGE_ANNOUNCEMENT_TEMPLATE.format(rel_src=chosen_rel)
+            )
+
+    def _sync_group_action_controls(self, gid: str) -> None:
+        """Enable/show the primary picker and sync role badges for ``gid``'s active action."""
+        honors_primary = self._action_honors_primary(self.user_selections.get(gid))
+        with contextlib.suppress(LookupError, AttributeError):
+            for orig_sel in self.query(f"#select-original-{gid}").results(Select):
+                orig_sel.disabled = not honors_primary
+                if honors_primary:
+                    orig_sel.remove_class("hidden")
+                else:
+                    orig_sel.add_class("hidden")
+        self._refresh_group_role_labels(gid, announce=False)
 
     def _compose_action_select(
         self, gid: str, default_action: str, target_name: str
@@ -3603,10 +3844,10 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             batch_value = (
                 str(batch_sel.value)
                 if batch_sel.value is not None
-                else self.DEFAULT_BATCH_ACTION
+                else self._fallback_batch_action()
             )
         except (LookupError, AttributeError):
-            batch_value = self.DEFAULT_BATCH_ACTION
+            batch_value = self._fallback_batch_action()
 
         all_groups = self.duplicate_groups
         filter_active = bool(self._active_filter_query)
@@ -3622,6 +3863,7 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
             with contextlib.suppress(LookupError, AttributeError):
                 sel_widget = self.query_one(f"#select-action-{gid}", Select)
                 sel_widget.value = batch_value
+            self._sync_group_action_controls(str(gid))
 
         if filter_active:
             hidden_count = len(all_groups) - len(target_groups)
@@ -3638,24 +3880,48 @@ class _BaseGroupSelectionModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
     @on(Select.Changed)
     def on_select_changed(self, event: Select.Changed) -> None:
-        """Record user selection updates for per-group Select controls."""
-        if event.select.id and event.select.id.startswith("select-action-"):
-            gid = event.select.id.replace("select-action-", "")
+        """Record user selection updates for per-group action and primary Select controls."""
+        sel_id = event.select.id or ""
+        if sel_id.startswith("select-action-"):
+            gid = sel_id.removeprefix("select-action-")
             if event.value is not None:
                 self.user_selections[gid] = str(event.value)
+            self._sync_group_action_controls(gid)
             self._sync_action_warning(
                 announce_warning=(
                     bool(self.WARNING_ACTION)
                     and str(event.value) == self.WARNING_ACTION
                 )
             )
+        elif sel_id.startswith("select-original-") and event.value is not None:
+            gid = sel_id.removeprefix("select-original-")
+            chosen = str(event.value)
+            self.selected_originals[gid] = chosen
+            if self._initial_originals.get(gid) == chosen:
+                self.primary_overrides.pop(gid, None)
+            else:
+                self.primary_overrides[gid] = chosen
+            self._refresh_group_role_labels(gid, chosen)
 
     @on(Button.Pressed, "#btn-confirm-duplicates")
     def action_confirm(self) -> None:
-        """Confirm selections and dismiss dialog."""
+        """Confirm selections (including any per-group primary overrides) and dismiss dialog."""
         if self.CONFIRM_ANNOUNCEMENT:
             self.announce(self.CONFIRM_ANNOUNCEMENT)
-        self.dismiss(self.user_selections)
+        effective_overrides = {
+            gid: chosen
+            for gid, chosen in self.primary_overrides.items()
+            if self._action_honors_primary(self.user_selections.get(gid))
+        }
+        if effective_overrides:
+            self.dismiss(
+                {
+                    "actions": dict(self.user_selections),
+                    "primary_overrides": effective_overrides,
+                }
+            )
+        else:
+            self.dismiss(self.user_selections)
 
     @on(Button.Pressed, "#btn-cancel-duplicates")
     def action_cancel(self) -> None:
@@ -3696,6 +3962,17 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
     CONFIRM_TOOLTIP = "Confirm collision resolution selections and continue execution"
     ACTION_SELECT_TOOLTIP_TEMPLATE = "Select collision resolution action for {target}"
     ACTION_SELECT_ARIA_TEMPLATE = "Collision resolution action for {target}"
+    PRIMARY_ROLE_TAG = "[Primary]"
+    SECONDARY_ROLE_TAG = "[Colliding]"
+    INCOMING_ON_DISK_ROLE_TAG = "[Incoming]"
+    PRIMARY_OPTION_PREFIX = "Keep Primary:"
+    PRIMARY_SELECT_TOOLTIP_TEMPLATE = (
+        "Choose primary file for collision target {target}"
+    )
+    PRIMARY_SELECT_ARIA_TEMPLATE = "Primary file for collision target {target}"
+    PRIMARY_CHANGE_ANNOUNCEMENT_TEMPLATE = (
+        "Selected primary file for collision target: {rel_src}"
+    )
 
     RESOLVER_OPTIONS = [
         ("Rename (auto-number colliding files)", "rename"),
@@ -3710,14 +3987,24 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
         self,
         duplicate_groups: list[dict[str, Any]] | None = None,
         collision_groups: list[dict[str, Any]] | None = None,
+        conflict_policy: str | None = None,
     ):
         super().__init__()
+        raw_policy = str(conflict_policy or "").strip().lower()
+        self._conflict_policy_default: str | None = (
+            raw_policy if raw_policy in ("skip", "rename", "overwrite") else None
+        )
         groups = (
             collision_groups if collision_groups is not None else duplicate_groups
         ) or []
         self.collision_groups = groups
         self.duplicate_groups = groups
         self.user_selections = self._init_user_selections(self.collision_groups)
+        self._init_primary_selections(self.collision_groups)
+
+    def _fallback_batch_action(self) -> str:
+        """Use the configured CONFLICT_POLICY before falling back to DEFAULT_BATCH_ACTION."""
+        return self._conflict_policy_default or self.DEFAULT_BATCH_ACTION
 
     def _compose_group_card(self, group: dict[str, Any]) -> ComposeResult:
         """Compose a single collision target group card."""
@@ -3754,32 +4041,27 @@ class InteractiveCollisionResolverModal(_BaseGroupSelectionModal):
                 disk_display = t_path or (
                     os.path.join(t_dir, tf_name) if t_dir else tf_name
                 )
+                disk_tag = (
+                    self.DISK_PRIMARY_ROLE_TAG
+                    if self._action_honors_primary(default_action)
+                    else self.DISK_NON_PRIMARY_ROLE_TAG
+                )
                 yield from self._compose_disk_file_row(
                     gid,
                     disk_display,
-                    "[Existing on Disk]",
+                    disk_tag,
                     f"existing disk file {tf_name}",
                     byte_size=group.get("existing_file_size"),
                     mtime=group.get("existing_file_mtime"),
                 )
 
-            for idx, item in enumerate(items):
-                rel_src = str(
-                    item.get("relative_source") or item.get("source_path", "")
-                )
-                src_p = str(item.get("source_path") or "")
-                item_size, item_mtime = _resolve_file_metadata(
-                    src_p,
-                    byte_size=item.get("byte_size"),
-                    mtime=item.get("mtime"),
-                )
-                yield from self._compose_source_item_row(
-                    gid,
-                    idx,
-                    rel_src,
-                    src_p,
-                    f" ({item_size}, modified {item_mtime})",
-                )
+            yield from self._compose_group_source_rows_and_primary_select(
+                gid,
+                tf_name,
+                items,
+                existing_on_disk=existing_on_disk,
+                action=default_action,
+            )
 
             yield self._compose_action_select(gid, default_action, tf_name)
 
@@ -3815,6 +4097,22 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
     CONFIRM_TOOLTIP = "Confirm duplicate cleanup actions and continue execution"
     ACTION_SELECT_TOOLTIP_TEMPLATE = "Select duplicate cleanup action for {target}"
     ACTION_SELECT_ARIA_TEMPLATE = "Duplicate cleanup action for cluster {target}"
+    PRIMARY_HONORING_ACTIONS = frozenset({"stage", "trash", "keep", "rename"})
+    DISK_PRIMARY_ROLE_TAG = "[Original on Disk]"
+    DISK_NON_PRIMARY_ROLE_TAG = "[Existing on Disk]"
+    PRIMARY_ROLE_TAG = "[Original]"
+    SECONDARY_ROLE_TAG = "[Duplicate]"
+    INCOMING_ON_DISK_ROLE_TAG = "[Duplicate]"
+    PRIMARY_OPTION_PREFIX = "Keep Original:"
+    PRIMARY_SELECT_TOOLTIP_TEMPLATE = (
+        "Choose surviving original copy for cluster {target}"
+    )
+    PRIMARY_SELECT_ARIA_TEMPLATE = (
+        "Surviving original copy for duplicate cluster {target}"
+    )
+    PRIMARY_CHANGE_ANNOUNCEMENT_TEMPLATE = (
+        "Selected surviving original for duplicate cluster: {rel_src}"
+    )
 
     DUPLICATE_OPTIONS = [
         ("Stage Duplicates for Undo (.sortify_duplicates)", "stage"),
@@ -3832,50 +4130,7 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
         super().__init__()
         self.duplicate_groups = duplicate_groups or []
         self.user_selections = self._init_user_selections(self.duplicate_groups)
-        self.selected_originals: dict[str, str] = {}
-        self.primary_overrides: dict[str, str] = {}
-        self._group_item_meta: dict[str, list[dict[str, str]]] = {}
-        self._initial_originals: dict[str, str] = {}
-
-        for g in self.duplicate_groups:
-            gid = str(g["group_id"])
-            if g.get("existing_file_on_disk"):
-                continue
-            items = g.get("items", [])
-            if not items:
-                continue
-            default_primary = ""
-            for idx, item in enumerate(items):
-                cand_val = self._item_original_value(item, idx)
-                if item.get("is_primary") or (idx == 0 and not default_primary):
-                    default_primary = cand_val
-                    if item.get("is_primary"):
-                        break
-            if default_primary:
-                self.selected_originals[gid] = default_primary
-                self._initial_originals[gid] = default_primary
-
-    @staticmethod
-    def _item_original_value(item: dict[str, Any], idx: int) -> str:
-        """Return stable option value identifying a cluster member as surviving original."""
-        return str(
-            item.get("source_path")
-            or item.get("node_key")
-            or item.get("relative_source")
-            or f"item_{idx}"
-        )
-
-    def _prepare_compose(self) -> None:
-        """Reset per-cluster label metadata before composing cards."""
-        self._group_item_meta = {}
-
-    def _initial_batch_action(self) -> str:
-        """Use the first cluster's valid default action before falling back to DEFAULT_BATCH_ACTION."""
-        if self.duplicate_groups:
-            first_def = self.duplicate_groups[0].get("default_action")
-            if first_def in self._valid_action_values():
-                return str(first_def)
-        return self.DEFAULT_BATCH_ACTION
+        self._init_primary_selections(self.duplicate_groups)
 
     def _compose_group_card(self, group: dict[str, Any]) -> ComposeResult:
         """Compose a single byte-verified duplicate cluster card."""
@@ -3899,11 +4154,6 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
             _escape_modal_markup(f" ({', '.join(meta_parts)})") if meta_parts else ""
         )
 
-        selected_orig = self.selected_originals.get(gid, "")
-        original_options: list[tuple[str, str]] = []
-        seen_opt_vals: set[str] = set()
-        item_meta_entries: list[dict[str, str]] = []
-
         with Vertical(classes="duplicate-card", id=f"card-{gid}"):
             yield Label(
                 f"Duplicate Cluster: {tf_escaped}{meta_suffix}",
@@ -3915,10 +4165,15 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
             )
             if existing_on_disk and group.get("primary_source_path"):
                 disk_path = str(group["primary_source_path"])
+                disk_tag = (
+                    self.DISK_PRIMARY_ROLE_TAG
+                    if self._action_honors_primary(default_action)
+                    else self.DISK_NON_PRIMARY_ROLE_TAG
+                )
                 yield from self._compose_disk_file_row(
                     gid,
                     disk_path,
-                    "[Original on Disk]",
+                    disk_tag,
                     f"original disk file {tf_name}",
                     byte_size=(
                         group.get("existing_file_size")
@@ -3928,127 +4183,15 @@ class DuplicateReviewModal(_BaseGroupSelectionModal):
                     mtime=group.get("existing_file_mtime"),
                 )
 
-            for idx, item in enumerate(items):
-                rel_src = str(
-                    item.get("relative_source") or item.get("source_path", "")
-                )
-                src_p = str(item.get("source_path") or "")
-                opt_val = self._item_original_value(item, idx)
-                if opt_val in seen_opt_vals:
-                    opt_val = f"{opt_val}#{idx}"
-                seen_opt_vals.add(opt_val)
-
-                is_orig = not existing_on_disk and (
-                    (selected_orig and opt_val == selected_orig)
-                    or (
-                        not selected_orig and (bool(item.get("is_primary")) or idx == 0)
-                    )
-                )
-                role_label = "[Original]" if is_orig else "[Duplicate]"
-                item_size, item_mtime = _resolve_file_metadata(
-                    src_p,
-                    byte_size=item.get("byte_size"),
-                    mtime=item.get("mtime"),
-                )
-                meta_text = f" ({item_size}, modified {item_mtime})"
-                item_meta_entries.append(
-                    {
-                        "opt_val": opt_val,
-                        "rel_src": rel_src,
-                        "meta_text": meta_text,
-                        "label_id": f"lbl-item-{gid}-{idx}",
-                    }
-                )
-                original_options.append(
-                    (
-                        f"Keep Original: {rel_src} (modified {item_mtime})",
-                        opt_val,
-                    )
-                )
-                yield from self._compose_source_item_row(
-                    gid,
-                    idx,
-                    rel_src,
-                    src_p,
-                    meta_text,
-                    role_tag=role_label,
-                )
-
-            self._group_item_meta[gid] = item_meta_entries
-
-            if not existing_on_disk and len(original_options) >= 2:
-                initial_orig_val = (
-                    selected_orig
-                    if any(v == selected_orig for _, v in original_options)
-                    else original_options[0][1]
-                )
-                orig_sel = Select(
-                    original_options,
-                    value=initial_orig_val,
-                    id=f"select-original-{gid}",
-                    classes="original-select",
-                    allow_blank=False,
-                )
-                orig_sel.tooltip = (
-                    f"Choose surviving original copy for cluster {tf_name}"
-                )
-                setattr(
-                    orig_sel,
-                    "aria_label",
-                    f"Surviving original copy for duplicate cluster {tf_name}",
-                )
-                yield orig_sel
+            yield from self._compose_group_source_rows_and_primary_select(
+                gid,
+                tf_name,
+                items,
+                existing_on_disk=existing_on_disk,
+                action=default_action,
+            )
 
             yield self._compose_action_select(gid, default_action, tf_name)
-
-    def _refresh_cluster_role_labels(self, gid: str, chosen_orig: str) -> None:
-        """Update [Original] and [Duplicate] row labels immediately for a cluster."""
-        chosen_rel = ""
-        for entry in self._group_item_meta.get(gid, []):
-            is_orig = entry["opt_val"] == chosen_orig
-            if is_orig:
-                chosen_rel = entry["rel_src"]
-            role_tag = _escape_modal_markup("[Original]" if is_orig else "[Duplicate]")
-            new_text = (
-                f"• {role_tag} {_escape_modal_markup(entry['rel_src'])}"
-                f"{_escape_modal_markup(entry['meta_text'])}"
-            )
-            with contextlib.suppress(LookupError, AttributeError):
-                lbl = self.query_one(f"#{entry['label_id']}", Label)
-                lbl.update(new_text)
-        if chosen_rel:
-            self.announce(
-                f"Selected surviving original for duplicate cluster: {chosen_rel}"
-            )
-
-    def on_select_changed(self, event: Select.Changed) -> None:
-        """Record cluster selection or surviving-original changes."""
-        super().on_select_changed(event)
-        sel_id = event.select.id or ""
-        if sel_id.startswith("select-original-") and event.value is not None:
-            gid = sel_id.removeprefix("select-original-")
-            chosen = str(event.value)
-            self.selected_originals[gid] = chosen
-            if self._initial_originals.get(gid) == chosen:
-                self.primary_overrides.pop(gid, None)
-            else:
-                self.primary_overrides[gid] = chosen
-            self._refresh_cluster_role_labels(gid, chosen)
-
-    @on(Button.Pressed, "#btn-confirm-duplicates")
-    def action_confirm(self) -> None:
-        """Confirm selections (including any per-cluster original overrides) and dismiss dialog."""
-        if self.CONFIRM_ANNOUNCEMENT:
-            self.announce(self.CONFIRM_ANNOUNCEMENT)
-        if self.primary_overrides:
-            self.dismiss(
-                {
-                    "actions": dict(self.user_selections),
-                    "primary_overrides": dict(self.primary_overrides),
-                }
-            )
-        else:
-            self.dismiss(self.user_selections)
 
 
 DirectoryModal = DirectorySelectModal

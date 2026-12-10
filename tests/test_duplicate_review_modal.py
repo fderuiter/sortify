@@ -787,13 +787,16 @@ async def test_collision_modal_disk_entry_brackets_and_overwrite_warning(tmp_pat
             await app.push_screen(modal)
             await pilot.pause()
 
-            # Verify [Existing on Disk] row renders path, size, and formatted mtime
+            # Verify [Existing on Disk - Primary] row renders path, size, and formatted mtime
             disk_lbl = modal.query_one(f"#lbl-disk-{gid}", Label)
             disk_text = str(disk_lbl.render())
-            assert "[Existing on Disk]" in disk_text
+            assert "[Existing on Disk - Primary]" in disk_text
             assert "summary [final].txt" in disk_text
             assert "modified " in disk_text
             assert "Unknown" not in disk_text
+            incoming_lbl = modal.query_one(f"#lbl-item-{gid}-0", Label)
+            assert "[Incoming]" in str(incoming_lbl.render())
+            assert len(modal.query(f"#select-original-{gid}")) == 0
 
             # Verify misleading wording is replaced
             card_labels = [
@@ -811,16 +814,19 @@ async def test_collision_modal_disk_entry_brackets_and_overwrite_warning(tmp_pat
             warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
             assert "hidden" in warn_lbl.classes
 
-            # Selecting overwrite reveals warning banner and emits announcement
+            # Selecting overwrite reveals warning banner, drops Primary from disk badge, and emits announcement
             modal.query_one(f"#select-action-{gid}", Select).value = "overwrite"
             await pilot.pause()
             assert "hidden" not in warn_lbl.classes
+            assert "[Existing on Disk]" in str(disk_lbl.render())
+            assert "Primary" not in str(disk_lbl.render())
             assert any("Overwriting replaces" in msg for msg in announcements)
 
-            # Switching back to rename hides warning banner
+            # Switching back to rename hides warning banner and restores [Existing on Disk - Primary]
             modal.query_one(f"#select-action-{gid}", Select).value = "rename"
             await pilot.pause()
             assert "hidden" in warn_lbl.classes
+            assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
 
 
 @pytest.mark.anyio
@@ -1053,3 +1059,506 @@ async def test_group_modal_live_filter_preserves_hidden_selections():
             modal.query_one("#lbl-filter-count", Label).render()
         )
         assert modal.user_selections == {"dup_1": "skip", "dup_2": "keep"}
+
+
+@pytest.mark.parametrize("policy", ["skip", "rename", "overwrite"])
+def test_get_collision_groups_conflict_policy_and_primary_flags(tmp_path, policy):
+    """get_collision_groups propagates conflict_policy to default_action and sets primary metadata."""
+    base_dir = str(tmp_path)
+    f1 = tmp_path / "doc1.txt"
+    f2 = tmp_path / "doc2.txt"
+    f1.write_text("distinct content A")
+    f2.write_text("distinct content B")
+
+    multi_plan = {
+        "doc1.txt": {
+            "__type__": "file",
+            "filepath": str(f1),
+            "relative_source": "doc1.txt",
+            "target_filename": "shared.txt",
+            "is_checked": True,
+        },
+        "doc2.txt": {
+            "__type__": "file",
+            "filepath": str(f2),
+            "relative_source": "doc2.txt",
+            "target_filename": "shared.txt",
+            "is_checked": True,
+        },
+    }
+    groups = VerificationEngine.get_collision_groups(
+        base_dir, multi_plan, conflict_policy=policy
+    )
+    assert len(groups) == 1
+    grp = groups[0]
+    assert grp["default_action"] == policy
+    assert grp["existing_file_on_disk"] is False
+    assert grp["primary_source_path"] == os.path.normpath(str(f1))
+    assert grp["items"][0]["is_primary"] is True
+    assert grp["items"][1]["is_primary"] is False
+
+    # Existing disk file remains primary and incoming items have is_primary=False
+    dest_dir = tmp_path / "Existing"
+    dest_dir.mkdir()
+    existing_disk = dest_dir / "shared.txt"
+    existing_disk.write_text("existing disk content")
+    disk_plan = {
+        "Existing": {
+            "doc1.txt": {
+                "__type__": "file",
+                "filepath": str(f1),
+                "relative_source": "doc1.txt",
+                "target_filename": "shared.txt",
+                "is_checked": True,
+            }
+        }
+    }
+    disk_groups = VerificationEngine.get_collision_groups(
+        base_dir, disk_plan, conflict_policy=policy
+    )
+    assert len(disk_groups) == 1
+    dgrp = disk_groups[0]
+    assert dgrp["default_action"] == policy
+    assert dgrp["existing_file_on_disk"] is True
+    assert dgrp["primary_source_path"] == os.path.normpath(str(existing_disk))
+    assert dgrp["items"][0]["is_primary"] is False
+
+
+def test_apply_collision_selections_primary_overrides_keep_and_rename(tmp_path):
+    """apply_collision_selections honors primary_overrides under keep and rename and preserves disk primary."""
+    base_dir = str(tmp_path)
+    f1 = tmp_path / "first.txt"
+    f2 = tmp_path / "second.txt"
+    f1.write_text("distinct payload 1")
+    f2.write_text("distinct payload 2")
+
+    def _make_plan():
+        return {
+            "first.txt": {
+                "__type__": "file",
+                "filepath": str(f1),
+                "relative_source": "first.txt",
+                "target_filename": "target.txt",
+                "is_checked": True,
+            },
+            "second.txt": {
+                "__type__": "file",
+                "filepath": str(f2),
+                "relative_source": "second.txt",
+                "target_filename": "target.txt",
+                "is_checked": True,
+            },
+        }
+
+    # 1. keep with item 1 selected as primary retains item 1 and excludes item 0
+    keep_plan = _make_plan()
+    keep_groups = VerificationEngine.get_collision_groups(base_dir, keep_plan)
+    gid = keep_groups[0]["group_id"]
+    VerificationEngine.apply_collision_selections(
+        base_dir,
+        keep_plan,
+        {"actions": {gid: "keep"}, "primary_overrides": {gid: str(f2)}},
+        groups=keep_groups,
+    )
+    assert keep_plan["second.txt"]["confirmed"] is True
+    assert keep_plan["second.txt"]["is_excluded"] is False
+    assert keep_plan["second.txt"]["target_filename"] == "target.txt"
+    assert keep_plan["first.txt"]["is_excluded"] is True
+    assert keep_plan["first.txt"]["is_checked"] is False
+
+    # 2. rename with item 1 selected as primary keeps item 1 at base target and suffixes item 0
+    rename_plan = _make_plan()
+    rename_groups = VerificationEngine.get_collision_groups(base_dir, rename_plan)
+    gid_r = rename_groups[0]["group_id"]
+    VerificationEngine.apply_collision_selections(
+        base_dir,
+        rename_plan,
+        {"actions": {gid_r: "rename"}, "primary_overrides": {gid_r: str(f2)}},
+        groups=rename_groups,
+    )
+    assert rename_plan["second.txt"]["target_filename"] == "target.txt"
+    assert rename_plan["first.txt"]["target_filename"] == "target_1.txt"
+    assert rename_plan["second.txt"]["confirmed"] is True
+    assert rename_plan["first.txt"]["confirmed"] is True
+
+    # 3. Existing disk file keeps all incoming files excluded under keep
+    dest_dir = tmp_path / "Archive"
+    dest_dir.mkdir()
+    existing = dest_dir / "target.txt"
+    existing.write_text("already on disk")
+    disk_plan = {
+        "Archive": {
+            "first.txt": {
+                "__type__": "file",
+                "filepath": str(f1),
+                "relative_source": "first.txt",
+                "target_filename": "target.txt",
+                "is_checked": True,
+            },
+            "second.txt": {
+                "__type__": "file",
+                "filepath": str(f2),
+                "relative_source": "second.txt",
+                "target_filename": "target.txt",
+                "is_checked": True,
+            },
+        }
+    }
+    disk_groups = VerificationEngine.get_collision_groups(base_dir, disk_plan)
+    gid_d = disk_groups[0]["group_id"]
+    VerificationEngine.apply_collision_selections(
+        base_dir,
+        disk_plan,
+        {"actions": {gid_d: "keep"}, "primary_overrides": {gid_d: str(f2)}},
+        groups=disk_groups,
+    )
+    assert disk_plan["Archive"]["first.txt"]["is_excluded"] is True
+    assert disk_plan["Archive"]["second.txt"]["is_excluded"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("policy", ["skip", "rename", "overwrite"])
+async def test_collision_modal_initializes_from_conflict_policy_and_warning(
+    tmp_path, policy
+):
+    """_continue_with_collision_check seeds batch and per-group selectors from CONFLICT_POLICY and shows overwrite warning immediately."""
+    from textual.widgets import Label
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+
+    f1 = tmp_path / "a.txt"
+    f2 = tmp_path / "b.txt"
+    f1.write_text("distinct content 1")
+    f2.write_text("distinct content 2")
+
+    plan = {
+        "a.txt": {
+            "__type__": "file",
+            "filepath": str(f1),
+            "relative_source": "a.txt",
+            "target_filename": "merged.txt",
+            "is_checked": True,
+        },
+        "b.txt": {
+            "__type__": "file",
+            "filepath": str(f2),
+            "relative_source": "b.txt",
+            "target_filename": "merged.txt",
+            "is_checked": True,
+        },
+    }
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.CONFLICT_POLICY = policy
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+    mock_session = mock.MagicMock()
+    mock_session.base_dir = str(tmp_path)
+    app.app_session = mock_session
+    app.plan = plan
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app, "run_execute_worker") as mock_worker:
+            app.action_execute_sort()
+            await pilot.pause()
+
+            assert isinstance(app.screen, InteractiveCollisionResolverModal)
+            modal = app.screen
+            gid = modal.collision_groups[0]["group_id"]
+
+            assert modal.query_one("#batch-action-select", Select).value == policy
+            assert modal.query_one(f"#select-action-{gid}", Select).value == policy
+
+            warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
+            primary_sel = modal.query_one(f"#select-original-{gid}", Select)
+            lbl0_text = str(modal.query_one(f"#lbl-item-{gid}-0", Label).render())
+            lbl1_text = str(modal.query_one(f"#lbl-item-{gid}-1", Label).render())
+            if policy == "overwrite":
+                assert "hidden" not in warn_lbl.classes
+            else:
+                assert "hidden" in warn_lbl.classes
+
+            if policy == "rename":
+                assert primary_sel.disabled is False
+                assert "hidden" not in primary_sel.classes
+                assert "[Primary]" in lbl0_text
+                assert "[Colliding]" in lbl1_text
+            else:
+                assert primary_sel.disabled is True
+                assert "hidden" in primary_sel.classes
+                assert "[Primary]" not in lbl0_text
+                assert "[Primary]" not in lbl1_text
+                assert "[Colliding]" in lbl0_text
+                assert "[Colliding]" in lbl1_text
+
+            modal.action_confirm()
+            await pilot.pause()
+            mock_worker.assert_called_once()
+
+            if policy == "skip":
+                assert plan["a.txt"]["is_excluded"] is True
+                assert plan["b.txt"]["is_excluded"] is True
+            elif policy == "overwrite":
+                assert plan["a.txt"]["overwrite"] is True
+                assert plan["b.txt"]["overwrite"] is True
+            else:
+                assert plan["a.txt"]["target_filename"] == "merged.txt"
+                assert plan["b.txt"]["target_filename"] == "merged_1.txt"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("chosen_action", ["keep", "rename"])
+async def test_collision_modal_primary_picker_updates_badges_and_applies_override(
+    tmp_path, chosen_action
+):
+    """Multi-source collision modal renders [Primary]/[Colliding], updates badges live on picker change, and applies override."""
+    from textual.widgets import Label
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+
+    f1 = tmp_path / "alpha.txt"
+    f2 = tmp_path / "beta.txt"
+    f1.write_text("distinct alpha document")
+    f2.write_text("distinct beta document")
+
+    plan = {
+        "alpha.txt": {
+            "__type__": "file",
+            "filepath": str(f1),
+            "relative_source": "alpha.txt",
+            "target_filename": "report.txt",
+            "is_checked": True,
+        },
+        "beta.txt": {
+            "__type__": "file",
+            "filepath": str(f2),
+            "relative_source": "beta.txt",
+            "target_filename": "report.txt",
+            "is_checked": True,
+        },
+    }
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.CONFLICT_POLICY = "rename"
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+    mock_session = mock.MagicMock()
+    mock_session.base_dir = str(tmp_path)
+    app.app_session = mock_session
+    app.plan = plan
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app, "run_execute_worker") as mock_worker:
+            app.action_execute_sort()
+            await pilot.pause()
+
+            assert isinstance(app.screen, InteractiveCollisionResolverModal)
+            modal = app.screen
+            gid = modal.collision_groups[0]["group_id"]
+
+            lbl0 = modal.query_one(f"#lbl-item-{gid}-0", Label)
+            lbl1 = modal.query_one(f"#lbl-item-{gid}-1", Label)
+            assert "[Primary]" in str(lbl0.render())
+            assert "[Colliding]" in str(lbl1.render())
+
+            # Pick beta.txt (item 1) as primary
+            primary_sel = modal.query_one(f"#select-original-{gid}", Select)
+            primary_sel.value = os.path.normpath(str(f2))
+            modal.query_one(f"#select-action-{gid}", Select).value = chosen_action
+            await pilot.pause()
+
+            assert "[Colliding]" in str(lbl0.render())
+            assert "[Primary]" in str(lbl1.render())
+            assert modal.primary_overrides == {gid: os.path.normpath(str(f2))}
+
+            modal.action_confirm()
+            await pilot.pause()
+            mock_worker.assert_called_once()
+
+            if chosen_action == "keep":
+                assert plan["beta.txt"]["confirmed"] is True
+                assert plan["beta.txt"]["is_excluded"] is False
+                assert plan["beta.txt"]["target_filename"] == "report.txt"
+                assert plan["alpha.txt"]["is_excluded"] is True
+            else:
+                assert plan["beta.txt"]["target_filename"] == "report.txt"
+                assert plan["alpha.txt"]["target_filename"] == "report_1.txt"
+                assert plan["beta.txt"]["confirmed"] is True
+                assert plan["alpha.txt"]["confirmed"] is True
+
+
+@pytest.mark.anyio
+async def test_collision_modal_overwrite_preselected_action_switching_multi_source_and_disk(
+    tmp_path,
+):
+    """Overwrite preselection hides/disables primary picker and badges; switching Overwrite/Keep/Rename updates roles live."""
+    from textual.widgets import Label
+
+    from app.ui.modals.edit import InteractiveCollisionResolverModal
+
+    # 1. Multi-source collision with CONFLICT_POLICY="overwrite"
+    f1 = tmp_path / "src_one.txt"
+    f2 = tmp_path / "src_two.txt"
+    f1.write_text("distinct content one")
+    f2.write_text("distinct content two")
+
+    multi_plan = {
+        "src_one.txt": {
+            "__type__": "file",
+            "filepath": str(f1),
+            "relative_source": "src_one.txt",
+            "target_filename": "shared.txt",
+            "is_checked": True,
+        },
+        "src_two.txt": {
+            "__type__": "file",
+            "filepath": str(f2),
+            "relative_source": "src_two.txt",
+            "target_filename": "shared.txt",
+            "is_checked": True,
+        },
+    }
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings._settings_model.CONFLICT_POLICY = "overwrite"
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+    mock_session = mock.MagicMock()
+    mock_session.base_dir = str(tmp_path)
+    app.app_session = mock_session
+    app.plan = multi_plan
+
+    async with app.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app, "run_execute_worker") as mock_worker:
+            app.action_execute_sort()
+            await pilot.pause()
+
+            assert isinstance(app.screen, InteractiveCollisionResolverModal)
+            modal = app.screen
+            gid = modal.collision_groups[0]["group_id"]
+
+            action_sel = modal.query_one(f"#select-action-{gid}", Select)
+            primary_sel = modal.query_one(f"#select-original-{gid}", Select)
+            lbl0 = modal.query_one(f"#lbl-item-{gid}-0", Label)
+            lbl1 = modal.query_one(f"#lbl-item-{gid}-1", Label)
+            warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
+
+            # Preselected Overwrite: picker disabled & hidden, no [Primary] badge
+            assert action_sel.value == "overwrite"
+            assert "hidden" not in warn_lbl.classes
+            assert primary_sel.disabled is True
+            assert "hidden" in primary_sel.classes
+            assert "[Primary]" not in str(lbl0.render())
+            assert "[Primary]" not in str(lbl1.render())
+            assert "[Colliding]" in str(lbl0.render())
+            assert "[Colliding]" in str(lbl1.render())
+
+            # Switch to Keep: picker enabled & visible, item 0 marked [Primary]
+            action_sel.value = "keep"
+            await pilot.pause()
+            assert "hidden" in warn_lbl.classes
+            assert primary_sel.disabled is False
+            assert "hidden" not in primary_sel.classes
+            assert "[Primary]" in str(lbl0.render())
+            assert "[Colliding]" in str(lbl1.render())
+
+            # Change primary to item 1, then switch to Rename: picker stays enabled & item 1 stays [Primary]
+            primary_sel.value = os.path.normpath(str(f2))
+            await pilot.pause()
+            assert "[Colliding]" in str(lbl0.render())
+            assert "[Primary]" in str(lbl1.render())
+
+            action_sel.value = "rename"
+            await pilot.pause()
+            assert primary_sel.disabled is False
+            assert "hidden" not in primary_sel.classes
+            assert "[Colliding]" in str(lbl0.render())
+            assert "[Primary]" in str(lbl1.render())
+
+            # Switch back to Overwrite: picker disabled & hidden, no [Primary] badge
+            action_sel.value = "overwrite"
+            await pilot.pause()
+            assert "hidden" not in warn_lbl.classes
+            assert primary_sel.disabled is True
+            assert "hidden" in primary_sel.classes
+            assert "[Primary]" not in str(lbl0.render())
+            assert "[Primary]" not in str(lbl1.render())
+            assert "[Colliding]" in str(lbl0.render())
+            assert "[Colliding]" in str(lbl1.render())
+
+            # Confirming under Overwrite marks both incoming files for overwrite
+            modal.action_confirm()
+            await pilot.pause()
+            mock_worker.assert_called_once()
+            assert multi_plan["src_one.txt"]["overwrite"] is True
+            assert multi_plan["src_two.txt"]["overwrite"] is True
+
+    # 2. Existing-disk collision with CONFLICT_POLICY="overwrite"
+    dest_dir = tmp_path / "Existing"
+    dest_dir.mkdir()
+    existing_disk = dest_dir / "shared.txt"
+    existing_disk.write_text("existing destination content")
+
+    disk_plan = {
+        "Existing": {
+            "src_one.txt": {
+                "__type__": "file",
+                "filepath": str(f1),
+                "relative_source": "src_one.txt",
+                "target_filename": "shared.txt",
+                "is_checked": True,
+            }
+        }
+    }
+
+    app_disk = AutoSorterTUI(
+        settings=settings, base_dir=str(tmp_path), skip_wizard=True
+    )
+    app_disk.app_session = mock_session
+    app_disk.plan = disk_plan
+
+    async with app_disk.run_test(size=(100, 32)) as pilot:
+        with mock.patch.object(app_disk, "run_execute_worker") as mock_worker_disk:
+            app_disk.action_execute_sort()
+            await pilot.pause()
+
+            assert isinstance(app_disk.screen, InteractiveCollisionResolverModal)
+            modal = app_disk.screen
+            gid = modal.collision_groups[0]["group_id"]
+
+            action_sel = modal.query_one(f"#select-action-{gid}", Select)
+            disk_lbl = modal.query_one(f"#lbl-disk-{gid}", Label)
+            incoming_lbl = modal.query_one(f"#lbl-item-{gid}-0", Label)
+            warn_lbl = modal.query_one("#lbl-overwrite-warning", Label)
+
+            # Preselected Overwrite: disk row does NOT claim Primary, no primary picker
+            assert action_sel.value == "overwrite"
+            assert "hidden" not in warn_lbl.classes
+            assert len(modal.query(f"#select-original-{gid}")) == 0
+            assert "[Existing on Disk]" in str(disk_lbl.render())
+            assert "Primary" not in str(disk_lbl.render())
+            assert "[Incoming]" in str(incoming_lbl.render())
+
+            # Switch to Keep: disk row becomes [Existing on Disk - Primary]
+            action_sel.value = "keep"
+            await pilot.pause()
+            assert "hidden" in warn_lbl.classes
+            assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
+
+            # Switch to Rename: disk row stays [Existing on Disk - Primary]
+            action_sel.value = "rename"
+            await pilot.pause()
+            assert "[Existing on Disk - Primary]" in str(disk_lbl.render())
+
+            # Batch Apply to All -> Overwrite updates disk row back to [Existing on Disk]
+            modal.query_one("#batch-action-select", Select).value = "overwrite"
+            modal.query_one("#btn-apply-all", Button).press()
+            await pilot.pause()
+            assert "hidden" not in warn_lbl.classes
+            assert "[Existing on Disk]" in str(disk_lbl.render())
+            assert "Primary" not in str(disk_lbl.render())
+
+            modal.action_confirm()
+            await pilot.pause()
+            mock_worker_disk.assert_called_once()
+            assert disk_plan["Existing"]["src_one.txt"]["overwrite"] is True

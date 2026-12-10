@@ -767,10 +767,19 @@ class VerificationEngine:
 
     @staticmethod
     def get_collision_groups(
-        base_dir: str, plan: Any, *, include_resolved: bool = False
+        base_dir: str,
+        plan: Any,
+        *,
+        include_resolved: bool = False,
+        conflict_policy: str = "rename",
     ) -> list[dict]:
         """Detect destination target collisions among distinct files."""
         from app.core.resilient_file_ops import same_file_content
+
+        raw_policy = str(conflict_policy or "rename").strip().lower()
+        default_action = (
+            raw_policy if raw_policy in ("skip", "rename", "overwrite") else "rename"
+        )
 
         entries = VerificationEngine.get_move_entries(base_dir, plan)
         if not entries:
@@ -869,7 +878,7 @@ class VerificationEngine:
             ]
 
             items = []
-            for entry in ordered_dst_entries:
+            for idx, entry in enumerate(ordered_dst_entries):
                 src_p = entry["source_path"]
                 rel_src = (
                     os.path.relpath(src_p, base_dir_abs)
@@ -884,6 +893,7 @@ class VerificationEngine:
                         "relative_source": rel_src,
                         "target_filename": os.path.basename(dst_path),
                         "target_path": dst_path,
+                        "is_primary": (not is_existing_collision and idx == 0),
                         "byte_size": item_size,
                         "mtime": item_mtime,
                     }
@@ -894,6 +904,11 @@ class VerificationEngine:
             if is_existing_collision:
                 existing_file_size, existing_file_mtime = _safe_file_stat(dst_path)
 
+            primary_source_path = (
+                dst_path
+                if is_existing_collision
+                else (items[0]["source_path"] if items else None)
+            )
             group_id = f"group_{group_counter}"
             group_counter += 1
             groups.append(
@@ -906,8 +921,9 @@ class VerificationEngine:
                     "existing_file_on_disk": is_existing_collision,
                     "existing_file_size": existing_file_size,
                     "existing_file_mtime": existing_file_mtime,
+                    "primary_source_path": primary_source_path,
                     "items": items,
-                    "default_action": "rename",
+                    "default_action": default_action,
                 }
             )
 
@@ -917,8 +933,9 @@ class VerificationEngine:
     def apply_collision_selections(
         base_dir: str,
         plan: Any,
-        selections: dict[str, str],
+        selections: dict[str, Any],
         groups: list[dict] | None = None,
+        primary_overrides: dict[str, str] | None = None,
     ) -> Any:
         """Apply collision resolution selections (rename, overwrite, keep_both, keep, skip) to plan."""
         target_groups = (
@@ -929,7 +946,11 @@ class VerificationEngine:
             )
         )
         return VerificationEngine.apply_deduplication_selections(
-            base_dir, plan, selections, groups=target_groups
+            base_dir,
+            plan,
+            selections,
+            groups=target_groups,
+            primary_overrides=primary_overrides,
         )
 
     @staticmethod
@@ -1043,7 +1064,7 @@ class VerificationEngine:
 
             override_target = (
                 override_map.get(gid) or (override_map.get(t_path) if t_path else None)
-                if (group_kind == "duplicate" and not existing_on_disk)
+                if not existing_on_disk
                 else None
             )
             override_primary_idx: int | None = None
@@ -1065,6 +1086,7 @@ class VerificationEngine:
                             primary_src = str(cand_src)
                         break
 
+            has_explicit_primary = any(bool(it.get("is_primary")) for it in items)
             rename_counter = 0
             for idx, item_obj in enumerate(items):
                 src_p = item_obj.get("source_path") or item_obj.get("filepath")
@@ -1103,15 +1125,13 @@ class VerificationEngine:
                 )
                 if override_primary_idx is not None:
                     is_primary_item = (
-                        group_kind == "duplicate"
-                        and not existing_on_disk
-                        and idx == override_primary_idx
+                        not existing_on_disk and idx == override_primary_idx
                     )
                 else:
-                    is_primary_item = (
-                        group_kind == "duplicate"
-                        and not existing_on_disk
-                        and (bool(item_obj.get("is_primary")) or idx == 0)
+                    is_primary_item = not existing_on_disk and (
+                        bool(item_obj.get("is_primary"))
+                        if has_explicit_primary
+                        else idx == 0
                     )
 
                 if group_kind == "duplicate" and item_action in ("stage", "trash"):
@@ -1177,11 +1197,7 @@ class VerificationEngine:
                         _set_val(content, "duplicate_resolved", True)
                         _set_val(content, "duplicate_action", None)
                         _set_val(content, "is_duplicate_primary", is_primary_item)
-                    should_suffix = (
-                        (not is_primary_item)
-                        if (group_kind == "duplicate" and not existing_on_disk)
-                        else (idx > 0 or existing_on_disk)
-                    )
+                    should_suffix = existing_on_disk or (not is_primary_item)
                     if should_suffix:
                         rename_counter += 1
                         stem, ext = os.path.splitext(filename)
@@ -1194,11 +1210,7 @@ class VerificationEngine:
                 elif item_action == "keep":
                     if group_kind == "duplicate":
                         _set_val(content, "duplicate_resolved", True)
-                    keep_as_primary = (
-                        is_primary_item
-                        if group_kind == "duplicate"
-                        else (idx == 0 and not existing_on_disk)
-                    )
+                    keep_as_primary = is_primary_item
                     if keep_as_primary:
                         if group_kind == "duplicate":
                             _set_val(content, "is_duplicate", False)
