@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "6f291e6a4f86abf449024b569dd2758105593a5bbc9003f278de34992048bc85"
+    "checksum": "469247548d8ddc2b1351b2c5f44cc81f4b78dc3abc95b623fd7fce467c9198cc"
   },
   "classes": [
     {
@@ -79,6 +79,19 @@
       "name": "get_sample_corpus_items",
       "parameters": [],
       "returns": "dict[str, str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_sample_dataset_dir",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "folder"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,

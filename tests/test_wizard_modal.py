@@ -847,3 +847,37 @@ def test_wizard_proxy_input_is_masked(tmp_path):
             assert settings.PROXY == raw_proxy
 
     asyncio.run(_test())
+
+
+def test_wizard_open_playground_preserves_explicit_packs_and_staging_state(tmp_path):
+    """Explicit wizard pack choices and staging state are preserved when opening SamplePlaygroundModal."""
+    from textual.widgets import Button, Checkbox
+
+    from app.ui.modals.sample_playground import SamplePlaygroundModal
+
+    async def _test():
+        ws = tmp_path / "explicit_packs_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            modal.query_one("#chk-template-medical_health", Checkbox).value = True
+            modal.query_one("#chk-wizard-stage-disabled", Checkbox).value = True
+            await pilot.pause(0.05)
+
+            modal.query_one("#btn-open-playground", Button).press()
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, SamplePlaygroundModal)
+            pg = app.screen
+            assert pg._get_selected_pack_ids() == ["medical_health"]
+            assert (
+                pg.query_one("#chk-playground-stage-disabled", Checkbox).value is True
+            )
+
+    asyncio.run(_test())

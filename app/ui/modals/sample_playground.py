@@ -18,6 +18,7 @@ from app.core.rule_templates import get_starter_templates
 from app.core.sample_corpus import (
     commit_sample_workspace,
     get_sample_corpus_items,
+    resolve_sample_dataset_dir,
     simulate_corpus_classification,
 )
 from app.ui.heading import Heading
@@ -429,14 +430,12 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
 
     def _is_stage_disabled(self) -> bool:
         """Return True when committed starter pack rules should be staged disabled."""
-        from textual.css.query import NoMatches
-
         try:
             return bool(
                 self.query_one("#chk-playground-stage-disabled", Checkbox).value
             )
         except NoMatches:
-            return True
+            return self._initial_stage_disabled
 
     def _notify_sync(self, *, committed: bool) -> None:
         """Invoke optional synchronization callback with current playground state."""
@@ -486,11 +485,12 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
         """Apply chosen starter template packs and commit sample documents to workspace disk."""
         selected_packs = self._get_selected_pack_ids()
         stage_disabled = self._is_stage_disabled()
+        commit_dir = resolve_sample_dataset_dir(self.target_dir)
         self._clear_error()
 
         try:
             result = commit_sample_workspace(
-                self.target_dir,
+                commit_dir,
                 self.settings,
                 selected_packs,
                 stage_disabled=stage_disabled,
@@ -501,6 +501,8 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
             logger.error(f"Failed to commit sample workspace: {exc}")
             self._show_error(f"Failed to commit sample workspace: {exc}")
             return
+
+        self.target_dir = result.target_dir
 
         if result.reused_existing_files:
             self.announce(f"Using the existing sample dataset in {result.target_dir}.")

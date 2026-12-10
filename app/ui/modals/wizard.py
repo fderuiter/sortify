@@ -960,8 +960,9 @@ class WizardModal(ResponsiveModalScreen[None]):
             SamplePlaygroundModal(
                 self.settings,
                 target_dir=target_dir,
-                initial_selected_packs=self._get_selected_pack_ids(),
+                initial_selected_packs=self._get_selected_pack_ids() or None,
                 on_sync=self._sync_from_playground,
+                initial_stage_disabled=self._is_stage_disabled(),
             )
         )
 
@@ -1045,37 +1046,22 @@ class WizardModal(ResponsiveModalScreen[None]):
             except Exception:
                 pass
 
+        from app.core.sample_corpus import (
+            commit_sample_workspace,
+            resolve_sample_dataset_dir,
+        )
+
         target_dir = chosen_dir
         if gen_sample:
-            is_demo_preset = os.path.normpath(chosen_dir).endswith(
-                os.path.normpath("sandbox/demo_workspace")
-            )
             sample_fn = getattr(self.app, "_sample_dataset_dir", None)
-            if is_demo_preset or chosen_dir == self._playground_committed_dir:
+            if chosen_dir == self._playground_committed_dir:
                 sample_target = chosen_dir
             elif callable(sample_fn):
                 sample_target = sample_fn(chosen_dir)
             else:
-                if (
-                    os.path.basename(os.path.normpath(chosen_dir))
-                    == "sortify-sample-dataset"
-                ):
-                    sample_target = chosen_dir
-                else:
-                    try:
-                        with os.scandir(chosen_dir) as entries:
-                            is_empty = not any(entries)
-                    except FileNotFoundError:
-                        is_empty = True
-                    sample_target = (
-                        chosen_dir
-                        if is_empty
-                        else os.path.join(chosen_dir, "sortify-sample-dataset")
-                    )
+                sample_target = resolve_sample_dataset_dir(chosen_dir)
 
             target_dir = sample_target
-
-        from app.core.sample_corpus import commit_sample_workspace
 
         selected_packs = self._get_selected_pack_ids()
         stage_disabled = self._is_stage_disabled()
