@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "d83b0e762d5e8609e7c394f267e608c92bfdf1f3ad62e947a46abcb279ece05f"
+    "checksum": "3ee23b0c1e1eaffba24b5c85b0e849c73448f571def6cf38f0dae48bd3f9143c"
   },
   "classes": [
     {
@@ -25,7 +25,7 @@
               "name": "plan"
             },
             {
-              "annotation": "dict[str, str]",
+              "annotation": "dict[str, Any]",
               "default": null,
               "name": "selections"
             },
@@ -33,6 +33,11 @@
               "annotation": "list[dict] | None",
               "default": "None",
               "name": "groups"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "primary_overrides"
             }
           ],
           "returns": "Any"
@@ -118,6 +123,11 @@
               "annotation": "bool",
               "default": "False",
               "name": "include_resolved"
+            },
+            {
+              "annotation": "str",
+              "default": "'rename'",
+              "name": "conflict_policy"
             }
           ],
           "returns": "list[dict]"
