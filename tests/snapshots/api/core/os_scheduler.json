@@ -1,0 +1,496 @@
+{
+  "_metadata": {
+    "checksum": "bf65f1b4f620b0c345276c465720dadd92bdd0b0ee009e2e66fd0e96f6804335"
+  },
+  "classes": [],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_cli_command",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "subargs"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "settings_file"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "packaged"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "executable"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "clear_schedule",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "home_dir"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "xdg_config_home"
+        },
+        {
+          "annotation": "CommandRunner | None",
+          "default": "None",
+          "name": "runner"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "disable_autostart",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "home_dir"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "xdg_config_home"
+        },
+        {
+          "annotation": "CommandRunner | None",
+          "default": "None",
+          "name": "runner"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "enable_autostart",
+      "parameters": [
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "settings_file"
+        },
+        {
+          "annotation": "str",
+          "default": "'auto'",
+          "name": "backend"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "home_dir"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "xdg_config_home"
+        },
+        {
+          "annotation": "CommandRunner | None",
+          "default": "None",
+          "name": "runner"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "packaged"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "executable"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_autostart_status",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "home_dir"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "xdg_config_home"
+        },
+        {
+          "annotation": "CommandRunner | None",
+          "default": "None",
+          "name": "runner"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_schedule_status",
+      "parameters": [
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "home_dir"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "xdg_config_home"
+        },
+        {
+          "annotation": "CommandRunner | None",
+          "default": "None",
+          "name": "runner"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_launchd_autostart_plist",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "working_dir"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "log_dir"
+        },
+        {
+          "annotation": "str",
+          "default": "AUTOSTART_LABEL",
+          "name": "label"
+        }
+      ],
+      "returns": "bytes"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_launchd_schedule_plist",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "interval"
+        },
+        {
+          "annotation": "int",
+          "default": "2",
+          "name": "hour"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "minute"
+        },
+        {
+          "annotation": "str",
+          "default": "'sun'",
+          "name": "day"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "working_dir"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "log_dir"
+        },
+        {
+          "annotation": "str",
+          "default": "SCHEDULE_LABEL",
+          "name": "label"
+        }
+      ],
+      "returns": "bytes"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_systemd_autostart_service",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "working_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_systemd_schedule_service",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "working_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_systemd_schedule_timer",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "interval"
+        },
+        {
+          "annotation": "int",
+          "default": "2",
+          "name": "hour"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "minute"
+        },
+        {
+          "annotation": "str",
+          "default": "'sun'",
+          "name": "day"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_windows_autostart_xml",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "working_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_windows_schedule_xml",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "interval"
+        },
+        {
+          "annotation": "int",
+          "default": "2",
+          "name": "hour"
+        },
+        {
+          "annotation": "int",
+          "default": "0",
+          "name": "minute"
+        },
+        {
+          "annotation": "str",
+          "default": "'sun'",
+          "name": "day"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "working_dir"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "render_xdg_autostart_desktop",
+      "parameters": [
+        {
+          "annotation": "Sequence[str]",
+          "default": null,
+          "name": "command"
+        }
+      ],
+      "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "set_schedule",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "interval"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str",
+          "default": "'02:00'",
+          "name": "time_str"
+        },
+        {
+          "annotation": "str",
+          "default": "'sun'",
+          "name": "day"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "settings_file"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "platform"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "home_dir"
+        },
+        {
+          "annotation": "Path | None",
+          "default": "None",
+          "name": "xdg_config_home"
+        },
+        {
+          "annotation": "CommandRunner | None",
+          "default": "None",
+          "name": "runner"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "packaged"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "executable"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "validate_schedule_spec",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "interval"
+        },
+        {
+          "annotation": "str",
+          "default": "'02:00'",
+          "name": "time_str"
+        },
+        {
+          "annotation": "str",
+          "default": "'sun'",
+          "name": "day"
+        }
+      ],
+      "returns": "tuple[str, int, int, str]"
+    }
+  ]
+}

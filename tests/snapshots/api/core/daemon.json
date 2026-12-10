@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "cff9027e4e51119ad934919608d238a2f94db677392c2eafbf486810b6fa4e3f"
+    "checksum": "86367f8cdae34b0d37285aa3a451cfb1f649aaa42e5966c2f5d2ac6b5229e4a8"
   },
   "classes": [
     {
@@ -451,9 +451,73 @@
     {
       "async": false,
       "decorators": [],
+      "name": "control_all_daemons",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "action"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "float",
+          "default": "2.0",
+          "name": "timeout"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "lower_process_priority",
       "parameters": [],
       "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_watch_directories",
+      "parameters": [
+        {
+          "annotation": "Any | None",
+          "default": null,
+          "name": "settings"
+        }
+      ],
+      "returns": "list[str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "run_all_watch_directories",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "dry_run"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "flush_trash"
+        },
+        {
+          "annotation": "float",
+          "default": "0.0",
+          "name": "lock_timeout"
+        }
+      ],
+      "returns": "dict[str, Any]"
     },
     {
       "async": false,
@@ -468,6 +532,29 @@
         {
           "annotation": "Any | None",
           "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "list[str] | None",
+          "default": "None",
+          "name": "extra_args"
+        },
+        {
+          "annotation": "float",
+          "default": "10.0",
+          "name": "startup_timeout"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "start_all_daemons",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
           "name": "settings"
         },
         {

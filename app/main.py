@@ -1595,6 +1595,95 @@ def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
         print(json.dumps(_serialize_json_payload(res), indent=2))
 
 
+def _print_daemon_batch_result(result: dict[str, Any]) -> None:
+    """Print human-readable per-folder output for batch daemon commands."""
+    action = str(result.get("action", "daemon"))
+    total = int(result.get("total", 0))
+    succeeded = int(result.get("succeeded", 0))
+    skipped = int(result.get("skipped", 0))
+    failed = int(result.get("failed", 0))
+    items = result.get("results") or []
+
+    if total == 0:
+        if action in {"start", "run-all"}:
+            print("No watched directories configured in WATCH_DIRECTORIES.")
+        else:
+            print("No active or configured watchdog daemons found.")
+        return
+
+    print(
+        f"Daemon {action} --all summary: {succeeded} succeeded, {skipped} skipped, {failed} failed (total {total}):"
+    )
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        folder = item.get("base_dir", "")
+        status = str(item.get("status", "unknown")).upper()
+        pid = item.get("pid")
+        reason = item.get("reason")
+        error = item.get("error")
+        details: list[str] = []
+        if pid is not None:
+            details.append(f"PID {pid}")
+        if action == "run-all" and "moved_count" in item:
+            details.append(f"moved={item.get('moved_count', 0)}")
+        if reason:
+            details.append(str(reason))
+        if error:
+            details.append(f"error: {error}")
+        suffix = f" ({', '.join(details)})" if details else ""
+        print(f"  [{status}] {folder}{suffix}")
+
+
+def _print_autostart_result(subaction: str, res: dict[str, Any]) -> None:
+    """Print human-readable output for daemon autostart commands."""
+    enabled = bool(res.get("enabled", False))
+    backend = res.get("backend", "unknown")
+    path = res.get("path")
+    if subaction == "status":
+        state = "ENABLED" if enabled else "DISABLED"
+        print(f"Daemon Login Autostart: {state} (backend: {backend})")
+        if enabled and path:
+            print(f"  Definition: {path}")
+        if enabled and res.get("command"):
+            print(f"  Command: {' '.join(str(x) for x in res['command'])}")
+    elif subaction == "enable":
+        print(f"Enabled user-level daemon login autostart ({backend}).")
+        if path:
+            print(f"  Definition: {path}")
+    else:
+        print(f"Disabled user-level daemon login autostart ({backend}).")
+    for warn in res.get("warnings") or []:
+        print(f"  Warning: {warn}", file=sys.stderr)
+
+
+def _print_schedule_result(subaction: str, res: dict[str, Any]) -> None:
+    """Print human-readable output for daemon schedule commands."""
+    enabled = bool(res.get("enabled", False))
+    backend = res.get("backend", "unknown")
+    path = res.get("path")
+    if subaction == "status":
+        state = "ENABLED" if enabled else "DISABLED"
+        print(f"Daemon Scheduled Sweep: {state} (backend: {backend})")
+        if enabled:
+            print(
+                f"  Cadence: {res.get('interval')} (time: {res.get('time')}, day: {res.get('day')})"
+            )
+            if path:
+                print(f"  Definition: {path}")
+    elif subaction == "set":
+        print(
+            f"Scheduled user-level daemon sweep: {res.get('interval')} "
+            f"(time: {res.get('time')}, day: {res.get('day')}, backend: {backend})."
+        )
+        if path:
+            print(f"  Definition: {path}")
+    else:
+        print(f"Cleared user-level daemon scheduled sweep ({backend}).")
+    for warn in res.get("warnings") or []:
+        print(f"  Warning: {warn}", file=sys.stderr)
+
+
 def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     """Launch or send control commands to persistent directory-watching daemon."""
     import asyncio
@@ -1603,11 +1692,22 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     from pathlib import Path
 
     from app.core.daemon import (
+        control_all_daemons,
+        run_all_watch_directories,
         spawn_detached_daemon,
+        start_all_daemons,
         start_daemon,
         validate_watch_directory,
     )
     from app.core.ipc import DaemonIPCClient, list_active_daemons
+    from app.core.os_scheduler import (
+        clear_schedule,
+        disable_autostart,
+        enable_autostart,
+        get_autostart_status,
+        get_schedule_status,
+        set_schedule,
+    )
 
     apply_config_overrides(settings, args)
     json_output = bool(getattr(args, "json", False))
@@ -1621,12 +1721,17 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         "health",
         "metrics",
         "list",
+        "run-all",
+        "autostart",
+        "schedule",
     )
     known_action_set = set(known_actions)
 
     first_arg = getattr(args, "action", None)
     positional_dir = getattr(args, "directory", None)
+    extra_value = getattr(args, "value", None)
     target_flag = getattr(args, "target", None)
+    use_all = bool(getattr(args, "all", False))
 
     if not first_arg:
         emit_cli_error(
@@ -1646,6 +1751,99 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 
     action = str(first_arg)
 
+    if action == "autostart":
+        subaction = str(positional_dir or "").strip().lower()
+        if subaction not in {"enable", "disable", "status"}:
+            emit_cli_error(
+                "Error: 'daemon autostart' requires one of: enable, disable, status.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+        backend = str(getattr(args, "backend", "auto") or "auto")
+        settings_file = getattr(args, "settings_file", None)
+        try:
+            if subaction == "enable":
+                res = enable_autostart(
+                    settings,
+                    settings_file=settings_file,
+                    backend=backend,
+                )
+            elif subaction == "disable":
+                res = disable_autostart()
+            else:
+                res = get_autostart_status()
+        except (OSError, ValueError, RuntimeError) as err:
+            emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
+            return
+        if json_output:
+            sys.stdout.write(json.dumps(_serialize_json_payload(res), indent=2) + "\n")
+            sys.stdout.flush()
+            return
+        _print_autostart_result(subaction, res)
+        return
+
+    if action == "schedule":
+        subaction = str(positional_dir or "").strip().lower()
+        if subaction not in {"set", "clear", "status"}:
+            emit_cli_error(
+                "Error: 'daemon schedule' requires one of: set, clear, status.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+        settings_file = getattr(args, "settings_file", None)
+        try:
+            if subaction == "set":
+                interval = str(extra_value or "").strip()
+                if not interval:
+                    emit_cli_error(
+                        "Error: 'daemon schedule set' requires an interval (every-30m, hourly, daily, weekly).",
+                        json_mode=json_output,
+                        exit_code=1,
+                    )
+                    return
+                res = set_schedule(
+                    interval,
+                    settings,
+                    time_str=str(getattr(args, "time", "02:00") or "02:00"),
+                    day=str(getattr(args, "day", "sun") or "sun"),
+                    settings_file=settings_file,
+                )
+            elif subaction == "clear":
+                res = clear_schedule()
+            else:
+                res = get_schedule_status()
+        except (OSError, ValueError, RuntimeError) as err:
+            emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
+            return
+        if json_output:
+            sys.stdout.write(json.dumps(_serialize_json_payload(res), indent=2) + "\n")
+            sys.stdout.flush()
+            return
+        _print_schedule_result(subaction, res)
+        return
+
+    if action == "run-all":
+        _validate_headless_duplicate_mode(args, settings)
+        dry_run = bool(getattr(args, "dry_run", False))
+        flush_trash = bool(getattr(args, "flush_trash", False))
+        batch_res = run_all_watch_directories(
+            settings,
+            dry_run=dry_run,
+            flush_trash=flush_trash,
+        )
+        if json_output:
+            sys.stdout.write(
+                json.dumps(_serialize_json_payload(batch_res), indent=2) + "\n"
+            )
+            sys.stdout.flush()
+        else:
+            _print_daemon_batch_result(batch_res)
+        if int(batch_res.get("failed", 0)) > 0:
+            sys.exit(1)
+        return
+
     explicit_dir: str | None = None
     if target_flag and positional_dir:
         resolved_flag = Path(os.path.expanduser(str(target_flag))).resolve()
@@ -1662,6 +1860,62 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         explicit_dir = str(target_flag)
     elif positional_dir:
         explicit_dir = str(positional_dir)
+
+    if use_all:
+        if explicit_dir:
+            emit_cli_error(
+                "Error: Cannot combine '--all' with an explicit target directory.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+        if action == "start":
+            _validate_headless_duplicate_mode(args, settings)
+            if bool(getattr(args, "foreground", False)):
+                emit_cli_error(
+                    "Error: '--foreground' cannot be used with 'daemon start --all'.",
+                    json_mode=json_output,
+                    exit_code=1,
+                )
+                return
+            ignored_flags = collect_non_daemon_override_flags(args)
+            if ignored_flags:
+                joined = ", ".join(ignored_flags)
+                verb = "has" if len(ignored_flags) == 1 else "have"
+                print(
+                    f"Warning: {joined} {verb} no effect with 'daemon start' and will be ignored.",
+                    file=sys.stderr,
+                )
+            forwarded = _collect_daemon_forward_args(args)
+            batch_res = start_all_daemons(settings, extra_args=forwarded)
+            if json_output:
+                sys.stdout.write(
+                    json.dumps(_serialize_json_payload(batch_res), indent=2) + "\n"
+                )
+                sys.stdout.flush()
+            else:
+                _print_daemon_batch_result(batch_res)
+            if int(batch_res.get("failed", 0)) > 0:
+                sys.exit(1)
+            return
+        if action in {"stop", "pause", "resume"}:
+            batch_res = control_all_daemons(action, settings)
+            if json_output:
+                sys.stdout.write(
+                    json.dumps(_serialize_json_payload(batch_res), indent=2) + "\n"
+                )
+                sys.stdout.flush()
+            else:
+                _print_daemon_batch_result(batch_res)
+            if int(batch_res.get("failed", 0)) > 0:
+                sys.exit(1)
+            return
+        emit_cli_error(
+            f"Error: '--all' is only supported with start, stop, pause, or resume (not '{action}').",
+            json_mode=json_output,
+            exit_code=1,
+        )
+        return
 
     if action == "list":
         active = list_active_daemons(prune_stale=True)
@@ -2481,19 +2735,30 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         "action",
         nargs="?",
         default=None,
-        help="Action (start, stop, status, pause, resume, health, metrics, list)",
+        help="Action (start, stop, status, pause, resume, health, metrics, list, run-all, autostart, schedule)",
     )
     parser_daemon.add_argument(
         "directory",
         nargs="?",
         default=None,
-        help="Directory to watch or control",
+        help="Directory to watch/control, or subaction for autostart (enable|disable|status) / schedule (set|clear|status)",
+    )
+    parser_daemon.add_argument(
+        "value",
+        nargs="?",
+        default=None,
+        help="Optional subcommand value (e.g., schedule interval: every-30m, hourly, daily, weekly)",
     )
     parser_daemon.add_argument(
         "--target",
         type=str,
         default=None,
         help="Target directory to watch or control",
+    )
+    parser_daemon.add_argument(
+        "--all",
+        action="store_true",
+        help="Apply start, stop, pause, or resume across all WATCH_DIRECTORIES / active daemons",
     )
     parser_daemon.add_argument(
         "--foreground",
@@ -2504,6 +2769,36 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         "--watch",
         action="store_true",
         help="Continuously monitor status telemetry in real time",
+    )
+    parser_daemon.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview daemon run-all sweep without executing file moves",
+    )
+    parser_daemon.add_argument(
+        "--flush-trash",
+        action="store_true",
+        default=False,
+        help="Export staged duplicate copies to OS Trash during daemon run-all",
+    )
+    parser_daemon.add_argument(
+        "--time",
+        type=str,
+        default="02:00",
+        help="24-hour HH:MM time for daily or weekly daemon schedule set (default: 02:00)",
+    )
+    parser_daemon.add_argument(
+        "--day",
+        type=str,
+        default="sun",
+        help="Weekday (sun..sat) for weekly daemon schedule set (default: sun)",
+    )
+    parser_daemon.add_argument(
+        "--backend",
+        type=str,
+        choices=["auto", "systemd", "xdg"],
+        default="auto",
+        help="Linux autostart backend override (auto, systemd, xdg)",
     )
 
     # Subcommand: undo (consolidated in app.cli.undo_cli; global flags only)

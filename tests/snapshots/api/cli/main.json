@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7ba78622177b0701e6f217b906d68c843a61911aba70f50aaaf56784d186e10c"
+    "checksum": "9532b183c521f916aa94fd7ea63f05238cc027181c30d1297901573e4fd117e0"
   },
   "cli": [
     {
@@ -388,7 +388,7 @@
       "caller": "parser_daemon",
       "keywords": {
         "default": null,
-        "help": "Action (start, stop, status, pause, resume, health, metrics, list)",
+        "help": "Action (start, stop, status, pause, resume, health, metrics, list, run-all, autostart, schedule)",
         "nargs": "?"
       },
       "method": "add_argument"
@@ -400,7 +400,19 @@
       "caller": "parser_daemon",
       "keywords": {
         "default": null,
-        "help": "Directory to watch or control",
+        "help": "Directory to watch/control, or subaction for autostart (enable|disable|status) / schedule (set|clear|status)",
+        "nargs": "?"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "value"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "default": null,
+        "help": "Optional subcommand value (e.g., schedule interval: every-30m, hourly, daily, weekly)",
         "nargs": "?"
       },
       "method": "add_argument"
@@ -414,6 +426,17 @@
         "default": null,
         "help": "Target directory to watch or control",
         "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--all"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "action": "store_true",
+        "help": "Apply start, stop, pause, or resume across all WATCH_DIRECTORIES / active daemons"
       },
       "method": "add_argument"
     },
@@ -436,6 +459,70 @@
       "keywords": {
         "action": "store_true",
         "help": "Continuously monitor status telemetry in real time"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--dry-run"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "action": "store_true",
+        "help": "Preview daemon run-all sweep without executing file moves"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--flush-trash"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Export staged duplicate copies to OS Trash during daemon run-all"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--time"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "default": "02:00",
+        "help": "24-hour HH:MM time for daily or weekly daemon schedule set (default: 02:00)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--day"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "default": "sun",
+        "help": "Weekday (sun..sat) for weekly daemon schedule set (default: sun)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--backend"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "choices": [
+          "auto",
+          "systemd",
+          "xdg"
+        ],
+        "default": "auto",
+        "help": "Linux autostart backend override (auto, systemd, xdg)",
+        "type": "str"
       },
       "method": "add_argument"
     },

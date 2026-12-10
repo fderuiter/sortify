@@ -3099,3 +3099,355 @@ def start_daemon(settings: AppSettings, base_dir: str | None = None):
         if installed_sigterm and prev_sigterm is not None:
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(signal.SIGTERM, prev_sigterm)
+
+
+def resolve_watch_directories(settings: Any | None) -> list[str]:
+    """Return deduplicated normalized directory paths configured in WATCH_DIRECTORIES."""
+    from app.core.ipc import normalize_watch_path
+
+    if settings is None:
+        return []
+    configured = getattr(settings, "WATCH_DIRECTORIES", None)
+    if not isinstance(configured, (list, tuple, set)):
+        return []
+
+    seen: set[str] = set()
+    resolved: list[str] = []
+    for raw_path in configured:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        norm = normalize_watch_path(raw_path.strip())
+        key = os.path.normcase(norm)
+        if key not in seen:
+            seen.add(key)
+            resolved.append(norm)
+    return resolved
+
+
+def _summarize_batch_status(
+    succeeded: int, skipped: int, failed: int, total: int
+) -> str:
+    if total == 0:
+        return "empty"
+    if failed == 0:
+        return "ok"
+    if succeeded > 0 or skipped > 0:
+        return "partial"
+    return "failed"
+
+
+def start_all_daemons(
+    settings: Any,
+    *,
+    extra_args: list[str] | None = None,
+    startup_timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Idempotently start isolated detached watchers for all configured WATCH_DIRECTORIES."""
+    from app.core.ipc import is_process_alive, read_pid_file
+
+    watch_dirs = resolve_watch_directories(settings)
+    results: list[dict[str, Any]] = []
+    started = 0
+    skipped = 0
+    failed = 0
+
+    for raw_dir in watch_dirs:
+        try:
+            validated_dir = validate_watch_directory(raw_dir, settings)
+        except ValueError as err:
+            failed += 1
+            results.append(
+                {
+                    "base_dir": raw_dir,
+                    "status": "failed",
+                    "error": str(err),
+                }
+            )
+            continue
+
+        existing_info = read_pid_file(validated_dir)
+        if existing_info:
+            existing_pid = existing_info.get("pid")
+            if isinstance(existing_pid, int) and is_process_alive(existing_pid):
+                skipped += 1
+                results.append(
+                    {
+                        "base_dir": validated_dir,
+                        "status": "skipped",
+                        "reason": "already_running",
+                        "pid": existing_pid,
+                        "socket_path": existing_info.get("socket_path"),
+                    }
+                )
+                continue
+
+        try:
+            info = spawn_detached_daemon(
+                validated_dir,
+                settings,
+                extra_args=extra_args,
+                startup_timeout=startup_timeout,
+            )
+            started += 1
+            results.append(
+                {
+                    "base_dir": str(info.get("base_dir", validated_dir)),
+                    "status": "started",
+                    "pid": info.get("pid"),
+                    "socket_path": info.get("socket_path"),
+                }
+            )
+        except (ValueError, RuntimeError, OSError) as err:
+            failed += 1
+            results.append(
+                {
+                    "base_dir": validated_dir,
+                    "status": "failed",
+                    "error": str(err),
+                }
+            )
+
+    return {
+        "action": "start",
+        "status": _summarize_batch_status(started, skipped, failed, len(results)),
+        "total": len(results),
+        "succeeded": started,
+        "skipped": skipped,
+        "failed": failed,
+        "results": results,
+    }
+
+
+def control_all_daemons(
+    action: str,
+    settings: Any | None = None,
+    *,
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Send a lifecycle IPC action (stop, pause, resume) across all active/configured daemons."""
+    from app.core.ipc import DaemonIPCClient, list_active_daemons, normalize_watch_path
+
+    if action not in {"stop", "pause", "resume"}:
+        raise ValueError(
+            f"Unsupported batch control action '{action}'. Expected one of: stop, pause, resume."
+        )
+
+    active = list_active_daemons(prune_stale=True)
+    active_by_key: dict[str, dict[str, Any]] = {}
+    ordered_targets: list[str] = []
+    seen_keys: set[str] = set()
+
+    for entry in active:
+        base_dir = entry.get("base_dir")
+        if isinstance(base_dir, str) and base_dir:
+            norm = normalize_watch_path(base_dir)
+            key = os.path.normcase(norm)
+            active_by_key[key] = entry
+            if key not in seen_keys:
+                seen_keys.add(key)
+                ordered_targets.append(norm)
+
+    for folder in resolve_watch_directories(settings):
+        key = os.path.normcase(folder)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            ordered_targets.append(folder)
+
+    results: list[dict[str, Any]] = []
+    succeeded = 0
+    skipped = 0
+    failed = 0
+
+    for folder in ordered_targets:
+        key = os.path.normcase(folder)
+        entry = active_by_key.get(key)
+        if entry is None:
+            skipped += 1
+            results.append(
+                {
+                    "base_dir": folder,
+                    "status": "skipped",
+                    "reason": "not_running",
+                }
+            )
+            continue
+
+        pid = entry.get("pid")
+        client = DaemonIPCClient(folder)
+        try:
+            response = asyncio.run(client.send_command(action, timeout=timeout))
+            succeeded += 1
+            item: dict[str, Any] = {
+                "base_dir": folder,
+                "status": str(response.get("status", "ok")),
+                "pid": pid,
+            }
+            if "message" in response:
+                item["message"] = response["message"]
+            results.append(item)
+        except (TimeoutError, OSError, RuntimeError, ValueError) as err:
+            failed += 1
+            results.append(
+                {
+                    "base_dir": folder,
+                    "status": "failed",
+                    "pid": pid,
+                    "error": str(err),
+                }
+            )
+
+    return {
+        "action": action,
+        "status": _summarize_batch_status(succeeded, skipped, failed, len(results)),
+        "total": len(results),
+        "succeeded": succeeded,
+        "skipped": skipped,
+        "failed": failed,
+        "results": results,
+    }
+
+
+def run_all_watch_directories(
+    settings: Any,
+    *,
+    dry_run: bool = False,
+    flush_trash: bool = False,
+    lock_timeout: float = 0.0,
+) -> dict[str, Any]:
+    """Execute a single bounded sorting pass across all directories in WATCH_DIRECTORIES.
+
+    Honors per-folder ``FolderLock`` concurrency guards and per-folder scoped rules
+    (``resolve_scoped_settings``), isolating failures so one folder cannot abort others.
+    """
+    from app.core.folder_lock import FolderBusyError, FolderLock
+
+    watch_dirs = resolve_watch_directories(settings)
+    results: list[dict[str, Any]] = []
+    succeeded = 0
+    skipped = 0
+    failed = 0
+
+    for raw_dir in watch_dirs:
+        try:
+            validated_dir = validate_watch_directory(raw_dir, settings)
+        except ValueError as err:
+            failed += 1
+            results.append(
+                {
+                    "base_dir": raw_dir,
+                    "status": "failed",
+                    "error": str(err),
+                }
+            )
+            continue
+
+        app_session: AppSession | None = None
+        try:
+            with FolderLock(validated_dir, timeout=lock_timeout):
+                scoped_settings = resolve_scoped_settings(settings, validated_dir)
+                app_session = AppSession(scoped_settings, base_dir=validated_dir)
+                pipeline = SortPipeline(app_session)
+                plan = pipeline.plan()
+
+                if dry_run:
+                    succeeded += 1
+                    results.append(
+                        {
+                            "base_dir": validated_dir,
+                            "status": "dry_run",
+                            "planned_groups": len(plan)
+                            if isinstance(plan, dict)
+                            else 0,
+                        }
+                    )
+                elif not plan:
+                    succeeded += 1
+                    results.append(
+                        {
+                            "base_dir": validated_dir,
+                            "status": "ok",
+                            "moved_count": 0,
+                            "quarantined_count": 0,
+                            "staged_count": 0,
+                            "trashed_count": 0,
+                            "failed_count": 0,
+                            "message": "No files found to organize.",
+                        }
+                    )
+                else:
+                    outcome = pipeline.execute(
+                        plan,
+                        flush_trash=flush_trash,
+                        acquire_locks=False,
+                    )
+                    moved_count = len(outcome.moved)
+                    quarantined_count = len(outcome.quarantined)
+                    staged_count = len(outcome.staged)
+                    trashed_count = len(outcome.trashed)
+                    failed_count = len(outcome.failed)
+                    session_id = getattr(outcome, "session_id", None) or (
+                        (outcome.summary or {}).get("session_id")
+                        if isinstance(outcome.summary, dict)
+                        else None
+                    )
+                    if failed_count > 0:
+                        failed += 1
+                        folder_status = (
+                            "partial"
+                            if (
+                                moved_count
+                                + quarantined_count
+                                + staged_count
+                                + trashed_count
+                            )
+                            > 0
+                            else "failed"
+                        )
+                    else:
+                        succeeded += 1
+                        folder_status = "ok"
+                    results.append(
+                        {
+                            "base_dir": validated_dir,
+                            "status": folder_status,
+                            "session_id": session_id,
+                            "moved_count": moved_count,
+                            "quarantined_count": quarantined_count,
+                            "staged_count": staged_count,
+                            "trashed_count": trashed_count,
+                            "failed_count": failed_count,
+                        }
+                    )
+        except FolderBusyError as err:
+            skipped += 1
+            results.append(
+                {
+                    "base_dir": validated_dir,
+                    "status": "skipped",
+                    "reason": "folder_locked",
+                    "error": str(err),
+                }
+            )
+        except (OSError, RuntimeError, ValueError) as err:
+            failed += 1
+            results.append(
+                {
+                    "base_dir": validated_dir,
+                    "status": "failed",
+                    "error": str(err),
+                }
+            )
+        finally:
+            if app_session is not None:
+                app_session.close()
+
+    return {
+        "action": "run-all",
+        "dry_run": dry_run,
+        "status": _summarize_batch_status(succeeded, skipped, failed, len(results)),
+        "total": len(results),
+        "succeeded": succeeded,
+        "skipped": skipped,
+        "failed": failed,
+        "results": results,
+    }

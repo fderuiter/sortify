@@ -1,0 +1,843 @@
+"""Unit and integration tests for batch daemon CLI, OS autostart/schedule, and TUI controls."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from textual.widgets import Button, Checkbox, Input, Select, Static
+
+from app.config import AppSettings
+from app.core.daemon import (
+    control_all_daemons,
+    resolve_watch_directories,
+    run_all_watch_directories,
+    start_all_daemons,
+)
+from app.core.folder_lock import FolderLock
+from app.core.ipc import is_process_alive, list_active_daemons, read_pid_file
+from app.core.os_scheduler import (
+    AUTOSTART_LABEL,
+    SCHEDULE_LABEL,
+    SYSTEMD_AUTOSTART_SERVICE,
+    SYSTEMD_SCHEDULE_SERVICE,
+    SYSTEMD_SCHEDULE_TIMER,
+    WINDOWS_AUTOSTART_TASK,
+    WINDOWS_SCHEDULE_TASK,
+    XDG_AUTOSTART_DESKTOP,
+    build_cli_command,
+    clear_schedule,
+    disable_autostart,
+    enable_autostart,
+    get_autostart_status,
+    get_schedule_status,
+    set_schedule,
+    validate_schedule_spec,
+)
+from app.ui.modals.daemon import DaemonWatchManagerModal
+from app.ui.tui import AutoSorterTUI
+
+pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
+
+
+def _run_cli(
+    args: list[str],
+    *,
+    cwd: Path,
+    app_dir: Path,
+    extra_env: dict[str, str] | None = None,
+    timeout: float = 25.0,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["AUTOSORTER_APP_DIR"] = str(app_dir)
+    env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, "-m", "app.main", *args],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _ok_runner(recorded: list[list[str]]):
+    def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    return _run
+
+
+# ---------------------------------------------------------------------------
+# OS command builder & template generation (macOS, Linux, Windows)
+# ---------------------------------------------------------------------------
+
+
+def test_build_cli_command_packaged_and_source() -> None:
+    """build_cli_command switches cleanly between packaged binary and python -m app.main."""
+    src_cmd = build_cli_command(
+        ["daemon", "start", "--all"],
+        settings_file="/tmp/custom.json",
+        packaged=False,
+        executable="/usr/bin/python3",
+    )
+    assert src_cmd == [
+        "/usr/bin/python3",
+        "-m",
+        "app.main",
+        "daemon",
+        "start",
+        "--all",
+        "--settings-file",
+        "/tmp/custom.json",
+    ]
+
+    pkg_cmd = build_cli_command(
+        ["daemon", "run-all"],
+        packaged=True,
+        executable="/Applications/Sortify/smart-autosorter",
+    )
+    assert pkg_cmd == [
+        "/Applications/Sortify/smart-autosorter",
+        "daemon",
+        "run-all",
+    ]
+
+
+def test_validate_schedule_spec_rejects_invalid_inputs() -> None:
+    """validate_schedule_spec enforces valid intervals, 24h HH:MM times, and weekdays."""
+    assert validate_schedule_spec("daily", time_str="03:45", day="mon") == (
+        "daily",
+        3,
+        45,
+        "mon",
+    )
+    with pytest.raises(ValueError, match="Unsupported schedule interval"):
+        validate_schedule_spec("yearly")
+    with pytest.raises(ValueError, match="Invalid schedule time"):
+        validate_schedule_spec("daily", time_str="25:00")
+    with pytest.raises(ValueError, match="Invalid schedule day"):
+        validate_schedule_spec("weekly", day="funday")
+
+
+def test_macos_launchd_autostart_and_schedule(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """macOS LaunchAgent templates are valid XML plists for autostart and all schedule cadences."""
+    _ = isolated_app_dir
+    recorded: list[list[str]] = []
+    runner = _ok_runner(recorded)
+    home = tmp_path / "mac_home"
+    home.mkdir()
+
+    # Autostart enable/status/disable
+    res = enable_autostart(
+        platform="darwin",
+        home_dir=home,
+        runner=runner,
+        packaged=True,
+        executable="/usr/local/bin/smart-autosorter",
+    )
+    assert res["enabled"] is True
+    assert res["backend"] == "launchd"
+    plist_path = home / "Library" / "LaunchAgents" / f"{AUTOSTART_LABEL}.plist"
+    assert plist_path.is_file()
+    parsed = plistlib.loads(plist_path.read_bytes())
+    assert parsed["Label"] == AUTOSTART_LABEL
+    assert parsed["RunAtLoad"] is True
+    assert parsed["ProgramArguments"] == [
+        "/usr/local/bin/smart-autosorter",
+        "daemon",
+        "start",
+        "--all",
+    ]
+    assert ["launchctl", "load", "-w", str(plist_path)] in recorded
+
+    status = get_autostart_status(platform="darwin", home_dir=home)
+    assert status["enabled"] is True
+    assert status["command"] == parsed["ProgramArguments"]
+
+    dis = disable_autostart(platform="darwin", home_dir=home, runner=runner)
+    assert dis["enabled"] is False
+    assert not plist_path.exists()
+    assert ["launchctl", "unload", "-w", str(plist_path)] in recorded
+
+    # Schedule cadences
+    sched_path = home / "Library" / "LaunchAgents" / f"{SCHEDULE_LABEL}.plist"
+    for interval, expected_key, expected_val in (
+        ("every-30m", "StartInterval", 1800),
+        ("hourly", "StartCalendarInterval", {"Minute": 0}),
+        ("daily", "StartCalendarInterval", {"Hour": 4, "Minute": 15}),
+        ("weekly", "StartCalendarInterval", {"Weekday": 3, "Hour": 4, "Minute": 15}),
+    ):
+        set_res = set_schedule(
+            interval,
+            time_str="04:15",
+            day="wed",
+            platform="darwin",
+            home_dir=home,
+            runner=runner,
+            packaged=False,
+            executable="/usr/bin/python3",
+        )
+        assert set_res["enabled"] is True
+        assert set_res["interval"] == interval
+        sched_plist = plistlib.loads(sched_path.read_bytes())
+        assert sched_plist["Label"] == SCHEDULE_LABEL
+        assert sched_plist["ProgramArguments"][-2:] == ["daemon", "run-all"]
+        assert sched_plist[expected_key] == expected_val
+
+        st = get_schedule_status(platform="darwin", home_dir=home)
+        assert st["enabled"] is True
+        assert st["interval"] == interval
+
+    clr = clear_schedule(platform="darwin", home_dir=home, runner=runner)
+    assert clr["enabled"] is False
+    assert not sched_path.exists()
+
+
+def test_linux_systemd_and_xdg_autostart_and_schedule(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """Linux writes user-scope systemd units/timers and XDG .desktop entries cleanly."""
+    _ = isolated_app_dir
+    recorded: list[list[str]] = []
+    runner = _ok_runner(recorded)
+    home = tmp_path / "linux_home"
+    xdg_cfg = home / ".config"
+    home.mkdir()
+
+    # systemd autostart
+    res = enable_autostart(
+        backend="systemd",
+        platform="linux",
+        home_dir=home,
+        xdg_config_home=xdg_cfg,
+        runner=runner,
+        packaged=False,
+        executable="/usr/bin/python3",
+    )
+    assert res["enabled"] is True
+    assert res["backend"] == "systemd"
+    unit_path = xdg_cfg / "systemd" / "user" / SYSTEMD_AUTOSTART_SERVICE
+    assert unit_path.is_file()
+    unit_text = unit_path.read_text(encoding="utf-8")
+    assert "Type=oneshot" in unit_text
+    assert "daemon start --all" in unit_text
+    assert ["systemctl", "--user", "enable", SYSTEMD_AUTOSTART_SERVICE] in recorded
+
+    st = get_autostart_status(platform="linux", home_dir=home, xdg_config_home=xdg_cfg)
+    assert st["enabled"] is True
+    assert st["backend"] == "systemd"
+
+    disable_autostart(
+        platform="linux", home_dir=home, xdg_config_home=xdg_cfg, runner=runner
+    )
+    assert not unit_path.exists()
+
+    # XDG autostart fallback
+    xdg_res = enable_autostart(
+        backend="xdg",
+        platform="linux",
+        home_dir=home,
+        xdg_config_home=xdg_cfg,
+        runner=runner,
+        packaged=True,
+        executable="/opt/sortify/smart-autosorter",
+    )
+    assert xdg_res["backend"] == "xdg"
+    desktop_path = xdg_cfg / "autostart" / XDG_AUTOSTART_DESKTOP
+    assert desktop_path.is_file()
+    desktop_text = desktop_path.read_text(encoding="utf-8")
+    assert "[Desktop Entry]" in desktop_text
+    assert "daemon start --all" in desktop_text
+
+    st_xdg = get_autostart_status(
+        platform="linux", home_dir=home, xdg_config_home=xdg_cfg
+    )
+    assert st_xdg["enabled"] is True
+    assert st_xdg["backend"] == "xdg"
+
+    disable_autostart(
+        platform="linux", home_dir=home, xdg_config_home=xdg_cfg, runner=runner
+    )
+    assert not desktop_path.exists()
+
+    # systemd schedule timer
+    set_res = set_schedule(
+        "weekly",
+        time_str="05:30",
+        day="fri",
+        platform="linux",
+        home_dir=home,
+        xdg_config_home=xdg_cfg,
+        runner=runner,
+        packaged=False,
+        executable="/usr/bin/python3",
+    )
+    assert set_res["enabled"] is True
+    timer_path = xdg_cfg / "systemd" / "user" / SYSTEMD_SCHEDULE_TIMER
+    svc_path = xdg_cfg / "systemd" / "user" / SYSTEMD_SCHEDULE_SERVICE
+    assert timer_path.is_file()
+    assert svc_path.is_file()
+    assert "OnCalendar=Fri *-*-* 05:30:00" in timer_path.read_text(encoding="utf-8")
+    assert "daemon run-all" in svc_path.read_text(encoding="utf-8")
+    assert [
+        "systemctl",
+        "--user",
+        "enable",
+        "--now",
+        SYSTEMD_SCHEDULE_TIMER,
+    ] in recorded
+
+    sched_st = get_schedule_status(
+        platform="linux", home_dir=home, xdg_config_home=xdg_cfg
+    )
+    assert sched_st["enabled"] is True
+    assert sched_st["interval"] == "weekly"
+    assert sched_st["time"] == "05:30"
+    assert sched_st["day"] == "fri"
+
+    clear_schedule(
+        platform="linux", home_dir=home, xdg_config_home=xdg_cfg, runner=runner
+    )
+    assert not timer_path.exists()
+    assert not svc_path.exists()
+
+
+def test_windows_task_scheduler_autostart_and_schedule(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """Windows generates least-privilege Task Scheduler XML and invokes schtasks.exe."""
+    _ = isolated_app_dir
+    recorded: list[list[str]] = []
+    runner = _ok_runner(recorded)
+    home = tmp_path / "win_home"
+    home.mkdir()
+
+    res = enable_autostart(
+        platform="win32",
+        home_dir=home,
+        runner=runner,
+        packaged=True,
+        executable="C:\\Sortify\\smart-autosorter.exe",
+    )
+    assert res["enabled"] is True
+    assert res["backend"] == "task_scheduler"
+    xml_path = Path(res["path"])
+    assert xml_path.is_file()
+    xml_text = xml_path.read_text(encoding="utf-16")
+    root = ET.fromstring(xml_text)
+    assert root.tag.endswith("Task")
+    assert "<LogonTrigger>" in xml_text
+    assert "<RunLevel>LeastPrivilege</RunLevel>" in xml_text
+    assert "daemon start --all" in xml_text
+    assert [
+        "schtasks",
+        "/Create",
+        "/TN",
+        WINDOWS_AUTOSTART_TASK,
+        "/XML",
+        str(xml_path),
+        "/F",
+    ] in recorded
+
+    assert get_autostart_status(platform="win32", home_dir=home)["enabled"] is True
+    disable_autostart(platform="win32", home_dir=home, runner=runner)
+    assert not xml_path.exists()
+    assert [
+        "schtasks",
+        "/Delete",
+        "/TN",
+        WINDOWS_AUTOSTART_TASK,
+        "/F",
+    ] in recorded
+
+    sched_res = set_schedule(
+        "daily",
+        time_str="02:30",
+        platform="win32",
+        home_dir=home,
+        runner=runner,
+        packaged=False,
+        executable="C:\\Python312\\python.exe",
+    )
+    assert sched_res["enabled"] is True
+    sched_xml = Path(sched_res["path"])
+    assert sched_xml.is_file()
+    sched_text = sched_xml.read_text(encoding="utf-16")
+    ET.fromstring(sched_text)
+    assert "<ScheduleByDay>" in sched_text
+    assert "<RunLevel>LeastPrivilege</RunLevel>" in sched_text
+    assert "daemon run-all" in sched_text
+    assert [
+        "schtasks",
+        "/Create",
+        "/TN",
+        WINDOWS_SCHEDULE_TASK,
+        "/XML",
+        str(sched_xml),
+        "/F",
+    ] in recorded
+
+    sched_st = get_schedule_status(platform="win32", home_dir=home)
+    assert sched_st["enabled"] is True
+    assert sched_st["interval"] == "daily"
+    assert sched_st["time"] == "02:30"
+
+    clear_schedule(platform="win32", home_dir=home, runner=runner)
+    assert not sched_xml.exists()
+
+
+# ---------------------------------------------------------------------------
+# Batch daemon core + CLI --all & run-all integration tests
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_watch_directories_deduplicates(tmp_path: Path) -> None:
+    """resolve_watch_directories normalizes and deduplicates WATCH_DIRECTORIES."""
+    d1 = tmp_path / "one"
+    d2 = tmp_path / "two"
+    d1.mkdir()
+    d2.mkdir()
+    settings = AppSettings()
+    settings.WATCH_DIRECTORIES = [str(d1), str(d2), str(d1)]
+    resolved = resolve_watch_directories(settings)
+    assert resolved == [str(d1.resolve()), str(d2.resolve())]
+
+
+def test_cli_daemon_batch_all_lifecycle_idempotent(tmp_path: Path) -> None:
+    """CLI start/pause/resume/stop --all manages multiple isolated watchers idempotently."""
+    app_dir = tmp_path / "app_state"
+    d1 = tmp_path / "watch_one"
+    d2 = tmp_path / "watch_two"
+    d1.mkdir()
+    d2.mkdir()
+
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "AI_CONSENT_GRANTED": False,
+                "WATCH_DIRECTORIES": [str(d1), str(d2)],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    try:
+        # Start d1 individually first to verify start --all skips already running watcher
+        single = _run_cli(
+            [
+                "daemon",
+                "start",
+                str(d1),
+                "--settings-file",
+                str(settings_file),
+                "--json",
+            ],
+            cwd=tmp_path,
+            app_dir=app_dir,
+        )
+        assert single.returncode == 0, single.stderr
+        d1_pid = json.loads(single.stdout)["pid"]
+
+        # Start all: d1 skipped, d2 started
+        start_all = _run_cli(
+            [
+                "daemon",
+                "start",
+                "--all",
+                "--settings-file",
+                str(settings_file),
+                "--json",
+            ],
+            cwd=tmp_path,
+            app_dir=app_dir,
+        )
+        assert start_all.returncode == 0, start_all.stderr
+        payload = json.loads(start_all.stdout)
+        assert payload["status"] == "ok"
+        assert payload["succeeded"] == 1
+        assert payload["skipped"] == 1
+        assert payload["failed"] == 0
+        by_dir = {item["base_dir"]: item for item in payload["results"]}
+        assert by_dir[str(d1.resolve())]["status"] == "skipped"
+        assert by_dir[str(d1.resolve())]["reason"] == "already_running"
+        assert by_dir[str(d1.resolve())]["pid"] == d1_pid
+        assert by_dir[str(d2.resolve())]["status"] == "started"
+
+        # Pause all
+        pause_all = _run_cli(
+            [
+                "daemon",
+                "pause",
+                "--all",
+                "--settings-file",
+                str(settings_file),
+                "--json",
+            ],
+            cwd=tmp_path,
+            app_dir=app_dir,
+        )
+        assert pause_all.returncode == 0, pause_all.stderr
+        pause_payload = json.loads(pause_all.stdout)
+        assert pause_payload["succeeded"] == 2
+        assert pause_payload["failed"] == 0
+
+        # Resume all
+        resume_all = _run_cli(
+            [
+                "daemon",
+                "resume",
+                "--all",
+                "--settings-file",
+                str(settings_file),
+                "--json",
+            ],
+            cwd=tmp_path,
+            app_dir=app_dir,
+        )
+        assert resume_all.returncode == 0, resume_all.stderr
+        resume_payload = json.loads(resume_all.stdout)
+        assert resume_payload["succeeded"] == 2
+        assert resume_payload["failed"] == 0
+
+        # Stop all
+        stop_all = _run_cli(
+            [
+                "daemon",
+                "stop",
+                "--all",
+                "--settings-file",
+                str(settings_file),
+                "--json",
+            ],
+            cwd=tmp_path,
+            app_dir=app_dir,
+        )
+        assert stop_all.returncode == 0, stop_all.stderr
+        stop_payload = json.loads(stop_all.stdout)
+        assert stop_payload["succeeded"] == 2
+        assert stop_payload["failed"] == 0
+    finally:
+        # Ensure no leaked daemon subprocesses remain if assertions fail
+        _run_cli(
+            ["daemon", "stop", "--all", "--settings-file", str(settings_file)],
+            cwd=tmp_path,
+            app_dir=app_dir,
+        )
+        assert not (
+            (info := read_pid_file(str(d1)))
+            and isinstance(info.get("pid"), int)
+            and is_process_alive(info["pid"])
+        )
+
+
+def test_cli_daemon_all_flag_validation_and_os_commands(tmp_path: Path) -> None:
+    """CLI rejects conflicting --all flags and runs autostart/schedule subcommands cleanly."""
+    app_dir = tmp_path / "app_state"
+    d1 = tmp_path / "folder"
+    d1.mkdir()
+    xdg_cfg = tmp_path / "xdg_config"
+    xdg_cfg.mkdir()
+
+    conflict = _run_cli(
+        ["daemon", "start", "--all", str(d1), "--json"],
+        cwd=tmp_path,
+        app_dir=app_dir,
+    )
+    assert conflict.returncode == 1
+    assert "Cannot combine '--all'" in conflict.stdout + conflict.stderr
+
+    fg_conflict = _run_cli(
+        ["daemon", "start", "--all", "--foreground", "--json"],
+        cwd=tmp_path,
+        app_dir=app_dir,
+    )
+    assert fg_conflict.returncode == 1
+    assert "--foreground" in fg_conflict.stdout + fg_conflict.stderr
+
+    # Test CLI autostart (using XDG backend on Linux to avoid touching host systemd)
+    env_override = {"XDG_CONFIG_HOME": str(xdg_cfg), "HOME": str(tmp_path)}
+    en = _run_cli(
+        ["daemon", "autostart", "enable", "--backend", "xdg", "--json"],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        extra_env=env_override,
+    )
+    assert en.returncode == 0, en.stderr
+    assert json.loads(en.stdout)["enabled"] is True
+
+    st = _run_cli(
+        ["daemon", "autostart", "status", "--json"],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        extra_env=env_override,
+    )
+    assert st.returncode == 0, st.stderr
+    assert json.loads(st.stdout)["enabled"] is True
+
+    dis = _run_cli(
+        ["daemon", "autostart", "disable", "--json"],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        extra_env=env_override,
+    )
+    assert dis.returncode == 0, dis.stderr
+    assert json.loads(dis.stdout)["enabled"] is False
+
+
+def test_daemon_run_all_honors_folder_lock_and_scoped_settings(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """run_all_watch_directories honors FolderLock and per-folder scoped keyword rules."""
+    _ = isolated_app_dir
+    d_locked = tmp_path / "locked_dir"
+    d_active = tmp_path / "active_dir"
+    d_locked.mkdir()
+    d_active.mkdir()
+
+    (d_locked / "invoice_locked.txt").write_text("locked invoice", encoding="utf-8")
+    (d_active / "invoice_2026.txt").write_text("active invoice", encoding="utf-8")
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = False
+    settings._settings_model.WATCH_DIRECTORIES = [str(d_locked), str(d_active)]
+    settings._settings_model.KEYWORD_RULES = {}
+    settings._settings_model.FOLDER_RULE_SCOPES = {
+        str(d_active.resolve()): {
+            "KEYWORD_RULES": {"invoice": "ScopedInvoices"},
+        }
+    }
+
+    with FolderLock(str(d_locked), timeout=0.0):
+        result = run_all_watch_directories(settings, lock_timeout=0.0)
+
+    assert result["action"] == "run-all"
+    assert result["total"] == 2
+    assert result["succeeded"] == 1
+    assert result["skipped"] == 1
+    assert result["failed"] == 0
+
+    by_dir = {item["base_dir"]: item for item in result["results"]}
+    assert by_dir[str(d_locked.resolve())]["status"] == "skipped"
+    assert by_dir[str(d_locked.resolve())]["reason"] == "folder_locked"
+    assert (d_locked / "invoice_locked.txt").exists()
+
+    assert by_dir[str(d_active.resolve())]["status"] == "ok"
+    assert by_dir[str(d_active.resolve())]["moved_count"] >= 1
+    assert (d_active / "ScopedInvoices" / "invoice_2026.txt").exists()
+
+
+# ---------------------------------------------------------------------------
+# TUI DaemonWatchManagerModal batch controls, automation & 80-col layout tests
+# ---------------------------------------------------------------------------
+
+
+async def _wait_idle(pilot: Any, modal: DaemonWatchManagerModal) -> None:
+    for _ in range(40):
+        if not modal.is_attached or not modal.is_mounted:
+            return
+        busy_banner = modal.query_one("#lbl-daemon-busy", Static)
+        workers_running = any(w.is_running for w in modal.workers)
+        if (
+            not modal.is_busy
+            and not workers_running
+            and busy_banner.has_class("hidden")
+        ):
+            break
+        await pilot.pause(0.05)
+    await pilot.pause()
+
+
+def test_tui_modal_batch_actions_automation_and_start_on_add(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """DaemonWatchManagerModal supports batch controls, autostart/schedule, and Start watcher now."""
+    _ = isolated_app_dir
+    d1 = tmp_path / "tui_one"
+    d2 = tmp_path / "tui_two"
+    d3 = tmp_path / "tui_three"
+    for d in (d1, d2, d3):
+        d.mkdir()
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = False
+    settings._settings_model.WATCH_DIRECTORIES = [str(d1), str(d2)]
+
+    auto_state = {"enabled": False}
+    sched_state: dict[str, Any] = {"enabled": False, "interval": None}
+    batch_calls: list[str] = []
+    spawn_calls: list[str] = []
+
+    def _fake_start_all(_settings: Any, **_kw: Any) -> dict[str, Any]:
+        batch_calls.append("start_all")
+        return {
+            "action": "start",
+            "status": "ok",
+            "total": 2,
+            "succeeded": 2,
+            "skipped": 0,
+            "failed": 0,
+            "results": [],
+        }
+
+    def _fake_control_all(
+        action: str, _settings: Any = None, **_kw: Any
+    ) -> dict[str, Any]:
+        batch_calls.append(f"{action}_all")
+        return {
+            "action": action,
+            "status": "ok",
+            "total": 2,
+            "succeeded": 2,
+            "skipped": 0,
+            "failed": 0,
+            "results": [],
+        }
+
+    def _fake_spawn(
+        target_dir: str, _settings: Any = None, **_kw: Any
+    ) -> dict[str, Any]:
+        spawn_calls.append(target_dir)
+        return {"status": "started", "pid": 42424, "base_dir": target_dir}
+
+    def _fake_enable_auto(_settings: Any = None, **_kw: Any) -> dict[str, Any]:
+        auto_state["enabled"] = True
+        return {"enabled": True, "backend": "systemd"}
+
+    def _fake_disable_auto(**_kw: Any) -> dict[str, Any]:
+        auto_state["enabled"] = False
+        return {"enabled": False, "backend": "systemd"}
+
+    def _fake_get_auto(**_kw: Any) -> dict[str, Any]:
+        return {"enabled": auto_state["enabled"], "backend": "systemd"}
+
+    def _fake_set_sched(
+        interval: str, _settings: Any = None, **_kw: Any
+    ) -> dict[str, Any]:
+        sched_state["enabled"] = True
+        sched_state["interval"] = interval
+        return {"enabled": True, "interval": interval, "backend": "systemd"}
+
+    def _fake_clear_sched(**_kw: Any) -> dict[str, Any]:
+        sched_state["enabled"] = False
+        sched_state["interval"] = None
+        return {"enabled": False, "interval": None, "backend": "systemd"}
+
+    def _fake_get_sched(**_kw: Any) -> dict[str, Any]:
+        return dict(sched_state)
+
+    async def _run() -> None:
+        with (
+            patch("app.core.daemon.start_all_daemons", side_effect=_fake_start_all),
+            patch("app.core.daemon.control_all_daemons", side_effect=_fake_control_all),
+            patch("app.core.daemon.spawn_detached_daemon", side_effect=_fake_spawn),
+            patch(
+                "app.core.os_scheduler.enable_autostart", side_effect=_fake_enable_auto
+            ),
+            patch(
+                "app.core.os_scheduler.disable_autostart",
+                side_effect=_fake_disable_auto,
+            ),
+            patch(
+                "app.core.os_scheduler.get_autostart_status", side_effect=_fake_get_auto
+            ),
+            patch("app.core.os_scheduler.set_schedule", side_effect=_fake_set_sched),
+            patch(
+                "app.core.os_scheduler.clear_schedule", side_effect=_fake_clear_sched
+            ),
+            patch(
+                "app.core.os_scheduler.get_schedule_status", side_effect=_fake_get_sched
+            ),
+        ):
+            app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
+            async with app.run_test(size=(80, 24)) as pilot:
+                modal = DaemonWatchManagerModal(settings=settings, current_dir=str(d1))
+                app.push_screen(modal)
+                await pilot.pause()
+                await _wait_idle(pilot, modal)
+
+                # Verify compact 80x24 layout and new widgets exist
+                assert modal.has_class("compact")
+                assert modal.region.width <= 80
+                assert modal.query_one("#btn-daemon-start-all", Button) is not None
+                assert modal.query_one("#btn-daemon-pause-all", Button) is not None
+                assert modal.query_one("#btn-daemon-resume-all", Button) is not None
+                assert modal.query_one("#btn-daemon-stop-all", Button) is not None
+
+                # Trigger Start All
+                await modal.action_start_all()
+                await _wait_idle(pilot, modal)
+                assert "start_all" in batch_calls
+
+                # Trigger Pause All, Resume All, Stop All
+                await modal.action_pause_all()
+                await _wait_idle(pilot, modal)
+                await modal.action_resume_all()
+                await _wait_idle(pilot, modal)
+                await modal.action_stop_all()
+                await _wait_idle(pilot, modal)
+                assert batch_calls == [
+                    "start_all",
+                    "pause_all",
+                    "resume_all",
+                    "stop_all",
+                ]
+
+                # Toggle OS login autostart
+                chk_auto = modal.query_one("#chk-daemon-autostart", Checkbox)
+                chk_auto.value = True
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+                assert auto_state["enabled"] is True
+
+                # Select daily schedule
+                sel_sched = modal.query_one("#select-daemon-schedule", Select)
+                sel_sched.value = "daily"
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+                assert sched_state["enabled"] is True
+                assert sched_state["interval"] == "daily"
+
+                # Add folder with "Start watcher now" checked
+                modal.query_one("#input-watch-dir", Input).value = str(d3)
+                modal.query_one("#chk-start-on-add", Checkbox).value = True
+                await modal.action_add_folder()
+                await _wait_idle(pilot, modal)
+                assert str(d3.resolve()) in spawn_calls
+                assert str(d3.resolve()) in [
+                    str(Path(p).resolve()) for p in modal._watch_dirs
+                ]
+
+    asyncio.run(_run())
+
+
+def test_start_and_control_all_empty_watch_dirs(isolated_app_dir: Path) -> None:
+    """start_all_daemons and control_all_daemons are idempotent when empty."""
+    _ = isolated_app_dir
+    settings = AppSettings()
+    settings._settings_model.WATCH_DIRECTORIES = []
+    assert list_active_daemons(prune_stale=True) == []
+
+    start_res = start_all_daemons(settings)
+    assert start_res["status"] == "empty"
+    assert start_res["total"] == 0
+
+    stop_res = control_all_daemons("stop", settings)
+    assert stop_res["status"] == "empty"
+    assert stop_res["total"] == 0
