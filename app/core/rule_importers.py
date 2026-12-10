@@ -26,6 +26,7 @@ from app.core.policy_engine import (
     VALID_MATCH_MODES,
     canonicalize_condition_node,
     summarize_policy_conditions,
+    validate_metadata_expression,
     validate_policy_conditions,
     validate_safe_regex,
 )
@@ -5617,6 +5618,10 @@ class OrganizeRuleImporter(BaseRuleImporter):
 
     _VALID_FILTER_MODES = frozenset({"all", "any", "none"})
     _UNSUPPORTED_SCRIPT_ACTIONS = frozenset({"shell", "python"})
+    _WINDOWS_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
+    _ENV_VAR_RE = re.compile(
+        r"(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)"
+    )
 
     @staticmethod
     def _contains_jinja_template(value: Any) -> bool:
@@ -5636,14 +5641,131 @@ class OrganizeRuleImporter(BaseRuleImporter):
         return False
 
     @staticmethod
-    def _normalize_extension_token(raw_ext: str) -> str:
-        """Normalize an extension filter value to lowercase leading-dot form."""
-        cleaned = str(raw_ext).strip().lower()
+    def _normalize_extension_token(
+        raw_ext: str, *, case_sensitive: bool = False
+    ) -> str:
+        """Normalize an extension filter value to leading-dot form, preserving case when requested."""
+        cleaned = str(raw_ext).strip()
+        if not case_sensitive:
+            cleaned = cleaned.lower()
         if cleaned.startswith("*"):
             cleaned = cleaned[1:]
         if cleaned and not cleaned.startswith("."):
             cleaned = f".{cleaned}"
         return cleaned
+
+    def _parse_locations(
+        self,
+        rule_entry: dict[str, Any],
+        *,
+        rule_name: str,
+        result: ImportResult,
+    ) -> tuple[bool, list[str]]:
+        """Parse ``organize`` rule ``locations`` into canonical Sortify folder scope keys.
+
+        Returns ``(True, [])`` for unscoped rules, ``(True, [scope_key, ...])`` for
+        representable location scopes, or ``(False, [])`` after recording a warning and
+        ``unsupported`` entry when the location scope cannot be safely represented.
+        """
+        from app.core.rule_scopes import normalize_folder_scope_key
+
+        def _skip(reason: str) -> tuple[bool, list[str]]:
+            result.warnings.append(f"Organize rule '{rule_name}' skipped: {reason}")
+            result.unsupported.append({"rule": rule_name, "reason": reason})
+            return False, []
+
+        if rule_entry.get("subfolders") is True:
+            return _skip(
+                "Rule option 'subfolders: true' cannot be represented in Sortify folder scopes."
+            )
+
+        has_locations = "locations" in rule_entry
+        has_location = "location" in rule_entry
+        if not has_locations and not has_location:
+            return True, []
+
+        raw_locations = (
+            rule_entry.get("locations") if has_locations else rule_entry.get("location")
+        )
+        if raw_locations is None:
+            return True, []
+
+        if self._contains_jinja_template(raw_locations):
+            return _skip(
+                "Location scope uses unsupported Jinja template syntax and cannot be represented."
+            )
+
+        entries: list[Any]
+        if isinstance(raw_locations, (str, dict)):
+            entries = [raw_locations]
+        elif isinstance(raw_locations, list):
+            if not raw_locations:
+                return _skip("Rule defines an empty 'locations' list.")
+            entries = raw_locations
+        else:
+            return _skip("Unsupported 'locations' format in organize rule.")
+
+        candidate_paths: list[str] = []
+        for entry in entries:
+            if isinstance(entry, str):
+                candidate_paths.append(entry)
+            elif isinstance(entry, dict):
+                extra_keys = [
+                    str(k)
+                    for k, v in entry.items()
+                    if str(k) != "path" and v is not None and v is not False
+                ]
+                if extra_keys:
+                    return _skip(
+                        "Unsupported location option(s) "
+                        f"({', '.join(sorted(extra_keys))}) cannot be represented in Sortify folder scopes."
+                    )
+                raw_path = entry.get("path")
+                if isinstance(raw_path, str):
+                    candidate_paths.append(raw_path)
+                elif (
+                    isinstance(raw_path, list)
+                    and raw_path
+                    and all(isinstance(item, str) for item in raw_path)
+                ):
+                    candidate_paths.extend(raw_path)
+                else:
+                    return _skip("Location mapping is missing a valid 'path' value.")
+            else:
+                return _skip("Malformed entry in organize rule 'locations'.")
+
+        scope_keys: list[str] = []
+        seen_keys: set[str] = set()
+        for raw_loc in candidate_paths:
+            loc_str = raw_loc.strip()
+            if not loc_str:
+                return _skip("Location path is empty.")
+            if any(ch in loc_str for ch in ("*", "?", "[", "]")):
+                return _skip(
+                    f"Location path '{loc_str}' uses wildcards/globs which cannot be represented as a Sortify folder scope."
+                )
+            if self._ENV_VAR_RE.search(loc_str):
+                return _skip(
+                    f"Location path '{loc_str}' uses environment variable expansion which cannot be represented reliably."
+                )
+            is_anchored = loc_str.startswith(("~", "/", "\\\\")) or bool(
+                self._WINDOWS_DRIVE_RE.match(loc_str)
+            )
+            if not is_anchored:
+                return _skip(
+                    f"Relative location path '{loc_str}' cannot be represented as an absolute Sortify folder scope."
+                )
+            try:
+                norm_key = normalize_folder_scope_key(loc_str)
+            except ValueError as exc:
+                return _skip(f"Invalid location path '{loc_str}': {exc}")
+            if norm_key not in seen_keys:
+                seen_keys.add(norm_key)
+                scope_keys.append(norm_key)
+
+        if not scope_keys:
+            return _skip("Rule defines no valid source locations.")
+        return True, scope_keys
 
     def can_import(self, file_path: str | Path) -> bool:
         """Return True if the file is a valid ``organize`` YAML rule configuration."""
@@ -5709,7 +5831,10 @@ class OrganizeRuleImporter(BaseRuleImporter):
 
         norm_exts = [
             tok
-            for tok in (self._normalize_extension_token(v) for v in values)
+            for tok in (
+                self._normalize_extension_token(v, case_sensitive=case_sensitive)
+                for v in values
+            )
             if tok and len(tok) > 1
         ]
         if not norm_exts:
@@ -6093,6 +6218,14 @@ class OrganizeRuleImporter(BaseRuleImporter):
                 result.unsupported.append({"rule": rule_name, "reason": reason})
                 continue
 
+            loc_ok, location_scopes = self._parse_locations(
+                rule_entry,
+                rule_name=rule_name,
+                result=result,
+            )
+            if not loc_ok:
+                continue
+
             filter_mode = str(rule_entry.get("filter_mode", "all")).strip().lower()
             if filter_mode not in self._VALID_FILTER_MODES:
                 reason = f"Unsupported filter_mode '{filter_mode}'."
@@ -6109,7 +6242,7 @@ class OrganizeRuleImporter(BaseRuleImporter):
 
             conditions: list[dict[str, Any]] = []
             simple_keyword: str | None = None
-            standalone_meta: tuple[str, str] | None = None
+            standalone_meta: tuple[str, str, bool] | None = None
             filter_failed = False
 
             for f_entry in raw_filters:
@@ -6195,7 +6328,7 @@ class OrganizeRuleImporter(BaseRuleImporter):
                         filter_failed = True
                         break
                     conditions.append(node)
-                elif key_lower == "size" and len(raw_filters) == 1 and not negated:
+                elif key_lower == "size" and len(raw_filters) == 1:
                     size_expr = str(f_val).strip() if isinstance(f_val, str) else ""
                     if not size_expr:
                         reason = "Unsupported size filter format."
@@ -6205,9 +6338,32 @@ class OrganizeRuleImporter(BaseRuleImporter):
                         result.unsupported.append({"rule": rule_name, "reason": reason})
                         filter_failed = True
                         break
-                    standalone_meta = ("size", size_expr)
-                elif key_lower == "duplicate" and len(raw_filters) == 1 and not negated:
-                    standalone_meta = ("duplicate", "*")
+                    try:
+                        validate_metadata_expression("size", size_expr)
+                    except ValueError as exc:
+                        reason = (
+                            f"Unsupported size filter expression '{size_expr}': {exc}"
+                        )
+                        result.warnings.append(
+                            f"Organize rule '{rule_name}' skipped: {reason}"
+                        )
+                        result.unsupported.append({"rule": rule_name, "reason": reason})
+                        filter_failed = True
+                        break
+                    standalone_meta = ("size", size_expr, negated)
+                elif key_lower == "duplicate" and len(raw_filters) == 1:
+                    if negated or filter_mode == "none":
+                        reason = (
+                            "Negated duplicate filter ('filter_mode: none' or 'not duplicate') "
+                            "is not supported by Sortify."
+                        )
+                        result.warnings.append(
+                            f"Organize rule '{rule_name}' skipped: {reason}"
+                        )
+                        result.unsupported.append({"rule": rule_name, "reason": reason})
+                        filter_failed = True
+                        break
+                    standalone_meta = ("duplicate", "*", False)
                 else:
                     reason = f"Unsupported organize filter '{raw_key}'."
                     result.warnings.append(
@@ -6228,6 +6384,33 @@ class OrganizeRuleImporter(BaseRuleImporter):
             if not parsed_actions:
                 continue
 
+            def _emit_keyword(kw_key: str, dest: str) -> None:
+                if location_scopes:
+                    table_key = (
+                        "KEYWORD_RULES" if is_enabled else "DISABLED_KEYWORD_RULES"
+                    )
+                    for scope_key in location_scopes:
+                        scope_bucket = result.folder_rule_scopes.setdefault(
+                            scope_key, {}
+                        )
+                        scope_bucket.setdefault(table_key, {})[kw_key] = dest
+                elif is_enabled:
+                    result.keyword_rules[kw_key] = dest
+                else:
+                    result.disabled_keyword_rules[kw_key] = dest
+
+            def _emit_policy(pol: dict[str, Any]) -> None:
+                if location_scopes:
+                    for scope_key in location_scopes:
+                        scope_bucket = result.folder_rule_scopes.setdefault(
+                            scope_key, {}
+                        )
+                        scope_bucket.setdefault("POLICIES", []).append(
+                            copy.deepcopy(pol)
+                        )
+                else:
+                    result.policies.append(pol)
+
             for act_kind, target_path in parsed_actions:
                 if (
                     simple_keyword is not None
@@ -6235,15 +6418,11 @@ class OrganizeRuleImporter(BaseRuleImporter):
                     and act_kind == "move"
                     and target_path
                 ):
-                    kw_lower = simple_keyword.lower()
-                    if is_enabled:
-                        result.keyword_rules[kw_lower] = target_path
-                    else:
-                        result.disabled_keyword_rules[kw_lower] = target_path
+                    _emit_keyword(simple_keyword.lower(), target_path)
                     continue
 
                 if standalone_meta is not None:
-                    meta_type, meta_expr = standalone_meta
+                    meta_type, meta_expr, meta_negated = standalone_meta
                     pol_meta: dict[str, Any] = {
                         "type": meta_type,
                         "expression": meta_expr,
@@ -6251,11 +6430,15 @@ class OrganizeRuleImporter(BaseRuleImporter):
                         "priority": 75,
                         "halting": False,
                     }
+                    if filter_mode == "none" and not meta_negated:
+                        pol_meta["match_mode"] = "none"
+                    elif meta_negated and filter_mode != "none":
+                        pol_meta["negate"] = True
                     if act_kind == "trash":
                         pol_meta["action"] = "trash"
                     if not is_enabled:
                         pol_meta["enabled"] = False
-                    result.policies.append(pol_meta)
+                    _emit_policy(pol_meta)
                     continue
 
                 effective_mode = filter_mode
@@ -6299,7 +6482,7 @@ class OrganizeRuleImporter(BaseRuleImporter):
                     pol_out["action"] = "trash"
                 if not is_enabled:
                     pol_out["enabled"] = False
-                result.policies.append(pol_out)
+                _emit_policy(pol_out)
 
         return result
 

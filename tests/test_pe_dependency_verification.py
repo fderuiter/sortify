@@ -377,6 +377,72 @@ def test_verify_pe_dependencies_enforces_loader_search_paths(tmp_path: Path):
         assert failures == [("app.exe", "hidden_dep.dll")]
 
 
+def test_verify_pe_dependencies_allows_internal_package_dll_dirs_and_blocks_arbitrary(
+    tmp_path: Path,
+):
+    """Verify _internal package DLL dirs (torch/lib, *.libs, sqlcipher3) resolve for _internal binaries while arbitrary nested dirs still fail."""
+    from scripts.windows_pe_utils import PE_MACHINE_X64
+
+    bundle = tmp_path / "pyinstaller6_bundle"
+    (bundle / "_internal" / "torch" / "lib").mkdir(parents=True)
+    (bundle / "_internal" / "torchvision").mkdir(parents=True)
+    (bundle / "_internal" / "numpy" / "_core").mkdir(parents=True)
+    (bundle / "_internal" / "numpy.libs").mkdir(parents=True)
+    (bundle / "_internal" / "sqlcipher3").mkdir(parents=True)
+    (bundle / "_internal" / "random" / "hidden").mkdir(parents=True)
+
+    (bundle / "smart-autosorter.exe").write_bytes(b"MZ_exe")
+    (bundle / "_internal" / "torch" / "_C.pyd").write_bytes(b"MZ_torch_c")
+    (bundle / "_internal" / "torch" / "lib" / "torch_cpu.dll").write_bytes(b"MZ_tcpu")
+    (bundle / "_internal" / "torchvision" / "_C.pyd").write_bytes(b"MZ_tv_c")
+    (bundle / "_internal" / "numpy" / "_core" / "_multiarray_umath.pyd").write_bytes(
+        b"MZ_np"
+    )
+    (bundle / "_internal" / "numpy.libs" / "libscipy_openblas64.dll").write_bytes(
+        b"MZ_blas"
+    )
+    (bundle / "_internal" / "sqlcipher3" / "sqlite3.dll").write_bytes(b"MZ_sql")
+    (bundle / "_internal" / "random" / "hidden" / "unregistered.dll").write_bytes(
+        b"MZ_hidden"
+    )
+
+    default_pe = _make_mock_pe(PE_MACHINE_X64, [b"kernel32.dll"])
+    valid_pe_map = {
+        "smart-autosorter.exe": _make_mock_pe(
+            PE_MACHINE_X64, [b"kernel32.dll", b"sqlite3.dll"]
+        ),
+        "_C.pyd": _make_mock_pe(PE_MACHINE_X64, [b"kernel32.dll", b"torch_cpu.dll"]),
+        "_multiarray_umath.pyd": _make_mock_pe(
+            PE_MACHINE_X64, [b"kernel32.dll", b"libscipy_openblas64.dll"]
+        ),
+    }
+
+    with patch(
+        "pefile.PE",
+        side_effect=lambda p, fast_load=True: valid_pe_map.get(
+            Path(p).name, default_pe
+        ),
+    ):
+        success, failures = verify_pe_dependencies(bundle, expected_arch="x64")
+        assert success is True
+        assert failures == []
+
+    # Arbitrary nested directory inside _internal must still fail
+    bad_pe_map = dict(valid_pe_map)
+    bad_pe_map["_multiarray_umath.pyd"] = _make_mock_pe(
+        PE_MACHINE_X64, [b"unregistered.dll"]
+    )
+    with patch(
+        "pefile.PE",
+        side_effect=lambda p, fast_load=True: bad_pe_map.get(Path(p).name, default_pe),
+    ):
+        success, failures = verify_pe_dependencies(bundle, expected_arch="x64")
+        assert success is False
+        assert failures == [
+            ("_internal/numpy/_core/_multiarray_umath.pyd", "unregistered.dll")
+        ]
+
+
 def test_windows_pe_utils_harvester_filters_arch_debug_and_pruned_dirs(tmp_path: Path):
     """Verify DLL harvester prunes disallowed redist dirs, rejects debug CRTs, and filters PE machine types before deduplicating."""
     from scripts.windows_pe_utils import (

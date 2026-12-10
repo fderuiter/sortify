@@ -617,16 +617,29 @@ def main(argv=None):
             from pathlib import Path
 
             if Path(dist_dir).is_dir():
-                print("Executing post-build PE binary dependency verification...")
+                print(
+                    "Executing post-build PE binary dependency verification...",
+                    flush=True,
+                )
                 from scripts.verify_pe_dependencies import verify_pe_dependencies
 
-                pe_success, _ = verify_pe_dependencies(
+                pe_success, pe_failures = verify_pe_dependencies(
                     Path(dist_dir),
                     allow_empty=False,
                     expected_arch="x64",
                 )
                 if not pe_success:
-                    print("Error: Post-build PE binary dependency verification failed!")
+                    print(
+                        f"Error: Post-build PE binary dependency verification failed ({len(pe_failures)} issue(s))!",
+                        flush=True,
+                    )
+                    for rel_path, issue in pe_failures[:20]:
+                        print(f"  - {rel_path}: {issue}", flush=True)
+                    if len(pe_failures) > 20:
+                        print(
+                            f"  ... and {len(pe_failures) - 20} more issue(s) (see stderr).",
+                            flush=True,
+                        )
                     sys.exit(1)
     else:
         print(

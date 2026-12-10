@@ -1999,7 +1999,14 @@ rules:
 
     res = importer.parse_file(yaml_cfg)
     assert res.source_format == "Organize YAML"
-    assert res.keyword_rules.get("invoice") == "Documents/Finance/Invoices"
+    from app.core.rule_scopes import normalize_folder_scope_key
+
+    downloads_scope = normalize_folder_scope_key("~/Downloads")
+    assert "invoice" not in res.keyword_rules
+    assert (
+        res.folder_rule_scopes[downloads_scope]["KEYWORD_RULES"]["invoice"]
+        == "Documents/Finance/Invoices"
+    )
     assert len(res.policies) == 3
 
     office_pol = next(p for p in res.policies if p["target_path"] == "Docs/Office")
@@ -2108,3 +2115,515 @@ rules:
     assert unsafe_res.keyword_rules == {}
     assert unsafe_res.policies == []
     assert any("Failed to parse Organize YAML" in w for w in unsafe_res.warnings)
+
+
+def test_organize_rule_importer_location_scoping_and_unrepresentable_locations(
+    tmp_path,
+):
+    """Verify location-scoped Organize rules are isolated to their source folder and unrepresentable scopes fail closed."""
+    from app.core.policy_engine import PolicyEngine
+    from app.core.rule_importers import OrganizeRuleImporter
+    from app.core.rule_scopes import (
+        normalize_folder_scope_key,
+        resolve_scoped_settings,
+    )
+
+    source_dir = tmp_path / "inbox"
+    other_dir = tmp_path / "other"
+    second_dir = tmp_path / "desktop"
+    source_dir.mkdir()
+    other_dir.mkdir()
+    second_dir.mkdir()
+
+    cfg = tmp_path / "scoped.yaml"
+    cfg.write_text(
+        f"""
+rules:
+  - name: "Inbox invoices"
+    locations: "{source_dir.as_posix()}"
+    filters:
+      - name: invoice
+    actions:
+      - move: "Finance/Invoices"
+
+  - name: "Multi-location trash tmp"
+    locations:
+      - "{source_dir.as_posix()}"
+      - path: "{second_dir.as_posix()}"
+    filters:
+      - extension: tmp
+    actions:
+      - trash
+
+  - name: "Glob location unsupported"
+    locations: "{source_dir.as_posix()}/*"
+    filters:
+      - extension: log
+    actions:
+      - trash
+
+  - name: "Max depth unsupported"
+    locations:
+      - path: "{source_dir.as_posix()}"
+        max_depth: 2
+    filters:
+      - extension: bak
+    actions:
+      - trash
+
+  - name: "Subfolders unsupported"
+    locations: "{source_dir.as_posix()}"
+    subfolders: true
+    filters:
+      - extension: old
+    actions:
+      - trash
+
+  - name: "Relative location unsupported"
+    locations: "relative/folder"
+    filters:
+      - extension: csv
+    actions:
+      - move: "Data"
+
+  - name: "Jinja location unsupported"
+    locations: "{source_dir.as_posix()}/{{{{ today().year }}}}"
+    filters:
+      - extension: txt
+    actions:
+      - move: "Notes"
+""",
+        encoding="utf-8",
+    )
+
+    res = OrganizeRuleImporter().parse_file(cfg)
+    assert res.keyword_rules == {}
+    assert res.policies == []
+
+    source_key = normalize_folder_scope_key(source_dir)
+    second_key = normalize_folder_scope_key(second_dir)
+    assert source_key in res.folder_rule_scopes
+    assert second_key in res.folder_rule_scopes
+    assert (
+        res.folder_rule_scopes[source_key]["KEYWORD_RULES"]["invoice"]
+        == "Finance/Invoices"
+    )
+    assert len(res.folder_rule_scopes[source_key]["POLICIES"]) == 1
+    assert len(res.folder_rule_scopes[second_key]["POLICIES"]) == 1
+
+    # Unrepresentable locations are skipped with explicit warnings and unsupported entries
+    assert len(res.unsupported) == 5
+    warnings_text = "\n".join(res.warnings).lower()
+    assert "wildcards/globs" in warnings_text
+    assert "max_depth" in warnings_text
+    assert "subfolders" in warnings_text
+    assert "relative location path" in warnings_text
+    assert "jinja" in warnings_text
+
+    # Merge into AppSettings and verify matching files outside source_dir are excluded
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    res.merge_into_settings(
+        settings, default_strategy="overwrite", import_disabled=False
+    )
+
+    scoped_inbox = resolve_scoped_settings(
+        settings, source_dir, fallback_to_global=True
+    )
+    scoped_other = resolve_scoped_settings(settings, other_dir, fallback_to_global=True)
+
+    assert scoped_inbox.KEYWORD_RULES.get("invoice") == "Finance/Invoices"
+    assert "invoice" not in scoped_other.KEYWORD_RULES
+
+    inbox_file = source_dir / "scratch.tmp"
+    other_file = other_dir / "scratch.tmp"
+    inbox_file.write_text("x", encoding="utf-8")
+    other_file.write_text("x", encoding="utf-8")
+
+    assert any(
+        PolicyEngine.match_policy(
+            p, str(inbox_file), "", None, abs_file_path=str(inbox_file)
+        )
+        for p in scoped_inbox.POLICIES
+    )
+    assert not any(
+        PolicyEngine.match_policy(
+            p, str(other_file), "", None, abs_file_path=str(other_file)
+        )
+        for p in scoped_other.POLICIES
+    )
+
+
+def test_organize_rule_importer_filter_mode_none_for_size_and_duplicate(tmp_path):
+    """Verify filter_mode: none negates standalone size policies and skips unsupported negated duplicate filters."""
+    from app.core.policy_engine import PolicyEngine
+    from app.core.rule_importers import OrganizeRuleImporter
+
+    cfg = tmp_path / "meta_none.yaml"
+    cfg.write_text(
+        """
+rules:
+  - name: "Trash small files (none > 1KB)"
+    filter_mode: none
+    filters:
+      - size: "> 1KB"
+    actions:
+      - trash
+
+  - name: "Move non-large files (not size > 1KB)"
+    filters:
+      - not size: "> 1KB"
+    actions:
+      - move: "SmallFiles"
+
+  - name: "Unsupported negated duplicate via filter_mode none"
+    filter_mode: none
+    filters:
+      - duplicate
+    actions:
+      - trash
+
+  - name: "Unsupported negated duplicate via not prefix"
+    filters:
+      - not duplicate
+    actions:
+      - trash
+
+  - name: "Positive duplicate rule"
+    filter_mode: all
+    filters:
+      - duplicate
+    actions:
+      - trash
+""",
+        encoding="utf-8",
+    )
+
+    res = OrganizeRuleImporter().parse_file(cfg)
+    assert len(res.policies) == 3
+
+    none_size_pol = next(
+        p for p in res.policies if p["type"] == "size" and p.get("action") == "trash"
+    )
+    assert none_size_pol["match_mode"] == "none"
+    assert none_size_pol["expression"] == "> 1KB"
+
+    not_size_pol = next(
+        p
+        for p in res.policies
+        if p["type"] == "size" and p["target_path"] == "SmallFiles"
+    )
+    assert not_size_pol.get("negate") is True
+
+    # Verify evaluation on both sides of the 1KB (1024 B) threshold
+    small_file = tmp_path / "small.bin"
+    large_file = tmp_path / "large.bin"
+    small_file.write_bytes(b"a" * 512)
+    large_file.write_bytes(b"b" * 2048)
+
+    assert (
+        PolicyEngine.match_policy(
+            none_size_pol, str(small_file), "", None, abs_file_path=str(small_file)
+        )
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(
+            none_size_pol, str(large_file), "", None, abs_file_path=str(large_file)
+        )
+        is False
+    )
+    assert (
+        PolicyEngine.match_policy(
+            not_size_pol, str(small_file), "", None, abs_file_path=str(small_file)
+        )
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(
+            not_size_pol, str(large_file), "", None, abs_file_path=str(large_file)
+        )
+        is False
+    )
+
+    # Only the positive duplicate policy was emitted; both negated duplicate rules were skipped with warnings
+    dup_pols = [p for p in res.policies if p["type"] == "duplicate"]
+    assert len(dup_pols) == 1
+    assert dup_pols[0].get("match_mode") != "none"
+    assert not dup_pols[0].get("negate")
+    assert len(res.unsupported) == 2
+    assert all("negated duplicate" in u["reason"].lower() for u in res.unsupported)
+    assert sum("negated duplicate" in w.lower() for w in res.warnings) == 2
+
+
+def test_organize_rule_importer_case_sensitive_extension_preserves_casing(tmp_path):
+    """Verify case-sensitive extension filters preserve token casing and match .PDF while excluding .pdf."""
+    from app.core.policy_engine import PolicyEngine
+    from app.core.rule_importers import OrganizeRuleImporter
+
+    cfg = tmp_path / "case_ext.yaml"
+    cfg.write_text(
+        """
+rules:
+  - name: "Uppercase PDF only"
+    filters:
+      - extension:
+          extensions:
+            - PDF
+          case_sensitive: true
+    actions:
+      - move: "Documents/UppercasePDF"
+
+  - name: "Case-insensitive PDF"
+    filters:
+      - extension: PDF
+    actions:
+      - move: "Documents/AnyPDF"
+""",
+        encoding="utf-8",
+    )
+
+    res = OrganizeRuleImporter().parse_file(cfg)
+    assert len(res.policies) == 2
+
+    cs_pol = next(
+        p for p in res.policies if p["target_path"] == "Documents/UppercasePDF"
+    )
+    assert cs_pol["conditions"] == [
+        {
+            "field": "extension",
+            "operator": "equals",
+            "value": ".PDF",
+            "case_sensitive": True,
+        }
+    ]
+
+    ci_pol = next(p for p in res.policies if p["target_path"] == "Documents/AnyPDF")
+    assert ci_pol["conditions"] == [
+        {
+            "field": "extension",
+            "operator": "equals",
+            "value": ".pdf",
+        }
+    ]
+
+    assert PolicyEngine.match_policy(cs_pol, "report.PDF", "", None) is True
+    assert PolicyEngine.match_policy(cs_pol, "report.pdf", "", None) is False
+    assert PolicyEngine.match_policy(ci_pol, "report.PDF", "", None) is True
+    assert PolicyEngine.match_policy(ci_pol, "report.pdf", "", None) is True
+
+
+def test_organize_rule_importer_edge_cases_and_validation(tmp_path):
+    """Cover OrganizeRuleImporter validation branches, disabled rules, name/regex/extension dicts, and malformed inputs."""
+    from app.core.rule_importers import OrganizeRuleImporter
+
+    imp = OrganizeRuleImporter()
+
+    # can_import edge cases
+    assert imp.can_import(tmp_path / "missing.yaml") is False
+    txt_file = tmp_path / "not_yaml.txt"
+    txt_file.write_text("rules: []\n", encoding="utf-8")
+    assert imp.can_import(txt_file) is False
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("rules: [\n", encoding="utf-8")
+    assert imp.can_import(bad_yaml) is False
+
+    # parse_file top-level errors
+    missing_res = imp.parse_file(tmp_path / "does_not_exist.yaml")
+    assert any("File not found" in w for w in missing_res.warnings)
+
+    non_dict = tmp_path / "list_root.yaml"
+    non_dict.write_text("- item1\n", encoding="utf-8")
+    non_dict_res = imp.parse_file(non_dict)
+    assert any("Invalid Organize YAML structure" in w for w in non_dict_res.warnings)
+
+    empty_rules = tmp_path / "empty_rules.yaml"
+    empty_rules.write_text("rules: []\n", encoding="utf-8")
+    empty_res = imp.parse_file(empty_rules)
+    assert any("contains no rules" in w for w in empty_res.warnings)
+
+    # Rich edge-case rules file
+    scoped_dir = tmp_path / "watch"
+    scoped_dir.mkdir()
+    edge_cfg = tmp_path / "edges.yaml"
+    edge_cfg.write_text(
+        f"""
+rules:
+  - "not-a-dict-entry"
+
+  - name: "Dirs target"
+    targets: dirs
+    filters:
+      - name: foo
+    actions:
+      - move: "Archive"
+
+  - name: "Bad filter mode"
+    filter_mode: xor
+    filters:
+      - name: foo
+    actions:
+      - move: "Archive"
+
+  - name: "No filters"
+    filters: []
+    actions:
+      - move: "Archive"
+
+  - name: "Malformed filter"
+    filters:
+      - a: 1
+        b: 2
+    actions:
+      - move: "Archive"
+
+  - name: "Jinja in filter"
+    filters:
+      - name: "{{{{ path.stem }}}}"
+    actions:
+      - move: "Archive"
+
+  - name: "Disabled scoped keyword"
+    enabled: false
+    locations:
+      - path:
+          - "{scoped_dir.as_posix()}"
+    filters:
+      - name: memo
+    actions:
+      - move: "Archive/Memos"
+
+  - name: "Disabled global keyword"
+    enabled: false
+    filters:
+      - name: draft
+    actions:
+      - move: "Archive/Drafts"
+
+  - name: "Glob name, list name, dict match, regex dict, negated multi-ext"
+    filter_mode: any
+    filters:
+      - name: "IMG_*.jpg"
+      - name:
+          - report
+          - summary
+      - name:
+          match: "Q[1-4]_*"
+          case_sensitive: true
+      - regex:
+          pattern: "^DOC-[0-9]+$"
+          case_sensitive: true
+      - not extension:
+          - bak
+          - swp
+    actions:
+      - move: "Sorted/Mixed"
+
+  - name: "Invalid regex"
+    filters:
+      - regex: "[unclosed"
+    actions:
+      - move: "Broken"
+
+  - name: "Empty regex"
+    filters:
+      - regex: ""
+    actions:
+      - move: "Broken"
+
+  - name: "Bad extension options"
+    filters:
+      - extension:
+          unknown_opt: true
+    actions:
+      - move: "Broken"
+
+  - name: "Bad extension format"
+    filters:
+      - extension: 123
+    actions:
+      - move: "Broken"
+
+  - name: "Empty extension"
+    filters:
+      - extension: "."
+    actions:
+      - move: "Broken"
+
+  - name: "Bad name options"
+    filters:
+      - name:
+          unsupported_key: foo
+    actions:
+      - move: "Broken"
+
+  - name: "Empty name dict"
+    filters:
+      - name:
+          case_sensitive: true
+    actions:
+      - move: "Broken"
+
+  - name: "Empty name str"
+    filters:
+      - name: "   "
+    actions:
+      - move: "Broken"
+
+  - name: "Bad size expr"
+    filters:
+      - size: "not-a-size"
+    actions:
+      - trash
+
+  - name: "Empty size"
+    filters:
+      - size: ""
+    actions:
+      - trash
+
+  - name: "Bad actions"
+    filters:
+      - extension: log
+    actions:
+      - "echo"
+      - copy: "dest/{{{{ path.name }}}}"
+      - move: ""
+      - a: 1
+        b: 2
+
+  - name: "No actions"
+    filters:
+      - extension: log
+    actions: []
+
+  - name: "Env var location"
+    locations: "$HOME/Downloads"
+    filters:
+      - extension: pdf
+    actions:
+      - move: "Docs"
+
+  - name: "Empty locations"
+    locations: []
+    filters:
+      - extension: pdf
+    actions:
+      - move: "Docs"
+""",
+        encoding="utf-8",
+    )
+
+    res = imp.parse_file(edge_cfg)
+    from app.core.rule_scopes import normalize_folder_scope_key
+
+    watch_key = normalize_folder_scope_key(scoped_dir)
+    assert res.disabled_keyword_rules == {"draft": "Archive/Drafts"}
+    assert res.folder_rule_scopes[watch_key]["DISABLED_KEYWORD_RULES"] == {
+        "memo": "Archive/Memos"
+    }
+    assert len(res.policies) == 1
+    mixed_pol = res.policies[0]
+    assert mixed_pol["match_mode"] == "any"
+    assert mixed_pol["target_path"] == "Sorted/Mixed"
+    assert len(res.warnings) >= 18
+    assert len(res.unsupported) >= 18
