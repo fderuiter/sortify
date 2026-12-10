@@ -344,7 +344,10 @@ def test_tui_model_manager_mirror_controls_and_offline_zip_hydration(tmp_path):
 
         async with app.run_test(size=(120, 36)) as pilot:
             app.action_open_model_manager()
-            await pilot.pause(0.1)
+            for _ in range(30):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, ModelManagerModal) and app.screen.is_mounted:
+                    break
 
             modal = app.screen
             assert isinstance(modal, ModelManagerModal)
@@ -393,7 +396,14 @@ def test_tui_model_manager_mirror_controls_and_offline_zip_hydration(tmp_path):
             # Hydrate offline zip directly from ModelManagerModal
             modal.query_one("#input-offline-zip", Input).value = str(zip_path)
             modal.action_hydrate_offline_zip()
-            await pilot.pause(0.1)
+            await app.workers.wait_for_complete()
+            for _ in range(30):
+                await pilot.pause(0.05)
+                if (
+                    not modal.is_busy
+                    and "hydrated" in modal.get_last_announcement().lower()
+                ):
+                    break
 
             assert (get_app_dir() / "model" / "model.onnx").is_file()
             assert inspect_local_model_bundle()["verified"] is True
