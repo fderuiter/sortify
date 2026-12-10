@@ -1506,6 +1506,30 @@ class AutoSorterTUI(
             return f"[Quarantine: {q_count} held]"
         return ""
 
+    def _get_depth_status_badge(self) -> str:
+        """Return visual scan depth badge showing skipped subfolders or active recursive depth."""
+        scan_diag = (
+            self._get_active_scan_diagnostics()
+            if hasattr(self, "_get_active_scan_diagnostics")
+            else {}
+        )
+        skipped_dirs = int((scan_diag or {}).get("max_depth") or 0)
+        raw_eff = (scan_diag or {}).get("effective_max_depth")
+        if isinstance(raw_eff, int) and not isinstance(raw_eff, bool):
+            eff_depth = raw_eff
+        else:
+            raw_cfg = getattr(self.settings, "SCAN_MAX_DEPTH", 0)
+            eff_depth = (
+                raw_cfg
+                if isinstance(raw_cfg, int) and not isinstance(raw_cfg, bool)
+                else 0
+            )
+        if skipped_dirs > 0:
+            return f"[Depth {eff_depth}: {skipped_dirs} skipped]"
+        if eff_depth > 0:
+            return f"[Depth: {eff_depth}]"
+        return ""
+
     def _collect_watched_poll_dirs(self) -> list[str]:
         """Collect deduplicated candidate directories for daemon status polling without stat calls."""
         from app.core.ipc import normalize_watch_path
@@ -1708,6 +1732,7 @@ class AutoSorterTUI(
                         clean_text = clean_text[len(badge_str) :].lstrip()
                 clean_text = re.sub(r"^\[Profile:[^\]]+\]\s*", "", clean_text)
                 clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
+                clean_text = re.sub(r"^\[Depth[^\]]*\]\s*", "", clean_text)
                 self._current_status_text = clean_text
             elif not hasattr(self, "_current_status_text"):
                 self._current_status_text = (
@@ -1719,9 +1744,16 @@ class AutoSorterTUI(
             daemon_badge = self._get_daemon_status_badge()
             profile_badge = self._get_profile_status_badge()
             quarantine_badge = self._get_quarantine_status_badge()
+            depth_badge = self._get_depth_status_badge()
             badges = " ".join(
                 b
-                for b in (ai_badge, daemon_badge, profile_badge, quarantine_badge)
+                for b in (
+                    ai_badge,
+                    daemon_badge,
+                    profile_badge,
+                    quarantine_badge,
+                    depth_badge,
+                )
                 if b
             )
             full_text = (
@@ -1841,7 +1873,7 @@ class AutoSorterTUI(
 
         if (
             self._is_character_gated_action(action, parameters)
-            and action != "open_cheat_sheet"
+            and action not in {"open_cheat_sheet", "scan_subfolders"}
             and not self._tree_has_focus()
         ):
             return False

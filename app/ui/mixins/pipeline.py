@@ -673,6 +673,23 @@ class SortPipelineMixin:
             if q_held > 0:
                 q_word = "file" if q_held == 1 else "files"
                 msg += f" {q_held} quarantined {q_word} held (Ctrl+U to review)."
+            md_skipped = int((scan_diag or {}).get("max_depth") or 0)
+            if md_skipped > 0:
+                md_word = "subfolder" if md_skipped == 1 else "subfolders"
+                md_files = int((scan_diag or {}).get("max_depth_files") or 0)
+                md_capped = bool((scan_diag or {}).get("max_depth_files_capped", False))
+                if md_files > 0:
+                    if md_capped:
+                        mf_str = f"{md_files}+ nested files"
+                    else:
+                        mf_word = "nested file" if md_files == 1 else "nested files"
+                        mf_str = f"{md_files} {mf_word}"
+                    msg += (
+                        f" {md_skipped} {md_word} skipped "
+                        f"({mf_str}; press [D] to scan subfolders)."
+                    )
+                else:
+                    msg += f" {md_skipped} {md_word} skipped (press [D] to scan subfolders)."
             self.call_from_thread(self.announce, msg)
         except Exception as e:
             self._handle_worker_failure(operation_kind, e)

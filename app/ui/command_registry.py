@@ -223,7 +223,7 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         action_name="action_scan_subfolders",
         bindings=(
             KeyBindingSpec("d", "scan_subfolders(True)", "Scan Subfolders", show=False),
-            KeyBindingSpec("D", "scan_subfolders(True)", "Scan Subfolders", show=False),
+            KeyBindingSpec("D", "scan_subfolders(True)", "Scan Subfolders", show=True),
         ),
         shortcut_display="d / Shift+D",
         cheat_sheet_section="Application Operations",

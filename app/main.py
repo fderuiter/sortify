@@ -791,6 +791,48 @@ def _emit_quarantine_hint_stderr(
         )
 
 
+def _emit_depth_hint_stderr(
+    scan_diagnostics: dict[str, Any] | None,
+) -> None:
+    """Print skipped-subfolder count, samples, nested-file count, and --max-depth tip to stderr."""
+    if not isinstance(scan_diagnostics, dict):
+        return
+    skipped_dirs = int(scan_diagnostics.get("max_depth") or 0)
+    if skipped_dirs <= 0:
+        return
+    samples_map = (
+        scan_diagnostics.get("samples")
+        if isinstance(scan_diagnostics.get("samples"), dict)
+        else {}
+    )
+    s_list = (samples_map or {}).get("max_depth") or []
+    nested_files = int(scan_diagnostics.get("max_depth_files") or 0)
+    nested_capped = bool(scan_diagnostics.get("max_depth_files_capped", False))
+    eff_depth = scan_diagnostics.get("effective_max_depth")
+
+    dir_noun = "subfolder" if skipped_dirs == 1 else "subfolders"
+    sample_part = f" ({', '.join(s_list)})" if s_list else ""
+    if nested_files > 0:
+        if nested_capped:
+            nested_str = f"{nested_files}+ nested files"
+        else:
+            nf_word = "nested file" if nested_files == 1 else "nested files"
+            nested_str = f"{nested_files} {nf_word}"
+        nested_part = f" containing {nested_str}"
+    else:
+        nested_part = ""
+    depth_part = (
+        f" at Max Scan Depth {eff_depth}"
+        if eff_depth is not None
+        else " due to Max Scan Depth"
+    )
+    print(
+        f"Skipped {skipped_dirs} {dir_noun}{sample_part}{nested_part}{depth_part}. "
+        "Tip: Pass --max-depth 5 to include nested subfolders.",
+        file=sys.stderr,
+    )
+
+
 def _emit_scan_filter_diagnostics_stderr(
     scan_diagnostics: dict[str, Any] | None,
 ) -> None:
@@ -866,6 +908,7 @@ def _print_plan_for_humans(
             file=sys.stderr,
         )
         _emit_quarantine_hint_stderr(scan_diagnostics)
+        _emit_depth_hint_stderr(scan_diagnostics)
     print("\n".join(lines))
     if simulation is not None:
         _emit_simulation_warnings_stderr(simulation.get("warnings"))
@@ -1247,6 +1290,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                             )
                         else:
                             _emit_quarantine_hint_stderr(scan_diagnostics)
+                        _emit_depth_hint_stderr(scan_diagnostics)
                     for source, reason in outcome.failed:
                         print(f"  Failed: {source}: {reason}", file=sys.stderr)
                     if not quiet and outcome.failed and recovery_hint:

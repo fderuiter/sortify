@@ -2687,9 +2687,10 @@ def test_footer_shows_core_workflow_shortcuts_only():
         "open_quarantine_vault",
         "execute_sort",
         "select_dir",
+        "scan_subfolders(True)",
         "quit",
     } <= shown
-    assert len(shown) <= 10
+    assert len(shown) <= 11
 
 
 def test_footer_renders_ctrl_k_palette_and_ignores_ctrl_p(temp_workspace):
@@ -2756,7 +2757,7 @@ def test_footer_skips_redundant_startup_recomposes_and_updates_when_bindings_cha
             return await orig_footer_recompose(self)
 
         with patch.object(Footer, "recompose", _spy_recompose):
-            async with app.run_test(size=(140, 30)) as pilot:
+            async with app.run_test(size=(160, 30)) as pilot:
                 await pilot.pause()
                 footer = app.query_one(Footer)
                 assert len(footer.children) > 0

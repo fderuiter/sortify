@@ -1882,6 +1882,14 @@ class TreeViewMixin:
             if pid in selected_set or id(fi) in visual_ids:
                 selected_count += 1
 
+        depth_note = ""
+        if total_count > 0:
+            scan_diag = self._get_active_scan_diagnostics()
+            md_skipped = int((scan_diag or {}).get("max_depth") or 0)
+            if md_skipped > 0:
+                md_word = "subfolder" if md_skipped == 1 else "subfolders"
+                depth_note = f" · {md_skipped} {md_word} skipped [D]"
+
         query = self._get_current_search_query()
         if query:
             visible_files = (
@@ -1911,7 +1919,11 @@ class TreeViewMixin:
             lbl.update(
                 f"Sel: {selected_count} · "
                 f"Visible: {visible_count}/{total_count} ({visible_included_count} inc) · "
-                f"Plan: {included_count}/{total_count} inc"
+                f"Plan: {included_count}/{total_count} inc{depth_note}"
+            )
+        elif depth_note:
+            lbl.update(
+                f"Sel: {selected_count} · Plan: {included_count}/{total_count}{depth_note}"
             )
         else:
             lbl.update(
