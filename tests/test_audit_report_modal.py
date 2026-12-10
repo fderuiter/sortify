@@ -266,6 +266,8 @@ def test_audit_report_modal_failed_queue_table_and_retry(tmp_path):
     """Test AuditReportModal failed items table rendering and interactive retry actions."""
 
     async def _test():
+        from textual.worker import WorkerCancelled
+
         from app.core.extractor import get_file_hash
 
         src_file = tmp_path / "failed_doc.txt"
@@ -302,7 +304,17 @@ def test_audit_report_modal_failed_queue_table_and_retry(tmp_path):
             # Test Retry All action
             btn_retry_all = modal.query_one("#btn-retry-all", Button)
             btn_retry_all.press()
-            await pilot.pause()
+            for _ in range(20):
+                await pilot.pause(0.05)
+                try:
+                    await app.workers.wait_for_complete()
+                except WorkerCancelled:
+                    continue
+                await pilot.pause(0.05)
+                if not modal._retry_in_progress and not any(
+                    w.is_running for w in app.workers
+                ):
+                    break
 
             # Verify file was moved to destination
             assert dst_file.exists()
@@ -445,7 +457,19 @@ def test_audit_report_modal_literal_status_badges_on_cards_filter_and_retry(
             assert "[PASS]: 0" in before_cards
 
             modal.query_one("#btn-retry-all", Button).press()
-            await pilot.pause()
+            from textual.worker import WorkerCancelled
+
+            for _ in range(20):
+                await pilot.pause(0.05)
+                try:
+                    await app.workers.wait_for_complete()
+                except WorkerCancelled:
+                    continue
+                await pilot.pause(0.05)
+                if not modal._retry_in_progress and not any(
+                    w.is_running for w in app.workers
+                ):
+                    break
 
             after_cards = [str(card.render()) for card in modal.query(".stat-card")]
             assert after_cards == [
