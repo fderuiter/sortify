@@ -235,3 +235,61 @@ def test_real_non_slow_collection_partitions_completely_across_four_shards() -> 
     # Every xdist_group remains intact on exactly one shard
     for group_key, shards in sorted(group_to_shards.items()):
         assert len(shards) == 1, f"{group_key} split across shards {sorted(shards)}"
+
+    # Duration-aware balancing spreads TUI xdist_groups evenly across the 4 shards
+    tui_counts_per_shard = [0, 0, 0, 0]
+    for group_key, shards in group_to_shards.items():
+        if group_key.startswith("xdist_group:tui_"):
+            shard_idx = next(iter(shards))
+            tui_counts_per_shard[shard_idx - 1] += sum(
+                1 for gid in all_groups.values() if gid == group_key
+            )
+    assert max(tui_counts_per_shard) - min(tui_counts_per_shard) <= 40, (
+        f"TUI xdist_group items imbalanced across shards: {tui_counts_per_shard}"
+    )
+
+
+def test_duration_weighted_sharding_and_durations_file_loading(tmp_path: Path) -> None:
+    """Verify measured durations file overrides heuristics and balances shard weights."""
+    import json
+
+    from tests._sharding import estimate_bucket_weight, load_shard_durations
+
+    durations_path = tmp_path / "durations.json"
+    durations_path.write_text(
+        json.dumps(
+            {
+                "module:tests/test_heavy_a.py": 120.5,
+                "module:tests/test_heavy_b.py": 115.0,
+                "module:tests/test_ignored_zero.py": 0,
+                "module:tests/test_ignored_bool.py": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_shard_durations(durations_path)
+    assert loaded == {
+        "module:tests/test_heavy_a.py": 120.5,
+        "module:tests/test_heavy_b.py": 115.0,
+    }
+    assert estimate_bucket_weight("module:tests/test_heavy_a.py", 2, loaded) == 120.5
+    assert estimate_bucket_weight(
+        "xdist_group:tui_core", 10, loaded
+    ) > estimate_bucket_weight("module:tests/test_plain.py", 10, loaded)
+
+    items = [
+        _FakeItem("tests/test_heavy_a.py::test_1"),
+        _FakeItem("tests/test_heavy_b.py::test_1"),
+        _FakeItem("tests/test_fast_1.py::test_1"),
+        _FakeItem("tests/test_fast_2.py::test_1"),
+    ]
+    s1, _ = select_shard_items(items, 1, 2, bucket_durations=loaded)
+    s2, _ = select_shard_items(items, 2, 2, bucket_durations=loaded)
+    s1_ids = {i.nodeid for i in s1}
+    s2_ids = {i.nodeid for i in s2}
+    # The two heavy buckets must be placed on opposite shards
+    assert ("tests/test_heavy_a.py::test_1" in s1_ids) != (
+        "tests/test_heavy_b.py::test_1" in s1_ids
+    )
+    assert s1_ids | s2_ids == {i.nodeid for i in items}
+    assert s1_ids.isdisjoint(s2_ids)

@@ -1,0 +1,519 @@
+name: Nightly Maintenance
+
+on:
+  schedule:
+    - cron: '0 1 * * *'
+    - cron: '0 6 * * *'
+  push:
+    branches: [ main ]
+    paths:
+      - ".github/rulesets/main.json"
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Maintenance task to execute"
+        required: false
+        type: choice
+        default: "all"
+        options:
+          - "all"
+          - "cross-os-tests"
+          - "vuln-audit"
+          - "link-audit"
+          - "ruleset-audit"
+          - "ruleset-sync"
+          - "heavy-tests"
+          - "verify-offline-bundle"
+          - "refresh-readme-assets"
+      apply_ruleset:
+        description: "Apply .github/rulesets/main.json to live GitHub repository rulesets (main branch only)"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: maintenance-${{ github.event_name }}-${{ github.event.schedule || inputs.task || github.ref_name }}
+  cancel-in-progress: false
+
+# Least privilege: deny all permissions at workflow level; each job requests only what it needs.
+permissions: {}
+
+jobs:
+  cross-os-tests:
+    name: Cross-OS Full Suite & Smoke (${{ matrix.os }})
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'cross-os-tests'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+      SMOKE_TEST: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev-build"
+          sync-args: "--group dev --group build"
+
+      - name: Run Full Non-Slow Test Suite
+        run: |
+          python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto tests/
+
+      - name: CLI Smoke Tests
+        run: |
+          uv run python scripts/test_cli.py
+
+      - name: Build executable (Lite)
+        run: |
+          uv run python scripts/build.py --lite
+
+      - name: Verify compiled executable (Smoke Test)
+        run: |
+          python scripts/verify_compiled_executable.py
+
+      - name: Upload Pytest Failure Artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scheduled-pytest-failures-${{ matrix.os }}
+          path: pytest_failures.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  audit-and-stage:
+    name: Audit and Stage Vulnerability Patches
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 1 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'vuln-audit'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Run Dependency Audit and Stage Patches
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          uv run python scripts/remediate_vulnerabilities.py --stage-dir remediation-stage
+
+      - name: Upload Staged Remediation Artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remediation-stage
+          path: remediation-stage/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # GITHUB_TOKEN (issues: write) handles clean-audit auto-close and failure-only
+  # triage runs without minting an App token; scoped GitHub App tokens are minted
+  # only when publishing staged remediation PRs (or as an issues: write fallback).
+  publish-remediation:
+    name: Publish Staged Remediation PRs and Alerts
+    needs: [audit-and-stage]
+    if: ${{ always() && needs.audit-and-stage.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Download Staged Remediation Artifact
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: remediation-stage
+          path: remediation-stage
+
+      - name: Publish Signed Security PRs and Triage Alerts
+        env:
+          REMEDIATION_APP_ID: ${{ secrets.REMEDIATION_APP_ID }}
+          REMEDIATION_APP_PRIVATE_KEY: ${{ secrets.REMEDIATION_APP_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          AUDIT_JOB_STATUS: ${{ needs.audit-and-stage.result }}
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          uv run --no-sync python scripts/remediate_vulnerabilities.py \
+            --publish-from remediation-stage \
+            --audit-job-status "$AUDIT_JOB_STATUS" \
+            --require-app-token
+
+  link-audit:
+    name: Live External Link Audit
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'link-audit'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Validate Live External Links
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          uv run python scripts/validate_links.py
+
+  audit-live-ruleset:
+    name: Audit Live Main Branch Ruleset
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 1 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'ruleset-audit') && inputs.apply_ruleset != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Audit Live Ruleset Enforcement
+        id: live-audit
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          uv run --no-sync python scripts/validate_ruleset.py --live 2>&1 | tee "$RUNNER_TEMP/ruleset_audit.log"
+
+      - name: Open or Update Drift Triage Issue
+        if: steps.live-audit.outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const logPath = path.join(process.env.RUNNER_TEMP || '/tmp', 'ruleset_audit.log');
+            let auditOutput = 'Live ruleset audit failed without output.';
+            if (fs.existsSync(logPath)) {
+              const raw = fs.readFileSync(logPath, 'utf8').trim();
+              if (raw) {
+                auditOutput = raw.slice(0, 6000);
+              }
+            }
+
+            const marker = '<!-- ruleset-drift-triage -->';
+            const title = '[Governance] Main branch ruleset drift detected';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              '## Main Branch Ruleset Drift Detected',
+              '',
+              'The live GitHub repository ruleset check (`scripts/validate_ruleset.py --live`) failed against `.github/rulesets/main.json` invariants.',
+              '',
+              '### Audit Output',
+              '```text',
+              auditOutput,
+              '```',
+              '',
+              '### Recovery',
+              'Trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via `workflow_dispatch` on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to reconcile `.github/rulesets/main.json` to GitHub.',
+              '',
+              `Workflow run: ${runUrl}`,
+            ].join('\n');
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = issues.find(
+              (issue) =>
+                !issue.pull_request &&
+                (issue.title === title || (issue.body || '').includes(marker)),
+            );
+
+            if (existing) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                title,
+                body,
+              });
+              core.info(`Updated existing ruleset drift triage issue #${existing.number}.`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['needs-triage', 'bug'],
+              });
+              core.info(`Created ruleset drift triage issue #${created.data.number}.`);
+            }
+
+            core.setFailed('Live main branch ruleset enforcement check failed.');
+
+  sync-main-ruleset:
+    name: Sync Main Branch Ruleset
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'ruleset-sync' || inputs.apply_ruleset == true) && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Apply and Verify Main Branch Ruleset
+        env:
+          RULESET_SYNC_APP_ID: ${{ secrets.RULESET_SYNC_APP_ID }}
+          RULESET_SYNC_APP_PRIVATE_KEY: ${{ secrets.RULESET_SYNC_APP_PRIVATE_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          uv run --no-sync python scripts/validate_ruleset.py --apply --require-app-token
+
+  nightly-heavy-tests:
+    name: Nightly Heavy ML Tests
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'heavy-tests'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Model Weights and Assets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.autosorter/model
+            ~/.smart-autosorter/model
+            ~/.EasyOCR/model/
+            ~/.cache/huggingface
+          # No restore-keys: weights saved for another manifest must not be
+          # restored and tested as if they were the pinned ones.
+          key: model-weights-heavy-tests-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/build.py') }}
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "ml"
+          sync-args: "--group dev --extra ml"
+
+      - name: Heavy ML and Integration Tests
+        shell: bash
+        run: |
+          python scripts/run_pytest_with_failure_dump.py -m "slow" -n auto --ignore=tests/test_visual_snapshots.py --cov --cov-report=term tests/
+
+  nightly-verify-offline-bundle:
+    name: Nightly Verify Offline Bundle
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'verify-offline-bundle'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Offline Wheel Downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+          key: offline-wheels-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'uv.lock', 'scripts/prepare_offline.py') }}
+          restore-keys: |
+            offline-wheels-${{ runner.os }}-
+
+      - name: Cache ONNX Model Weights
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.autosorter/model
+            ~/.smart-autosorter/model
+          # No restore-keys: weights saved for another manifest must not be
+          # restored and packaged as if they were the pinned ones.
+          key: model-weights-offline-bundle-${{ runner.os }}-${{ hashFiles('app/core/hashes_registry.py', 'scripts/prepare_offline.py') }}
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "offline-bundle"
+          sync-args: "--no-dev"
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+            scripts/prepare_offline.py
+
+      - name: Verify Offline Manifest Matches Lockfile
+        run: |
+          uv run --no-project python scripts/prepare_offline.py --cpu --verify-lockfile
+
+      - name: Prepare Offline Bundle
+        run: |
+          uv run --frozen --no-dev python scripts/prepare_offline.py --cpu
+
+      - name: Verify Tracked Manifest Unmodified
+        run: |
+          git diff --exit-code
+
+      - name: Verify Offline Bundle Archive Exists
+        run: |
+          if [ ! -f offline_bundle.zip ]; then
+            echo "Error: offline_bundle.zip was not produced by scripts/prepare_offline.py"
+            exit 1
+          fi
+
+      - name: Install Offline Bundle
+        run: |
+          OFFLINE_STAGE="$RUNNER_TEMP/offline-install"
+          rm -rf "$OFFLINE_STAGE"
+          mkdir -p "$OFFLINE_STAGE"
+          cp offline_bundle.zip "$OFFLINE_STAGE/offline_bundle.zip"
+          (
+            cd "$OFFLINE_STAGE"
+            uv run --no-project python "$GITHUB_WORKSPACE"/scripts/install_offline.py offline-install
+          )
+          git diff --exit-code
+
+      - name: Verify Application and ML Imports in Offline Environment
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          cd "$RUNNER_TEMP/offline-install"
+          test -x .venv/bin/smart-autosorter
+          .venv/bin/smart-autosorter --smoke-test
+          .venv/bin/python - <<'PY'
+          from pathlib import Path
+          import app
+          import app.config
+          import app.core
+          import app.main
+          import easyocr
+          import llama_cpp
+          import onnxruntime
+          import torch
+          import transformers
+          from app.core.verifier import is_ml_available
+
+          venv_root = (Path.cwd() / ".venv").resolve()
+          app_path = Path(app.__file__).resolve()
+          assert app_path.is_relative_to(venv_root), f"Expected installed app inside {venv_root}, got {app_path}"
+          assert is_ml_available(), "Expected is_ml_available() to return True"
+          assert torch.cuda.is_available() is False, "Expected CPU-only PyTorch build"
+          print("Application and ML modules successfully imported from offline bundle environment!")
+          PY
+
+  refresh-readme-assets:
+    name: Refresh README Visual Assets
+    if: github.event_name == 'workflow_dispatch' && inputs.task == 'refresh-readme-assets'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Capture Deterministic README Assets
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          uv run python scripts/capture_readme_assets.py
+
+      - name: Verify Editorial Rules on Refreshed Assets
+        run: |
+          uv run python scripts/lint_readme_editorial.py
+
+      - name: Upload Refreshed Visual Assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readme-visual-assets
+          path: |
+            docs/assets/*.svg
+            docs/assets/social-preview.png
+          if-no-files-found: error
+          retention-days: 7

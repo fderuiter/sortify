@@ -20,10 +20,8 @@ on:
       - 'uv.lock'
   workflow_dispatch:
 
-# Least privilege: building runs under read-only permissions; only deploy-docs
-# requests Pages OIDC deployment permissions.
-permissions:
-  contents: read
+# Least privilege: deny all permissions at workflow level; each job requests only what it needs.
+permissions: {}
 
 jobs:
   build-docs:

@@ -1,21 +1,24 @@
-name: PR Risk Classifier
+name: PR Automation
 
-# pull_request_target runs this workflow file and the classifier from the base
-# branch, so the PR being classified cannot change how it is classified. Never
-# check out or execute the PR's head here: this job holds a write token.
+# Combines PR risk classification and serialized auto-merge into a single
+# low-noise workflow. Uses pull_request (never pull_request_target) to avoid
+# public-repo startup_failure policy blocks while still checking out
+# refs/heads/main and restricting write operations to in-repository PRs.
 on:
-  pull_request_target:
+  pull_request:
     branches: [ main ]
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
   pull_request_review:
     types: [submitted, dismissed]
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types: [completed]
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
 
-concurrency:
-  group: pr-classify-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
+# Least privilege: deny all permissions at workflow level; each job requests only what it needs.
+permissions: {}
 
 jobs:
   classify:
@@ -23,11 +26,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: >-
-      github.event_name != 'pull_request_review' || (
+      (
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      ) || (
+        github.event_name == 'pull_request_review' &&
         github.event.pull_request.base.ref == 'main' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         (github.event.action == 'dismissed' || (github.event.review.state != 'commented' && github.event.review.state != 'COMMENTED'))
       )
+    concurrency:
+      group: pr-classify-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     permissions:
       contents: read
       issues: write
@@ -349,3 +360,82 @@ jobs:
               context: 'automerge/classification',
               description: statusDescription,
             });
+
+  check-queue:
+    name: Check Eligible Pull Requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        !(github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main')
+      ) || (
+        github.event_name == 'pull_request_review' &&
+        github.event.pull_request.base.ref == 'main' &&
+        (github.event.review.state == 'approved' || github.event.review.state == 'APPROVED')
+      )
+    concurrency:
+      group: auto-merge-check-queue
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      has_eligible: ${{ steps.check-queue.outputs.has_eligible }}
+    steps:
+      # Runs the default branch's controller in read-only mode; never PR code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Check Eligible Pull Requests
+        id: check-queue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python -m scripts.auto_merge_controller --check-only
+
+  auto-merge:
+    name: Execute Serialized Auto-Merge
+    needs: [check-queue]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: needs.check-queue.outputs.has_eligible == 'true'
+    concurrency:
+      group: auto-merge-controller
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      checks: read
+      statuses: read
+    steps:
+      # Runs the default branch's controller; never PR code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run Auto-Merge Controller
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python -m scripts.auto_merge_controller

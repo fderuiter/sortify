@@ -1211,19 +1211,19 @@ def test_auto_merge_controller_workflow_uses_job_level_concurrency_and_permissio
         Path(__file__).resolve().parents[1]
         / ".github"
         / "workflows"
-        / "auto-merge-controller.yml"
+        / "pr-automation.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
 
     assert "concurrency" not in workflow, (
-        "auto-merge-controller.yml must not declare workflow-level concurrency"
+        "pr-automation.yml must not declare workflow-level concurrency"
     )
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
     triggers = workflow.get("on") or workflow.get(True) or {}
     workflow_run_cfg = triggers.get("workflow_run") or {}
-    assert workflow_run_cfg.get("workflows") == ["CI Pipeline", "PR Risk Classifier"]
+    assert workflow_run_cfg.get("workflows") == ["CI Pipeline"]
     assert workflow_run_cfg.get("types") == ["completed"]
-    assert triggers.get("schedule") == [{"cron": "*/30 * * * *"}]
+    assert triggers.get("schedule") == [{"cron": "0 */4 * * *"}]
 
     check_job = workflow["jobs"]["check-queue"]
     assert check_job["concurrency"] == {
@@ -2177,12 +2177,12 @@ updated-dependencies:
 
 
 def test_auto_merge_controller_workflow_gates_before_checkout_and_skips_dev_sync():
-    """Verify auto-merge-controller.yml isolates check-queue read-only and runs stdlib Python 3.12 without uv."""
+    """Verify pr-automation.yml isolates check-queue read-only and runs stdlib Python 3.12 without uv."""
     workflow_path = (
         Path(__file__).resolve().parents[1]
         / ".github"
         / "workflows"
-        / "auto-merge-controller.yml"
+        / "pr-automation.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     check_job = workflow["jobs"]["check-queue"]
