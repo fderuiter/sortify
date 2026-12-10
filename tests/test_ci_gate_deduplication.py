@@ -61,7 +61,7 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
     assert upload_failures_step.get("if") == "failure()"
     assert (
         upload_failures_step.get("with", {}).get("name")
-        == "pytest-failures-ubuntu-latest"
+        == "pytest-failures-shard-${{ matrix.shard }}"
     )
     assert upload_failures_step.get("with", {}).get("path") == "pytest_failures.txt"
     assert build_steps.index(fast_step) < build_steps.index(upload_failures_step), (
@@ -82,7 +82,7 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
     assert upload_mismatch_step.get("if") == "failure()"
     assert (
         upload_mismatch_step.get("with", {}).get("name")
-        == "snapshot-mismatches-ubuntu-latest"
+        == "snapshot-mismatches-shard-${{ matrix.shard }}"
     )
     assert build_steps.index(fast_step) < build_steps.index(upload_mismatch_step), (
         "'Upload Snapshot Mismatch Artifacts' must run after 'Fast Smoke Tests'"
