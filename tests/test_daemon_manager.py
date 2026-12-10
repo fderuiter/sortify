@@ -31,6 +31,26 @@ from app.ui.tui import AutoSorterTUI
 pytestmark = pytest.mark.xdist_group(name="tui_scan_daemon")
 
 
+async def _click_button_when_ready(
+    pilot,
+    modal: DaemonWatchManagerModal,
+    selector: str,
+    *,
+    max_polls: int = 30,
+) -> None:
+    """Wait until modal is idle and target button is enabled/inactive before clicking."""
+    for _ in range(max_polls):
+        btn = modal.query_one(selector, Button)
+        if not modal.is_busy and not btn.disabled and not btn.has_class("-active"):
+            break
+        await pilot.pause(0.05)
+    await pilot.click(selector)
+    for _ in range(max_polls):
+        await pilot.pause(0.05)
+        if not modal.is_busy:
+            break
+
+
 def _run_cli(
     args: list[str],
     *,
@@ -664,12 +684,10 @@ def test_daemon_watch_manager_modal_add_start_toggle_stop_remove(
                 await pilot.pause()
                 assert running_state["running"] is True
 
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert running_state["paused"] is True
 
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert running_state["paused"] is False
 
                 await pilot.click("#btn-daemon-stop")
@@ -1495,8 +1513,7 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
                 }
 
                 # Pause -> Paused: Start disabled, Stop/Toggle(Resume)/Remove enabled
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert _btn_states(modal) == {
                     "start_disabled": True,
                     "stop_disabled": False,
@@ -1506,8 +1523,7 @@ def test_daemon_watch_manager_syncs_lifecycle_buttons_across_states_and_busy_exi
                 }
 
                 # Resume -> Active: Toggle label returns to Pause
-                await pilot.click("#btn-daemon-toggle")
-                await pilot.pause(0.25)
+                await _click_button_when_ready(pilot, modal, "#btn-daemon-toggle")
                 assert _btn_states(modal) == {
                     "start_disabled": True,
                     "stop_disabled": False,

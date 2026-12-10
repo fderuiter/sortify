@@ -8,6 +8,7 @@ from textual.widgets import Button, Checkbox
 
 from app.config import AppSettings
 from app.core.rule_templates import apply_starter_templates
+from app.ui.modals.wizard import PRIVACY_GUARANTEE_ANNOUNCEMENT
 from app.ui.tui import AutoSorterTUI, SettingsModal, TemplateGalleryModal, WizardModal
 
 pytestmark = pytest.mark.xdist_group(name="tui_modals_rules")
@@ -204,8 +205,8 @@ def test_wizard_modal_switch_and_checkbox_announcements(tmp_path):
             await pilot.pause(0.05)
 
             messages = [a["message"] for a in modal.announcements]
-            assert "AI consent enabled." in messages
-            assert "AI consent disabled." in messages
+            assert f"AI consent enabled. {PRIVACY_GUARANTEE_ANNOUNCEMENT}" in messages
+            assert f"AI consent disabled. {PRIVACY_GUARANTEE_ANNOUNCEMENT}" in messages
             assert "Sample document corpus generation enabled." in messages
             assert "Sample document corpus generation disabled." in messages
             assert "Medical & Health Records template pack selected." in messages
@@ -303,13 +304,15 @@ def test_modal_rapid_back_to_back_toggles_emit_synchronous_deduplicated_announce
             sw_consent.value = True
 
             wizard_immediate = [a["message"] for a in wizard_modal.announcements]
-            assert wizard_immediate.count("AI consent disabled.") == 1
-            assert wizard_immediate.count("AI consent enabled.") == 1
+            expected_disabled = f"AI consent disabled. {PRIVACY_GUARANTEE_ANNOUNCEMENT}"
+            expected_enabled = f"AI consent enabled. {PRIVACY_GUARANTEE_ANNOUNCEMENT}"
+            assert wizard_immediate.count(expected_disabled) == 1
+            assert wizard_immediate.count(expected_enabled) == 1
 
             await pilot.pause(0.1)
             wizard_drained = [a["message"] for a in wizard_modal.announcements]
-            assert wizard_drained.count("AI consent disabled.") == 1
-            assert wizard_drained.count("AI consent enabled.") == 1
+            assert wizard_drained.count(expected_disabled) == 1
+            assert wizard_drained.count(expected_enabled) == 1
 
     asyncio.run(_test())
 

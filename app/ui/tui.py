@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events, on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, ScreenStackError
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
@@ -965,13 +965,13 @@ class AutoSorterTUI(
 
     def _show_progress_row(self, *, cancellable: bool = True) -> None:
         """Display the inline progress bar row and optional Cancel button."""
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             row = self.query_one("#progress-row", Horizontal)
             row.display = True
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             pb = self.query_one("#main-progress-bar", ProgressBar)
             pb.display = True
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             btn_cancel = self.query_one("#btn-cancel-operation", Button)
             if not self._get_cancel_event().is_set():
                 btn_cancel.label = "Cancel \\[Esc]"
@@ -980,7 +980,7 @@ class AutoSorterTUI(
 
     def _set_cancel_button_cancelling(self) -> None:
         """Switch the inline Cancel button into its cancelling state."""
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             btn_cancel = self.query_one("#btn-cancel-operation", Button)
             btn_cancel.label = "Cancelling..."
             btn_cancel.disabled = True
@@ -1046,17 +1046,19 @@ class AutoSorterTUI(
 
     def reset_progress_bar(self) -> None:
         """Reset progress bar to idle state and hide component."""
-        with contextlib.suppress(NoMatches, LookupError, RuntimeError):
+        with contextlib.suppress(
+            NoMatches, ScreenStackError, LookupError, RuntimeError
+        ):
             pb = self.query_one("#main-progress-bar", ProgressBar)
             pb.progress = 0.0
             pb.total = 100
             pb.display = False
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             btn_cancel = self.query_one("#btn-cancel-operation", Button)
             btn_cancel.label = "Cancel \\[Esc]"
             btn_cancel.disabled = False
             btn_cancel.display = False
-        with contextlib.suppress(NoMatches):
+        with contextlib.suppress(NoMatches, ScreenStackError):
             self.query_one("#progress-row", Horizontal).display = False
 
     def _update_layout(self, width: int, height: int | None = None) -> None:
@@ -1379,6 +1381,18 @@ class AutoSorterTUI(
         if session_requires_conflict_review(session_info):
             self._open_recovery_rollback_confirm(session_info)
             return None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            from app.core.session_catalog import roll_back_abandoned_session
+
+            info = {
+                **session_info,
+                "base_dir": session_info.get("base_dir") or self.base_dir,
+            }
+            outcome = roll_back_abandoned_session(self.settings, info)
+            self._on_recovery_rollback_complete(session_info, outcome)
+            return outcome
         return self._run_recovery_rollback_worker(dict(session_info))
 
     @work(thread=True, group="recovery_rollback")

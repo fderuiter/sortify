@@ -6,6 +6,7 @@ import threading
 from typing import Any
 
 from textual import work
+from textual.app import ScreenStackError
 from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static
 
@@ -228,7 +229,7 @@ class SortPipelineMixin:
                 alert_banner.remove_class("alert-critical")
                 alert_banner.remove_class("alert-warning")
                 alert_banner.update("")
-        except (NoMatches, LookupError, RuntimeError) as err:
+        except (NoMatches, ScreenStackError, LookupError, RuntimeError) as err:
             logger.debug(f"Error clearing runtime alert banner: {err}")
 
         if restore_validation and had_runtime_error:
@@ -295,7 +296,7 @@ class SortPipelineMixin:
             set_actions = getattr(alert_banner, "set_actions_visible", None)
             if callable(set_actions):
                 set_actions(True, show_retry=True)
-        except (NoMatches, LookupError, RuntimeError) as err:
+        except (NoMatches, ScreenStackError, LookupError, RuntimeError) as err:
             logger.debug(f"Error rendering worker failure alert banner: {err}")
 
         notify(summary_msg, type="error", caption=caption)

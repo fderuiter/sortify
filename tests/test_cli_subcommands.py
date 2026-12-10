@@ -795,6 +795,8 @@ def test_drop_subcommand_dest_dir_live_and_undo(tmp_path):
             str(src_dir),
             "--dest-dir",
             str(dest_dir),
+            "--max-depth",
+            "1",
             "--json",
         ],
         env=env,
