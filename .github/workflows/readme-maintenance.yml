@@ -1,0 +1,109 @@
+name: README Maintenance
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/assets/**'
+      - '.markdownlint-cli2.jsonc'
+      - 'scripts/lint_readme_editorial.py'
+      - 'scripts/capture_readme_assets.py'
+      - '.github/workflows/readme-maintenance.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/assets/**'
+      - '.markdownlint-cli2.jsonc'
+      - 'scripts/lint_readme_editorial.py'
+      - 'scripts/capture_readme_assets.py'
+      - '.github/workflows/readme-maintenance.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: readme-maintenance-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions: {}
+
+jobs:
+  readme-lint:
+    name: README Lint, Links & Quick Start
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Lint Markdown Structure
+        run: |
+          npx --yes markdownlint-cli2@0.17.2 README.md CONTRIBUTING.md SECURITY.md
+
+      - name: Run Editorial Anti-Slop and Asset Lint
+        run: |
+          uv run python scripts/lint_readme_editorial.py
+
+      - name: Validate Links and Anchors (Lychee)
+        uses: lycheeverse/lychee-action@82202e5e9c2f4ef1a55a3d02563e1cb6041e5332 # v2.4.1
+        with:
+          args: --verbose --no-progress --include-fragments --exclude-path '^docs/assets/diagrams/' README.md CONTRIBUTING.md SECURITY.md
+          fail: true
+
+      - name: Validate Executable Quick Start
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          uv run smart-autosorter --help > /dev/null
+          uv run smart-autosorter scan sandbox/dataset_golden --decline-ai-consent --no-color
+
+  refresh-assets:
+    name: Refresh README Visual Assets
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Capture Deterministic README Assets
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          uv run python scripts/capture_readme_assets.py
+
+      - name: Verify Editorial Rules on Refreshed Assets
+        run: |
+          uv run python scripts/lint_readme_editorial.py
+
+      - name: Upload Refreshed Visual Assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readme-visual-assets
+          path: |
+            docs/assets/*.svg
+            docs/assets/social-preview.png
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 120" width="440" height="120" role="img" aria-labelledby="fv-title">
+  <title id="fv-title">Encrypted Local State with SQLCipher and OS Keyring</title>
+  <style>
+    :root { --bg:#f6f8fa; --b:#d0d7de; --card:#fff; --grn:#1a7f37; --grn-bg:#e6f6ea; --cyn:#00708a; --cyn-bg:#e3f6fa; --txt:#0f172a; --mut:#475569; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0d1117; --b:#2b3645; --card:#161b22; --grn:#98e024; --grn-bg:#172e13; --cyn:#58d1eb; --cyn-bg:#0b2d36; --txt:#f0f6fc; --mut:#9fb0c3; }
+    }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; }
+    .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  </style>
+  <rect x="1" y="1" width="438" height="118" rx="10" fill="var(--bg)" stroke="var(--b)" stroke-width="1.5" />
+  <rect x="18" y="20" width="192" height="80" rx="8" fill="var(--cyn-bg)" stroke="var(--cyn)" stroke-width="1.5" />
+  <text x="30" y="45" class="m" font-size="11.5" fill="var(--cyn)">SQLCIPHER DB</text>
+  <text x="30" y="66" class="s" font-size="11" fill="var(--txt)">Encrypted text &amp; vectors</text>
+  <text x="30" y="83" class="s" font-size="11" fill="var(--mut)">OS keyring + key fallback</text>
+  <rect x="230" y="20" width="192" height="80" rx="8" fill="var(--grn-bg)" stroke="var(--grn)" stroke-width="1.5" />
+  <text x="242" y="45" class="m" font-size="11.5" fill="var(--grn)">ZERO TELEMETRY</text>
+  <text x="242" y="66" class="s" font-size="11" fill="var(--txt)">100% local processing</text>
+  <text x="242" y="83" class="m" font-size="10.5" fill="var(--mut)">--decline-ai-consent</text>
+</svg>

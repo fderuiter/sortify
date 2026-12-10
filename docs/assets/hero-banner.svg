@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">Smart AutoSorter AI Pro (Sortify) Hero Banner</title>
+  <desc id="hero-desc">Local, offline-first document organizer with rules, content clustering, and journaled undo.</desc>
+  <style>
+    :root {
+      --bg-start: #f4f8fc;
+      --bg-end: #e8f1fa;
+      --border: #c9d9ea;
+      --panel: #ffffff;
+      --panel-border: #d0deec;
+      --primary: #0178d4;
+      --primary-soft: #e1effb;
+      --accent: #c26a00;
+      --accent-soft: #fff3df;
+      --cyan: #00708a;
+      --green: #1a7f37;
+      --text-main: #0f172a;
+      --text-muted: #475569;
+      --grid: #d7e3f0;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-start: #0d1117;
+        --bg-end: #111b27;
+        --border: #263547;
+        --panel: #161b22;
+        --panel-border: #2d3c4e;
+        --primary: #58a6ff;
+        --primary-soft: #0c2d4d;
+        --accent: #ffa62b;
+        --accent-soft: #33220a;
+        --cyan: #58d1eb;
+        --green: #98e024;
+        --text-main: #f0f6fc;
+        --text-muted: #9fb0c3;
+        --grid: #1b2836;
+      }
+    }
+    .title {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-weight: 700;
+      fill: var(--text-main);
+    }
+    .subtitle {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-weight: 500;
+      fill: var(--text-muted);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-weight: 600;
+    }
+  </style>
+  <defs>
+    <linearGradient id="hero-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="var(--bg-start)" />
+      <stop offset="100%" stop-color="var(--bg-end)" />
+    </linearGradient>
+    <pattern id="hero-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="var(--grid)" stroke-width="1" opacity="0.55" />
+    </pattern>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="218" rx="16" fill="url(#hero-bg)" stroke="var(--border)" stroke-width="2" />
+  <rect x="1" y="1" width="958" height="218" rx="16" fill="url(#hero-grid)" />
+
+  <!-- Left geometric mark: folder tree converging into sorted branches -->
+  <g transform="translate(52, 46)">
+    <rect x="0" y="0" width="128" height="128" rx="22" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="2" />
+    <!-- Top folder node -->
+    <rect x="24" y="22" width="80" height="24" rx="6" fill="var(--primary)" />
+    <rect x="32" y="30" width="34" height="8" rx="4" fill="#ffffff" opacity="0.92" />
+    <circle cx="92" cy="34" r="4" fill="#ffa62b" />
+    <!-- Branch lines -->
+    <path d="M 64 46 L 64 62 M 36 62 L 92 62 M 36 62 L 36 74 M 64 62 L 64 74 M 92 62 L 92 74"
+          fill="none" stroke="var(--cyan)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <!-- Sorted leaf folders -->
+    <rect x="20" y="76" width="32" height="28" rx="6" fill="var(--primary-soft)" stroke="var(--primary)" stroke-width="2" />
+    <rect x="48" y="76" width="32" height="28" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2" />
+    <rect x="76" y="76" width="32" height="28" rx="6" fill="var(--primary-soft)" stroke="var(--green)" stroke-width="2" />
+    <line x1="27" y1="90" x2="45" y2="90" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" />
+    <line x1="55" y1="90" x2="73" y2="90" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
+    <line x1="83" y1="90" x2="101" y2="90" stroke="var(--green)" stroke-width="2.5" stroke-linecap="round" />
+  </g>
+
+  <!-- Center title and tagline -->
+  <g transform="translate(212, 74)">
+    <rect x="0" y="-28" width="146" height="22" rx="11" fill="var(--primary-soft)" stroke="var(--primary)" stroke-width="1" />
+    <text x="12" y="-13" class="mono" font-size="11" fill="var(--primary)">smart-autosorter</text>
+    <text x="0" y="26" class="title" font-size="40" letter-spacing="-0.6">Sortify AI Pro</text>
+    <text x="0" y="56" class="subtitle" font-size="16">Local, offline-first file organizer with rules, clustering, and undo.</text>
+    <!-- Compact capability pills -->
+    <g transform="translate(0, 76)">
+      <rect x="0" y="0" width="110" height="24" rx="6" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="1.2" />
+      <text x="12" y="16" class="mono" font-size="11.5" fill="var(--primary)">Textual TUI</text>
+
+      <rect x="120" y="0" width="128" height="24" rx="6" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="1.2" />
+      <text x="132" y="16" class="mono" font-size="11.5" fill="var(--accent)">10 CLI Commands</text>
+
+      <rect x="258" y="0" width="124" height="24" rx="6" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="1.2" />
+      <text x="270" y="16" class="mono" font-size="11.5" fill="var(--green)">SQLCipher Undo</text>
+    </g>
+  </g>
+
+  <!-- Right mini terminal preview card -->
+  <g transform="translate(684, 42)">
+    <rect x="0" y="0" width="234" height="136" rx="10" fill="var(--panel)" stroke="var(--panel-border)" stroke-width="1.6" />
+    <rect x="0" y="0" width="234" height="26" rx="10" fill="var(--primary-soft)" />
+    <rect x="0" y="16" width="234" height="10" fill="var(--primary-soft)" />
+    <circle cx="16" cy="13" r="4" fill="#ef4444" opacity="0.8" />
+    <circle cx="30" cy="13" r="4" fill="#f59e0b" opacity="0.8" />
+    <circle cx="44" cy="13" r="4" fill="#22c55e" opacity="0.8" />
+    <text x="62" y="17" class="mono" font-size="10.5" fill="var(--text-muted)">sortify scan</text>
+
+    <text x="14" y="48" class="mono" font-size="11" fill="var(--primary)">$ smart-autosorter scan</text>
+    <text x="14" y="68" class="mono" font-size="11" fill="var(--accent)">Finance/</text>
+    <text x="26" y="85" class="mono" font-size="10.5" fill="var(--text-muted)">q1_invoice.pdf  [rule]</text>
+    <text x="14" y="104" class="mono" font-size="11" fill="var(--cyan)">Contracts/</text>
+    <text x="26" y="121" class="mono" font-size="10.5" fill="var(--green)">dry-run OK: 0 moves</text>
+  </g>
+</svg>
