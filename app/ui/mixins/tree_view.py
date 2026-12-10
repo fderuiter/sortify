@@ -1882,6 +1882,16 @@ class TreeViewMixin:
             if pid in selected_set or id(fi) in visual_ids:
                 selected_count += 1
 
+        md_skipped = 0
+        depth_note = ""
+        if total_count > 0:
+            scan_diag = self._get_active_scan_diagnostics()
+            md_skipped = int((scan_diag or {}).get("max_depth") or 0)
+            if md_skipped > 0:
+                md_word = "subfolder" if md_skipped == 1 else "subfolders"
+                depth_note = f" · {md_skipped} {md_word} skipped [D]"
+
+        avail_width = getattr(getattr(lbl, "region", None), "width", 0) or 0
         query = self._get_current_search_query()
         if query:
             visible_files = (
@@ -1908,11 +1918,27 @@ class TreeViewMixin:
                 )
                 if not is_excl:
                     visible_included_count += 1
-            lbl.update(
+            summary_text = (
                 f"Sel: {selected_count} · "
                 f"Visible: {visible_count}/{total_count} ({visible_included_count} inc) · "
-                f"Plan: {included_count}/{total_count} inc"
+                f"Plan: {included_count}/{total_count} inc{depth_note}"
             )
+            if md_skipped > 0 and avail_width > 0 and len(summary_text) > avail_width:
+                summary_text = (
+                    f"Sel: {selected_count} · "
+                    f"Vis: {visible_count}/{total_count} · "
+                    f"{md_skipped} skipped [D]"
+                )
+            lbl.update(summary_text)
+        elif depth_note:
+            summary_text = f"Sel: {selected_count} · Plan: {included_count}/{total_count}{depth_note}"
+            if avail_width > 0 and len(summary_text) > avail_width:
+                summary_text = (
+                    f"Sel: {selected_count} · "
+                    f"{included_count}/{total_count} · "
+                    f"{md_skipped} skipped [D]"
+                )
+            lbl.update(summary_text)
         else:
             lbl.update(
                 f"Selection: {selected_count} selected · Plan: {included_count} of {total_count} included"

@@ -884,3 +884,557 @@ def test_unsaved_workspace_switch_confirmation_and_compact_a11y_geometry(
             assert inspect_tui_component(narrow_modal) == []
 
     asyncio.run(_run())
+
+
+def test_bounded_nested_file_counting_cap_and_symlink_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bounded nested-file counting stops at 500 regular files, ignores symlinks/junctions, and formats diagnostics."""
+    from app.core import scanner as scanner_mod
+    from app.core.scanner import (
+        ScanDiagnostics,
+        _count_skipped_nested_files,
+        format_scan_diagnostics_items,
+    )
+
+    # 1. Exact count with symlink and junction exclusions
+    ws = tmp_path / "symlink_ws"
+    sub = ws / "Nested_Docs"
+    (sub / "deep").mkdir(parents=True)
+    (sub / "a.txt").write_text("alpha", encoding="utf-8")
+    (sub / "b.txt").write_text("beta", encoding="utf-8")
+    (sub / "deep" / "c.txt").write_text("gamma", encoding="utf-8")
+
+    # External target for symlinks
+    ext = tmp_path / "external_target"
+    ext.mkdir()
+    (ext / "ext1.txt").write_text("external 1", encoding="utf-8")
+    (ext / "ext2.txt").write_text("external 2", encoding="utf-8")
+    try:
+        (sub / "link_dir").symlink_to(ext, target_is_directory=True)
+        (sub / "link_file.txt").symlink_to(ext / "ext1.txt")
+    except OSError:
+        pass
+
+    # Simulated Windows junction directory
+    junction_dir = sub / "FakeJunction"
+    junction_dir.mkdir()
+    (junction_dir / "j1.txt").write_text("junction child", encoding="utf-8")
+    orig_is_junction = scanner_mod.is_junction_entry
+
+    def _fake_is_junction(entry: Any) -> bool:
+        if getattr(entry, "name", "") == "FakeJunction":
+            return True
+        return orig_is_junction(entry)
+
+    monkeypatch.setattr(scanner_mod, "is_junction_entry", _fake_is_junction)
+
+    count, capped, visited = _count_skipped_nested_files(str(sub), max_files=500)
+    assert count == 3
+    assert capped is False
+    assert visited >= 3
+
+    # Direct file cap test
+    cap_count, cap_flag, cap_visited = _count_skipped_nested_files(
+        str(sub), max_files=2
+    )
+    assert cap_count == 2
+    assert cap_flag is True
+    assert cap_visited >= 2
+
+    # Direct entry cap test
+    entry_count, entry_capped, entry_visited = _count_skipped_nested_files(
+        str(sub), max_files=500, max_entries=2
+    )
+    assert entry_capped is True
+    assert entry_visited <= 2
+    assert entry_count <= 2
+
+    # Symlink root returns (0, False, 0)
+    sym_root = tmp_path / "sym_root"
+    try:
+        sym_root.symlink_to(sub, target_is_directory=True)
+        assert _count_skipped_nested_files(str(sym_root)) == (0, False, 0)
+    except OSError:
+        pass
+
+    # 2. Full scan enforces 500-file cap across multiple skipped subfolders
+    big_ws = tmp_path / "big_ws"
+    dir_a = big_ws / "Dir_A"
+    dir_b = big_ws / "Dir_B"
+    dir_a.mkdir(parents=True)
+    dir_b.mkdir(parents=True)
+    for idx in range(500):
+        (dir_a / f"f_{idx:03d}.txt").write_text("x", encoding="utf-8")
+    (dir_b / "overflow_1.txt").write_text("y", encoding="utf-8")
+    (dir_b / "overflow_2.txt").write_text("z", encoding="utf-8")
+
+    scan_filter = ScanFilter(base_dir=str(big_ws), max_depth=0)
+    assert get_files_recursively(str(big_ws), scan_filter=scan_filter) == []
+    diag = scan_filter.diagnostics.to_dict()
+    assert diag["max_depth"] == 2
+    assert diag["max_depth_files"] == 500
+    assert diag["max_depth_files_capped"] is True
+
+    items = format_scan_diagnostics_items(diag)
+    assert any("500+ nested files" in item for item in items)
+
+    # Merge preserves count and capped flag from both ScanDiagnostics and dict
+    merged = ScanDiagnostics(effective_max_depth=0)
+    merged.merge(diag)
+    merged_dict = merged.to_dict()
+    assert merged_dict["max_depth_files"] == 500
+    assert merged_dict["max_depth_files_capped"] is True
+
+    # 3. Shared per-scan entry budget stops probing skipped subtrees full of empty directories
+    empty_tree_ws = tmp_path / "empty_dirs_ws"
+    skipped_empty_a = empty_tree_ws / "Many_Empty_A"
+    skipped_empty_b = empty_tree_ws / "Many_Empty_B"
+    skipped_empty_a.mkdir(parents=True)
+    skipped_empty_b.mkdir(parents=True)
+    (empty_tree_ws / "top_level.txt").write_text("top level doc", encoding="utf-8")
+    entry_cap = scanner_mod._MAX_DEPTH_PROBE_ENTRY_CAP
+    for idx in range(entry_cap + 100):
+        (skipped_empty_a / f"empty_{idx:04d}").mkdir()
+    (skipped_empty_b / "unreached.txt").write_text(
+        "should not be probed", encoding="utf-8"
+    )
+
+    empty_filter = ScanFilter(base_dir=str(empty_tree_ws), max_depth=0)
+    discovered = get_files_recursively(str(empty_tree_ws), scan_filter=empty_filter)
+    assert len(discovered) == 1
+    assert empty_filter.diagnostics._max_depth_probe_entries <= entry_cap
+    empty_diag = empty_filter.diagnostics.to_dict()
+    assert empty_diag["max_depth"] == 2
+    assert empty_diag["max_depth_files"] == 0
+    assert empty_diag["max_depth_files_capped"] is True
+    empty_items = format_scan_diagnostics_items(empty_diag)
+    assert any("0+ nested files" in item for item in empty_items)
+
+    # 4. Shared entry budget also charges each skipped root so >1000 empty sibling dirs stay bounded
+    siblings_ws = tmp_path / "empty_siblings_ws"
+    siblings_ws.mkdir()
+    (siblings_ws / "top_level.txt").write_text("top level doc", encoding="utf-8")
+    sibling_count = entry_cap + 50
+    for idx in range(sibling_count):
+        (siblings_ws / f"sib_{idx:04d}").mkdir()
+
+    probed_roots: list[str] = []
+    real_scandir = os.scandir
+
+    def _tracking_scandir(path: Any = ".") -> Any:
+        path_str = os.fspath(path)
+        if os.path.dirname(os.path.abspath(path_str)) == os.path.abspath(
+            str(siblings_ws)
+        ):
+            probed_roots.append(path_str)
+        return real_scandir(path)
+
+    monkeypatch.setattr(scanner_mod.os, "scandir", _tracking_scandir)
+    siblings_filter = ScanFilter(base_dir=str(siblings_ws), max_depth=0)
+    siblings_discovered = get_files_recursively(
+        str(siblings_ws), scan_filter=siblings_filter
+    )
+    assert siblings_discovered == ["top_level.txt"]
+    assert len(probed_roots) <= entry_cap
+    assert siblings_filter.diagnostics._max_depth_probe_entries <= entry_cap
+    siblings_diag = siblings_filter.diagnostics.to_dict()
+    assert siblings_diag["max_depth"] == sibling_count
+    assert siblings_diag["max_depth_files"] == 0
+    assert siblings_diag["max_depth_files_capped"] is True
+    assert any(
+        "0+ nested files" in item
+        for item in format_scan_diagnostics_items(siblings_diag)
+    )
+
+
+def test_cli_non_empty_mixed_folder_skipped_subfolder_notices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI scan, sort --dry-run, and live sort surface skipped subfolders on stderr for non-empty workspaces while respecting --quiet and --json."""
+    app_dir = tmp_path / "app_dir"
+    keys_dir = tmp_path / "keys_dir"
+    app_dir.mkdir()
+    keys_dir.mkdir()
+
+    def _make_mixed_ws(name: str) -> Path:
+        ws = tmp_path / name
+        (ws / "Archive_Subfolder").mkdir(parents=True)
+        (ws / "loose_invoice.txt").write_text(
+            "Quarterly invoice billing statement payment due", encoding="utf-8"
+        )
+        for i in range(1, 4):
+            (ws / "Archive_Subfolder" / f"nested_doc_{i}.txt").write_text(
+                f"Nested document {i} financial report", encoding="utf-8"
+            )
+        return ws
+
+    ws_scan = _make_mixed_ws("mixed_scan")
+
+    # 1. Human `scan` on non-empty mixed folder
+    code, out, err = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_scan),
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "loose_invoice.txt" in out
+    assert "Skipped 1 subfolder" in err
+    assert "Archive_Subfolder" in err
+    assert "3 nested files" in err
+    assert "--max-depth 5" in err
+
+    # 2. Human `sort --dry-run` on non-empty mixed folder
+    code, out_dry, err_dry = _invoke_cli_inproc(
+        [
+            "sort",
+            str(ws_scan),
+            "--dry-run",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "loose_invoice.txt" in out_dry
+    assert "Skipped 1 subfolder" in err_dry
+    assert "Archive_Subfolder" in err_dry
+    assert "3 nested files" in err_dry
+    assert "--max-depth 5" in err_dry
+
+    # 3. `--quiet` suppresses stderr notice while preserving stdout plan
+    code, out_q, err_q = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_scan),
+            "--quiet",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "loose_invoice.txt" in out_q
+    assert "--max-depth 5" not in err_q
+    assert "Skipped 1 subfolder" not in err_q
+
+    # 4. `--json` emits strictly valid JSON with nested-file counts and no extra stdout text
+    code, out_json, _err_json = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_scan),
+            "--json",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    payload = json.loads(out_json)
+    assert payload["files_scanned"] == 1
+    assert payload["scan_diagnostics"]["max_depth"] == 1
+    assert payload["scan_diagnostics"]["max_depth_files"] == 3
+    assert payload["scan_diagnostics"]["max_depth_files_capped"] is False
+
+    # 5. Live `sort` on non-empty mixed folder emits skipped-subfolder notice on stderr
+    ws_live = _make_mixed_ws("mixed_live")
+    code, out_live, err_live = _invoke_cli_inproc(
+        [
+            "sort",
+            str(ws_live),
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "loose_invoice.txt" in out_live
+    assert "Skipped 1 subfolder" in err_live
+    assert "Archive_Subfolder" in err_live
+    assert "3 nested files" in err_live
+    assert "--max-depth 5" in err_live
+
+    # 6. Live `sort --quiet` suppresses stderr notice
+    ws_live_q = _make_mixed_ws("mixed_live_quiet")
+    code, out_live_q, err_live_q = _invoke_cli_inproc(
+        [
+            "sort",
+            str(ws_live_q),
+            "--quiet",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "loose_invoice.txt" in out_live_q
+    assert "--max-depth 5" not in err_live_q
+    assert "Skipped 1 subfolder" not in err_live_q
+
+    # 7. At --max-depth 5 with a subfolder beyond depth 5, notice recommends a higher supported depth
+    ws_deep5 = tmp_path / "mixed_depth5"
+    deep5_sub = ws_deep5 / "d1" / "d2" / "d3" / "d4" / "d5" / "d6"
+    deep5_sub.mkdir(parents=True)
+    (ws_deep5 / "root_invoice.txt").write_text(
+        "Quarterly invoice billing statement payment due", encoding="utf-8"
+    )
+    (deep5_sub / "deep_report.txt").write_text(
+        "Deep financial report beyond depth five", encoding="utf-8"
+    )
+    code, out_d5, err_d5 = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_deep5),
+            "--max-depth",
+            "5",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "root_invoice.txt" in out_d5
+    assert "deep_report.txt" not in out_d5
+    assert "Skipped 1 subfolder" in err_d5
+    assert "at Max Scan Depth 5" in err_d5
+    assert "--max-depth 5" not in err_d5
+    assert "--max-depth 10" in err_d5
+
+    # Following the recommended --max-depth 10 reaches the previously skipped subfolder
+    code, out_d10, err_d10 = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_deep5),
+            "--max-depth",
+            "10",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "root_invoice.txt" in out_d10
+    assert "deep_report.txt" in out_d10
+    assert "Skipped 1 subfolder" not in err_d10
+
+    # 8. At the maximum supported depth (20), notice omits the --max-depth rescan tip
+    ws_deep20 = tmp_path / "mixed_depth20"
+    deep20_sub = ws_deep20
+    for level in range(1, 22):
+        deep20_sub = deep20_sub / f"l{level:02d}"
+    deep20_sub.mkdir(parents=True)
+    (ws_deep20 / "root_doc.txt").write_text(
+        "Quarterly invoice billing statement payment due", encoding="utf-8"
+    )
+    (deep20_sub / "abyss_doc.txt").write_text(
+        "Financial report beyond maximum supported depth", encoding="utf-8"
+    )
+    code, out_d20, err_d20 = _invoke_cli_inproc(
+        [
+            "scan",
+            str(ws_deep20),
+            "--max-depth",
+            "20",
+            "--decline-ai-consent",
+            "--skip-wizard",
+            "--non-interactive",
+        ],
+        cwd=tmp_path,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code == 0
+    assert "root_doc.txt" in out_d20
+    assert "abyss_doc.txt" not in out_d20
+    assert "Skipped 1 subfolder" in err_d20
+    assert "at Max Scan Depth 20" in err_d20
+    assert "--max-depth" not in err_d20
+    assert "Tip:" not in err_d20
+
+
+def test_tui_mixed_folder_depth_badge_summary_footer_and_rescan(
+    tmp_path: Path,
+) -> None:
+    """TUI non-empty mixed scan displays depth badge, announcement, tree summary note, and footer D binding, and [D] rescans cleanly."""
+    from textual.widgets import Footer
+
+    ws = tmp_path / "tui_mixed_ws"
+    (ws / "Unsorted_Batch").mkdir(parents=True)
+    (ws / "loose_note.txt").write_text(
+        "Quarterly budget summary for loose top level file", encoding="utf-8"
+    )
+    (ws / "Unsorted_Batch" / "acme_invoice.txt").write_text(
+        "Invoice payment billing statement for Acme Corp", encoding="utf-8"
+    )
+    (ws / "Unsorted_Batch" / "annual_tax_2024.txt").write_text(
+        "Annual federal income tax return refund summary", encoding="utf-8"
+    )
+    (ws / "Unsorted_Batch" / "flight_itinerary.txt").write_text(
+        "Airline boarding pass flight itinerary reservation confirmation",
+        encoding="utf-8",
+    )
+
+    settings_file = tmp_path / "settings.json"
+    settings = AppSettings(filepath=str(settings_file))
+    settings._settings_model.AI_CONSENT_GRANTED = False
+
+    async def _wait_for_scan(app: AutoSorterTUI, pilot: Any) -> None:
+        await pilot.pause(0.05)
+        for _ in range(200):
+            active = [
+                w
+                for w in list(app.workers)
+                if w.name
+                in {"run_scan_worker", "run_execute_worker", "run_validation_worker"}
+                and not w.is_finished
+            ]
+            if not active and app._running_pipeline_worker() is None:
+                break
+            for w in active:
+                await w.wait()
+            await pilot.pause(0.05)
+        await pilot.pause(0.05)
+
+    async def _run() -> None:
+        app = AutoSorterTUI(
+            settings=settings,
+            base_dir=str(ws),
+            skip_wizard=True,
+        )
+        announcements: list[str] = []
+        orig_announce = app.announce
+
+        def _capture_announce(message: str, *args: Any, **kwargs: Any) -> Any:
+            announcements.append(str(message))
+            return orig_announce(message, *args, **kwargs)
+
+        app.announce = _capture_announce  # type: ignore[method-assign]
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            # Verify footer keeps ? Help in shown bindings without crowding it out with D
+            footer = app.query_one(Footer)
+            shown_bindings = [
+                (b.key, b.description)
+                for (_, b, _enabled, _tip) in app.screen.active_bindings.values()
+                if b.show
+            ]
+            assert ("question_mark", "Help") in shown_bindings
+            assert ("D", "Scan Subfolders") not in shown_bindings
+            assert footer.region.width == 80
+
+            # Initial scan at default depth 0 on mixed folder
+            app.action_scan_directory()
+            await _wait_for_scan(app, pilot)
+
+            status_text = str(app.query_one("#status-bar", Static).render())
+            assert "[Depth 0: 1 skipped]" in status_text
+            assert any(
+                "1 subfolder skipped" in m and "3 nested files" in m and "[D]" in m
+                for m in announcements
+            )
+
+            summary_lbl = app.query_one("#tree-summary-label", Static)
+            summary_text = str(summary_lbl.render())
+            assert (
+                "1 skipped [D]" in summary_text
+                or "1 subfolder skipped [D]" in summary_text
+            )
+            assert len(summary_text) <= summary_lbl.region.width
+
+            # Calling update_status with prior depth badge text does not duplicate badge
+            app.update_status(status_text)
+            dedup_status = str(app.query_one("#status-bar", Static).render())
+            assert dedup_status.count("[Depth 0: 1 skipped]") == 1
+
+            # Press [D] to rescan subfolders at depth 5
+            tree = app.query_one("#plan-tree", Tree)
+            tree.focus()
+            await pilot.pause()
+            await pilot.press("D")
+            await _wait_for_scan(app, pilot)
+
+            assert app.settings.SCAN_MAX_DEPTH == 5
+            all_plan_files = app._collect_file_nodes_from_dict(app.plan)
+            assert len(all_plan_files) == 4
+
+            status_after = str(app.query_one("#status-bar", Static).render())
+            assert "[Depth: 5]" in status_after
+            assert "skipped]" not in status_after
+
+            summary_after = str(app.query_one("#tree-summary-label", Static).render())
+            assert "skipped [D]" not in summary_after
+
+            # Persisted settings.json remains untouched at default depth 0
+            reloaded = AppSettings(filepath=str(settings_file))
+            assert reloaded.SCAN_MAX_DEPTH == 0
+
+        # Also verify 100-column layout: footer keeps ? Help visible/unclipped and tree summary shows readable [D] hint
+        from app.ui.modals.edit import NewFolderModal
+
+        settings_100 = AppSettings(filepath=str(settings_file))
+        settings_100._settings_model.AI_CONSENT_GRANTED = False
+        app_100 = AutoSorterTUI(
+            settings=settings_100,
+            base_dir=str(ws),
+            skip_wizard=True,
+        )
+        async with app_100.run_test(size=(100, 30)) as pilot:
+            app_100.action_scan_directory()
+            await _wait_for_scan(app_100, pilot)
+
+            summary_100 = app_100.query_one("#tree-summary-label", Static)
+            summary_100_text = str(summary_100.render())
+            assert "1 subfolder skipped [D]" in summary_100_text
+            assert len(summary_100_text) <= summary_100.region.width
+
+            # Open NewFolderModal (matching the 100-column modal snapshot) and confirm ? Help fits unclipped
+            app_100.push_screen(NewFolderModal("NewFolder"))
+            await pilot.pause(0.1)
+            footer_100 = app_100.query_one(Footer)
+            help_keys = [
+                child
+                for child in footer_100.children
+                if getattr(child, "key", "") == "question_mark"
+                and getattr(child, "description", "") == "Help"
+            ]
+            assert len(help_keys) == 1
+            assert help_keys[0].region.right <= 100
+
+    asyncio.run(_run())

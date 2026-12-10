@@ -417,6 +417,12 @@ def test_editing_input_select_or_switch_clears_error_and_respects_sync_flags(
             modal = await _wait_for_screen(app, SettingsModal, pilot)
             err_lbl = modal.query_one("#lbl-settings-error", Static)
 
+            async def _wait_until_hidden() -> None:
+                for _ in range(30):
+                    await pilot.pause(0.05)
+                    if err_lbl.has_class("hidden"):
+                        return
+
             # 1. Input edit clears error
             modal._report_settings_error(
                 "Test input error", widget_id="#input-max-folders"
@@ -425,7 +431,7 @@ def test_editing_input_select_or_switch_clears_error_and_respects_sync_flags(
             assert not err_lbl.has_class("hidden")
 
             modal.query_one("#input-max-folders", Input).value = "15"
-            await pilot.pause(0.05)
+            await _wait_until_hidden()
             assert err_lbl.has_class("hidden")
 
             # 2. Select change clears error
@@ -436,7 +442,7 @@ def test_editing_input_select_or_switch_clears_error_and_respects_sync_flags(
             assert not err_lbl.has_class("hidden")
 
             modal.query_one("#select-conflict-policy", Select).value = "skip"
-            await pilot.pause(0.05)
+            await _wait_until_hidden()
             assert err_lbl.has_class("hidden")
 
             # 3. Switch toggle clears error
@@ -447,7 +453,7 @@ def test_editing_input_select_or_switch_clears_error_and_respects_sync_flags(
             assert not err_lbl.has_class("hidden")
 
             modal.query_one("#switch-ocr-gpu-enabled", Switch).value = True
-            await pilot.pause(0.05)
+            await _wait_until_hidden()
             assert err_lbl.has_class("hidden")
 
             # 4. Programmatic sync flags do NOT clear error
@@ -460,6 +466,7 @@ def test_editing_input_select_or_switch_clears_error_and_respects_sync_flags(
                 modal.query_one("#input-scan-max-depth", Input), "5"
             )
             await pilot.pause(0.05)
+            await pilot.pause()
             assert not err_lbl.has_class("hidden")
 
     asyncio.run(_run())
