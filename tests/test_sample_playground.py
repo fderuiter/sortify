@@ -9,7 +9,9 @@ from textual.widgets import Button, Checkbox, DataTable, OptionList, Static
 
 from app.config import AppSettings
 from app.core.sample_corpus import (
+    SAMPLE_DATASET_DIRNAME,
     get_sample_corpus_items,
+    resolve_sample_dataset_dir,
     simulate_corpus_classification,
 )
 from app.ui.modals.sample_playground import SamplePlaygroundModal
@@ -224,9 +226,12 @@ def test_sample_playground_syncs_packs_and_folder_with_wizard_without_stale_over
 
             assert app.base_dir == os.path.abspath(chosen_ws)
             scoped = settings.for_folder(app.base_dir)
-            staged_targets = set(scoped.DISABLED_KEYWORD_RULES.values())
-            assert "Legal/Contracts" in staged_targets
-            assert "HR/Resumes" in staged_targets
+            active_targets = set(scoped.KEYWORD_RULES.values())
+            assert "Legal/Contracts" in active_targets
+            assert "HR/Resumes" in active_targets
+            assert (
+                wizard.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
+            )
 
     asyncio.run(_test())
 
@@ -432,5 +437,176 @@ def test_sample_playground_commit_errors_keep_modal_open_and_skip_scan(
                 assert any(sev == "error" for _, sev in toasts)
                 assert app.base_dir == initial_ws
                 assert len(scan_called) == 0
+
+    asyncio.run(_test())
+
+
+def test_resolve_sample_dataset_dir_cases(tmp_path):
+    """Verify resolve_sample_dataset_dir isolates non-empty folders and preserves special paths."""
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    assert resolve_sample_dataset_dir(str(empty_dir)) == str(empty_dir)
+
+    missing_dir = tmp_path / "does_not_exist"
+    assert resolve_sample_dataset_dir(str(missing_dir)) == str(missing_dir)
+
+    non_empty_dir = tmp_path / "user_docs"
+    non_empty_dir.mkdir()
+    (non_empty_dir / "existing.txt").write_text("keep me", encoding="utf-8")
+    assert resolve_sample_dataset_dir(str(non_empty_dir)) == os.path.join(
+        str(non_empty_dir), SAMPLE_DATASET_DIRNAME
+    )
+
+    sample_dir = non_empty_dir / SAMPLE_DATASET_DIRNAME
+    sample_dir.mkdir()
+    (sample_dir / "demo_finance.txt").write_text("sample", encoding="utf-8")
+    assert resolve_sample_dataset_dir(str(sample_dir)) == str(sample_dir)
+
+    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    demo_dir.mkdir(parents=True)
+    (demo_dir / "existing.txt").write_text("demo", encoding="utf-8")
+    assert resolve_sample_dataset_dir(str(demo_dir)) == str(demo_dir)
+
+
+def test_sample_playground_commit_isolates_non_empty_folder_and_reuses_existing(
+    tmp_path,
+):
+    """Committing from a non-empty folder isolates sample files into sortify-sample-dataset."""
+    from textual.widgets import Input
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        user_dir = tmp_path / "user_folder"
+        user_dir.mkdir()
+        existing_file = user_dir / "personal_notes.txt"
+        existing_file.write_text("important user content", encoding="utf-8")
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(user_dir), skip_wizard=True)
+        async with app.run_test() as pilot:
+            wizard = WizardModal(settings, current_dir=str(user_dir))
+            app.push_screen(wizard)
+            await pilot.pause(0.05)
+
+            wizard.query_one("#input-dir", Input).value = str(user_dir)
+            wizard.query_one("#btn-open-playground", Button).press()
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, SamplePlaygroundModal)
+            pg = app.screen
+            pg.query_one("#btn-commit-playground", Button).press()
+            await pilot.pause(0.1)
+
+            expected_sample_dir = os.path.abspath(
+                os.path.join(str(user_dir), SAMPLE_DATASET_DIRNAME)
+            )
+            # Sample files must NOT be written into the user's non-empty root
+            assert not (user_dir / "demo_finance.txt").exists()
+            assert existing_file.read_text(encoding="utf-8") == "important user content"
+            # Sample files live inside sortify-sample-dataset and wizard/app sync to it
+            assert os.path.exists(os.path.join(expected_sample_dir, "demo_finance.txt"))
+            assert app.base_dir == expected_sample_dir
+            assert isinstance(app.screen, WizardModal)
+            assert wizard.query_one("#input-dir", Input).value == expected_sample_dir
+
+            # Re-committing against the same non-empty folder reuses existing sample folder safely
+            wizard.query_one("#input-dir", Input).value = str(user_dir)
+            wizard.query_one("#btn-open-playground", Button).press()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, SamplePlaygroundModal)
+            app.screen.query_one("#btn-commit-playground", Button).press()
+            await pilot.pause(0.1)
+            assert app.base_dir == expected_sample_dir
+            assert not (user_dir / "demo_finance.txt").exists()
+
+    asyncio.run(_test())
+
+
+@pytest.mark.parametrize("stage_disabled", [False, True])
+def test_wizard_playground_preserves_staging_state(tmp_path, stage_disabled):
+    """Opening SamplePlaygroundModal from WizardModal preserves stage_disabled=False and True."""
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        workspace = tmp_path / f"stage_{stage_disabled}_ws"
+        workspace.mkdir()
+
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        async with app.run_test() as pilot:
+            wizard = WizardModal(settings, current_dir=str(workspace))
+            app.push_screen(wizard)
+            await pilot.pause(0.05)
+
+            wizard.query_one(
+                "#chk-wizard-stage-disabled", Checkbox
+            ).value = stage_disabled
+            await pilot.pause(0.05)
+
+            wizard.query_one("#btn-open-playground", Button).press()
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, SamplePlaygroundModal)
+            pg = app.screen
+            assert (
+                pg.query_one("#chk-playground-stage-disabled", Checkbox).value
+                is stage_disabled
+            )
+
+            # Toggling a pack syncs back without flipping wizard staging state
+            pg.query_one("#chk-playground-pack-legal_contracts", Checkbox).value = True
+            await pilot.pause(0.05)
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, WizardModal)
+            assert (
+                wizard.query_one("#chk-wizard-stage-disabled", Checkbox).value
+                is stage_disabled
+            )
+
+    asyncio.run(_test())
+
+
+def test_wizard_clean_profile_loads_default_playground_packs_and_escape_leaves_wizard_clean(
+    tmp_path,
+):
+    """Clean wizard profile opens playground with default preview packs; Escape makes no changes."""
+
+    async def _test():
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        workspace = tmp_path / "clean_wizard_ws"
+        workspace.mkdir()
+
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        async with app.run_test() as pilot:
+            wizard = WizardModal(settings, current_dir=str(workspace))
+            app.push_screen(wizard)
+            await pilot.pause(0.05)
+
+            assert wizard._get_selected_pack_ids() == []
+
+            wizard.query_one("#btn-open-playground", Button).press()
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, SamplePlaygroundModal)
+            pg = app.screen
+            assert set(pg._get_selected_pack_ids()) == {
+                "financial_tax",
+                "personal_admin",
+            }
+            assert (
+                pg.query_one("#chk-playground-stage-disabled", Checkbox).value is False
+            )
+
+            # Closing with Escape without toggling or committing leaves wizard clean and writes no files
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+
+            assert isinstance(app.screen, WizardModal)
+            assert wizard._get_selected_pack_ids() == []
+            assert list(workspace.iterdir()) == []
 
     asyncio.run(_test())

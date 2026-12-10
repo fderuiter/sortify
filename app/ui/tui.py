@@ -2258,14 +2258,9 @@ class AutoSorterTUI(
         An empty folder (or the sample folder itself) is used as is; any other
         folder gets a dedicated ``sortify-sample-dataset`` subfolder.
         """
-        if os.path.basename(os.path.normpath(folder)) == self.SAMPLE_DATASET_DIRNAME:
-            return folder
-        try:
-            with os.scandir(folder) as entries:
-                is_empty = not any(entries)
-        except FileNotFoundError:
-            is_empty = True
-        return folder if is_empty else os.path.join(folder, self.SAMPLE_DATASET_DIRNAME)
+        from app.core.sample_corpus import resolve_sample_dataset_dir
+
+        return resolve_sample_dataset_dir(folder)
 
     def action_open_settings(self) -> None:
         """Open settings modal screen."""

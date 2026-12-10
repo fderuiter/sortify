@@ -4,6 +4,9 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+SAMPLE_DATASET_DIRNAME = "sortify-sample-dataset"
+_DEMO_WORKSPACE_SUFFIX = os.path.normpath("sandbox/demo_workspace")
+
 SAMPLE_CORPUS_ITEMS: dict[str, str] = {
     "demo_finance.txt": (
         "Quarterly vendor invoice and payment receipt summary for finance and banking review. "
@@ -53,6 +56,38 @@ def get_sample_corpus_items() -> dict[str, str]:
         Dict[str, str]: Mapping of filename to text content.
     """
     return dict(SAMPLE_CORPUS_ITEMS)
+
+
+def resolve_sample_dataset_dir(folder: str) -> str:
+    """Resolve where sample corpus files should be written without mixing into user files.
+
+    Returns ``folder`` unchanged when ``folder`` is empty, missing, named
+    ``sortify-sample-dataset``, or ends with ``sandbox/demo_workspace``.
+    Otherwise returns ``os.path.join(folder, SAMPLE_DATASET_DIRNAME)``.
+
+    Args:
+        folder: Candidate target directory path.
+
+    Returns
+    -------
+        str: Safe directory path for sample corpus generation.
+    """
+    if not folder or not str(folder).strip():
+        return folder
+    normalized = os.path.normpath(folder)
+    if os.path.basename(normalized) == SAMPLE_DATASET_DIRNAME:
+        return folder
+    if normalized == _DEMO_WORKSPACE_SUFFIX or normalized.endswith(
+        os.sep + _DEMO_WORKSPACE_SUFFIX
+    ):
+        return folder
+    expanded = os.path.expanduser(folder)
+    try:
+        with os.scandir(expanded) as entries:
+            is_empty = not any(entries)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return folder
+    return folder if is_empty else os.path.join(folder, SAMPLE_DATASET_DIRNAME)
 
 
 def simulate_corpus_classification(
