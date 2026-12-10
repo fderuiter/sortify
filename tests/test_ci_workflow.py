@@ -436,6 +436,7 @@ def _run_git(cwd: Path, *args: str) -> str:
 PARALLEL_CI_JOBS = (
     "static-checks",
     "build-and-test",
+    "build-lite-executable",
     "heavy-tests",
     "verify-offline-bundle",
 )
@@ -452,21 +453,28 @@ def _ubuntu_latest_allocations(jobs: dict[str, dict]) -> int:
     total = 0
     for job in jobs.values():
         runs_on = job.get("runs-on")
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
         if runs_on == "ubuntu-latest":
-            total += 1
+            multiplier = 1
+            for key, values in matrix.items():
+                if key not in ("include", "exclude") and isinstance(values, list):
+                    multiplier *= len(values)
+            total += multiplier
         elif runs_on == "${{ matrix.os }}":
-            os_matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("os", [])
+            os_matrix = matrix.get("os", [])
             total += sum(1 for item in os_matrix if item == "ubuntu-latest")
     return total
 
 
 def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
-    """Verify all four upstream CI jobs run in parallel on ubuntu-latest with least privilege."""
+    """Verify upstream CI jobs run in parallel on ubuntu-latest with least privilege."""
     workflow = _load_ci_workflow()
     assert workflow.get("permissions") == {}
 
     jobs = workflow.get("jobs", {})
     assert jobs["build-and-test"].get("permissions") == {"contents": "read"}
+    assert jobs["coverage-gate"].get("permissions") == {"contents": "read"}
+    assert jobs["build-lite-executable"].get("permissions") == {"contents": "read"}
     assert jobs["heavy-tests"].get("permissions") == {"contents": "read"}
     assert jobs["verify-offline-bundle"].get("permissions") == {"contents": "read"}
     assert jobs["required-ci"].get("permissions") == {}
@@ -482,6 +490,8 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
         assert not _needs_set(jobs[job_name]), (
             f"Parallel CI job {job_name!r} must run immediately without needs"
         )
+    assert jobs["coverage-gate"].get("runs-on") == "ubuntu-latest"
+    assert _needs_set(jobs["coverage-gate"]) == {"build-and-test"}
 
     steps = jobs["static-checks"].get("steps", [])
     assert sum(1 for s in steps if "actions/checkout@" in s.get("uses", "")) == 1
@@ -534,14 +544,16 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     assert job.get("runs-on") == "ubuntu-latest"
     assert job.get("if") == "${{ always() }}"
 
-    expected_upstream = set(PARALLEL_CI_JOBS)
+    expected_upstream = set(PARALLEL_CI_JOBS) | {"coverage-gate"}
     assert _needs_set(job) == expected_upstream
-    assert _ubuntu_latest_allocations(jobs) == 5
+    assert _ubuntu_latest_allocations(jobs) == 10
     assert [
         name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
     ] == [
         "static-checks",
         "build-and-test",
+        "coverage-gate",
+        "build-lite-executable",
         "heavy-tests",
         "verify-offline-bundle",
         "required-ci",
@@ -1883,7 +1895,13 @@ def test_ci_heavy_tests_model_weights_cache_excludes_pyproject_toml():
     uv_with = uv_step.get("with") or {}
     assert uv_with.get("cache-suffix") == "ml"
 
-    for other_job in ("static-checks", "build-and-test", "verify-offline-bundle"):
+    for other_job in (
+        "static-checks",
+        "build-and-test",
+        "coverage-gate",
+        "build-lite-executable",
+        "verify-offline-bundle",
+    ):
         for other_step in workflow["jobs"][other_job].get("steps", []):
             if other_step.get("uses") == "./.github/actions/setup-python-uv":
                 other_with = other_step.get("with") or {}
@@ -1941,13 +1959,27 @@ def test_ci_jobs_scope_uv_groups_drop_notebooks_and_deduplicate_checks():
     build_setup = next(
         s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
     )
-    assert (build_setup.get("with") or {}).get("cache-suffix") == "dev-build"
-    assert (build_setup.get("with") or {}).get(
-        "sync-args"
-    ) == "--group dev --group build"
+    assert (build_setup.get("with") or {}).get("cache-suffix") == "dev"
+    assert (build_setup.get("with") or {}).get("sync-args") == "--group dev"
     assert not any(
         "verify_pe_dependencies.py" in s.get("run", "") for s in build_steps
     ), "Duplicate verify_pe_dependencies.py step must be removed from build-and-test"
+
+    cov_setup = next(
+        s
+        for s in jobs["coverage-gate"]["steps"]
+        if s.get("uses") == "./.github/actions/setup-python-uv"
+    )
+    assert (cov_setup.get("with") or {}).get("cache-suffix") == "dev"
+    assert (cov_setup.get("with") or {}).get("sync-args") == "--group dev"
+
+    lite_setup = next(
+        s
+        for s in jobs["build-lite-executable"]["steps"]
+        if s.get("uses") == "./.github/actions/setup-python-uv"
+    )
+    assert (lite_setup.get("with") or {}).get("cache-suffix") == "build"
+    assert (lite_setup.get("with") or {}).get("sync-args") == "--no-dev --group build"
 
     cfg_occurrences = [
         (job_name, s.get("name"))
@@ -2052,7 +2084,9 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
     """Verify every setup-python-uv caller uses a profile-specific cache-suffix and distinct sync-args never collide."""
     expected_job_suffixes = {
         ("ci.yml", "static-checks"): {"dev", "dev-docs"},
-        ("ci.yml", "build-and-test"): {"dev-build"},
+        ("ci.yml", "build-and-test"): {"dev"},
+        ("ci.yml", "coverage-gate"): {"dev"},
+        ("ci.yml", "build-lite-executable"): {"build"},
         ("ci.yml", "heavy-tests"): {"ml"},
         ("ci.yml", "verify-offline-bundle"): {"offline-bundle"},
         ("docs.yml", "build-docs"): {"docs"},
@@ -2962,62 +2996,110 @@ def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
 
 
 def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
-    """Verify build-and-test runs on ubuntu-latest only with coverage, floors, and failure logs."""
+    """Verify sharded build-and-test, coverage-gate, and parallel build-lite-executable contracts."""
     workflow = _load_ci_workflow()
     jobs = workflow["jobs"]
     build_job = jobs["build-and-test"]
     assert build_job.get("runs-on") == "ubuntu-latest"
-    assert "strategy" not in build_job
-    assert _ubuntu_latest_allocations(jobs) == 5
+    strategy = build_job.get("strategy") or {}
+    assert strategy.get("fail-fast") is False
+    assert (strategy.get("matrix") or {}).get("shard") == [1, 2, 3, 4]
+    assert _ubuntu_latest_allocations(jobs) == 10
 
     steps = build_job["steps"]
     by_name = {s.get("name"): s for s in steps if s.get("name")}
 
     linux_test = by_name["Fast Smoke Tests"]
     assert "if" not in linux_test
+    assert (linux_test.get("env") or {}).get(
+        "COVERAGE_FILE"
+    ) == ".coverage.shard-${{ matrix.shard }}"
     linux_run = linux_test.get("run", "")
     for required_flag in (
         'python scripts/run_pytest_with_failure_dump.py -m "not slow"',
+        "-n auto",
+        "--shard-index=${{ matrix.shard }}",
+        "--shard-count=4",
         "--cov=app",
         "--cov-branch",
-        "--cov-report=xml",
-        "--cov-report=html",
-        "--cov-report=json",
-        "--cov-report=term",
-        "--cov-fail-under=70",
+        "--cov-report=",
     ):
         assert required_flag in linux_run, (
             f"Missing {required_flag!r} in Linux Fast Smoke Tests step"
         )
     assert "pytest_failures.txt" not in linux_run
-
     assert "Fast Smoke Tests (Cross-Platform)" not in by_name
 
-    floor_step = by_name["Check Data-Safety Coverage Floors"]
-    assert "if" not in floor_step
-    assert "scripts/check_coverage_floors.py coverage.json" in floor_step.get("run", "")
-
-    cov_upload = by_name["Upload Test Coverage Artifacts"]
-    assert "if" not in cov_upload
+    shard_cov_upload = by_name["Upload Coverage Shard Artifact"]
+    assert "if" not in shard_cov_upload
+    assert (
+        shard_cov_upload.get("uses")
+        == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    )
+    shard_cov_with = shard_cov_upload.get("with") or {}
+    assert shard_cov_with.get("name") == "coverage-shard-${{ matrix.shard }}"
+    assert shard_cov_with.get("path") == ".coverage.shard-${{ matrix.shard }}"
+    assert shard_cov_with.get("include-hidden-files") is True
 
     fail_upload = by_name["Upload Pytest Failure Artifacts"]
     assert fail_upload.get("if") == "failure()"
     assert "actions/upload-artifact@" in fail_upload.get("uses", "")
     fail_with = fail_upload.get("with") or {}
-    assert fail_with.get("name") == "pytest-failures-ubuntu-latest"
+    assert fail_with.get("name") == "pytest-failures-shard-${{ matrix.shard }}"
     assert fail_with.get("path") == "pytest_failures.txt"
     assert fail_with.get("if-no-files-found") == "ignore"
 
-    # CLI smoke test, Lite build, and compiled smoke test remain unconditional on ubuntu-latest
+    # Coverage merging, thresholds, floors, and report upload live in coverage-gate
+    cov_job = jobs["coverage-gate"]
+    assert cov_job.get("runs-on") == "ubuntu-latest"
+    assert cov_job.get("permissions") == {"contents": "read"}
+    assert _needs_set(cov_job) == {"build-and-test"}
+    cov_by_name = {s.get("name"): s for s in cov_job["steps"] if s.get("name")}
+
+    dl_step = cov_by_name["Download Coverage Shard Artifacts"]
+    assert (
+        dl_step.get("uses")
+        == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    )
+    dl_with = dl_step.get("with") or {}
+    assert dl_with.get("pattern") == "coverage-shard-*"
+    assert dl_with.get("merge-multiple") is True
+
+    combine_step = cov_by_name["Combine Coverage and Enforce Threshold"]
+    combine_run = combine_step.get("run", "")
+    for required_cmd in (
+        "uv run coverage combine",
+        "uv run coverage report --fail-under=70",
+        "coverage.json",
+        "coverage.xml",
+        "htmlcov",
+    ):
+        assert required_cmd in combine_run
+
+    floor_step = cov_by_name["Check Data-Safety Coverage Floors"]
+    assert "if" not in floor_step
+    assert "scripts/check_coverage_floors.py coverage.json" in floor_step.get("run", "")
+
+    cov_upload = cov_by_name["Upload Test Coverage Artifacts"]
+    assert "if" not in cov_upload
+    assert (cov_upload.get("with") or {}).get("name") == "test-coverage-report"
+
+    # CLI smoke test, Lite build, and compiled smoke test live in parallel build-lite-executable
+    lite_job = jobs["build-lite-executable"]
+    assert lite_job.get("runs-on") == "ubuntu-latest"
+    assert lite_job.get("permissions") == {"contents": "read"}
+    assert not _needs_set(lite_job)
+    lite_by_name = {s.get("name"): s for s in lite_job["steps"] if s.get("name")}
     for required_step in (
         "CLI Smoke Tests",
         "Build executable (Lite)",
         "Verify compiled executable (Smoke Test)",
     ):
-        assert required_step in by_name
-        assert "if" not in by_name[required_step]
+        assert required_step in lite_by_name
+        assert "if" not in lite_by_name[required_step]
+        assert required_step not in by_name
 
-    smoke_step = by_name["Verify compiled executable (Smoke Test)"]
+    smoke_step = lite_by_name["Verify compiled executable (Smoke Test)"]
     assert (
         smoke_step.get("run", "").strip()
         == "python scripts/verify_compiled_executable.py"

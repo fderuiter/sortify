@@ -543,7 +543,7 @@ def test_release_workflow_smoke_test_before_archiving():
     )
     ci_smoke_step = next(
         s
-        for s in ci_workflow["jobs"]["build-and-test"]["steps"]
+        for s in ci_workflow["jobs"]["build-lite-executable"]["steps"]
         if s.get("name") == "Verify compiled executable (Smoke Test)"
     )
     assert ci_smoke_step.get("run", "").strip() == run_script

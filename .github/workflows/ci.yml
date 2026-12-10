@@ -299,11 +299,15 @@ jobs:
         uv run python scripts/generate_docs.py --check --local-only "$BUILD_FLAG"
 
   build-and-test:
-    name: Build & Test
+    name: Build & Test (Shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         shell: bash
@@ -317,29 +321,34 @@ jobs:
     - name: Set up Python and uv
       uses: ./.github/actions/setup-python-uv
       with:
-        cache-suffix: "dev-build"
-        sync-args: "--group dev --group build"
-
-    - name: CLI Smoke Tests
-      run: |
-        uv run python scripts/test_cli.py
+        cache-suffix: "dev"
+        sync-args: "--group dev"
 
     - name: Fast Smoke Tests
       env:
         SMOKE_TEST: "0"
+        COVERAGE_FILE: .coverage.shard-${{ matrix.shard }}
       shell: bash
       run: |
-        # Full non-slow suite with branch coverage runs on ubuntu-latest only.
-        # Fast-suite coverage was 76% on Linux when this gate was set (#738);
-        # branch coverage (72.9% on 2026-10-19) feeds the per-module floors
-        # checked in the next step.
-        python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto --cov=app --cov-branch --cov-report=xml --cov-report=html --cov-report=json --cov-report=term --cov-fail-under=70 tests/
+        # Full non-slow suite with branch coverage runs deterministically across
+        # 4 ubuntu-latest shards; coverage-gate merges all shards and enforces
+        # the global 70% threshold and per-module data-safety floors.
+        python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto --shard-index=${{ matrix.shard }} --shard-count=4 --cov=app --cov-branch --cov-report= tests/
+
+    - name: Upload Coverage Shard Artifact
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-shard-${{ matrix.shard }}
+        path: .coverage.shard-${{ matrix.shard }}
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 1
 
     - name: Upload Pytest Failure Artifacts
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: pytest-failures-ubuntu-latest
+        name: pytest-failures-shard-${{ matrix.shard }}
         path: pytest_failures.txt
         if-no-files-found: ignore
         retention-days: 7
@@ -348,11 +357,43 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: snapshot-mismatches-ubuntu-latest
+        name: snapshot-mismatches-shard-${{ matrix.shard }}
         path: |
           tests/snapshots/tui_svg/*.actual
           tests/snapshots/*.actual
         retention-days: 7
+
+  coverage-gate:
+    name: Coverage Gate
+    needs: [build-and-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup-python-uv
+      with:
+        cache-suffix: "dev"
+        sync-args: "--group dev"
+
+    - name: Download Coverage Shard Artifacts
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: coverage-shard-*
+        merge-multiple: true
+
+    - name: Combine Coverage and Enforce Threshold
+      run: |
+        uv run coverage combine
+        uv run coverage report --fail-under=70
+        uv run coverage json -o coverage.json
+        uv run coverage xml -o coverage.xml
+        uv run coverage html -d htmlcov
 
     - name: Check Data-Safety Coverage Floors
       run: |
@@ -366,6 +407,33 @@ jobs:
           htmlcov/
           coverage.xml
         retention-days: 14
+
+  build-lite-executable:
+    name: Build Lite Executable
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+      UV_NO_SYNC: "1"
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup-python-uv
+      with:
+        cache-suffix: "build"
+        sync-args: "--no-dev --group build"
+
+    - name: CLI Smoke Tests
+      run: |
+        uv run python scripts/test_cli.py
 
     - name: Build executable (Lite)
       run: |
@@ -513,7 +581,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    needs: [static-checks, build-and-test, heavy-tests, verify-offline-bundle]
+    needs: [static-checks, build-and-test, coverage-gate, build-lite-executable, heavy-tests, verify-offline-bundle]
     if: ${{ always() }}
     steps:
       - name: Verify Required Gates

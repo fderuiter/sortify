@@ -439,6 +439,50 @@ def socket_mock(monkeypatch):
     yield mock_connect, mock_connect_ex
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register optional deterministic CI test-sharding CLI options."""
+    group = parser.getgroup("sharding", "Deterministic group-aware test sharding")
+    group.addoption(
+        "--shard-index",
+        action="store",
+        type=int,
+        default=None,
+        help="1-based shard index to execute (requires --shard-count).",
+    )
+    group.addoption(
+        "--shard-count",
+        action="store",
+        type=int,
+        default=None,
+        help="Total number of shards (requires --shard-index).",
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config,
+    items: list[pytest.Item],
+) -> None:
+    """Filter collected items to the requested shard after mark/keyword filtering."""
+    from tests._sharding import select_shard_items, validate_shard_options
+
+    raw_index = config.getoption("--shard-index")
+    raw_count = config.getoption("--shard-count")
+    try:
+        validated = validate_shard_options(raw_index, raw_count)
+    except ValueError as exc:
+        raise pytest.UsageError(str(exc)) from exc
+
+    if validated is None:
+        return
+
+    shard_index, shard_count = validated
+    selected, deselected = select_shard_items(items, shard_index, shard_count)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+    items[:] = selected
+
+
 def _scrub_failure_text(text: str) -> str:
     """Scrub secret patterns from failure tracebacks before persisting or logging."""
     try:
