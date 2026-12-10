@@ -152,16 +152,14 @@ def test_checkouts_do_not_persist_credentials(path):
 
 
 def test_scheduled_audit_splits_readonly_staging_from_app_publish():
-    """scheduled-audit.yml must isolate untrusted package test execution from write/App credentials."""
-    path = Path(".github/workflows/scheduled-audit.yml")
+    """maintenance.yml must isolate untrusted package test execution from write/App credentials."""
+    path = Path(".github/workflows/maintenance.yml")
     raw_text = path.read_text(encoding="utf-8")
     workflow = yaml.safe_load(raw_text)
 
-    assert workflow.get("permissions") == {"contents": "read"}
-    assert workflow.get("concurrency") == {
-        "group": "scheduled-audit",
-        "cancel-in-progress": False,
-    }
+    assert workflow.get("permissions") == {}
+    concurrency = workflow.get("concurrency") or {}
+    assert concurrency.get("cancel-in-progress") is False
     assert "@fderuiter/security-team" not in raw_text
     assert "@fderuiter/maintainers" not in raw_text
     assert "reportLower.includes" not in raw_text
@@ -182,7 +180,10 @@ def test_scheduled_audit_splits_readonly_staging_from_app_publish():
 
     publish_job = jobs["publish-remediation"]
     assert publish_job.get("needs") == ["audit-and-stage"]
-    assert publish_job.get("if") == "always()"
+    assert "always()" in str(publish_job.get("if") or "")
+    assert "needs.audit-and-stage.result != 'skipped'" in str(
+        publish_job.get("if") or ""
+    )
     assert publish_job.get("timeout-minutes") == 15
     assert publish_job.get("permissions") == {
         "contents": "read",
@@ -195,15 +196,15 @@ def test_scheduled_audit_splits_readonly_staging_from_app_publish():
 
 
 def test_scheduled_link_audit_runs_live_validation_with_readonly_permissions():
-    """scheduled-link-audit.yml must run live validate_links.py on schedule and workflow_dispatch with read-only permissions."""
-    path = Path(".github/workflows/scheduled-link-audit.yml")
-    assert path.exists(), "Missing .github/workflows/scheduled-link-audit.yml"
+    """maintenance.yml must run live validate_links.py on schedule and workflow_dispatch with read-only permissions."""
+    path = Path(".github/workflows/maintenance.yml")
+    assert path.exists(), "Missing .github/workflows/maintenance.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
 
     triggers = workflow.get("on") or workflow.get(True) or {}
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
 
     jobs = workflow.get("jobs") or {}
     assert "link-audit" in jobs
@@ -222,17 +223,18 @@ def test_scheduled_link_audit_runs_live_validation_with_readonly_permissions():
 
 
 def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_main():
-    """classify-pr.yml must restrict pull_request_target to main, default to read-only, and check out main."""
-    path = Path(".github/workflows/classify-pr.yml")
+    """pr-automation.yml must avoid pull_request_target, restrict to main in-repo PRs, default to empty permissions, and check out main."""
+    path = Path(".github/workflows/pr-automation.yml")
     raw_text = path.read_text(encoding="utf-8")
     workflow = yaml.safe_load(raw_text)
 
     triggers = workflow.get("on") or workflow.get(True) or {}
-    pr_target = triggers.get("pull_request_target") or {}
-    assert pr_target.get("branches") == ["main"]
+    assert "pull_request_target" not in triggers
+    pr_trigger = triggers.get("pull_request") or {}
+    assert pr_trigger.get("branches") == ["main"]
     pr_review = triggers.get("pull_request_review") or {}
     assert pr_review.get("types") == ["submitted", "dismissed"]
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
 
     jobs = workflow.get("jobs") or {}
     assert "classify" in jobs
@@ -326,11 +328,11 @@ def test_workflows_declare_readonly_default_permissions(path):
 
 
 def test_auto_merge_controller_isolates_readonly_check_queue_from_write_merge_job():
-    """auto-merge-controller.yml must poll queues in a read-only job and run auto-merge on stdlib Python 3.12."""
-    path = Path(".github/workflows/auto-merge-controller.yml")
+    """pr-automation.yml must poll queues in a read-only job and run auto-merge on stdlib Python 3.12."""
+    path = Path(".github/workflows/pr-automation.yml")
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
 
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
     assert "concurrency" not in workflow
 
     jobs = workflow.get("jobs") or {}

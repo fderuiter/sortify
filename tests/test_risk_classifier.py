@@ -1030,7 +1030,7 @@ def test_classify_pr_workflow_verifies_maintainer_and_fetches_manifests_via_api(
         Path(__file__).resolve().parents[1]
         / ".github"
         / "workflows"
-        / "classify-pr.yml"
+        / "pr-automation.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["classify"]["steps"]
@@ -1481,7 +1481,7 @@ def _load_classify_workflow_script(step_name: str) -> str:
         Path(__file__).resolve().parents[1]
         / ".github"
         / "workflows"
-        / "classify-pr.yml"
+        / "pr-automation.yml"
     )
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["classify"]["steps"]

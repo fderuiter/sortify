@@ -26,11 +26,11 @@ def test_release_workflow_attestations_and_sbom():
     workflow = _load_release_workflow()
     jobs = workflow.get("jobs", {})
 
-    # 1. Least privilege: the build runs on PRs and executes third-party code.
-    assert workflow.get("permissions") == {"contents": "read"}
+    # 1. Least privilege: workflow defaults to empty permissions; build jobs get read-only.
+    assert workflow.get("permissions") == {}
     assert "build-binaries" in jobs
     assert "publish" in jobs
-    assert "permissions" not in jobs["build-binaries"]
+    assert jobs["build-binaries"].get("permissions") == {"contents": "read"}
     publish = jobs["publish"]
     assert publish.get("permissions") == {
         "contents": "write",
@@ -410,7 +410,7 @@ def test_release_workflow_pe_dependency_verification():
 
 
 def test_release_workflow_pull_request_paths_include_manifests():
-    """Verify pull_request.paths stays in exact parity with RELEASE_PACKAGING_PATHS, BUNDLED_ASSET_GLOBS, and pyproject.toml."""
+    """Verify pull_request.paths covers packaging manifests without triggering on doc edits."""
     from pathlib import Path
 
     from scripts.check_release_changes import (
@@ -430,14 +430,14 @@ def test_release_workflow_pull_request_paths_include_manifests():
     )
     paths = set(raw_paths)
     expected_paths = (
-        RELEASE_PACKAGING_PATHS
-        | set(RELEASE_PACKAGING_GLOBS)
-        | set(BUNDLED_ASSET_GLOBS)
-        | {"pyproject.toml"}
+        RELEASE_PACKAGING_PATHS | set(RELEASE_PACKAGING_GLOBS) | {"pyproject.toml"}
     )
     assert paths == expected_paths, (
         "release.yml pull_request.paths drifted from check_release_changes.py: "
         f"missing={sorted(expected_paths - paths)}, extra={sorted(paths - expected_paths)}"
+    )
+    assert paths.isdisjoint(set(BUNDLED_ASSET_GLOBS)), (
+        "release.yml pull_request.paths must exclude doc/diagram globs so doc edits do not trigger Check Packaging Changes"
     )
     for rel_path in sorted(RELEASE_PACKAGING_PATHS):
         assert Path(rel_path).is_file(), (
@@ -662,7 +662,7 @@ def test_release_workflow_gates_pr_builds_on_packaging_changes():
     assert "check-packaging-changes" in jobs
     gate_job = jobs["check-packaging-changes"]
     assert gate_job.get("if") == "github.event_name == 'pull_request'"
-    assert "permissions" not in gate_job
+    assert gate_job.get("permissions") == {"contents": "read"}
     assert gate_job.get("outputs") == {
         "should_build": "${{ steps.check.outputs.should_build }}"
     }

@@ -1,8 +1,6 @@
 name: CI Pipeline
 
 on:
-  push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
   merge_group:
@@ -22,8 +20,41 @@ concurrency:
 permissions: {}
 
 jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      tests: ${{ steps.detect.outputs.tests }}
+      ml_or_packaging: ${{ steps.detect.outputs.ml_or_packaging }}
+      cli: ${{ steps.detect.outputs.cli }}
+      readme: ${{ steps.detect.outputs.readme }}
+      run_tests: ${{ steps.detect.outputs.run_tests }}
+      run_heavy: ${{ steps.detect.outputs.run_heavy }}
+      run_offline: ${{ steps.detect.outputs.run_offline }}
+      run_lite: ${{ steps.detect.outputs.run_lite }}
+      run_readme_lint: ${{ steps.detect.outputs.run_readme_lint }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+
+    - name: Classify Changed Paths
+      id: detect
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        python3 scripts/detect_ci_changes.py --github-output "$GITHUB_OUTPUT"
+
   static-checks:
     name: Static Checks
+    needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -298,8 +329,35 @@ jobs:
         fi
         uv run python scripts/generate_docs.py --check --local-only "$BUILD_FLAG"
 
+    - name: Lint Markdown Structure
+      if: needs.changes.outputs.run_readme_lint == 'true'
+      run: |
+        npx --yes markdownlint-cli2@0.17.2 README.md CONTRIBUTING.md SECURITY.md
+
+    - name: Run Editorial Anti-Slop and Asset Lint
+      if: needs.changes.outputs.run_readme_lint == 'true'
+      run: |
+        uv run python scripts/lint_readme_editorial.py
+
+    - name: Validate README Links and Anchors (Lychee)
+      if: needs.changes.outputs.run_readme_lint == 'true'
+      uses: lycheeverse/lychee-action@82202e5e9c2f4ef1a55a3d02563e1cb6041e5332 # v2.4.1
+      with:
+        args: --verbose --no-progress --include-fragments --exclude-path '^docs/assets/diagrams/' README.md CONTRIBUTING.md SECURITY.md
+        fail: true
+
+    - name: Validate Executable Quick Start
+      if: needs.changes.outputs.run_readme_lint == 'true'
+      env:
+        PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+      run: |
+        uv run smart-autosorter --help > /dev/null
+        uv run smart-autosorter scan sandbox/dataset_golden --decline-ai-consent --no-color
+
   build-and-test:
     name: Build & Test (Shard ${{ matrix.shard }}/4)
+    needs: [changes]
+    if: needs.changes.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -365,7 +423,8 @@ jobs:
 
   coverage-gate:
     name: Coverage Gate
-    needs: [build-and-test]
+    needs: [changes, build-and-test]
+    if: needs.changes.outputs.run_tests == 'true' && needs.build-and-test.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -410,6 +469,8 @@ jobs:
 
   build-lite-executable:
     name: Build Lite Executable
+    needs: [changes]
+    if: needs.changes.outputs.run_lite == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -445,6 +506,8 @@ jobs:
 
   heavy-tests:
     name: Heavy Tests
+    needs: [changes]
+    if: needs.changes.outputs.run_heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -479,6 +542,8 @@ jobs:
 
   verify-offline-bundle:
     name: Verify Offline Bundle
+    needs: [changes]
+    if: needs.changes.outputs.run_offline == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -581,23 +646,60 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    needs: [static-checks, build-and-test, coverage-gate, build-lite-executable, heavy-tests, verify-offline-bundle]
+    needs: [changes, static-checks, build-and-test, coverage-gate, build-lite-executable, heavy-tests, verify-offline-bundle]
     if: ${{ always() }}
     steps:
       - name: Verify Required Gates
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           NEEDS_RESULTS_JSON: ${{ toJson(needs) }}
+          CHANGES_OUTPUTS_JSON: ${{ toJson(needs.changes.outputs) }}
         with:
           script: |
             const needsResults = JSON.parse(process.env.NEEDS_RESULTS_JSON || '{}');
+            const changesOutputs = JSON.parse(process.env.CHANGES_OUTPUTS_JSON || '{}');
             console.log("Job status results:", JSON.stringify(needsResults, null, 2));
+            console.log("Change gating outputs:", JSON.stringify(changesOutputs, null, 2));
 
-            let failedJobs = [];
-            for (const [jobName, jobData] of Object.entries(needsResults)) {
-              if (!jobData || jobData.result !== 'success') {
-                failedJobs.push(`${jobName}: ${jobData ? jobData.result : 'unknown/missing'}`);
+            const expectedJobs = [
+              'changes',
+              'static-checks',
+              'build-and-test',
+              'coverage-gate',
+              'build-lite-executable',
+              'heavy-tests',
+              'verify-offline-bundle',
+            ];
+            const gatedByFlag = {
+              'build-and-test': 'run_tests',
+              'coverage-gate': 'run_tests',
+              'build-lite-executable': 'run_lite',
+              'heavy-tests': 'run_heavy',
+              'verify-offline-bundle': 'run_offline',
+            };
+            const changesSucceeded = Boolean(
+              needsResults.changes && needsResults.changes.result === 'success'
+            );
+
+            const failedJobs = [];
+            const allJobNames = new Set([...expectedJobs, ...Object.keys(needsResults)]);
+            for (const jobName of allJobNames) {
+              const jobData = needsResults[jobName];
+              const result = jobData && jobData.result ? jobData.result : 'missing';
+              if (result === 'success') {
+                continue;
               }
+              const gateFlag = gatedByFlag[jobName];
+              if (
+                changesSucceeded &&
+                result === 'skipped' &&
+                gateFlag &&
+                changesOutputs[gateFlag] === 'false'
+              ) {
+                console.log(`Job '${jobName}' intentionally skipped (${gateFlag}=false).`);
+                continue;
+              }
+              failedJobs.push(`${jobName}: ${result}`);
             }
 
             if (failedJobs.length > 0) {

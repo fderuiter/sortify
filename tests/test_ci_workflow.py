@@ -141,13 +141,44 @@ def test_dependabot_config_excludes_offline_bundle_and_isolates_zero_major_group
     assert not Path("offline_bundle/requirements.txt").exists()
 
 
-def test_no_changes_path_filter_job():
-    """Verify that the redundant changes path filter job is removed from ci.yml."""
+def test_ci_workflow_triggers_and_changes_path_filter_job():
+    """Verify ci.yml drops push: [main] and defines a fast stdlib-only changes path-filter job."""
     workflow = _load_ci_workflow()
-    jobs = workflow.get("jobs", {})
-    assert "changes" not in jobs, (
-        "Redundant 'changes' path filter job should be removed from ci.yml"
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    assert "push" not in triggers, (
+        "ci.yml must not trigger on push to main (PR + merge_group + workflow_dispatch only)"
     )
+    assert (triggers.get("pull_request") or {}).get("branches") == ["main"]
+    assert (triggers.get("merge_group") or {}).get("branches") == ["main"]
+    assert "workflow_dispatch" in triggers
+
+    jobs = workflow.get("jobs", {})
+    assert "changes" in jobs, "Missing 'changes' path-filter job in ci.yml"
+    changes_job = jobs["changes"]
+    assert changes_job.get("runs-on") == "ubuntu-latest"
+    assert changes_job.get("permissions") == {"contents": "read"}
+    assert changes_job.get("timeout-minutes") == 5
+    steps = changes_job.get("steps") or []
+    assert not any(
+        s.get("uses") == "./.github/actions/setup-python-uv" for s in steps
+    ), "changes job must stay stdlib-only without uv sync"
+    assert any("scripts/detect_ci_changes.py" in s.get("run", "") for s in steps), (
+        "changes job must invoke scripts/detect_ci_changes.py"
+    )
+    outputs = changes_job.get("outputs") or {}
+    for key in (
+        "code",
+        "tests",
+        "ml_or_packaging",
+        "cli",
+        "readme",
+        "run_tests",
+        "run_heavy",
+        "run_offline",
+        "run_lite",
+        "run_readme_lint",
+    ):
+        assert key in outputs, f"changes job missing output {key!r}"
 
 
 def test_static_checks_validates_docs_without_artifact_upload_or_doc_deploy():
@@ -270,7 +301,7 @@ def test_docs_workflow_triggers_build_and_oidc_pages_deployment():
             f"docs.yml push.paths missing documentation/source input filter {required_filter!r}"
         )
 
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
     assert "concurrency" not in workflow, (
         "docs.yml must remove workflow-level concurrency so build-docs cancels superseded builds without aborting deploy-docs"
     )
@@ -467,11 +498,12 @@ def _ubuntu_latest_allocations(jobs: dict[str, dict]) -> int:
 
 
 def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
-    """Verify upstream CI jobs run in parallel on ubuntu-latest with least privilege."""
+    """Verify upstream CI jobs run in parallel after changes on ubuntu-latest with least privilege."""
     workflow = _load_ci_workflow()
     assert workflow.get("permissions") == {}
 
     jobs = workflow.get("jobs", {})
+    assert jobs["changes"].get("permissions") == {"contents": "read"}
     assert jobs["build-and-test"].get("permissions") == {"contents": "read"}
     assert jobs["coverage-gate"].get("permissions") == {"contents": "read"}
     assert jobs["build-lite-executable"].get("permissions") == {"contents": "read"}
@@ -487,11 +519,11 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     for job_name in PARALLEL_CI_JOBS:
         assert job_name in jobs, f"Missing parallel CI job {job_name!r} in ci.yml"
         assert jobs[job_name].get("runs-on") == "ubuntu-latest"
-        assert not _needs_set(jobs[job_name]), (
-            f"Parallel CI job {job_name!r} must run immediately without needs"
+        assert _needs_set(jobs[job_name]) == {"changes"}, (
+            f"Parallel CI job {job_name!r} must depend only on 'changes'"
         )
     assert jobs["coverage-gate"].get("runs-on") == "ubuntu-latest"
-    assert _needs_set(jobs["coverage-gate"]) == {"build-and-test"}
+    assert _needs_set(jobs["coverage-gate"]) == {"changes", "build-and-test"}
 
     steps = jobs["static-checks"].get("steps", [])
     assert sum(1 for s in steps if "actions/checkout@" in s.get("uses", "")) == 1
@@ -517,20 +549,36 @@ def test_fast_stage_jobs_run_in_parallel_with_least_privilege():
     )
 
 
-@pytest.mark.parametrize("job_name", PARALLEL_CI_JOBS)
-def test_upstream_ci_jobs_run_in_parallel_without_gating(job_name: str):
-    """Verify all upstream CI jobs start immediately in parallel with no needs or if override."""
+@pytest.mark.parametrize(
+    ("job_name", "expected_if"),
+    [
+        ("static-checks", None),
+        ("build-and-test", "needs.changes.outputs.run_tests == 'true'"),
+        ("build-lite-executable", "needs.changes.outputs.run_lite == 'true'"),
+        ("heavy-tests", "needs.changes.outputs.run_heavy == 'true'"),
+        ("verify-offline-bundle", "needs.changes.outputs.run_offline == 'true'"),
+    ],
+)
+def test_upstream_ci_jobs_run_in_parallel_with_expected_change_gating(
+    job_name: str, expected_if: str | None
+):
+    """Verify upstream CI jobs fan out in parallel from changes with explicit path-based gating."""
     workflow = _load_ci_workflow()
     jobs = workflow.get("jobs", {})
     assert job_name in jobs, f"Missing {job_name!r} job in ci.yml"
 
     job = jobs[job_name]
-    assert "needs" not in job, (
-        f"{job_name!r} must not declare 'needs' so all upstream CI jobs run in parallel"
+    assert _needs_set(job) == {"changes"}, (
+        f"{job_name!r} must depend only on 'changes' so upstream jobs fan out in parallel"
     )
-    assert "if" not in job, (
-        f"{job_name!r} must not override default execution with an 'if' condition"
-    )
+    if expected_if is None:
+        assert "if" not in job, (
+            f"{job_name!r} must always run without an 'if' condition"
+        )
+    else:
+        assert job.get("if") == expected_if, (
+            f"{job_name!r} expected if={expected_if!r}, got {job.get('if')!r}"
+        )
 
 
 def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
@@ -544,12 +592,13 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     assert job.get("runs-on") == "ubuntu-latest"
     assert job.get("if") == "${{ always() }}"
 
-    expected_upstream = set(PARALLEL_CI_JOBS) | {"coverage-gate"}
+    expected_upstream = set(PARALLEL_CI_JOBS) | {"changes", "coverage-gate"}
     assert _needs_set(job) == expected_upstream
-    assert _ubuntu_latest_allocations(jobs) == 10
+    assert _ubuntu_latest_allocations(jobs) == 11
     assert [
         name for name, cfg in jobs.items() if cfg.get("runs-on") == "ubuntu-latest"
     ] == [
+        "changes",
         "static-checks",
         "build-and-test",
         "coverage-gate",
@@ -569,10 +618,15 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
 
     step_env = gate_step.get("env") or {}
     assert step_env.get("NEEDS_RESULTS_JSON") == "${{ toJson(needs) }}"
+    assert (
+        step_env.get("CHANGES_OUTPUTS_JSON") == "${{ toJson(needs.changes.outputs) }}"
+    )
     script = (gate_step.get("with") or {}).get("script", "")
     assert "${{" not in script
     assert "process.env.NEEDS_RESULTS_JSON" in script
-    assert "jobData.result !== 'success'" in script
+    assert "process.env.CHANGES_OUTPUTS_JSON" in script
+    assert "result === 'skipped'" in script
+    assert "changesOutputs[gateFlag] === 'false'" in script
     assert "core.setFailed(" in script
 
 
@@ -811,7 +865,7 @@ def _validate_gitleaks_config(gitleaks_cfg: dict) -> None:
         "scripts/build.py",
         "scripts/prompt_manifest.py",
         ".github/workflows/ci.yml",
-        ".github/workflows/scheduled-audit.yml",
+        ".github/workflows/maintenance.yml",
         "tests/test_notifications.py",
         "tests/test_key_audit_ledger.py",
         "tests/test_unified_lifecycle_telemetry.py",
@@ -1360,6 +1414,10 @@ _NON_OFFLINE_OR_SETUP_STEPS = frozenset(
         ("static-checks", "Run Dependency Audit"),
         ("static-checks", "Scope Secret Scan Commits"),
         ("static-checks", "Verify Branch Freshness Against origin/main"),
+        ("static-checks", "Lint Markdown Structure"),
+        ("static-checks", "Run Editorial Anti-Slop and Asset Lint"),
+        ("static-checks", "Validate README Links and Anchors (Lychee)"),
+        ("static-checks", "Validate Executable Quick Start"),
     }
 )
 
@@ -2090,15 +2148,16 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("ci.yml", "heavy-tests"): {"ml"},
         ("ci.yml", "verify-offline-bundle"): {"offline-bundle"},
         ("docs.yml", "build-docs"): {"docs"},
-        ("readme-maintenance.yml", "readme-lint"): {"dev"},
-        ("readme-maintenance.yml", "refresh-assets"): {"dev"},
+        ("maintenance.yml", "cross-os-tests"): {"dev-build"},
+        ("maintenance.yml", "audit-and-stage"): {"dev"},
+        ("maintenance.yml", "publish-remediation"): {"dev"},
+        ("maintenance.yml", "link-audit"): {"dev"},
+        ("maintenance.yml", "audit-live-ruleset"): {"dev"},
+        ("maintenance.yml", "sync-main-ruleset"): {"dev"},
+        ("maintenance.yml", "nightly-heavy-tests"): {"ml"},
+        ("maintenance.yml", "nightly-verify-offline-bundle"): {"offline-bundle"},
+        ("maintenance.yml", "refresh-readme-assets"): {"dev"},
         ("release.yml", "build-binaries"): {"ml-build"},
-        ("ruleset-sync.yml", "audit-live-ruleset"): {"dev"},
-        ("ruleset-sync.yml", "sync-main-ruleset"): {"dev"},
-        ("scheduled-audit.yml", "audit-and-stage"): {"dev"},
-        ("scheduled-audit.yml", "publish-remediation"): {"dev"},
-        ("scheduled-cross-os-tests.yml", "cross-os-full-tests"): {"dev"},
-        ("scheduled-link-audit.yml", "link-audit"): {"dev"},
     }
 
     suffix_to_profiles: dict[str, set[str]] = {}
@@ -2658,11 +2717,11 @@ def test_main_ruleset_schema_and_live_enforcement_audit():
     assert "scripts/validate_ruleset.py" in agents_text
     assert "--apply --dry-run" in agents_text
     assert "--live" in agents_text
-    assert ".github/workflows/ruleset-sync.yml" in agents_text
+    assert ".github/workflows/maintenance.yml" in agents_text
     assert "scripts/validate_ruleset.py" in branch_doc_text
     assert "--apply --dry-run" in branch_doc_text
     assert "--live" in branch_doc_text
-    assert ".github/workflows/ruleset-sync.yml" in branch_doc_text
+    assert ".github/workflows/maintenance.yml" in branch_doc_text
 
 
 def test_validate_ruleset_apply_dry_run_routing_and_fail_closed(
@@ -2897,13 +2956,13 @@ def test_validate_ruleset_apply_dry_run_routing_and_fail_closed(
 
 
 def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
-    """Verify .github/workflows/ruleset-sync.yml enforces least privilege, secret isolation, and SHA pinning."""
-    workflow_path = Path(".github/workflows/ruleset-sync.yml")
+    """Verify .github/workflows/maintenance.yml enforces least privilege, secret isolation, and SHA pinning for ruleset jobs."""
+    workflow_path = Path(".github/workflows/maintenance.yml")
     assert workflow_path.exists(), f"Workflow file missing: {workflow_path}"
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     ci_workflow = _load_ci_workflow()
 
-    # Triggers: push to main on .github/rulesets/main.json, daily schedule, workflow_dispatch with apply boolean; never PR events
+    # Triggers: push to main on .github/rulesets/main.json, daily schedule, workflow_dispatch with task + apply_ruleset; never PR events
     triggers = workflow.get("on") or workflow.get(True) or {}
     assert "pull_request" not in triggers
     assert "pull_request_target" not in triggers
@@ -2912,15 +2971,16 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
     assert push_cfg.get("branches") == ["main"]
     assert ".github/rulesets/main.json" in (push_cfg.get("paths") or [])
     dispatch_inputs = (triggers.get("workflow_dispatch") or {}).get("inputs") or {}
-    assert "apply" in dispatch_inputs
-    assert dispatch_inputs["apply"].get("type") == "boolean"
-    assert dispatch_inputs["apply"].get("default") is False
+    assert "task" in dispatch_inputs
+    assert "apply_ruleset" in dispatch_inputs
+    assert dispatch_inputs["apply_ruleset"].get("type") == "boolean"
+    assert dispatch_inputs["apply_ruleset"].get("default") is False
 
-    # Top-level permissions default to contents: read
-    assert workflow.get("permissions") == {"contents": "read"}
+    # Top-level permissions default to empty (least privilege)
+    assert workflow.get("permissions") == {}
 
     jobs = workflow.get("jobs") or {}
-    assert set(jobs) == {"audit-live-ruleset", "sync-main-ruleset"}
+    assert {"audit-live-ruleset", "sync-main-ruleset"} <= set(jobs)
 
     # 1. audit-live-ruleset: read-only + issues: write for triage alerting, zero App secrets
     audit_job = jobs["audit-live-ruleset"]
@@ -2936,13 +2996,13 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
     assert sync_job.get("permissions") == {"contents": "read"}
     sync_if = str(sync_job.get("if") or "")
     assert "refs/heads/main" in sync_if
-    assert "inputs.apply == true" in sync_if
+    assert "inputs.apply_ruleset == true" in sync_if
     sync_dump = yaml.safe_dump(sync_job)
     assert "RULESET_SYNC_APP_ID" in sync_dump
     assert "RULESET_SYNC_APP_PRIVATE_KEY" in sync_dump
     assert "scripts/validate_ruleset.py --apply --require-app-token" in sync_dump
 
-    # 3. Every GitHub Action SHA in ruleset-sync.yml matches ci.yml
+    # 3. Every GitHub Action SHA in ruleset jobs matches ci.yml
     ci_action_pins: dict[str, str] = {}
     for job in (ci_workflow.get("jobs") or {}).values():
         for step in job.get("steps") or []:
@@ -2951,7 +3011,8 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
                 action_name, ref = uses.split("@", 1)
                 ci_action_pins[action_name] = ref
 
-    for job_name, job in jobs.items():
+    for job_name in ("audit-live-ruleset", "sync-main-ruleset"):
+        job = jobs[job_name]
         for step in job.get("steps") or []:
             uses = step.get("uses", "")
             if "@" in uses:
@@ -3006,7 +3067,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     strategy = build_job.get("strategy") or {}
     assert strategy.get("fail-fast") is False
     assert (strategy.get("matrix") or {}).get("shard") == [1, 2, 3, 4]
-    assert _ubuntu_latest_allocations(jobs) == 10
+    assert _ubuntu_latest_allocations(jobs) == 11
 
     steps = build_job["steps"]
     by_name = {s.get("name"): s for s in steps if s.get("name")}
@@ -3055,7 +3116,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     cov_job = jobs["coverage-gate"]
     assert cov_job.get("runs-on") == "ubuntu-latest"
     assert cov_job.get("permissions") == {"contents": "read"}
-    assert _needs_set(cov_job) == {"build-and-test"}
+    assert _needs_set(cov_job) == {"changes", "build-and-test"}
     cov_by_name = {s.get("name"): s for s in cov_job["steps"] if s.get("name")}
 
     dl_step = cov_by_name["Download Coverage Shard Artifacts"]
@@ -3090,7 +3151,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     lite_job = jobs["build-lite-executable"]
     assert lite_job.get("runs-on") == "ubuntu-latest"
     assert lite_job.get("permissions") == {"contents": "read"}
-    assert not _needs_set(lite_job)
+    assert _needs_set(lite_job) == {"changes"}
     lite_by_name = {s.get("name"): s for s in lite_job["steps"] if s.get("name")}
     for required_step in (
         "CLI Smoke Tests",
@@ -3112,19 +3173,20 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
 def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_coverage() -> (
     None
 ):
-    """Verify scheduled-cross-os-tests.yml runs full uninstrumented non-slow pytest on Windows and macOS."""
-    path = Path(".github/workflows/scheduled-cross-os-tests.yml")
-    assert path.exists(), "Missing .github/workflows/scheduled-cross-os-tests.yml"
+    """Verify maintenance.yml cross-os-tests runs full uninstrumented non-slow pytest + CLI/Lite smoke on Windows and macOS."""
+    path = Path(".github/workflows/maintenance.yml")
+    assert path.exists(), "Missing .github/workflows/maintenance.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
 
     triggers = workflow.get("on") or workflow.get(True) or {}
     assert "schedule" in triggers and triggers["schedule"]
     assert "workflow_dispatch" in triggers
-    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow.get("permissions") == {}
+    assert "concurrency" in workflow
 
     jobs = workflow.get("jobs") or {}
-    assert "cross-os-full-tests" in jobs
-    job = jobs["cross-os-full-tests"]
+    assert "cross-os-tests" in jobs
+    job = jobs["cross-os-tests"]
     assert job.get("permissions") == {"contents": "read"}
     assert job.get("runs-on") == "${{ matrix.os }}"
     assert job.get("timeout-minutes") is not None
@@ -3141,7 +3203,7 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
         None,
     )
     assert sync_step is not None
-    assert (sync_step.get("with") or {}).get("sync-args") == "--group dev"
+    assert (sync_step.get("with") or {}).get("sync-args") == "--group dev --group build"
 
     test_step = next(
         (s for s in steps if s.get("name") == "Run Full Non-Slow Test Suite"), None
@@ -3153,6 +3215,16 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     )
     assert "pytest_failures.txt" not in test_step.get("run", "")
     assert "--cov" not in test_step.get("run", "")
+
+    step_names = {s.get("name") for s in steps}
+    for required_smoke in (
+        "CLI Smoke Tests",
+        "Build executable (Lite)",
+        "Verify compiled executable (Smoke Test)",
+    ):
+        assert required_smoke in step_names, (
+            f"maintenance.yml cross-os-tests missing {required_smoke!r}"
+        )
 
     fail_upload = next(
         (s for s in steps if "actions/upload-artifact@" in s.get("uses", "")),
@@ -3203,3 +3275,269 @@ def test_cross_platform_marker_registered_and_tui_xdist_groups_balanced() -> Non
     assert len(cross_platform_files) >= 25, (
         f"Expected curated OS-sensitive cross_platform modules, found {len(cross_platform_files)}"
     )
+
+
+def test_detect_ci_changes_path_classification_and_fail_closed() -> None:
+    """Verify scripts/detect_ci_changes.py uses an explicit safe-docs allowlist and fails closed on unknown paths."""
+    from scripts.detect_ci_changes import classify_changed_paths, detect_ci_changes
+
+    # Verified safe-docs-only PR skips tests, heavy, offline, lite, and readme_lint
+    safe_docs_only = classify_changed_paths(["CHANGELOG.md", "AGENTS.md", "mkdocs.yml"])
+    assert safe_docs_only["run_tests"] is False
+    assert safe_docs_only["run_heavy"] is False
+    assert safe_docs_only["run_offline"] is False
+    assert safe_docs_only["run_lite"] is False
+    assert safe_docs_only["run_readme_lint"] is False
+
+    # README-only PR runs readme_lint only
+    readme_only = classify_changed_paths(["README.md", "docs/assets/hero-banner.svg"])
+    assert readme_only["readme"] is True
+    assert readme_only["run_readme_lint"] is True
+    assert readme_only["run_tests"] is False
+    assert readme_only["run_heavy"] is False
+    assert readme_only["run_offline"] is False
+    assert readme_only["run_lite"] is False
+
+    # Checked-in assets bundled into the executable must trigger executable build verification
+    bundled_doc_pr = classify_changed_paths(["docs/user_guide.md"])
+    assert bundled_doc_pr["run_lite"] is True
+    assert bundled_doc_pr["run_tests"] is False
+    assert bundled_doc_pr["run_heavy"] is False
+    assert bundled_doc_pr["run_offline"] is False
+
+    bundled_diagram_pr = classify_changed_paths(
+        ["docs/assets/diagrams/architecture.svg"]
+    )
+    assert bundled_diagram_pr["run_lite"] is True
+    assert bundled_diagram_pr["run_tests"] is False
+    assert bundled_diagram_pr["run_heavy"] is False
+    assert bundled_diagram_pr["run_offline"] is False
+
+    license_pr = classify_changed_paths(["LICENSE"])
+    assert license_pr["ml_or_packaging"] is True
+    assert license_pr["run_tests"] is True
+    assert license_pr["run_heavy"] is True
+    assert license_pr["run_offline"] is True
+    assert license_pr["run_lite"] is True
+
+    # Release tooling and packaging workflow changes must trigger full packaging coverage
+    for release_path in (
+        ".github/workflows/release.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/maintenance.yml",
+        ".github/actions/setup-python-uv/action.yml",
+        "scripts/check_release_changes.py",
+        "scripts/windows_pe_utils.py",
+        "scripts/verify_pe_dependencies.py",
+    ):
+        rel_flags = classify_changed_paths([release_path])
+        assert rel_flags["ml_or_packaging"] is True, release_path
+        assert rel_flags["run_tests"] is True, release_path
+        assert rel_flags["run_heavy"] is True, release_path
+        assert rel_flags["run_offline"] is True, release_path
+        assert rel_flags["run_lite"] is True, release_path
+
+    # Core app code PR runs tests, skips heavy/offline/lite
+    code_pr = classify_changed_paths(["app/core/sorter.py", "tests/test_sorter.py"])
+    assert code_pr["code"] is True
+    assert code_pr["tests"] is True
+    assert code_pr["run_tests"] is True
+    assert code_pr["run_lite"] is False
+    assert code_pr["run_heavy"] is False
+    assert code_pr["run_offline"] is False
+
+    # CLI PR runs tests + lite, skips heavy/offline
+    cli_pr = classify_changed_paths(["app/main.py"])
+    assert cli_pr["code"] is True
+    assert cli_pr["cli"] is True
+    assert cli_pr["run_tests"] is True
+    assert cli_pr["run_lite"] is True
+    assert cli_pr["run_heavy"] is False
+    assert cli_pr["run_offline"] is False
+
+    # ML/packaging PR runs everything including heavy + offline + lite
+    ml_pr = classify_changed_paths(["pyproject.toml", "uv.lock"])
+    assert ml_pr["ml_or_packaging"] is True
+    assert ml_pr["run_tests"] is True
+    assert ml_pr["run_heavy"] is True
+    assert ml_pr["run_offline"] is True
+    assert ml_pr["run_lite"] is True
+
+    # Unknown / unrecognized paths must fail closed (both alone and mixed with safe docs)
+    for unknown_paths in (
+        ["unrecognized_manifest.yaml"],
+        ["README.md", "new_assets/runtime_blob.bin"],
+    ):
+        unknown_flags = classify_changed_paths(unknown_paths)
+        assert unknown_flags["run_tests"] is True, unknown_paths
+        assert unknown_flags["run_heavy"] is True, unknown_paths
+        assert unknown_flags["run_offline"] is True, unknown_paths
+        assert unknown_flags["run_lite"] is True, unknown_paths
+        assert unknown_flags["run_readme_lint"] is True, unknown_paths
+
+    # Non-PR events (merge_group, workflow_dispatch) fail closed and run all gates
+    for event_name in ("merge_group", "workflow_dispatch", "push"):
+        flags = detect_ci_changes(
+            {"EVENT_NAME": event_name, "BASE_SHA": "", "HEAD_SHA": ""}
+        )
+        assert flags["run_tests"] is True
+        assert flags["run_heavy"] is True
+        assert flags["run_offline"] is True
+        assert flags["run_lite"] is True
+        assert flags["run_readme_lint"] is True
+
+    # PR event with missing SHAs fails closed
+    missing_sha_flags = detect_ci_changes(
+        {"EVENT_NAME": "pull_request", "BASE_SHA": "", "HEAD_SHA": ""}
+    )
+    assert missing_sha_flags["run_tests"] is True
+    assert missing_sha_flags["run_heavy"] is True
+    assert missing_sha_flags["run_offline"] is True
+    assert missing_sha_flags["run_lite"] is True
+
+
+def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> None:
+    """Execute the Required CI github-script gate under node to verify intentional skips pass and failures/unexpected skips/missing jobs fail."""
+    import json
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available in sandbox")
+
+    workflow = _load_ci_workflow()
+    gate_step = next(
+        s
+        for s in workflow["jobs"]["required-ci"]["steps"]
+        if "actions/github-script@" in s.get("uses", "")
+    )
+    script = gate_step["with"]["script"]
+
+    def _run_gate(needs_results: dict, changes_outputs: dict) -> tuple[int, str]:
+        harness = (
+            "let failedMsg = null;\n"
+            "const core = { setFailed: (m) => { failedMsg = m; } };\n"
+            f"{script}\n"
+            "if (failedMsg !== null) { console.error(failedMsg); process.exit(1); }\n"
+        )
+        env = {
+            **os.environ,
+            "NEEDS_RESULTS_JSON": json.dumps(needs_results),
+            "CHANGES_OUTPUTS_JSON": json.dumps(changes_outputs),
+        }
+        proc = subprocess.run(
+            [node, "-e", harness],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        return proc.returncode, proc.stdout + proc.stderr
+
+    # 1. Docs-only PR: intentionally skipped jobs pass
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "build-and-test": {"result": "skipped"},
+            "coverage-gate": {"result": "skipped"},
+            "build-lite-executable": {"result": "skipped"},
+            "heavy-tests": {"result": "skipped"},
+            "verify-offline-bundle": {"result": "skipped"},
+        },
+        {
+            "run_tests": "false",
+            "run_lite": "false",
+            "run_heavy": "false",
+            "run_offline": "false",
+        },
+    )
+    assert rc == 0, f"Expected intentional skips to pass, got: {out}"
+
+    # 2. Unexpected skip when flag is 'true' fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "build-and-test": {"result": "skipped"},
+            "coverage-gate": {"result": "skipped"},
+            "build-lite-executable": {"result": "success"},
+            "heavy-tests": {"result": "skipped"},
+            "verify-offline-bundle": {"result": "skipped"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "false",
+            "run_offline": "false",
+        },
+    )
+    assert rc != 0
+    assert "build-and-test: skipped" in out
+
+    # 3. Any failure or skipped static-checks fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "skipped"},
+            "build-and-test": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "success"},
+            "heavy-tests": {"result": "success"},
+            "verify-offline-bundle": {"result": "success"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "true",
+            "run_offline": "true",
+        },
+    )
+    assert rc != 0
+    assert "static-checks: skipped" in out
+
+    # 4. Missing planned job in needsResults fails closed
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "success"},
+            "static-checks": {"result": "success"},
+            "coverage-gate": {"result": "success"},
+            "build-lite-executable": {"result": "success"},
+            "heavy-tests": {"result": "success"},
+            "verify-offline-bundle": {"result": "success"},
+        },
+        {
+            "run_tests": "true",
+            "run_lite": "true",
+            "run_heavy": "true",
+            "run_offline": "true",
+        },
+    )
+    assert rc != 0
+    assert "build-and-test: missing" in out
+
+    # 5. Empty needsResults fails closed
+    rc, out = _run_gate({}, {})
+    assert rc != 0
+    assert "static-checks: missing" in out
+
+    # 6. Failed changes job disallows gated skips
+    rc, out = _run_gate(
+        {
+            "changes": {"result": "failure"},
+            "static-checks": {"result": "success"},
+            "build-and-test": {"result": "skipped"},
+            "coverage-gate": {"result": "skipped"},
+            "build-lite-executable": {"result": "skipped"},
+            "heavy-tests": {"result": "skipped"},
+            "verify-offline-bundle": {"result": "skipped"},
+        },
+        {
+            "run_tests": "false",
+            "run_lite": "false",
+            "run_heavy": "false",
+            "run_offline": "false",
+        },
+    )
+    assert rc != 0
+    assert "changes: failure" in out
+    assert "build-and-test: skipped" in out

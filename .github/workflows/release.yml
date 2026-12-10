@@ -19,8 +19,6 @@ on:
       - 'app/core/path_utils.py'
       - 'app/core/resilient_file_ops.py'
       - 'app/frozen_runtime.py'
-      - 'docs/**/*.md'
-      - 'docs/assets/diagrams/*.svg'
       - 'pyproject.toml'
       - 'scripts/build.py'
       - 'scripts/check_release_changes.py'
@@ -39,11 +37,10 @@ concurrency:
   group: release-${{ github.event.pull_request.number || github.event.release.tag_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Building runs third-party code (dependencies, PyInstaller, Syft) and also
-# runs on PRs, so it gets a read-only token. Only the publish job, which runs
-# for published releases, can write to the release and mint attestations.
-permissions:
-  contents: read
+# Least privilege: deny all permissions at workflow level; building runs under
+# read-only permissions and only the publish job (for published releases) can
+# write to the release and mint attestations.
+permissions: {}
 
 jobs:
   check-packaging-changes:
@@ -51,6 +48,8 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
     steps:
@@ -82,6 +81,8 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.check-packaging-changes.outputs.should_build == 'true' || needs.check-packaging-changes.result == 'failure') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:

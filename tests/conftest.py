@@ -456,6 +456,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Total number of shards (requires --shard-index).",
     )
+    group.addoption(
+        "--shard-durations-file",
+        action="store",
+        type=str,
+        default=None,
+        help="Optional JSON file mapping sharding bucket keys to recorded durations in seconds.",
+    )
 
 
 @pytest.hookimpl(trylast=True)
@@ -464,7 +471,11 @@ def pytest_collection_modifyitems(
     items: list[pytest.Item],
 ) -> None:
     """Filter collected items to the requested shard after mark/keyword filtering."""
-    from tests._sharding import select_shard_items, validate_shard_options
+    from tests._sharding import (
+        load_shard_durations,
+        select_shard_items,
+        validate_shard_options,
+    )
 
     raw_index = config.getoption("--shard-index")
     raw_count = config.getoption("--shard-count")
@@ -476,8 +487,23 @@ def pytest_collection_modifyitems(
     if validated is None:
         return
 
+    durations_file = config.getoption("--shard-durations-file")
+    bucket_durations = None
+    if durations_file:
+        try:
+            bucket_durations = load_shard_durations(durations_file)
+        except (OSError, ValueError) as exc:
+            raise pytest.UsageError(
+                f"Failed to load --shard-durations-file {durations_file!r}: {exc}"
+            ) from exc
+
     shard_index, shard_count = validated
-    selected, deselected = select_shard_items(items, shard_index, shard_count)
+    selected, deselected = select_shard_items(
+        items,
+        shard_index,
+        shard_count,
+        bucket_durations=bucket_durations,
+    )
     if deselected:
         config.hook.pytest_deselected(items=deselected)
     items[:] = selected
