@@ -132,7 +132,7 @@ While primary actions (such as scanning, executing plans, or opening the **Model
 
 - **CRO Forensic Ingestion** (`Open CRO Forensic Ingestion`): Multi-study clinical compliance ingestion workflow to scan clinical study folders and organize documents into Trial Master File (TMF/ISF) folder structures.
 - **Export Active Rules** (`Export Active Rules`): Open the rule export dialog to serialize active keyword rules and compliance policies to disk in Sortify JSON (`*.json`), Hazel (`*.hazelrules`), or DropIt (`*.ini`) formats.
-- **Import External Rules** (`Import External Rules`): Open the rule migration dialog to import external rule sets and taxonomy definitions from Hazel, DropIt, or TagSpaces configurations.
+- **Import External Rules** (`Import External Rules`): Open the rule migration dialog to import external rule sets and taxonomy definitions from Hazel, DropIt, Organize (`.yaml`/`.yml`), or TagSpaces configurations (also accessible directly during first-run setup in the onboarding wizard).
 - **Export Simulation Report** (`Export Simulation Report`): Export dry-run simulation audit reports to HTML or JSON formats for verification before executing file moves.
 - **Starter Rule Templates** (`Browse Starter Rule Templates`): Open the starter rule template gallery to browse and apply curated rule packs (such as Developer Workspace or Media & Downloads).
 - **Invert Selection** (`Invert Selection`): Invert the transient edit selection across visible files in the plan tree without altering plan inclusion.
@@ -192,17 +192,19 @@ smart-autosorter config --set AI_CONSENT_GRANTED null
 ## Rule Migration and Export
 <a id="rule-migration-and-export"></a>
 
-Sortify allows you to import existing rules from competitor automation tools—such as macOS Hazel, DropIt for Windows, and TagSpaces—as well as export active rules for backup or cross-tool compatibility.
+Sortify allows you to import existing rules from competitor automation tools—such as macOS Hazel, DropIt for Windows, Organize (`.yaml`/`.yml`), and TagSpaces—as well as export active rules for backup or cross-tool compatibility.
 
 ### Accessing the Template Gallery and Rule Migration Tools
+
+During first-run setup, you can launch rule migration directly from the **Model Onboarding Wizard** (`[Ctrl+W]`) by selecting **Import External Rules** (`#btn-import-rules`).
 
 In the terminal interface (TUI):
 1. Press `[Ctrl+O]` to open the **Application Settings** dialog.
 2. Select the **AI & Privacy Settings** tab.
 3. Choose **Starter Rule Template Gallery** (`#btn-open-templates`) to open the split-pane gallery scoped to your active workspace folder (`self.app.base_dir`). The left pane lists all ten built-in packs (`Media & Downloads`, `Developer Workspace`, `Screenshots & Captures`, `Installers & Packages`, `Financial & Tax Documents`, `Medical & Health Records`, `Legal & Contracts`, `Personal Admin & Utilities`, `Work & Projects`, and `Office & HR Records`) with `[Active]`, `[Staged]`, `[Partial]`, or `[Ready]` status badges, while the right-pane inspector (`#dt-template-preview`) previews patterns, rule kinds, target folders, notes, and conflicts. **Stage new rules disabled for review** (`#chk-gallery-stage-disabled`) is checked by default so new keywords and policies land disabled in `FOLDER_RULE_SCOPES` until you enable them in the Active Rule Manager.
 4. Use the bottom action buttons to manage external rules:
-   - **Import External Rules** (`#btn-import-rules`): opens the rule import dialog to migrate rules from Hazel, DropIt, or TagSpaces.
-   - **Export Rules** (`#btn-export-rules`): opens the rule export dialog to save active keyword rules and policies to disk.
+   - **Import External Rules** (`#btn-import-rules`): opens the rule import dialog to migrate rules from Hazel, DropIt, Organize (`.yaml`/`.yml`), or TagSpaces.
+   - **Export Rules** (`#btn-export-rules`): opens the rule export dialog (with a workspace-rooted default path and native Save-As `Browse...` picker) to save active keyword rules and policies to disk.
    - **Apply Selected Templates** (`#btn-apply-templates`): stages (or immediately activates when unchecked) checked starter template packs into the active folder scope without overwriting custom rules (`keep_existing`).
    - **Close** (`#btn-close-gallery`) or `[Esc]`: returns to the settings dialog.
 
@@ -235,7 +237,7 @@ Use the following shortcuts and button controls:
 - **Add Rule** (`#btn-add-rule`): Opens the rule editor modal (`RuleEditModal`) to define either a keyword rule or a prioritized policy (`type`, `expression`, `target_path`, `rename_pattern`, `priority`, `halting`, and optional `action`), including compound boolean conditions. Choose **Match Mode** (`Simple Keyword / Pattern`, `All conditions (AND)`, `Any condition (OR)`, or `None of conditions (NOR)`), configure optional **Negate**, **Regex** (bounded to 256 characters and validated against ReDoS nested quantifiers), and **Case-sensitive** flags, and add or remove multi-clause conditions (`name`, `extension`, `content`, `path`, or `any_text` with `contains`, `equals`, `starts_with`, `ends_with`, `glob`, or `regex` operators). Pick a workspace file in `#select-sample-file` to live-test your draft rule locally without outbound network calls or moving files, and view total matching file counts across the workspace. Target paths, rename templates, and policy actions are validated before saving.
 - **Edit Rule** (`[Enter]` or `#btn-edit-rule`): Opens the rule editor modal for the highlighted keyword rule or compound policy, allowing you to update its rule category, policy attributes, match mode, boolean condition clauses, flags, summary pattern expression, rename template, or target folder while live-previewing sample matches.
 - **Delete Rule** (`[Delete]` or `#btn-delete-rule`): Prompts a confirmation dialog (`DeleteRuleConfirmModal`) before permanently deleting the selected rule or policy from settings.
-- **Import Rules** (`[Ctrl+I]` / `[I]` or `#btn-import-rules`): Opens the external rule import dialog (`RuleImportModal`) to import rules from Hazel, DropIt, TagSpaces, or Sortify JSON. Completing the import workflow updates the rules table immediately without closing the active rule manager.
+- **Import Rules** (`[Ctrl+I]` / `[I]` or `#btn-import-rules`): Opens the external rule import dialog (`RuleImportModal`) to import rules from Hazel, DropIt, Organize (`.yaml`/`.yml`), TagSpaces, or Sortify JSON. Completing the import workflow updates the rules table immediately without closing the active rule manager.
 - **Export Rules** (`[Ctrl+E]` / `[E]` or `#btn-export-rules`): Opens the export dialog (`ExportRulesModal`) showing format-aware preflight counts and any fail-closed skipped rules before exporting to Sortify JSON, Hazel, or DropIt formats.
 - **Browse Templates** (`[Ctrl+B]` / `[B]` or `#btn-browse-templates`): Opens the template gallery modal (`TemplateGalleryModal`) to browse and apply pre-configured starter packs. When templates are applied, the rules table refreshes immediately.
 - **Close Dialog** (`[Esc]` or `#btn-close-rules`): Closes the active rule manager and returns to the previous view. When any rule was added, edited, toggled, imported, or deleted during the session, Sortify automatically rescans the active workspace directory.
@@ -251,13 +253,14 @@ The **Import External Rules** modal lets you import rules from third-party tools
 #### Supported Importers
 - **Hazel (`.hazelrules`, `.plist`)**: Parses Apple property list rule packages (`HazelRuleImporter`), preserving `all` (`AND`), `any` (`OR`), and `none` (`NOR`) condition modes, nested condition groups (up to 2 nesting levels and 32 clauses), negated operators (`does not contain`, `is not`, `does not match`), bounded regular expressions, case-sensitivity flags, single-condition metadata policies (`Size`, `Age`, `DateModified`, `DateCreated`, `EXIFDate`), `RenamePattern` templates, move actions, and archive extraction actions (`NSRuleActionUnarchive` / `Unarchive`) on `PolicyRule` entries.
 - **DropIt (`.ini`, `.xml`, `.json`, `.dropit`)**: Parses DropIt INI, XML, and JSON association packages (`DropItRuleImporter`), translating move and archive extraction (`Extract` / `Unarchive`) rules, `/` exclusion masks (such as `*.jpg/sea*`), `#` / `!` / `-` exclusion tokens, XML/JSON `<Exclude>` filters, regular expression associations, and case-sensitivity flags into keyword rules and compound `PolicyRule` entries.
+- **Organize (`.yaml`, `.yml`)**: Safely parses `organize` YAML rule configurations (`OrganizeRuleImporter`) using `yaml.safe_load`, mapping `extension`, `name`, `regex`, `filecontent`, `size`, and `duplicate` filters (including `filter_mode` and `not` negation) and `move` / `trash` actions into keyword rules and `PolicyRule` entries while recording warnings for unsupported features such as `shell`/`python` script actions or Jinja templates.
 - **TagSpaces (`taggroup.json`, `taggroups.json`)**: Parses TagSpaces tag taxonomy and smart rule exports (`TagSpacesRuleImporter`), converting tag groupings into keyword rules and multi-clause `AND` smart rules (including negated operators) into single compound `PolicyRule` entries.
 - **Sortify JSON (`*.json`)**: Imports native Sortify JSON rule backups (`SortifyRuleImporter`, v1 and v2) with lossless fidelity across `KEYWORD_RULES`, `DISABLED_KEYWORD_RULES`, `LEARNED_RULES`, `DISABLED_LEARNED_RULES`, `EXTENSION_CATEGORIES`, `POLICIES` (active and disabled, including `match_mode`, `conditions`, `negate`, `regex`, `case_sensitive`, metadata policy types, and `rename_pattern`), and per-folder `FOLDER_RULE_SCOPES`.
 
 #### Import Workflow
-1. Select **Browse...** (`#btn-browse-rule-file`) to choose a rule file via your OS file dialog, or type the path in `#input-rule-file-path` (supports `.hazelrules`, `.plist`, `.ini`, `.xml`, `.json`, and `.dropit`).
+1. Select **Browse...** (`#btn-browse-rule-file`) to choose a rule file via your OS file dialog, or type the path in `#input-rule-file-path` (supports `.hazelrules`, `.plist`, `.ini`, `.xml`, `.json`, `.dropit`, `.yaml`, and `.yml`).
 2. Select **Parse File** (`#btn-parse-rule-file`) or press `[Enter]` (selecting a file via **Browse...** parses it automatically).
-3. Keep **Import new rules disabled for review** (`#chk-import-disabled`) checked (the default for external Hazel, DropIt, and TagSpaces packages) to stage newly imported rules as disabled until you inspect and enable them. Native **Sortify JSON** backups automatically preserve each rule's original active and disabled states unless you explicitly check `#chk-import-disabled` or pass `--disabled` / `--enable`.
+3. Keep **Import new rules disabled for review** (`#chk-import-disabled`) checked (the default for external Hazel, DropIt, Organize, and TagSpaces packages) to stage newly imported rules as disabled until you inspect and enable them. Native **Sortify JSON** backups automatically preserve each rule's original active and disabled states unless you explicitly check `#chk-import-disabled` or pass `--disabled` / `--enable`.
 4. Inspect the parsed preview:
    - **Imported Keywords**: Displays extracted keyword mappings and normalized relative destination folders.
    - **Imported Policies**: Displays rule types (including `[unarchive]`, `[all]`, `[any]`, `[none]`, `[not]`, `[regex]`, and `[case]` badges), readable condition summaries or wildcard/regex/metadata expressions, target paths, and rule priorities.
@@ -288,6 +291,7 @@ smart-autosorter sort ~/Downloads --profile work --dry-run
 
 # Preview converted paths, skipped clauses, and conflicts without modifying settings
 smart-autosorter rules import ~/Exports/profile.ini --dry-run
+smart-autosorter rules import ~/Exports/organize.yaml --dry-run
 
 # Import external rules disabled for review (default) with conflict resolution overrides
 smart-autosorter rules import ~/Exports/rules.hazelrules --conflict-strategy keep_existing --resolve invoice=overwrite

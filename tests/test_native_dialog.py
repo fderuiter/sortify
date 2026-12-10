@@ -382,3 +382,132 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
     with patch("sys.platform", "freebsd14"):
         with pytest.raises(NativeDialogError, match="not supported on platform"):
             select_native_directory()
+
+
+def test_rule_import_extensions_includes_yaml():
+    """Verify RULE_IMPORT_EXTENSIONS includes .yaml and .yml for Organize configs."""
+    assert ".yaml" in RULE_IMPORT_EXTENSIONS
+    assert ".yml" in RULE_IMPORT_EXTENSIONS
+
+
+def test_select_native_save_file_powershell_success_cancel_and_error():
+    """Verify PowerShell SaveFileDialog returns UTF-8 path, handles cancel, and raises on error."""
+    from app.core.native_dialog import select_native_save_file_powershell
+
+    target_file = "C:\\Users\\Alice\\Données\\exported_rules.json"
+    b64_file = base64.b64encode(target_file.encode("utf-8")).decode("ascii")
+
+    mock_ok = MagicMock(returncode=0, stdout=f"{b64_file}\n", stderr="")
+    with patch(
+        "app.core.native_dialog.run_background_process", return_value=mock_ok
+    ) as mock_run:
+        res = select_native_save_file_powershell(
+            initial_dir="C:\\Users\\Alice\\Workspace",
+            default_filename="exported_rules.json",
+            title="Export Active Rules",
+            extensions=(".json",),
+        )
+        assert res == target_file
+        cmd = mock_run.call_args[0][0]
+        assert cmd[0] == "powershell"
+        assert "SaveFileDialog" in cmd[-1]
+
+    mock_cancel = MagicMock(returncode=0, stdout="\n", stderr="")
+    with patch(
+        "app.core.native_dialog.run_background_process", return_value=mock_cancel
+    ):
+        assert select_native_save_file_powershell() is None
+
+    mock_fail = MagicMock(returncode=1, stdout="", stderr="STA thread unavailable")
+    with patch("app.core.native_dialog.run_background_process", return_value=mock_fail):
+        with pytest.raises(NativeDialogError, match="PowerShell save dialog failed"):
+            select_native_save_file_powershell()
+
+
+def test_select_native_save_file_platform_dispatch(tmp_path):
+    """Verify select_native_save_file dispatches cleanly across Windows, macOS, Linux, and unsupported OS."""
+    from app.core.native_dialog import select_native_save_file
+
+    with patch("sys.platform", "win32"):
+        with patch(
+            "app.core.native_dialog.select_native_save_file_powershell",
+            return_value="C:\\Rules\\exported_rules.json",
+        ) as mock_ps:
+            assert (
+                select_native_save_file(
+                    initial_dir=str(tmp_path),
+                    default_filename="exported_rules.json",
+                    extensions=(".json",),
+                )
+                == "C:\\Rules\\exported_rules.json"
+            )
+            mock_ps.assert_called_once()
+
+    with patch("sys.platform", "darwin"):
+        mock_mac_ok = MagicMock(
+            returncode=0, stdout="/Users/alice/exported_rules.json\n", stderr=""
+        )
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_mac_ok
+        ) as mock_run:
+            assert (
+                select_native_save_file(
+                    initial_dir=str(tmp_path),
+                    default_filename="exported_rules.json",
+                )
+                == "/Users/alice/exported_rules.json"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert cmd[0] == "osascript"
+            assert "choose file name" in cmd[2]
+            assert "default name" in cmd[2]
+
+        mock_mac_cancel = MagicMock(
+            returncode=1, stdout="", stderr="User canceled (-128)"
+        )
+        with patch(
+            "app.core.native_dialog.run_background_process",
+            return_value=mock_mac_cancel,
+        ):
+            assert select_native_save_file() is None
+
+    with patch("sys.platform", "linux"):
+        mock_lin_ok = MagicMock(
+            returncode=0, stdout="/home/alice/exported_rules.json\n", stderr=""
+        )
+        with patch(
+            "app.core.native_dialog.run_background_process", return_value=mock_lin_ok
+        ) as mock_run:
+            assert (
+                select_native_save_file(
+                    initial_dir=str(tmp_path),
+                    default_filename="exported_rules.json",
+                    extensions=(".json",),
+                )
+                == "/home/alice/exported_rules.json"
+            )
+            cmd = mock_run.call_args.args[0]
+            assert cmd[0] == "zenity"
+            assert "--save" in cmd
+            assert "--confirm-overwrite" in cmd
+            assert any(arg.endswith("exported_rules.json") for arg in cmd)
+
+        mock_lin_cancel = MagicMock(returncode=1, stdout="", stderr="")
+        with patch(
+            "app.core.native_dialog.run_background_process",
+            return_value=mock_lin_cancel,
+        ):
+            assert select_native_save_file() is None
+
+        with patch(
+            "app.core.native_dialog.run_background_process",
+            side_effect=FileNotFoundError("zenity not installed"),
+        ):
+            with pytest.raises(
+                NativeDialogError, match="Linux native save dialog failed"
+            ):
+                select_native_save_file()
+
+    with patch("sys.platform", "freebsd14"):
+        with pytest.raises(NativeDialogError, match="not supported on platform"):
+            select_native_save_file()

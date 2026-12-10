@@ -316,3 +316,57 @@ def test_export_rules_modal_preflight_summary_and_skipped_callout(tmp_path):
                 assert "5 written, 4 skipped" in msg
 
     asyncio.run(_test())
+
+
+def test_export_rules_modal_default_workspace_path_and_browse_picker(tmp_path):
+    """Verify ExportRulesModal prefills workspace-rooted path and wires Save-As Browse picker with fallback."""
+    from pathlib import Path
+
+    from app.core.native_dialog import NativeDialogError
+
+    async def _test():
+        ws = tmp_path / "export_workspace"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.AI_CONSENT_GRANTED = True
+        settings.KEYWORD_RULES = {"invoice": "Finance/Invoices"}
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+        async with app.run_test() as pilot:
+            await pilot.pause(0.1)
+            modal = ExportRulesModal(settings)
+            app.push_screen(modal)
+            await pilot.pause(0.1)
+
+            inp = modal.query_one("#input-export-path", Input)
+            expected_default = str(ws.resolve() / "exported_rules.json")
+            assert Path(inp.value).is_absolute()
+            assert inp.value == expected_default
+
+            btn_browse = modal.query_one("#btn-browse-export-path", Button)
+            assert "Browse" in str(btn_browse.label)
+
+            # 1. Native Save-As dialog succeeds and updates input path
+            chosen = str(ws / "custom_backup.json")
+            with patch(
+                "app.core.native_dialog.select_native_save_file",
+                return_value=chosen,
+            ) as mock_save:
+                modal.action_browse_export_path()
+                await pilot.pause(0.15)
+                mock_save.assert_called_once()
+                assert inp.value == chosen
+
+            # 2. Native Save-As dialog unavailable falls back cleanly to manual input
+            with patch(
+                "app.core.native_dialog.select_native_save_file",
+                side_effect=NativeDialogError("headless environment"),
+            ):
+                modal.action_browse_export_path()
+                await pilot.pause(0.15)
+                status_text = str(modal.query_one("#lbl-export-status", Label).render())
+                assert "Native Save-As picker unavailable" in status_text
+                assert "manually" in status_text
+                assert app.focused == inp
+
+    asyncio.run(_test())

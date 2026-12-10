@@ -48,6 +48,7 @@ dependencies = [
     "psutil",
     "defusedxml>=0.7.1",
     "send2trash>=2.1.0",
+    "pyyaml>=6.0",
 ]
 
 [project.urls]
@@ -215,7 +216,6 @@ dev = [
     "pytest-mock>=3.15.1",
     "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.8.0",
-    "pyyaml>=6.0",
     "reportlab>=5.0.0",
     "requests>=2.32.0",
     "ruff>=0.16.9",
@@ -321,7 +321,7 @@ show_missing = true
 "app/ui/modals/models.py" = 3
 "app/ui/modals/quarantine.py" = 13
 "app/ui/modals/reports.py" = 9
-"app/ui/modals/rules.py" = 73
+"app/ui/modals/rules.py" = 71
 "app/ui/modals/sample_playground.py" = 7
 "app/ui/modals/session.py" = 12
 "app/ui/modals/settings.py" = 6

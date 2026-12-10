@@ -1948,3 +1948,163 @@ def test_composite_key_independent_resolutions_and_bare_key_fallback(tmp_path):
     )
     assert settings_bare.KEYWORD_RULES["tax_statement"] == "Other/Taxes"
     assert settings_bare.LEARNED_RULES["tax_statement"] == "Imported/Taxes"
+
+
+def test_organize_rule_importer_supported_filters_and_actions(tmp_path):
+    """Verify OrganizeRuleImporter parses .yaml and .yml rules into keywords and policies."""
+    from app.core.rule_importers import OrganizeRuleImporter, get_rule_importer
+
+    yaml_cfg = tmp_path / "config.yaml"
+    yaml_cfg.write_text(
+        """
+rules:
+  - name: "Move invoices"
+    locations: ~/Downloads
+    filters:
+      - name: invoice
+    actions:
+      - move: ~/Documents/Finance/Invoices/
+
+  - name: "Archive PDFs and DOCX"
+    filters:
+      - extension:
+          - pdf
+          - docx
+      - not name:
+          startswith: "DRAFT_"
+    actions:
+      - move:
+          dest: "Docs/Office"
+
+  - name: "Regex and content matching"
+    filter_mode: all
+    filters:
+      - regex: "^INV-[0-9]{4}"
+      - filecontent: "CONFIDENTIAL"
+    actions:
+      - move: "Finance/Restricted"
+
+  - name: "Trash temp files"
+    filters:
+      - extension: tmp
+    actions:
+      - trash
+""",
+        encoding="utf-8",
+    )
+
+    importer = get_rule_importer(yaml_cfg)
+    assert isinstance(importer, OrganizeRuleImporter)
+    assert importer.can_import(yaml_cfg) is True
+
+    res = importer.parse_file(yaml_cfg)
+    assert res.source_format == "Organize YAML"
+    assert res.keyword_rules.get("invoice") == "Documents/Finance/Invoices"
+    assert len(res.policies) == 3
+
+    office_pol = next(p for p in res.policies if p["target_path"] == "Docs/Office")
+    assert office_pol["match_mode"] == "all"
+    assert len(office_pol["conditions"]) == 2
+    assert office_pol["conditions"][0]["match_mode"] == "any"
+    assert office_pol["conditions"][1]["negate"] is True
+    assert office_pol["conditions"][1]["operator"] == "starts_with"
+
+    restricted_pol = next(
+        p for p in res.policies if p["target_path"] == "Finance/Restricted"
+    )
+    assert restricted_pol["conditions"][0] == {
+        "field": "name",
+        "operator": "regex",
+        "value": "^INV-[0-9]{4}",
+    }
+    assert restricted_pol["conditions"][1] == {
+        "field": "content",
+        "operator": "regex",
+        "value": "CONFIDENTIAL",
+    }
+
+    trash_pol = next(p for p in res.policies if p.get("action") == "trash")
+    assert trash_pol["target_path"] == ""
+    assert trash_pol["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": ".tmp"}
+    ]
+
+    # Also verify .yml extension auto-detection
+    yml_cfg = tmp_path / "rules.yml"
+    yml_cfg.write_text(
+        """
+rules:
+  - name: "Receipt rule"
+    filters:
+      - name:
+          contains: receipt
+    actions:
+      - move: Finance/Receipts
+""",
+        encoding="utf-8",
+    )
+    yml_importer = get_rule_importer(yml_cfg)
+    assert isinstance(yml_importer, OrganizeRuleImporter)
+    yml_res = yml_importer.parse_file(yml_cfg)
+    assert yml_res.keyword_rules == {"receipt": "Finance/Receipts"}
+
+
+def test_organize_rule_importer_unsupported_features_and_safety(tmp_path):
+    """Verify OrganizeRuleImporter uses yaml.safe_load, rejects unsafe paths, and warns on unsupported features."""
+    from app.core.rule_importers import OrganizeRuleImporter, get_rule_importer
+
+    # 1. Unsupported actions (shell, python), Jinja template, unsafe traversal path, unsupported filter
+    cfg = tmp_path / "mixed.yaml"
+    cfg.write_text(
+        """
+rules:
+  - name: "Shell rule"
+    filters:
+      - extension: sh
+    actions:
+      - shell: "echo hello"
+
+  - name: "Jinja move"
+    filters:
+      - extension: jpg
+    actions:
+      - move: "Photos/{{ created.year }}/"
+
+  - name: "Traversal escape"
+    filters:
+      - extension: pdf
+    actions:
+      - move: "../../etc/passwd"
+
+  - name: "Unsupported exif filter"
+    filters:
+      - exif:
+          camera: Canon
+    actions:
+      - move: "Photos/Canon"
+""",
+        encoding="utf-8",
+    )
+
+    res = OrganizeRuleImporter().parse_file(cfg)
+    assert res.keyword_rules == {}
+    assert res.policies == []
+    warnings_joined = "\n".join(res.warnings).lower()
+    assert "shell" in warnings_joined
+    assert "jinja" in warnings_joined
+    assert "unsafe destination path" in warnings_joined
+    assert "exif" in warnings_joined
+    assert len(res.unsupported) >= 4
+
+    # 2. Safe YAML loading rejects Python object deserialization tags cleanly
+    unsafe_yaml = tmp_path / "unsafe.yaml"
+    unsafe_yaml.write_text(
+        "rules:\n  - !!python/object/apply:os.system ['echo pwned']\n",
+        encoding="utf-8",
+    )
+    imp = get_rule_importer(unsafe_yaml)
+    assert isinstance(imp, OrganizeRuleImporter)
+    unsafe_res = imp.parse_file(unsafe_yaml)
+    assert unsafe_res.keyword_rules == {}
+    assert unsafe_res.policies == []
+    assert any("Failed to parse Organize YAML" in w for w in unsafe_res.warnings)

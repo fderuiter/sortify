@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "95c9c1d66c02d0c08bd7a180b5d07603a57c91b41432ac2b33713731bb49bba3"
+    "checksum": "9ecc3adc0965ed62d7a71b1139dde44711d0ca62a395dd7561b5ea6cc96e09a1"
   },
   "classes": [
     {
@@ -176,6 +176,48 @@
             }
           ],
           "returns": "tuple[dict[str, str], list[dict[str, Any]]]"
+        }
+      ]
+    },
+    {
+      "class_name": "OrganizeRuleImporter",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "can_import",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path",
+              "default": null,
+              "name": "file_path"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "parse_file",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path",
+              "default": null,
+              "name": "file_path"
+            }
+          ],
+          "returns": "ImportResult"
         }
       ]
     },
