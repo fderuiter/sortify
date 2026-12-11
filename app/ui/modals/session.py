@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from textual import on, work
 from textual.app import AppError, ComposeResult, ScreenError
@@ -23,6 +23,7 @@ from app.core.text_utils import sanitize_secret_patterns
 from app.log_filter import scrub_diagnostic_text
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
+from app.ui.markup_utils import escape_textual_markup
 from app.ui.notifications import TROUBLESHOOTING_URL, notify
 
 logger = logging.getLogger(__name__)
@@ -1986,57 +1987,221 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
 
 
 class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
-    """Modal dialog for viewing session history records, exporting audit logs, and rolling back sessions."""
+    """Modal dialog for inspecting session history timelines, searching moved files, exporting audit logs, and undoing sessions."""
+
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset({"focus_search"})
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
+        Binding("slash", "focus_search", "Search moves", show=False),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
 
+    _MOVE_STATE_BADGES: dict[str, tuple[str, str]] = {
+        "verified": ("Verified", "bold green"),
+        "done": ("Moved", "green"),
+        "intent": ("Pending", "yellow"),
+        "failed": ("Failed", "bold red"),
+        "exported_to_trash": ("OS Trash", "magenta"),
+    }
+
     MODAL_CSS = """
-    .modal-box {
-        max-width: 90;
+    .history-modal-box {
+        width: 96%;
+        max-width: 132;
         min-width: 40;
+        height: 92%;
         max-height: 92%;
+    }
+    .modal-body {
+        height: 1fr;
     }
     .modal-subtitle {
         color: $text-muted;
         margin-bottom: 1;
     }
-    .details-box {
-        margin-top: 1;
+    .history-filter-row {
+        width: 100%;
+        height: auto;
         margin-bottom: 1;
+        layout: horizontal;
+    }
+    #history-search-input {
+        width: 2fr;
+        margin-right: 1;
+    }
+    #history-status-filter {
+        width: 1fr;
+    }
+    .history-content-split {
+        height: 1fr;
+        min-height: 10;
+        layout: horizontal;
+    }
+    #history-table-pane {
+        width: 48%;
+        height: 100%;
+        min-height: 7;
+        border: solid $primary;
+        margin-right: 1;
+    }
+    #history-sessions-table {
+        width: 100%;
+        height: 1fr;
+        min-height: 4;
+    }
+    #history-detail-pane {
+        width: 52%;
+        height: 100%;
+        min-height: 10;
+        border: solid $secondary;
+        padding: 0 1;
+    }
+    .details-box {
+        margin-top: 0;
+        margin-bottom: 0;
         padding: 0 1;
         background: $boost;
-        border: solid $accent;
         color: $text;
+        height: auto;
+    }
+    .history-moves-header {
+        text-style: bold;
+        color: $accent;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    #history-moves-table {
+        width: 100%;
+        height: 1fr;
+        min-height: 4;
+    }
+    .history-export-row {
+        width: 100%;
+        height: auto;
+        margin-top: 0;
+        layout: horizontal;
+    }
+    #select-history-export-scope {
+        width: 24;
+        margin-right: 1;
+    }
+    #input-history-path {
+        width: 1fr;
+        margin-right: 1;
+    }
+    #select-history-format {
+        width: 25;
+    }
+    #lbl-rollback-status {
+        height: auto;
     }
     .button-row {
+        dock: bottom;
+        width: 100%;
+        margin-top: 1;
         layout: grid;
         grid-size: 3;
         grid-columns: 1fr 1fr 1fr;
         grid-gutter: 0 1;
+        height: auto;
     }
     .button-row Button {
         width: 100%;
         min-width: 0;
         margin: 0;
     }
-    Button:focus, Input:focus, Select:focus {
+    Button:focus, Input:focus, Select:focus, DataTable:focus {
         border: heavy $accent;
         text-style: bold;
     }
+    #history-table-pane:focus-within {
+        border: heavy $accent;
+    }
+    #history-sessions-table:focus {
+        border: none;
+    }
     HistoryModal {
+        &.compact .history-modal-box, &.narrow .history-modal-box {
+            padding: 0 1;
+            width: 98%;
+            height: 96%;
+            max-height: 96%;
+        }
         &.compact .modal-title {
             margin-bottom: 0;
         }
         &.compact .modal-subtitle {
             margin-bottom: 0;
         }
+        &.compact .history-filter-row {
+            margin-bottom: 0;
+        }
         &.compact .details-box {
             margin-top: 0;
             margin-bottom: 0;
+            border: none;
+        }
+        &.compact .history-content-split {
+            height: auto;
+            min-height: 10;
+        }
+        &.compact #history-table-pane {
+            height: 10;
+            min-height: 7;
+        }
+        &.compact #history-detail-pane {
+            height: auto;
+            min-height: 10;
+        }
+        &.compact #history-moves-table {
+            height: 5;
+            min-height: 4;
+        }
+        &.narrow .history-filter-row {
+            layout: vertical;
+        }
+        &.narrow #history-search-input {
+            width: 100%;
+            margin-right: 0;
+        }
+        &.narrow #history-status-filter {
+            width: 100%;
+        }
+        &.narrow .history-content-split {
+            layout: vertical;
+            height: auto;
+            min-height: 14;
+        }
+        &.narrow #history-table-pane {
+            width: 100%;
+            height: 7;
+            min-height: 6;
+            margin-right: 0;
+            margin-bottom: 0;
+        }
+        &.narrow #history-detail-pane {
+            width: 100%;
+            height: auto;
+            min-height: 10;
+        }
+        &.narrow #history-moves-table {
+            height: 5;
+            min-height: 4;
+        }
+        &.narrow .history-export-row {
+            layout: vertical;
+            margin-top: 0;
+        }
+        &.narrow #select-history-export-scope,
+        &.narrow #input-history-path,
+        &.narrow #select-history-format {
+            width: 100%;
+            margin-right: 0;
+        }
+        &.compact .button-row {
+            margin-top: 0;
         }
         &.narrow .button-row {
             grid-size: 2;
@@ -2050,6 +2215,83 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
     }
     """
 
+    @staticmethod
+    def _filter_visible_sessions(
+        sessions: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]]:
+        """Exclude internal ``undo_snapshot`` rows from user-facing session lists."""
+        return [
+            s
+            for s in (sessions or [])
+            if str(s.get("status") or "").strip().lower() != "undo_snapshot"
+        ]
+
+    @staticmethod
+    def _format_session_timestamp(session: dict[str, Any]) -> str:
+        """Format a session timestamp in local time, falling back to ``created_at`` or ``N/A``."""
+        raw_ts = session.get("timestamp")
+        if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+            try:
+                return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(raw_ts)))
+            except (OSError, OverflowError, ValueError):
+                pass
+        created = session.get("created_at")
+        if created:
+            return str(created)
+        return "N/A"
+
+    @classmethod
+    def _format_move_state_badge(cls, state: str, *, is_match: bool = False) -> str:
+        """Format a read-only move state cell with optional search-match indicator."""
+        norm = str(state or "done").strip().lower()
+        label, style = cls._MOVE_STATE_BADGES.get(norm, (norm.upper(), "dim"))
+        prefix = "[bold yellow]* [/bold yellow]" if is_match else ""
+        return f"{prefix}[{style}]{label}[/{style}]"
+
+    @staticmethod
+    def _compact_move_path(raw_path: str, base_dir: str) -> str:
+        """Shorten paths under ``base_dir`` to relative paths for compact table display."""
+        if not raw_path or not base_dir:
+            return raw_path
+        with contextlib.suppress(ValueError):
+            rel = os.path.relpath(raw_path, base_dir)
+            if not rel.startswith(".."):
+                return rel
+        return raw_path
+
+    @classmethod
+    def _format_highlighted_path(
+        cls,
+        raw_path: str,
+        base_dir: str,
+        query: str,
+    ) -> str:
+        """Escape path markup and highlight case-insensitive matches of ``query``."""
+        display_path = cls._compact_move_path(str(raw_path or ""), base_dir)
+        needle = (query or "").strip()
+        if not needle:
+            return escape_textual_markup(display_path)
+        lower_text = display_path.lower()
+        lower_needle = needle.lower()
+        if lower_needle not in lower_text:
+            return escape_textual_markup(display_path)
+        parts: list[str] = []
+        pos = 0
+        n_len = len(needle)
+        while True:
+            idx = lower_text.find(lower_needle, pos)
+            if idx < 0:
+                parts.append(escape_textual_markup(display_path[pos:]))
+                break
+            if idx > pos:
+                parts.append(escape_textual_markup(display_path[pos:idx]))
+            matched_chunk = escape_textual_markup(display_path[idx : idx + n_len])
+            parts.append(
+                f"[bold black on yellow]{matched_chunk}[/bold black on yellow]"
+            )
+            pos = idx + n_len
+        return "".join(parts)
+
     def __init__(
         self,
         sessions: list[dict[str, Any]] | None = None,
@@ -2060,96 +2302,141 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             from app.core.session_catalog import list_sessions
 
             sessions = list_sessions()
-        self.sessions = [
-            s
-            for s in (sessions or [])
-            if str(s.get("status") or "").strip().lower() != "undo_snapshot"
-        ]
+        self.sessions = self._filter_visible_sessions(sessions)
+        self.filtered_sessions: list[dict[str, Any]] = list(self.sessions)
+        self.selected_session_id: str | None = None
+        self.has_mutations: bool = False
         self.base_dir = base_dir
         self._default_export_dir = Path(get_app_dir()) / "exports"
         self._rollback_in_progress = False
         self._rollback_pipeline: Any = None
-
-    def _build_session_select_options(self) -> list[tuple[str, str]]:
-        """Build Select widget options for available historical sessions."""
-        if not self.sessions:
-            return [("No historical sessions found", "none")]
-        options = [("All Sessions (Aggregate Audit Log)", "all")]
-        for s in self.sessions:
-            sid = s.get("session_id", "unknown")
-            b_dir = s.get("base_dir") or "N/A"
-            status = s.get("status") or "completed"
-            step_cnt = s.get("step_count") or s.get("file_count") or 0
-            options.append(
-                (
-                    f"{sid[:8]}... | {status.upper()} | {step_cnt} file(s) | {b_dir}",
-                    sid,
-                )
-            )
-        return options
+        self._search_query: str = ""
+        self._status_filter: str = "ALL"
+        self._search_matches_by_session: dict[str, list[dict[str, Any]]] | None = None
+        self._session_moves_cache: dict[str, list[dict[str, Any]]] = {}
+        self._search_debounce_timer: Any = None
+        self._search_generation: int = 0
+        self._moves_generation: int = 0
+        self._rebuilding_sessions_table: bool = False
 
     def compose(self) -> ComposeResult:
-        """Compose history view, export, and undo modal widgets."""
+        """Compose master-detail session timeline, move inspector, search bar, and audit export controls."""
         default_csv_path = str(self._default_export_dir / "audit_log.csv")
-        with ModalBox(classes="modal-box"):
+        with ModalBox(classes="history-modal-box modal-box"):
             yield Heading(
                 "Session History & Undo Controls [Ctrl+Y]",
                 level=1,
                 classes="modal-title",
                 id="modal-title",
             )
+            yield Label(
+                "Browse sorting sessions chronologically, search moved files across runs, inspect moves, or undo:",
+                classes="modal-subtitle",
+            )
             with Vertical(classes="modal-body"):
-                yield Label(
-                    "Select a session row to export an audit record or undo a sort:",
-                    classes="modal-subtitle",
-                )
+                with Horizontal(classes="history-filter-row"):
+                    inp_search = Input(
+                        placeholder="Search moved files by name or path... (/)",
+                        id="history-search-input",
+                    )
+                    inp_search.tooltip = "Search moved file paths across historical sessions (press / to focus)"
+                    yield inp_search
 
-                options = self._build_session_select_options()
+                    status_select = Select(
+                        [
+                            ("All Statuses", "ALL"),
+                            ("Completed", "completed"),
+                            ("Partially Rolled Back", "partially_rolled_back"),
+                            ("Rolled Back", "rolled_back"),
+                            ("Abandoned", "abandoned"),
+                            ("Failed", "failed"),
+                            ("Active / Uncommitted", "unfinished"),
+                        ],
+                        value="ALL",
+                        id="history-status-filter",
+                        allow_blank=False,
+                    )
+                    status_select.tooltip = "Filter session timeline by session status"
+                    yield status_select
 
-                select_sess = Select(
-                    options,
-                    value=options[0][1] if options else "none",
-                    id="select-history-session",
-                    allow_blank=False,
-                )
-                select_sess.tooltip = (
-                    "Select historical session row for audit export or session undo"
-                )
-                yield select_sess
+                with Horizontal(classes="history-content-split"):
+                    with Vertical(id="history-table-pane"):
+                        dt_sessions = DataTable(id="history-sessions-table")
+                        dt_sessions.cursor_type = "row"
+                        dt_sessions.tooltip = (
+                            "Chronological timeline of sorting sessions (newest first)"
+                        )
+                        yield dt_sessions
 
-                yield Label("Session Details:", classes="modal-subtitle")
-                yield Label(
-                    "Select a session above to view details.",
-                    id="lbl-session-details",
-                    classes="details-box",
-                )
+                    with Vertical(id="history-detail-pane"):
+                        lbl_details = Label(
+                            "Select a session to view details.",
+                            id="lbl-session-details",
+                            classes="details-box",
+                        )
+                        lbl_details.tooltip = (
+                            "Metadata summary for the selected session"
+                        )
+                        yield lbl_details
 
-                yield Label("Output File Path (Audit Log Export):")
-                inp_path = Input(
-                    value=default_csv_path,
-                    placeholder=f"Enter export path (e.g. {default_csv_path})...",
-                    id="input-history-path",
-                )
-                inp_path.tooltip = (
-                    "Enter external output path for exported session audit file"
-                )
-                yield inp_path
+                        moves_heading = Heading(
+                            "Recorded File Moves (Read-Only)",
+                            level=2,
+                            classes="history-moves-header",
+                            id="history-moves-header",
+                        )
+                        moves_heading.tooltip = (
+                            "Itemized read-only move records for the selected session"
+                        )
+                        yield moves_heading
 
-                yield Label("Export Format:")
-                fmt_select = Select(
-                    [("CSV Format (*.csv)", "csv"), ("JSON Format (*.json)", "json")],
-                    value="csv",
-                    id="select-history-format",
-                    allow_blank=False,
-                )
-                fmt_select.tooltip = "Select audit log output format"
-                yield fmt_select
+                        dt_moves = DataTable(id="history-moves-table")
+                        dt_moves.cursor_type = "row"
+                        dt_moves.tooltip = "Read-only table of moved files recorded for the selected session"
+                        yield dt_moves
+
+                with Horizontal(classes="history-export-row"):
+                    scope_select = Select(
+                        [
+                            ("Selected Session", "selected"),
+                            ("All Sessions", "all"),
+                        ],
+                        value="selected",
+                        id="select-history-export-scope",
+                        allow_blank=False,
+                    )
+                    scope_select.tooltip = (
+                        "Choose whether to export the selected session or all sessions"
+                    )
+                    yield scope_select
+
+                    inp_path = Input(
+                        value=default_csv_path,
+                        placeholder=f"Enter export path (e.g. {default_csv_path})...",
+                        id="input-history-path",
+                    )
+                    inp_path.tooltip = (
+                        "Enter external output path for exported session audit file"
+                    )
+                    yield inp_path
+
+                    fmt_select = Select(
+                        [
+                            ("CSV Format (*.csv)", "csv"),
+                            ("JSON Format (*.json)", "json"),
+                        ],
+                        value="csv",
+                        id="select-history-format",
+                        allow_blank=False,
+                    )
+                    fmt_select.tooltip = "Select audit log output format"
+                    yield fmt_select
 
                 yield Label("", id="lbl-rollback-status")
 
             with Horizontal(classes="button-row"):
                 btn_cancel = Button("Cancel", id="btn-cancel", variant="default")
-                btn_cancel.tooltip = "Cancel history dialog"
+                btn_cancel.tooltip = "Close session history dialog"
                 yield btn_cancel
 
                 btn_rollback = Button(
@@ -2165,17 +2452,277 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "Export Audit Log", id="btn-export", variant="primary"
                 )
                 btn_export.tooltip = (
-                    "Export audit log file for selected session history row"
+                    "Export audit log file for selected session or all sessions"
                 )
                 yield btn_export
 
     def on_mount(self) -> None:
-        """Focus session select widget on mount and emit accessibility announcement."""
+        """Initialize timeline and move detail tables, select newest session, and focus timeline."""
         super().on_mount()
-        select_widget = self.query_one("#select-history-session", Select)
-        select_widget.focus()
-        self._update_selected_session_view(select_widget.value)
-        self.announce("Opened session history export and undo modal dialog.")
+        dt_sessions = self.query_one("#history-sessions-table", DataTable)
+        dt_sessions.add_columns(
+            "Timestamp",
+            "Session",
+            "Status",
+            "Files",
+            "Base Directory",
+        )
+        dt_moves = self.query_one("#history-moves-table", DataTable)
+        dt_moves.add_columns(
+            "Step",
+            "State",
+            "Original Path",
+            "Sorted Path",
+        )
+        self._rebuild_sessions_table()
+        dt_sessions.focus()
+        self.announce("Opened session history timeline and undo modal dialog.")
+
+    def on_unmount(self) -> None:
+        """Cancel any pending debounced search timer and clear cached moves on unmount."""
+        timer = self._search_debounce_timer
+        if timer is not None:
+            timer.stop()
+            self._search_debounce_timer = None
+        self._session_moves_cache.clear()
+
+    def action_focus_search(self) -> None:
+        """Focus the move search input when '/' is pressed."""
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            self.query_one("#history-search-input", Input).focus()
+
+    def _find_session(self, session_id: str | None) -> dict[str, Any] | None:
+        if not session_id:
+            return None
+        for s in self.sessions:
+            if str(s.get("session_id") or "") == str(session_id):
+                return s
+        return None
+
+    def _session_matches_status_filter(self, session: dict[str, Any]) -> bool:
+        flt = self._status_filter
+        if not flt or flt == "ALL":
+            return True
+        st = str(session.get("status") or "completed").strip().lower()
+        if flt == "unfinished":
+            return st in ("active", "uncommitted")
+        return st == flt
+
+    def _rebuild_sessions_table(self, preferred_sid: str | None = None) -> None:
+        """Filter sessions, repopulate the timeline table, and select a session row."""
+        try:
+            dt = self.query_one("#history-sessions-table", DataTable)
+        except (QueryError, AppError, ScreenError):
+            return
+
+        matches_map = self._search_matches_by_session
+        visible: list[dict[str, Any]] = []
+        for s in self.sessions:
+            if not self._session_matches_status_filter(s):
+                continue
+            sid = str(s.get("session_id") or "")
+            if matches_map is not None and sid not in matches_map:
+                continue
+            visible.append(s)
+        self.filtered_sessions = visible
+
+        self._rebuilding_sessions_table = True
+        try:
+            dt.clear()
+            for s in visible:
+                sid = str(s.get("session_id") or "unknown")
+                ts_str = self._format_session_timestamp(s)
+                short_sid = f"{sid[:8]}..." if len(sid) > 8 else sid
+                status_str = str(s.get("status") or "completed").upper()
+                step_cnt = int(s.get("step_count") or s.get("file_count") or 0)
+                trashed_cnt = int(s.get("trashed_count") or 0)
+                files_str = (
+                    f"{step_cnt} (+{trashed_cnt} trash)"
+                    if trashed_cnt > 0
+                    else str(step_cnt)
+                )
+                b_dir = str(s.get("base_dir") or "N/A")
+                dt.add_row(
+                    escape_textual_markup(ts_str),
+                    escape_textual_markup(short_sid),
+                    escape_textual_markup(status_str),
+                    escape_textual_markup(files_str),
+                    escape_textual_markup(b_dir),
+                    key=sid,
+                )
+
+            target_sid = preferred_sid or self.selected_session_id
+            visible_sids = [str(s.get("session_id") or "") for s in visible]
+            if target_sid and target_sid in visible_sids:
+                row_idx = visible_sids.index(target_sid)
+                dt.move_cursor(row=row_idx, animate=False)
+                chosen_sid: str | None = target_sid
+            elif visible_sids:
+                dt.move_cursor(row=0, animate=False)
+                chosen_sid = visible_sids[0]
+            else:
+                chosen_sid = None
+        finally:
+            self._rebuilding_sessions_table = False
+
+        self.selected_session_id = chosen_sid
+        self._update_selected_session_view(chosen_sid)
+
+    def select_session(self, session_id: str) -> bool:
+        """Select ``session_id`` in the timeline table and refresh the detail pane."""
+        sid = str(session_id or "")
+        visible_sids = [str(s.get("session_id") or "") for s in self.filtered_sessions]
+        if sid not in visible_sids:
+            return False
+        row_idx = visible_sids.index(sid)
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            dt = self.query_one("#history-sessions-table", DataTable)
+            self._rebuilding_sessions_table = True
+            try:
+                dt.move_cursor(row=row_idx, animate=False)
+            finally:
+                self._rebuilding_sessions_table = False
+        self.selected_session_id = sid
+        self._update_selected_session_view(sid)
+        return True
+
+    @on(DataTable.RowHighlighted, "#history-sessions-table")
+    def _on_session_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if self._rebuilding_sessions_table:
+            return
+        row_key = event.row_key.value if event.row_key is not None else None
+        if not row_key:
+            return
+        sid = str(row_key)
+        if sid != self.selected_session_id:
+            self.selected_session_id = sid
+            self._update_selected_session_view(sid)
+
+    @on(DataTable.RowSelected, "#history-sessions-table")
+    def _on_session_row_selected(self, event: DataTable.RowSelected) -> None:
+        row_key = event.row_key.value if event.row_key is not None else None
+        if not row_key:
+            return
+        sid = str(row_key)
+        self.selected_session_id = sid
+        self._update_selected_session_view(sid)
+
+    @on(Select.Changed, "#history-status-filter")
+    def _on_status_filter_changed(self, event: Select.Changed) -> None:
+        self._status_filter = str(event.value or "ALL")
+        self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
+
+    @on(Input.Changed, "#history-search-input")
+    def _on_search_input_changed(self, event: Input.Changed) -> None:
+        timer = self._search_debounce_timer
+        if timer is not None:
+            timer.stop()
+            self._search_debounce_timer = None
+        pending_query = str(event.value or "").strip()
+
+        def _trigger_search() -> None:
+            self._search_debounce_timer = None
+            if not self.is_mounted:
+                return
+            self._execute_move_search(pending_query)
+
+        self._search_debounce_timer = self.set_timer(0.15, _trigger_search)
+
+    def _collect_search_db_paths(self) -> tuple[str, ...]:
+        paths: list[str] = []
+        seen: set[str] = set()
+        for s in self.sessions:
+            raw_p = s.get("history_db_path")
+            if isinstance(raw_p, str) and raw_p and raw_p not in seen:
+                seen.add(raw_p)
+                paths.append(raw_p)
+        return tuple(paths)
+
+    def _execute_move_search(self, query: str) -> None:
+        """Run or clear cross-session move path search."""
+        self._search_query = query
+        self._search_generation += 1
+        generation = self._search_generation
+
+        if not query:
+            self._search_matches_by_session = None
+            self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
+            return
+
+        db_paths = self._collect_search_db_paths()
+        session_ids = tuple(
+            str(s.get("session_id") or "") for s in self.sessions if s.get("session_id")
+        )
+        self._run_move_search_worker(generation, query, db_paths, session_ids)
+
+    @work(thread=True, exclusive=True, group="history-search")
+    def _run_move_search_worker(
+        self,
+        generation: int,
+        query: str,
+        db_paths: tuple[str, ...],
+        session_ids: tuple[str, ...],
+    ) -> None:
+        """Query canonical ``moves`` (with legacy fallback) off the UI thread."""
+        from app.core.session_catalog import search_session_moves
+
+        combined: dict[str, list[dict[str, Any]]] = {}
+        try:
+            if db_paths:
+                for db_p in db_paths:
+                    part = search_session_moves(
+                        query,
+                        history_db_path=db_p,
+                        session_ids=session_ids,
+                    )
+                    for sid, rows in part.items():
+                        combined.setdefault(sid, []).extend(rows)
+            else:
+                combined = search_session_moves(
+                    query,
+                    session_ids=session_ids if session_ids else None,
+                )
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.debug("History move search failed: %s", exc)
+            combined = {}
+
+        if not (self.is_mounted or self.is_attached):
+            return
+        try:
+            app_obj = self.app
+        except (AppError, ScreenError, RuntimeError, LookupError):
+            return
+        if app_obj is not None and getattr(app_obj, "call_from_thread", None):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+                app_obj.call_from_thread(
+                    self._apply_search_result,
+                    generation,
+                    query,
+                    combined,
+                )
+
+    def _apply_search_result(
+        self,
+        generation: int,
+        query: str,
+        matches_by_session: dict[str, list[dict[str, Any]]],
+    ) -> None:
+        """Apply background move search results on the UI thread."""
+        if not self.is_mounted or generation != self._search_generation:
+            return
+        self._search_matches_by_session = matches_by_session
+        self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
+        match_sessions = len(self.filtered_sessions)
+        total_moves = sum(
+            len(matches_map_rows)
+            for sid, matches_map_rows in matches_by_session.items()
+            if any(
+                str(s.get("session_id") or "") == sid for s in self.filtered_sessions
+            )
+        )
+        self.announce(
+            f"Search '{query}' matched {total_moves} move(s) across {match_sessions} session(s)."
+        )
 
     @on(Select.Changed, "#select-history-format")
     def on_format_changed(self, event: Select.Changed) -> None:
@@ -2189,47 +2736,41 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if curr in (f"{default_stem}.csv", f"{default_stem}.json"):
                 inp_path.value = f"{default_stem}.{fmt_val}"
 
-    @on(Select.Changed, "#select-history-session")
-    def on_session_changed(self, event: Select.Changed) -> None:
-        """Update session details label and button state when session selection changes."""
-        self._update_selected_session_view(event.value)
-
     def _update_selected_session_view(self, session_val: Any) -> None:
-        """Update session details label and enable/disable rollback button based on selected session."""
+        """Update session details label, undo button state, and read-only move detail table."""
         try:
             lbl_details = self.query_one("#lbl-session-details", Label)
             btn_rollback = self.query_one("#btn-rollback-session", Button)
-        except Exception:
+        except (QueryError, AppError, ScreenError):
             return
 
         if not session_val or session_val in ("none", "all"):
-            lbl_details.update(
-                "Aggregate log across all historical sessions selected."
-                if session_val == "all"
-                else "No session selected."
-            )
+            if self._search_query:
+                lbl_details.update(
+                    f"No sessions matched search '{self._search_query}'."
+                )
+            elif not self.sessions:
+                lbl_details.update("No historical sessions found.")
+            else:
+                lbl_details.update("No sessions match the current filter.")
             btn_rollback.disabled = True
             btn_rollback.tooltip = "Select an individual session to enable undo"
+            self._populate_moves_table(None, [])
             return
 
-        target = None
-        for s in self.sessions:
-            if s.get("session_id") == session_val:
-                target = s
-                break
-
+        target = self._find_session(str(session_val))
         if not target:
             lbl_details.update("Session information unavailable.")
             btn_rollback.disabled = True
+            self._populate_moves_table(None, [])
             return
 
-        sid = target.get("session_id", "N/A")
-        status = target.get("status") or "completed"
-        b_dir = target.get("base_dir") or "N/A"
+        sid = str(target.get("session_id") or "N/A")
+        status = str(target.get("status") or "completed")
+        b_dir = str(target.get("base_dir") or "N/A")
         step_cnt = int(target.get("step_count") or 0)
         trashed_cnt = int(target.get("trashed_count") or 0)
-        ts = target.get("timestamp")
-        ts_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "N/A"
+        ts_str = self._format_session_timestamp(target)
         trashed_info = (
             f" | Trashed (OS Trash): {trashed_cnt}" if trashed_cnt > 0 else ""
         )
@@ -2257,13 +2798,176 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             btn_rollback.disabled = False
             btn_rollback.tooltip = "Undo file moves for selected session"
 
+        cached_moves = self._session_moves_cache.get(sid)
+        if cached_moves is not None:
+            self._populate_moves_table(sid, cached_moves)
+            return
+
+        self._moves_generation += 1
+        generation = self._moves_generation
+        self._populate_moves_table(sid, [], loading=True)
+        raw_db_path = target.get("history_db_path")
+        db_path_str = (
+            str(raw_db_path) if isinstance(raw_db_path, str) and raw_db_path else None
+        )
+        self._load_session_moves_worker(generation, sid, db_path_str)
+
+    @work(thread=True, exclusive=True, group="history-moves")
+    def _load_session_moves_worker(
+        self,
+        generation: int,
+        session_id: str,
+        history_db_path: str | None,
+    ) -> None:
+        """Load read-only move records for the selected session off the UI thread."""
+        from app.core.session_catalog import get_session_move_details
+
+        try:
+            moves = get_session_move_details(
+                session_id,
+                history_db_path=history_db_path,
+            )
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.debug(
+                "Failed to load read-only moves for session %s: %s",
+                session_id,
+                exc,
+            )
+            moves = []
+
+        if not (self.is_mounted or self.is_attached):
+            return
+        try:
+            app_obj = self.app
+        except (AppError, ScreenError, RuntimeError, LookupError):
+            return
+        if app_obj is not None and getattr(app_obj, "call_from_thread", None):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+                app_obj.call_from_thread(
+                    self._apply_session_moves_result,
+                    generation,
+                    session_id,
+                    moves,
+                )
+
+    def _apply_session_moves_result(
+        self,
+        generation: int,
+        session_id: str,
+        moves: list[dict[str, Any]],
+    ) -> None:
+        """Apply loaded move rows on the UI thread, discarding stale worker responses."""
+        if not self.is_mounted:
+            return
+        self._session_moves_cache[session_id] = list(moves)
+        if (
+            generation != self._moves_generation
+            or session_id != self.selected_session_id
+        ):
+            return
+        self._populate_moves_table(session_id, moves)
+
+    def _populate_moves_table(
+        self,
+        session_id: str | None,
+        moves: list[dict[str, Any]],
+        *,
+        loading: bool = False,
+    ) -> None:
+        """Render read-only move rows in the detail DataTable with search highlighting."""
+        try:
+            dt_moves = self.query_one("#history-moves-table", DataTable)
+            header = self.query_one("#history-moves-header", Heading)
+        except (QueryError, AppError, ScreenError):
+            return
+
+        dt_moves.clear()
+        if not session_id:
+            header.update("Recorded File Moves (Read-Only)")
+            return
+        if loading:
+            header.update("Recorded File Moves (Loading...)")
+            return
+
+        target = self._find_session(session_id)
+        sess_base_dir = str(
+            (target or {}).get("base_dir") or self.base_dir or ""
+        ).strip()
+        query = self._search_query.strip()
+        query_lower = query.lower()
+
+        matched_step_ids: set[str] = set()
+        if query:
+            if (
+                self._search_matches_by_session is not None
+                and session_id in self._search_matches_by_session
+            ):
+                matched_step_ids = {
+                    str(m.get("step_id"))
+                    for m in self._search_matches_by_session[session_id]
+                }
+            for item in moves:
+                src_s = str(item.get("source_path") or "")
+                dst_s = str(item.get("target_path") or "")
+                if query_lower in src_s.lower() or query_lower in dst_s.lower():
+                    matched_step_ids.add(str(item.get("step_id")))
+
+        if query:
+            ordered_moves = sorted(
+                moves,
+                key=lambda item: (
+                    0 if str(item.get("step_id")) in matched_step_ids else 1
+                ),
+            )
+            header.update(
+                f"Recorded File Moves ({len(matched_step_ids)} of {len(moves)} matching '{query}')"
+            )
+        else:
+            ordered_moves = moves
+            header.update(f"Recorded File Moves ({len(moves)} recorded, Read-Only)")
+
+        for item in ordered_moves:
+            step_str = str(item.get("step_id", ""))
+            is_match = bool(query and step_str in matched_step_ids)
+            state_badge = self._format_move_state_badge(
+                str(item.get("status") or "done"),
+                is_match=is_match,
+            )
+            src_disp = self._format_highlighted_path(
+                str(item.get("source_path") or ""),
+                sess_base_dir,
+                query,
+            )
+            dst_disp = self._format_highlighted_path(
+                str(item.get("target_path") or ""),
+                sess_base_dir,
+                query,
+            )
+            dt_moves.add_row(
+                escape_textual_markup(step_str),
+                state_badge,
+                src_disp,
+                dst_disp,
+                key=f"{session_id}:{step_str}",
+            )
+
     @on(Button.Pressed, "#btn-export")
     def action_export_audit(self) -> None:
         """Confirm session audit log export and dismiss modal screen."""
-        session_val = self.query_one("#select-history-session", Select).value
-        if not session_val or session_val == "none":
-            self.announce("No session selected for audit log export.")
-            return
+        scope_val = "selected"
+        with contextlib.suppress(QueryError, AppError, ScreenError):
+            scope_val = str(
+                self.query_one("#select-history-export-scope", Select).value
+                or "selected"
+            )
+
+        if scope_val == "all":
+            export_session_id = "all"
+        else:
+            if not self.selected_session_id:
+                self.announce("No session selected for audit log export.")
+                return
+            export_session_id = str(self.selected_session_id)
 
         path_val = self.query_one("#input-history-path", Input).value.strip()
         if not path_val:
@@ -2274,7 +2978,9 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         self.dismiss(
             {
-                "session_id": str(session_val),
+                "action": "export",
+                "has_mutations": self.has_mutations,
+                "session_id": export_session_id,
                 "output_path": path_val,
                 "format": str(format_val),
             }
@@ -2285,16 +2991,12 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Prompt confirmation and initiate asynchronous session undo."""
         from app.core.session_catalog import can_undo_session
 
-        session_val = self.query_one("#select-history-session", Select).value
+        session_val = self.selected_session_id
         if not session_val or session_val in ("none", "all"):
             self.announce("Please select a specific session to undo.")
             return
 
-        target_sess = None
-        for s in self.sessions:
-            if s.get("session_id") == session_val:
-                target_sess = s
-                break
+        target_sess = self._find_session(session_val)
 
         if not target_sess or not can_undo_session(target_sess):
             status_lower = (
@@ -2410,7 +3112,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 else int(undo_result.summary.get("missing_count") or 0)
             )
 
-            if app_obj and hasattr(app_obj, "call_from_thread"):
+            if app_obj and getattr(app_obj, "call_from_thread", None):
                 app_obj.call_from_thread(
                     self._on_rollback_success,
                     session_id,
@@ -2423,7 +3125,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     session_id, restored_count, trashed_remaining, missing_count
                 )
         except Exception as err:
-            if app_obj and hasattr(app_obj, "call_from_thread"):
+            if app_obj and getattr(app_obj, "call_from_thread", None):
                 app_obj.call_from_thread(self._on_rollback_failure, session_id, err)
             else:
                 self._on_rollback_failure(session_id, err)
@@ -2442,8 +3144,30 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         from app.core.plan_format import format_session_rollback_outcome
         from app.core.session_catalog import list_sessions
 
-        self.sessions = list_sessions()
-        self._refresh_session_options(selected_sid=session_id)
+        prev_sess = self._find_session(session_id)
+        prev_status = (
+            str(prev_sess.get("status") or "").strip().lower()
+            if prev_sess is not None
+            else None
+        )
+
+        self.sessions = self._filter_visible_sessions(list_sessions())
+        self._session_moves_cache.pop(session_id, None)
+
+        new_sess = self._find_session(session_id)
+        new_status = (
+            str(new_sess.get("status") or "").strip().lower()
+            if new_sess is not None
+            else None
+        )
+        if restored_count > 0 or (
+            prev_status is not None and new_status != prev_status
+        ):
+            self.has_mutations = True
+
+        self._rebuild_sessions_table(preferred_sid=session_id)
+        if self._search_query:
+            self._execute_move_search(self._search_query)
 
         msg, notif_type = format_session_rollback_outcome(
             session_id,
@@ -2509,19 +3233,9 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
         )
 
-    def _refresh_session_options(self, selected_sid: str | None = None) -> None:
-        """Re-populate session select dropdown widget options after state update."""
-        select_sess = self.query_one("#select-history-session", Select)
-        options = self._build_session_select_options()
-
-        select_sess.set_options(options)
-        if selected_sid:
-            select_sess.value = selected_sid
-        self._update_selected_session_view(select_sess.value)
-
     @on(Button.Pressed, "#btn-cancel")
     def action_cancel(self) -> None:
-        """Cancel history export modal, unless an undo is still running."""
+        """Close history modal with mutation status, unless an undo is still running."""
         from app.core.pipeline import PipelineLifecycleState
 
         rb_pipe = getattr(self, "_rollback_pipeline", None)
@@ -2530,4 +3244,4 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         ):
             self.announce("Undo in progress. Please wait for it to finish.")
             return
-        self.dismiss(None)
+        self.dismiss({"action": "cancel", "has_mutations": self.has_mutations})

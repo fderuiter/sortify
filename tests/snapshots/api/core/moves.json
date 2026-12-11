@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "c04c134f9c0ebf95eed750a0b1dad8413f9e3282d5522b9324d3f31e51e4239f"
+    "checksum": "5ac5d3929b0b5087550ca69723e26e6198accc4ac67f373780187ffc1469b764"
   },
   "classes": [
     {
@@ -622,6 +622,24 @@
     {
       "async": false,
       "decorators": [],
+      "name": "list_session_moves_readonly",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "db_path"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "session_id"
+        }
+      ],
+      "returns": "list[dict[str, Any]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
       "name": "migrate_add_moves",
       "parameters": [
         {
@@ -657,6 +675,34 @@
         }
       ],
       "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "search_moves_by_path",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "db_path"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "query"
+        },
+        {
+          "annotation": "Iterable[str] | None",
+          "default": "None",
+          "name": "session_ids"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "exclude_snapshot_sessions"
+        }
+      ],
+      "returns": "dict[str, list[dict[str, Any]]]"
     },
     {
       "async": false,

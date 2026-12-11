@@ -1139,6 +1139,8 @@ class HistoryManager:
         active_moves = [m for m in reversible_moves if m.state not in (INTENT, FAILED)]
         if selected_step_ids is not None:
             sel_set = {str(x) for x in selected_step_ids}
+            if not sel_set:
+                return 0
             moves_to_unwind = [m for m in reversible_moves if str(m.seq) in sel_set]
             if not moves_to_unwind:
                 conn = get_db_connection(self.db_path)

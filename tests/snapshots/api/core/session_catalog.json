@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4325b2f563e254dceedc7210c17c601f11976a448dc5c8c6db709137f8ea326d"
+    "checksum": "fb99ef94e61b87cd2f4e0ba3d3efd9f20660760ef1749a7cf200e6a314b8b86f"
   },
   "classes": [
     {
@@ -67,6 +67,29 @@
         }
       ],
       "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "get_session_move_details",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "session_id"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "store"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "history_db_path"
+        }
+      ],
+      "returns": "list[dict[str, Any]]"
     },
     {
       "async": false,
@@ -233,6 +256,34 @@
         }
       ],
       "returns": "RecoveryRollbackResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "search_session_moves",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "query"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "store"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "history_db_path"
+        },
+        {
+          "annotation": "Collection[str] | None",
+          "default": "None",
+          "name": "session_ids"
+        }
+      ],
+      "returns": "dict[str, list[dict[str, Any]]]"
     },
     {
       "async": false,

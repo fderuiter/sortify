@@ -35,6 +35,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `UP` | Move selection up |
 | `Down` | Move selection down |
 
+### History
+
+| Keys | Action |
+|---|---|
+| `Slash` | Search moves |
+
 ### Quarantine Vault
 
 | Keys | Action |

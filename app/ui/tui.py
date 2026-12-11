@@ -3044,52 +3044,65 @@ class AutoSorterTUI(
         def handle_history_modal_result(result: dict[str, Any] | None) -> None:
             if not result:
                 return
-            session_id = result["session_id"]
-            fmt = str(result.get("format") or "csv")
-            output_path = str(result.get("output_path") or "").strip()
-            if not output_path:
-                from app.config import get_app_dir
+            has_mutations = bool(result.get("has_mutations"))
+            should_export = bool(
+                result.get("session_id") and result.get("action") != "cancel"
+            )
 
-                output_path = str(
-                    Path(get_app_dir()) / "exports" / f"audit_log.{fmt.lower()}"
-                )
+            if should_export:
+                session_id = str(result["session_id"])
+                fmt = str(result.get("format") or "csv")
+                output_path = str(result.get("output_path") or "").strip()
+                if not output_path:
+                    from app.config import get_app_dir
 
-            selected_base_dir: str | None = self.base_dir or None
-            if not selected_base_dir and session_id not in ("none", "all"):
-                for sess_item in sessions:
-                    if sess_item.get("session_id") == session_id:
-                        raw_bdir = sess_item.get("base_dir")
-                        if raw_bdir:
-                            selected_base_dir = str(raw_bdir)
-                        break
-
-            try:
-                from app.core.services import acquire_services
-
-                with acquire_services() as services:
-                    export_res = services.history.export_audit_log(
-                        output_path=output_path,
-                        session_id=session_id
-                        if session_id not in ("none", "all")
-                        else None,
-                        format=fmt,
-                        base_dir=selected_base_dir,
+                    output_path = str(
+                        Path(get_app_dir()) / "exports" / f"audit_log.{fmt.lower()}"
                     )
-                cnt = export_res.get("count", 0)
-                out_p = export_res.get("output_path", output_path)
-                msg = (
-                    f"Audit log exported ({fmt.upper()}) to '{out_p}' ({cnt} records)."
-                )
-                self.announce(msg)
-                from app.ui.notifications import notify
 
-                notify(msg, type="info")
-            except Exception as e:
-                logger.error(f"Error exporting audit log from TUI: {e}")
-                self.announce(f"Export error: {e}")
-                from app.ui.notifications import notify
+                selected_base_dir: str | None = self.base_dir or None
+                if not selected_base_dir and session_id not in ("none", "all"):
+                    for sess_item in sessions:
+                        if sess_item.get("session_id") == session_id:
+                            raw_bdir = sess_item.get("base_dir")
+                            if raw_bdir:
+                                selected_base_dir = str(raw_bdir)
+                            break
 
-                notify(f"Export error: {e}", type="error")
+                try:
+                    from app.core.services import acquire_services
+
+                    with acquire_services() as services:
+                        export_res = services.history.export_audit_log(
+                            output_path=output_path,
+                            session_id=session_id
+                            if session_id not in ("none", "all")
+                            else None,
+                            format=fmt,
+                            base_dir=selected_base_dir,
+                        )
+                    cnt = export_res.get("count", 0)
+                    out_p = export_res.get("output_path", output_path)
+                    msg = f"Audit log exported ({fmt.upper()}) to '{out_p}' ({cnt} records)."
+                    self.announce(msg)
+                    from app.ui.notifications import notify
+
+                    notify(msg, type="info")
+                except Exception as e:
+                    logger.error(f"Error exporting audit log from TUI: {e}")
+                    self.announce(f"Export error: {e}")
+                    from app.ui.notifications import notify
+
+                    notify(f"Export error: {e}", type="error")
+
+            if has_mutations:
+                self._clear_manual_plan_edits()
+                if not getattr(self, "source_dirs", None) and self.base_dir:
+                    self.source_dirs = [self.base_dir]
+                if getattr(self, "source_dirs", None) and any(
+                    os.path.isdir(d) for d in self.source_dirs
+                ):
+                    self._start_scan()
 
         self.push_screen(
             HistoryModal(sessions=sessions, base_dir=self.base_dir),

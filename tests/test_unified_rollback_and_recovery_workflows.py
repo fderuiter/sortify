@@ -343,7 +343,7 @@ async def test_force_cli_and_allow_missing_tui_finalize_rolled_back(
         app.push_screen(hist_modal)
         await pilot.pause()
 
-        hist_modal.query_one("#select-history-session", Select).value = sid_tui
+        assert hist_modal.select_session(sid_tui)
         await pilot.pause()
         hist_modal.query_one("#btn-rollback-session", Button).press()
         await pilot.pause()
@@ -661,7 +661,7 @@ async def test_journaled_retry_does_not_inflate_reversible_step_count(
         app.push_screen(hist)
         await pilot.pause()
 
-        hist.query_one("#select-history-session", Select).value = sid
+        assert hist.select_session(sid)
         await pilot.pause()
         lbl_details = hist.query_one("#lbl-session-details", Label)
         assert "Reversible Steps: 1" in str(lbl_details.render())

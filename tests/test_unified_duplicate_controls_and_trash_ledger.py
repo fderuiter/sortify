@@ -1057,8 +1057,7 @@ async def test_history_and_rollback_modals_handle_trash_only_and_mixed_sessions(
         await app.push_screen(hist_modal)
         await pilot.pause()
 
-        select_sess = hist_modal.query_one("#select-history-session", Select)
-        select_sess.value = "sess_trash_only_1234"
+        assert hist_modal.select_session("sess_trash_only_1234")
         await pilot.pause()
         btn_rb = hist_modal.query_one("#btn-rollback-session", Button)
         assert btn_rb.disabled is False

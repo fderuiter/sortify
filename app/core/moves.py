@@ -859,6 +859,177 @@ def _read_legacy_moves_for_session(conn: Any, session_id: str) -> list[Move]:
     return []
 
 
+def _move_to_detail_dict(move: Move) -> dict[str, Any]:
+    """Serialize a :class:`Move` row into a read-only UI/audit detail dictionary."""
+    return {
+        "step_id": move.seq,
+        "session_id": move.session_id,
+        "source_path": move.src,
+        "target_path": move.dst,
+        "size": move.size,
+        "recorded_size": move.size,
+        "src_sha256": move.src_sha256,
+        "displaced": move.displaced,
+        "status": move.state,
+        "error": move.error,
+    }
+
+
+def list_session_moves_readonly(db_path: str, session_id: str) -> list[dict[str, Any]]:
+    """Read all recorded moves for ``session_id`` (any state) without mutating the database.
+
+    Queries the canonical ``moves`` table first and falls back to legacy
+    ``step_ledger`` / ``transaction_ledger`` tables when no canonical rows exist.
+    """
+    if not db_path or not session_id or not os.path.exists(db_path):
+        return []
+    sid = str(session_id)
+    try:
+        conn = get_db_connection(db_path)
+    except (*DB_ERRORS, OSError, RuntimeError, ValueError):
+        return []
+
+    rows: list[Any] = []
+    try:
+        rows = conn.execute(
+            f"SELECT {_COLUMNS} FROM moves WHERE session_id = ? ORDER BY seq ASC",
+            (sid,),
+        ).fetchall()
+    except DB_ERRORS:
+        rows = []
+
+    if rows:
+        return [_move_to_detail_dict(Move(*row)) for row in rows]
+
+    try:
+        legacy_moves = _read_legacy_moves_for_session(conn, sid)
+    except DB_ERRORS:
+        return []
+    return [_move_to_detail_dict(m) for m in legacy_moves]
+
+
+def search_moves_by_path(
+    db_path: str,
+    query: str,
+    *,
+    session_ids: Iterable[str] | None = None,
+    exclude_snapshot_sessions: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    """Search moves across sessions by case-insensitive substring on ``src`` and ``dst``.
+
+    Queries the canonical ``moves`` table first and falls back to legacy
+    ``step_ledger`` / ``transaction_ledger`` tables for sessions without canonical
+    rows. Never mutates the database.
+    """
+    needle = (query or "").strip()
+    if not needle or not db_path or not os.path.exists(db_path):
+        return {}
+
+    needle_lower = needle.lower()
+    allowed_sids = (
+        {str(sid) for sid in session_ids if sid} if session_ids is not None else None
+    )
+    try:
+        conn = get_db_connection(db_path)
+    except (*DB_ERRORS, OSError, RuntimeError, ValueError):
+        return {}
+
+    snapshot_sids: set[str] = set()
+    if exclude_snapshot_sessions:
+        try:
+            snap_rows = conn.execute(
+                "SELECT session_id FROM sessions WHERE LOWER(COALESCE(status, '')) = 'undo_snapshot'"
+            ).fetchall()
+            snapshot_sids = {str(r[0]) for r in snap_rows if r[0] is not None}
+        except DB_ERRORS:
+            snapshot_sids = set()
+
+    matches: dict[str, list[dict[str, Any]]] = {}
+    moves_sids: set[str] = set()
+
+    try:
+        moves_sid_rows = conn.execute(
+            "SELECT DISTINCT session_id FROM moves WHERE session_id IS NOT NULL"
+        ).fetchall()
+        moves_sids = {str(r[0]) for r in moves_sid_rows if r[0] is not None}
+
+        if needle_lower.isascii():
+            cur_rows = conn.execute(
+                f"SELECT {_COLUMNS} FROM moves "
+                "WHERE INSTR(LOWER(src), ?) > 0 OR INSTR(LOWER(dst), ?) > 0 "
+                "ORDER BY session_id ASC, seq ASC",
+                (needle_lower, needle_lower),
+            ).fetchall()
+        else:
+            cur_rows = conn.execute(
+                f"SELECT {_COLUMNS} FROM moves ORDER BY session_id ASC, seq ASC"
+            ).fetchall()
+
+        for row in cur_rows:
+            move = Move(*row)
+            sid = str(move.session_id)
+            if sid in snapshot_sids:
+                continue
+            if allowed_sids is not None and sid not in allowed_sids:
+                continue
+            if not needle_lower.isascii() and (
+                needle_lower not in (move.src or "").lower()
+                and needle_lower not in (move.dst or "").lower()
+            ):
+                continue
+            matches.setdefault(sid, []).append(_move_to_detail_dict(move))
+    except DB_ERRORS:
+        moves_sids = set()
+
+    # Read-only legacy fallback for sessions without canonical moves rows.
+    candidate_legacy_sids: list[str] = []
+    seen_candidates: set[str] = set()
+
+    def _add_candidate(raw_sid: Any) -> None:
+        if raw_sid is None:
+            return
+        sid_str = str(raw_sid)
+        if (
+            not sid_str
+            or sid_str in moves_sids
+            or sid_str in snapshot_sids
+            or sid_str in seen_candidates
+        ):
+            return
+        if allowed_sids is not None and sid_str not in allowed_sids:
+            return
+        seen_candidates.add(sid_str)
+        candidate_legacy_sids.append(sid_str)
+
+    if allowed_sids is not None:
+        for sid in allowed_sids:
+            _add_candidate(sid)
+    else:
+        for table_name in ("sessions", "step_ledger", "transaction_ledger"):
+            try:
+                trows = conn.execute(
+                    f"SELECT DISTINCT session_id FROM {table_name} WHERE session_id IS NOT NULL"
+                ).fetchall()
+                for (raw_sid,) in trows:
+                    _add_candidate(raw_sid)
+            except DB_ERRORS:
+                continue
+
+    for lsid in candidate_legacy_sids:
+        try:
+            legacy_moves = _read_legacy_moves_for_session(conn, lsid)
+        except DB_ERRORS:
+            continue
+        for lm in legacy_moves:
+            if (
+                needle_lower in (lm.src or "").lower()
+                or needle_lower in (lm.dst or "").lower()
+            ):
+                matches.setdefault(lsid, []).append(_move_to_detail_dict(lm))
+
+    return matches
+
+
 def _build_post_move_db_updates(
     base_dir: str,
     src_rel: str,

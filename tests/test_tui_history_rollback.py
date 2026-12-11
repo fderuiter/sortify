@@ -3,7 +3,7 @@ import os
 import shutil
 
 import pytest
-from textual.widgets import Button, Checkbox, Label, Select
+from textual.widgets import Button, Checkbox, Label
 
 from app.config import AppSettings
 from app.core.db_conn import get_db_connection
@@ -147,8 +147,7 @@ async def test_history_modal_renders_rollback_button(tui_rollback_env):
         assert btn_cancel is not None
 
         # When an active/completed session is selected, rollback button is enabled
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = tui_rollback_env["session_id"]
+        assert modal.select_session(tui_rollback_env["session_id"])
         await pilot.pause()
 
         assert not btn_rollback.disabled
@@ -168,8 +167,7 @@ async def test_history_modal_disabled_for_rolled_back_session(tui_rollback_env):
         app.push_screen(modal)
         await pilot.pause()
 
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
 
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
@@ -189,8 +187,7 @@ async def test_rollback_confirm_modal_flow(tui_rollback_env):
         app.push_screen(modal)
         await pilot.pause()
 
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
 
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
@@ -248,8 +245,7 @@ async def test_rollback_execution_success(tui_rollback_env):
         app.push_screen(modal)
         await pilot.pause()
 
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
 
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
@@ -294,8 +290,7 @@ async def test_rollback_execution_missing_files_flow(tui_rollback_env):
         app.push_screen(modal)
         await pilot.pause()
 
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
 
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
@@ -332,8 +327,7 @@ async def test_rollback_execution_error_modal_on_failure(tui_rollback_env, monke
         app.push_screen(modal)
         await pilot.pause()
 
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
 
         btn_rollback = modal.query_one("#btn-rollback-session", Button)
@@ -380,7 +374,7 @@ async def test_rollback_uses_the_app_store(tui_rollback_env, monkeypatch):
         app.push_screen(modal)
         await pilot.pause()
 
-        modal.query_one("#select-history-session", Select).value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
         modal.query_one("#btn-rollback-session", Button).press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
@@ -443,7 +437,7 @@ async def test_escape_does_not_close_history_modal_mid_rollback(
         app.push_screen(modal)
         await pilot.pause()
 
-        modal.query_one("#select-history-session", Select).value = session_id
+        assert modal.select_session(session_id)
         await pilot.pause()
         modal.query_one("#btn-rollback-session", Button).press()
         confirm_screen = await _wait_for_screen(app, RollbackConfirmModal, pilot=pilot)
@@ -898,8 +892,7 @@ async def test_history_modal_disables_undo_for_non_undoable_sessions_and_aligns_
         btn_undo = modal.query_one("#btn-rollback-session", Button)
         assert "Undo Session" in str(btn_undo.label)
 
-        select_sess = modal.query_one("#select-history-session", Select)
-        select_sess.value = "zero_move_12345678"
+        assert modal.select_session("zero_move_12345678")
         await pilot.pause()
         assert btn_undo.disabled is True
 
@@ -908,7 +901,7 @@ async def test_history_modal_disables_undo_for_non_undoable_sessions_and_aligns_
         await pilot.pause()
         assert app.screen is modal
 
-        select_sess.value = "abandoned_12345678"
+        assert modal.select_session("abandoned_12345678")
         await pilot.pause()
         assert btn_undo.disabled is True
 
