@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -35,7 +36,7 @@ from app.core.policy_engine import PolicyEngine
 from app.core.quarantine_interceptor import QuarantineInterceptorService
 from app.core.resilient_file_ops import resilient_remove
 from app.core.rule_scopes import resolve_scoped_settings
-from app.core.scanner import get_files_recursively
+from app.core.scanner import SORTIFYIGNORE_FILENAME, get_files_recursively
 from app.core.session import AppSession
 
 logger = logging.getLogger("app.daemon")
@@ -186,6 +187,14 @@ class DaemonFolderHandler(FileSystemEventHandler):
             else None
         )
 
+        if os.path.basename(src_path.rstrip("/\\")) == SORTIFYIGNORE_FILENAME or (
+            dest_path is not None
+            and os.path.basename(dest_path.rstrip("/\\")) == SORTIFYIGNORE_FILENAME
+        ):
+            invalidate_fn = getattr(self.daemon, "_invalidate_scan_filter_cache", None)
+            if callable(invalidate_fn):
+                invalidate_fn()
+
         if event_type == "moved" and dest_path:
             if self.daemon.should_ignore_path(dest_path):
                 return
@@ -255,6 +264,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     ACTIVITY_BUFFER_CAPACITY: int = 200
     MAX_ACTIVITY_REASON_LENGTH: int = 240
     RECONCILIATION_CHUNK_SIZE: int = 24
+    _SCAN_FILTER_CACHE_TTL_SECONDS: float = 2.0
+    _SCAN_FILTER_WRITE_SNAPSHOT_TTL_SECONDS: float = 0.25
 
     def __init__(self, settings: AppSettings, base_dir: str):
         self.settings = settings
@@ -288,6 +299,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             maxlen=self.ACTIVITY_BUFFER_CAPACITY
         )
         self._active_path_locks: dict[str, asyncio.Lock] = {}
+        self._active_path_lock_refs: dict[str, int] = {}
+        self._scan_filter_cache: Any = None
+        self._scan_filter_fingerprint: tuple[Any, ...] | None = None
+        self._scan_filter_cached_at: float = 0.0
+        self._scan_filter_write_snapshot_at: float = 0.0
         self._active_triage_paths: set[str] = set()
         self._queued_triage_paths: set[str] = set()
         self._pending_retriage_paths: set[str] = set()
@@ -796,6 +812,81 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 else:
                     self.trigger_recalculation()
 
+    def _compute_scan_filter_fingerprint(self) -> tuple[Any, ...]:
+        """Return a hashable fingerprint of settings fields that affect ScanFilter."""
+        settings = self.settings
+
+        def _freeze_seq(value: Any) -> tuple[str, ...] | None:
+            if isinstance(value, (list, tuple)):
+                return tuple(str(item) for item in value)
+            if isinstance(value, set):
+                return tuple(sorted(str(item) for item in value))
+            return None
+
+        raw_protect_proj = getattr(settings, "PROTECT_PROJECT_DIRS", None)
+        raw_respect_ignore = getattr(settings, "RESPECT_SORTIFYIGNORE", None)
+        raw_max_depth = getattr(settings, "SCAN_MAX_DEPTH", None)
+        raw_quarantine = getattr(settings, "QUARANTINE_DIR_NAME", None)
+
+        return (
+            _freeze_seq(getattr(settings, "PROTECTED_PATHS", None)),
+            _freeze_seq(getattr(settings, "IGNORED_EXTENSIONS", None)),
+            _freeze_seq(getattr(settings, "IGNORED_DIRS", None)),
+            raw_protect_proj if isinstance(raw_protect_proj, bool) else None,
+            raw_respect_ignore if isinstance(raw_respect_ignore, bool) else None,
+            (
+                raw_max_depth
+                if isinstance(raw_max_depth, int)
+                and not isinstance(raw_max_depth, bool)
+                else None
+            ),
+            raw_quarantine if isinstance(raw_quarantine, str) else None,
+            os.path.abspath(self.base_dir) if self.base_dir else None,
+        )
+
+    def _invalidate_scan_filter_cache(self) -> None:
+        """Clear the cached ScanFilter so the next check rebuilds from current settings and rules."""
+        with self._lock:
+            self._scan_filter_cache = None
+            self._scan_filter_fingerprint = None
+            self._scan_filter_cached_at = 0.0
+            self._scan_filter_write_snapshot_at = 0.0
+
+    def _get_cached_scan_filter(self) -> Any:
+        """Return a cached ScanFilter, rebuilding on settings fingerprint change or TTL expiry."""
+        from app.core.scanner import ScanFilter
+
+        needs_snapshot_refresh = False
+        with self._lock:
+            fingerprint = self._compute_scan_filter_fingerprint()
+            now = time.monotonic()
+            if (
+                self._scan_filter_cache is not None
+                and self._scan_filter_fingerprint == fingerprint
+                and (now - self._scan_filter_cached_at)
+                < self._SCAN_FILTER_CACHE_TTL_SECONDS
+            ):
+                sf = self._scan_filter_cache
+                if (
+                    now - self._scan_filter_write_snapshot_at
+                    >= self._SCAN_FILTER_WRITE_SNAPSHOT_TTL_SECONDS
+                ):
+                    self._scan_filter_write_snapshot_at = now
+                    needs_snapshot_refresh = True
+            else:
+                sf = ScanFilter.from_settings(
+                    self.settings,
+                    base_dir=self.base_dir,
+                )
+                self._scan_filter_cache = sf
+                self._scan_filter_fingerprint = fingerprint
+                self._scan_filter_cached_at = now
+                self._scan_filter_write_snapshot_at = now
+
+        if needs_snapshot_refresh:
+            sf.refresh_active_write_snapshots()
+        return sf
+
     def _should_ignore_path_with_filter(
         self, path: str, *, scan_filter: Any = None
     ) -> bool:
@@ -836,7 +927,6 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         # Also ignore any temporary folder/session folders
         from app.core.path_utils import get_session_base_dir
-        from app.core.scanner import ScanFilter
 
         session_base = get_session_base_dir()
         if session_base.name in norm_path or str(session_base) in norm_path:
@@ -847,10 +937,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             if self.base_dir and not os.path.isabs(path)
             else norm_path
         )
-        sf = scan_filter or ScanFilter.from_settings(
-            self.settings,
-            base_dir=self.base_dir,
-        )
+        sf = scan_filter if scan_filter is not None else self._get_cached_scan_filter()
         reason = sf.check_path(
             filter_target,
             base_dir=self.base_dir,
@@ -1110,6 +1197,35 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 self._active_path_locks[norm_path] = asyncio.Lock()
             return self._active_path_locks[norm_path]
 
+    @contextlib.asynccontextmanager
+    async def _acquire_path_lock(self, norm_path: str) -> AsyncGenerator[asyncio.Lock]:
+        """Acquire a per-path asyncio.Lock with reference-counted eviction when idle."""
+        with self._lock:
+            lock = self._active_path_locks.get(norm_path)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._active_path_locks[norm_path] = lock
+            self._active_path_lock_refs[norm_path] = (
+                self._active_path_lock_refs.get(norm_path, 0) + 1
+            )
+        try:
+            async with lock:
+                yield lock
+        finally:
+            with self._lock:
+                remaining = self._active_path_lock_refs.get(norm_path, 1) - 1
+                if remaining <= 0:
+                    self._active_path_lock_refs.pop(norm_path, None)
+                    if self._active_path_locks.get(norm_path) is lock:
+                        self._active_path_locks.pop(norm_path, None)
+                else:
+                    self._active_path_lock_refs[norm_path] = remaining
+
+    @staticmethod
+    def _path_is_existing_file(path: str) -> bool:
+        """Return True when path exists on disk and is a regular file."""
+        return os.path.exists(path) and os.path.isfile(path)
+
     def _get_or_create_session(self) -> AppSession:
         """Thread-safe lazy initialization of the daemon AppSession."""
         with self._lock:
@@ -1274,13 +1390,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         abs_path = self._resolve_event_path(file_path)
         norm_p = os.path.normcase(abs_path) if abs_path else ""
-        if not abs_path or self.should_ignore_path(abs_path):
+        if not abs_path or await asyncio.to_thread(self.should_ignore_path, abs_path):
             if norm_p:
                 with self._lock:
                     self._queued_triage_paths.discard(norm_p)
             return
 
-        if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+        if not await asyncio.to_thread(self._path_is_existing_file, abs_path):
             with self._lock:
                 self._queued_triage_paths.discard(norm_p)
             return
@@ -1290,9 +1406,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 self._queued_triage_paths.discard(norm_p)
             return
 
-        lock = self._get_path_lock(norm_p)
-
-        async with lock:
+        async with self._acquire_path_lock(norm_p):
             with self._lock:
                 self._active_triage_paths.add(norm_p)
                 self._queued_triage_paths.discard(norm_p)
@@ -1328,7 +1442,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     should_retriage
                     and self.is_running
                     and not self._is_cancelled(cancel_token)
-                    and os.path.isfile(abs_path)
+                    and await asyncio.to_thread(os.path.isfile, abs_path)
                     and not (self.is_moving and self.is_self_generated_event(event))
                 ):
                     with self._lock:
@@ -1601,6 +1715,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 logger.error(f"Error loading settings dynamically: {e}", exc_info=True)
             else:
                 logger.debug("Failed to reload settings before triage", exc_info=True)
+        finally:
+            self._invalidate_scan_filter_cache()
 
     def _build_pipeline(self, app_session: Any) -> SortPipeline:
         """Build a SortPipeline bound to daemon settings, base_dir, and telemetry."""
@@ -1688,11 +1804,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self, abs_path: str, cancel_token: threading.Event | None = None
     ):
         """Targeted triage on a single item path using QuarantineInterceptorService staging and compliance policy evaluation."""
-        if not os.path.exists(abs_path):
+        if not await asyncio.to_thread(os.path.exists, abs_path):
             logger.debug(f"Target file missing before triage: {abs_path}")
             return
 
-        if self.should_ignore_path(abs_path):
+        if await asyncio.to_thread(self.should_ignore_path, abs_path):
             return
 
         if self.base_dir and is_subpath_or_equal(abs_path, self.base_dir):
@@ -1715,7 +1831,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         def cancel_check():
             return self._is_cancelled(cancel_token)
 
-        self._reload_settings_if_needed()
+        await asyncio.to_thread(self._reload_settings_if_needed)
 
         if cancel_check():
             return
@@ -1813,8 +1929,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             "MANUAL_REVIEW_REQUIRED",
             "DEAD_LETTER_QUEUE",
         ):
-            if os.path.exists(abs_path):
-                resilient_remove(abs_path)
+            if await asyncio.to_thread(os.path.exists, abs_path):
+                await asyncio.to_thread(resilient_remove, abs_path)
             self._record_activity(
                 "quarantined",
                 abs_path,
@@ -1828,13 +1944,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         # Cleanup staging copy if present after Phase 0 release
         if (
             staged_filepath
-            and os.path.exists(staged_filepath)
             and os.path.abspath(abs_path) != os.path.abspath(staged_filepath)
+            and await asyncio.to_thread(os.path.exists, staged_filepath)
         ):
-            resilient_remove(staged_filepath)
+            await asyncio.to_thread(resilient_remove, staged_filepath)
 
         # Phase 1: Fast-Path Rule Evaluation via SortPipeline (skipped when content policies require text extraction)
-        if not os.path.exists(abs_path):
+        if not await asyncio.to_thread(os.path.exists, abs_path):
             return
 
         from app.core.extractor_strategies import registry
@@ -1876,7 +1992,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         if cancel_check():
             return
 
-        if not os.path.exists(abs_path):
+        if not await asyncio.to_thread(os.path.exists, abs_path):
             logger.debug(f"Target file missing before triage: {abs_path}")
             return
 
@@ -1924,7 +2040,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         if cancel_check():
             return
 
-        if not os.path.exists(abs_path):
+        if not await asyncio.to_thread(os.path.exists, abs_path):
             return
 
         # Phase 2: Text Extraction, Incremental Model Training, and AI Planning via SortPipeline
@@ -2160,10 +2276,21 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         list[str], str | None, list[str], DropBatchCoordinator, dict[str, Any] | None
     ]:
         coordinator = DropBatchCoordinator(getattr(self, "settings", None))
+        should_ignore = getattr(self, "should_ignore_path", None)
+        ignore_predicate = should_ignore
+        if (
+            callable(should_ignore)
+            and getattr(should_ignore, "__func__", None)
+            is ContinuousWatchdogDaemon.should_ignore_path
+        ):
+            sf = self._get_cached_scan_filter()
+            ignore_predicate = functools.partial(
+                self._should_ignore_path_with_filter, scan_filter=sf
+            )
         validated_paths, issues, resolved_dest, dest_err = coordinator.validate(
             paths,
             dest_dir=dest_dir,
-            ignore_predicate=getattr(self, "should_ignore_path", None),
+            ignore_predicate=ignore_predicate,
         )
         errors: list[str] = []
         for issue in issues:
@@ -2336,6 +2463,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._scoped_run_token = None
             self._recent_events.clear()
             self._active_path_locks.clear()
+            self._active_path_lock_refs.clear()
+            self._invalidate_scan_filter_cache()
             self._active_triage_paths.clear()
             self._queued_triage_paths.clear()
             self._pending_retriage_paths.clear()
