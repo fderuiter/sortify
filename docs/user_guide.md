@@ -128,13 +128,16 @@ When the palette opens, focus is placed in the command search input field (`#pal
 
 ### Workflows Without Dedicated Shortcuts
 
-While primary actions (such as scanning, executing plans, or opening the **Model Manager** via `Open Model Manager` / `[Ctrl+G]`) have direct keybindings, eight workflows do not have dedicated shortcuts and are executed directly through the command palette:
+While primary actions (such as scanning, executing plans, or opening the **Model Manager** via `Open Model Manager` / `[Ctrl+G]`) have direct keybindings, eleven workflows do not have dedicated shortcuts and are executed directly through the command palette:
 
 - **CRO Forensic Ingestion** (`Open CRO Forensic Ingestion`): Multi-study clinical compliance ingestion workflow to scan clinical study folders and organize documents into Trial Master File (TMF/ISF) folder structures.
 - **Export Active Rules** (`Export Active Rules`): Open the rule export dialog to serialize active keyword rules and compliance policies to disk in Sortify JSON (`*.json`), Hazel (`*.hazelrules`), or DropIt (`*.ini`) formats.
 - **Import External Rules** (`Import External Rules`): Open the rule migration dialog to import external rule sets and taxonomy definitions from Hazel, DropIt, Organize (`.yaml`/`.yml`), or TagSpaces configurations (also accessible directly during first-run setup in the onboarding wizard).
 - **Export Simulation Report** (`Export Simulation Report`): Export dry-run simulation audit reports to HTML or JSON formats for verification before executing file moves.
 - **Starter Rule Templates** (`Browse Starter Rule Templates`): Open the starter rule template gallery to browse and apply curated rule packs (such as Developer Workspace or Media & Downloads).
+- **Undo Plan Edit** (`Undo Plan Edit`): Revert the most recent staged plan edit (reassign, rename, folder merge, lock, exclude/include, or rating) in memory without touching disk.
+- **Redo Plan Edit** (`Redo Plan Edit`): Reapply the most recently undone staged plan edit in memory.
+- **Reset Plan Edits** (`Reset Plan Edits`): Prompt for confirmation, discard all staged plan edits and deferred persistence updates for the current workspace session, and refresh the plan tree from a clean scan.
 - **Invert Selection** (`Invert Selection`): Invert the transient edit selection across visible files in the plan tree without altering plan inclusion.
 - **Collapse All** (`Collapse All`): Collapse all destination folders in the plan tree to inspect top-level categories.
 - **Expand All** (`Expand All`): Expand all destination folders in the plan tree to inspect every planned file.

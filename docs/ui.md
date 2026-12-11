@@ -120,6 +120,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.ui.protocols
 
+## `app.ui.staging_history`
+
+::: app.ui.staging_history
+
 ## `app.ui.tree_search`
 
 ::: app.ui.tree_search

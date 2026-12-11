@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import copy
 import inspect
 import logging
 import os
@@ -733,6 +734,13 @@ class AutoSorterTUI(
         self._last_ai_poll_token: tuple[Any, ...] | None = None
         self._manual_plan_edits: dict[str, dict[str, Any]] = {}
         self._manual_empty_folders: set[str] = set()
+        from app.ui.staging_history import (
+            PendingPersistenceQueue,
+            StagingHistoryManager,
+        )
+
+        self._staging_history: StagingHistoryManager = StagingHistoryManager()
+        self._pending_persistence: PendingPersistenceQueue = PendingPersistenceQueue()
         self._tree_filter_timer: Any = None
         self._tree_filter_pending: bool = False
         self._flushed_search_value: str | None = None
@@ -1715,6 +1723,27 @@ class AutoSorterTUI(
         except Exception:
             pass
 
+    def _get_staged_edits_status_badge(self) -> str:
+        """Return visual status badge when unexecuted staged plan edits are pending."""
+        history = getattr(self, "_staging_history", None)
+        undo_count = int(getattr(history, "undo_count", 0) or 0)
+        if undo_count > 0:
+            word = "edit" if undo_count == 1 else "edits"
+            return f"[Staged: {undo_count} {word}]"
+        pending = getattr(self, "_pending_persistence", None)
+        has_pending = bool(
+            (
+                pending is not None
+                and hasattr(pending, "has_pending")
+                and pending.has_pending()
+            )
+            or getattr(self, "_manual_plan_edits", None)
+            or getattr(self, "_manual_empty_folders", None)
+        )
+        if has_pending:
+            return "[Staged: pending]"
+        return ""
+
     def update_status(self, text: str | None = None) -> None:
         """Update status bar label with current message, truthful AI badge, daemon badge, and profile badge."""
         try:
@@ -1733,6 +1762,7 @@ class AutoSorterTUI(
                 clean_text = re.sub(r"^\[Profile:[^\]]+\]\s*", "", clean_text)
                 clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
                 clean_text = re.sub(r"^\[Depth[^\]]*\]\s*", "", clean_text)
+                clean_text = re.sub(r"^\[Staged:[^\]]+\]\s*", "", clean_text)
                 self._current_status_text = clean_text
             elif not hasattr(self, "_current_status_text"):
                 self._current_status_text = (
@@ -1745,6 +1775,7 @@ class AutoSorterTUI(
             profile_badge = self._get_profile_status_badge()
             quarantine_badge = self._get_quarantine_status_badge()
             depth_badge = self._get_depth_status_badge()
+            staged_badge = self._get_staged_edits_status_badge()
             badges = " ".join(
                 b
                 for b in (
@@ -1753,6 +1784,7 @@ class AutoSorterTUI(
                     profile_badge,
                     quarantine_badge,
                     depth_badge,
+                    staged_badge,
                 )
                 if b
             )
@@ -1812,6 +1844,32 @@ class AutoSorterTUI(
         self._manual_empty_folders.clear()
         self.selected_paths.clear()
         self.excluded_paths.clear()
+        history = getattr(self, "_staging_history", None)
+        if history is not None and hasattr(history, "clear"):
+            history.clear()
+        pending = getattr(self, "_pending_persistence", None)
+        if pending is not None and hasattr(pending, "clear"):
+            pending.clear()
+        self.update_status()
+
+    def _has_pending_staged_edits(self) -> bool:
+        """Return True when unexecuted staged plan edits or deferred updates exist."""
+        history = getattr(self, "_staging_history", None)
+        pending = getattr(self, "_pending_persistence", None)
+        return bool(
+            (
+                history is not None
+                and hasattr(history, "can_undo")
+                and history.can_undo()
+            )
+            or (
+                pending is not None
+                and hasattr(pending, "has_pending")
+                and pending.has_pending()
+            )
+            or getattr(self, "_manual_plan_edits", None)
+            or getattr(self, "_manual_empty_folders", None)
+        )
 
     def _is_text_control_focused(self, allow_tree_search: bool = False) -> bool:
         """Check if a text input or selection control currently holds focus."""
@@ -1897,17 +1955,33 @@ class AutoSorterTUI(
     def _describe_manual_modifications(self) -> str:
         """Build a short human-readable summary of unsaved manual edits, folders, or locks."""
         parts: list[str] = []
+        history = getattr(self, "_staging_history", None)
+        n_staged = int(getattr(history, "undo_count", 0) or 0)
+        if n_staged:
+            parts.append(f"{n_staged} staged {'edit' if n_staged == 1 else 'edits'}")
         n_locks = len(getattr(self, "locked_files", {}) or {})
         if n_locks:
             parts.append(f"{n_locks} locked {'file' if n_locks == 1 else 'files'}")
         n_edits = len(getattr(self, "_manual_plan_edits", {}) or {})
-        if n_edits:
+        if n_edits and not n_staged:
             parts.append(f"{n_edits} manual plan {'edit' if n_edits == 1 else 'edits'}")
         n_folders = len(getattr(self, "_manual_empty_folders", set()) or set())
         if n_folders:
             parts.append(
                 f"{n_folders} manual {'folder' if n_folders == 1 else 'folders'}"
             )
+        pending = getattr(self, "_pending_persistence", None)
+        if pending is not None:
+            n_ratings = len(getattr(pending, "ratings", {}) or {})
+            if n_ratings:
+                parts.append(
+                    f"{n_ratings} pending {'rating' if n_ratings == 1 else 'ratings'}"
+                )
+            n_rules = len(getattr(pending, "learned_rules", []) or [])
+            if n_rules:
+                parts.append(
+                    f"{n_rules} pending learned {'rule' if n_rules == 1 else 'rules'}"
+                )
         if not parts:
             return "unsaved manual plan modifications"
         return ", ".join(parts)
@@ -2276,8 +2350,7 @@ class AutoSorterTUI(
             logger.error(f"Error generating sample dataset: {exc}")
             self.announce(f"Failed to generate sample dataset: {exc}")
             return
-        if os.path.abspath(target_dir) != os.path.abspath(self.base_dir or ""):
-            self._clear_manual_plan_edits()
+        self._clear_manual_plan_edits()
         self.base_dir = target_dir
         self.source_dirs = [target_dir]
         self.action_scan_directory()
@@ -3023,9 +3096,110 @@ class AutoSorterTUI(
             handle_history_modal_result,
         )
 
-    def action_undo_last_sort(self) -> None:
-        """Trigger instant undo rollback for the most recent completed sorting session."""
+    def action_undo_plan_edit(self) -> None:
+        """Undo the most recent staged plan edit in memory without touching disk."""
         if self._is_text_control_focused(allow_tree_search=True):
+            return
+        if self._announce_if_busy("undo a staged plan edit"):
+            return
+        entry = self._staging_history.undo(self)
+        if entry is None:
+            self.announce("No staged plan edits to undo.")
+            return
+        msg = f"Undid {entry.description}."
+        self._suppress_next_highlight_announce = True
+        self.rebuild_tree(run_validation=True)
+        self.update_status(msg)
+        self.announce(msg)
+
+    def action_redo_plan_edit(self) -> None:
+        """Redo the most recently undone staged plan edit in memory."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+        if self._announce_if_busy("redo a staged plan edit"):
+            return
+        entry = self._staging_history.redo(self)
+        if entry is None:
+            self.announce("No undone plan edits to redo.")
+            return
+        msg = f"Redid {entry.description}."
+        self._suppress_next_highlight_announce = True
+        self.rebuild_tree(run_validation=True)
+        self.update_status(msg)
+        self.announce(msg)
+
+    def action_reset_plan_edits(self) -> None:
+        """Prompt to discard all staged plan edits and refresh from a clean scan."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+        if self._announce_if_busy("reset plan edits"):
+            return
+        from app.ui.ai_runtime import plan_has_manual_modifications
+
+        if not self._has_pending_staged_edits() and not plan_has_manual_modifications(
+            self
+        ):
+            self.announce("No staged plan edits to reset.")
+            return
+
+        summary = self._describe_manual_modifications()
+        detail = (
+            f"Resetting will discard {summary}, clear pending locks, ratings, and "
+            "learned rules, and reload a clean sorting plan."
+        )
+
+        def _on_confirm_reset(confirmed: bool | None) -> None:
+            if confirmed is not True:
+                self.announce("Cancelled resetting plan edits.")
+                return
+            baseline_plan = (
+                copy.deepcopy(self._staging_history.undo_stack[0].before.plan)
+                if self._staging_history.undo_stack
+                else None
+            )
+            self.locked_files.clear()
+            self._ratings_cache.clear()
+            self._clear_manual_plan_edits()
+            from app.ui.mixins.selection import _persist_manual_folders_to_cache
+
+            _persist_manual_folders_to_cache(self)
+            source_dirs = getattr(self, "source_dirs", None) or (
+                [self.base_dir] if self.base_dir else []
+            )
+            has_disk_dir = any(
+                isinstance(d, str) and d and os.path.isdir(d) for d in source_dirs
+            )
+            if has_disk_dir:
+                self.update_status("Reset all staged plan edits. Rescanning...")
+                self.announce("Reset all staged plan edits. Rescanning...")
+                self.action_scan_directory()
+            elif baseline_plan is not None:
+                self.plan = baseline_plan
+                self.rebuild_tree(run_validation=True)
+                self.update_status("Reset all staged plan edits.")
+                self.announce("Reset all staged plan edits.")
+            else:
+                self.rebuild_tree(run_validation=True)
+                self.update_status("Reset all staged plan edits.")
+                self.announce("Reset all staged plan edits.")
+
+        self.push_screen(
+            UnsavedWorkspaceSwitchModal(
+                modification_summary=summary,
+                title="Reset All Plan Edits?",
+                detail=detail,
+                cancel_label="Cancel",
+                confirm_label="Reset Edits",
+            ),
+            _on_confirm_reset,
+        )
+
+    def action_undo_last_sort(self, *, force_disk_rollback: bool = False) -> None:
+        """Undo latest staged plan edit when staged edits exist, or roll back last completed sort."""
+        if self._is_text_control_focused(allow_tree_search=True):
+            return
+        if not force_disk_rollback and self._staging_history.can_undo():
+            self.action_undo_plan_edit()
             return
         from app.core.session_catalog import has_remaining_undo_moves, list_sessions
 
@@ -3356,7 +3530,12 @@ class AutoSorterTUI(
                 key = cdata.get("filepath") or cdata.get("folder") or cdata.get("key")
                 if key:
                     self._last_cursor_key = key
-        self._update_inspector(event.node)
+        suppress_announce = bool(
+            getattr(self, "_suppress_next_highlight_announce", False)
+        )
+        if suppress_announce:
+            self._suppress_next_highlight_announce = False
+        self._update_inspector(event.node, announce=not suppress_announce)
         self._update_onboarding_cta_visibility()
         if isinstance(event, Tree.NodeSelected) and event.node and event.node.data:
             if event.node.data.get("is_empty_state"):
@@ -3440,7 +3619,35 @@ class AutoSorterTUI(
     # --- Keyboard Action Hotkeys ---
 
     async def action_quit(self) -> None:
-        """Quit application [Ctrl+Q], from any focused widget."""
+        """Quit application [Ctrl+Q], warning if unexecuted staged edits exist."""
+        if (
+            not getattr(self, "non_interactive", False)
+            and self._has_pending_staged_edits()
+        ):
+            if isinstance(self.screen, UnsavedWorkspaceSwitchModal):
+                return
+            summary = self._describe_manual_modifications()
+            detail = (
+                f"Quitting now will discard {summary}. "
+                "Deferred locks, ratings, and learned rules will not persist unless "
+                "you execute the plan first."
+            )
+
+            def _on_confirm_quit(confirmed: bool | None) -> None:
+                if confirmed is True:
+                    self.exit()
+
+            self.push_screen(
+                UnsavedWorkspaceSwitchModal(
+                    modification_summary=summary,
+                    title="Quit With Unsaved Plan Edits?",
+                    detail=detail,
+                    cancel_label="Stay",
+                    confirm_label="Discard & Quit",
+                ),
+                _on_confirm_quit,
+            )
+            return
         await super().action_quit()
 
 

@@ -249,9 +249,14 @@ async def test_ac1_reassign_multiple_invoices_proposes_shared_token_and_live_cou
         modal.action_confirm()
         await pilot.pause()
 
+        # Deferred persistence: learned rule is staged until plan execution
+        scoped_before = app.get_active_settings()
+        assert scoped_before.LEARNED_RULES.get("invoice") is None
+        assert any("queued filename rule 'invoice'" in msg for msg in announcements)
+
+        app._pending_persistence.flush_to_storage(app, flush_all=True)
         scoped = app.get_active_settings()
         assert scoped.LEARNED_RULES.get("invoice") == "Clients/Billing"
-        assert any("saved filename rule 'invoice'" in msg for msg in announcements)
 
 
 # ---------------------------------------------------------------------------
@@ -612,6 +617,10 @@ async def test_req5_f2_folder_rename_remaps_learned_rules_destinations(tmp_path)
         modal.action_confirm()
         await pilot.pause()
 
+        # Deferred persistence: learned rules remap is queued until execution
+        assert settings.LEARNED_RULES["invoice acme"] == "Clients/Acme"
+        app._pending_persistence.flush_to_storage(app, flush_all=True)
+
         assert settings.LEARNED_RULES["invoice acme"] == "Clients/Acme_Holdings"
         assert settings.LEARNED_RULES["statement acme"] == "Clients/Acme_Holdings/2026"
         assert settings.LEARNED_RULES["other"] == "Vendors/Beta"
@@ -833,7 +842,7 @@ async def test_ac5_negative_rating_unchecks_excludes_skips_execution_and_preserv
             assert "Invoices" in exec_plan
             assert "valid_invoice.txt" in exec_plan["Invoices"]
 
-        # Execute moves on the executable plan (simulating Ctrl+E move execution)
+        # Execute moves on the executable plan and flush deferred persistence (simulating Ctrl+E)
         move_summary = execute_moves(
             str(ws),
             exec_plan,
@@ -841,6 +850,7 @@ async def test_ac5_negative_rating_unchecks_excludes_skips_execution_and_preserv
             session.history_manager,
             settings=settings,
         )
+        app._pending_persistence.flush_to_storage(app, flush_all=True)
         assert rejected_file.exists(), "Rejected file must remain untouched on disk!"
         assert not (ws / "WrongFolder" / "misclassified_note.txt").exists()
         assert (ws / "Invoices" / "valid_invoice.txt").exists()

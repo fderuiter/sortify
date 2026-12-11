@@ -54,6 +54,8 @@ class TUIHostProtocol(Protocol):
     _last_drop_session_id: str | None
     _manual_plan_edits: dict[str, dict[str, Any]]
     _manual_empty_folders: set[str]
+    _staging_history: Any
+    _pending_persistence: Any
     _cancel_event: threading.Event
     _active_operation_kind: str | None
     _pending_scan_operation_kind: str | None
@@ -172,6 +174,22 @@ class TUIHostProtocol(Protocol):
 
     def _clear_manual_plan_edits(self) -> None:
         """Clear cached manual plan edits and manually created folders."""
+        ...
+
+    def _has_pending_staged_edits(self) -> bool:
+        """Return True when unexecuted staged plan edits or deferred updates exist."""
+        ...
+
+    def action_undo_plan_edit(self) -> None:
+        """Undo the most recent staged plan edit in memory."""
+        ...
+
+    def action_redo_plan_edit(self) -> None:
+        """Redo the most recently undone staged plan edit in memory."""
+        ...
+
+    def action_reset_plan_edits(self) -> None:
+        """Prompt to discard all staged plan edits and refresh from a clean scan."""
         ...
 
     def _reapply_manual_plan_edits(self) -> None:

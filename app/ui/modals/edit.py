@@ -274,6 +274,14 @@ class RenameModal(
         margin-bottom: 1;
         text-style: bold;
     }
+    .batch-preview-list {
+        width: 100%;
+        height: auto;
+        min-height: 4;
+        max-height: 10;
+        border: solid $secondary;
+        margin-bottom: 1;
+    }
     .button-row {
         min-height: 3;
     }
@@ -290,6 +298,11 @@ class RenameModal(
             margin-top: 0;
             margin-bottom: 0;
         }
+        &.compact .batch-preview-list {
+            min-height: 3;
+            max-height: 6;
+            margin-bottom: 0;
+        }
         &.compact .workspace-hint {
             display: none;
         }
@@ -304,7 +317,7 @@ class RenameModal(
             margin-left: 0;
         }
     }
-    Button:focus, Input:focus {
+    Button:focus, Input:focus, OptionList:focus {
         border: heavy $accent;
         text-style: bold;
     }
@@ -511,17 +524,200 @@ class RenameModal(
             previews.append(formatted)
         return previews
 
+    def get_batch_preview_entries(
+        self, pattern_str: str, dest_override: str = ""
+    ) -> list[dict[str, Any]]:
+        """Return full source-to-target batch rename preview entries with collision flags."""
+        if not self.files:
+            return []
+        previews = self.get_batch_previews(pattern_str)
+        norm_dest = ""
+        if dest_override:
+            resolved_dest, dest_err = resolve_workspace_subfolder(
+                dest_override, self.base_dir
+            )
+            if not dest_err and resolved_dest is not None:
+                norm_dest = resolved_dest
+
+        batch_info_ids: set[int] = set()
+        batch_fps_norm: set[str] = set()
+        raw_entries: list[dict[str, Any]] = []
+
+        for idx, item in enumerate(self.files):
+            file_seq = self.seq + idx
+            meta, fallback, key, item_folder, item_info = self._extract_file_metadata(
+                item, file_seq
+            )
+            source_name = str(key or fallback)
+            target_name = previews[idx] if idx < len(previews) else fallback
+            eff_folder = str(norm_dest if norm_dest else (item_folder or ""))
+            norm_folder = (
+                eff_folder
+                if _is_absolute_path(eff_folder)
+                else eff_folder.replace("\\", "/").strip("/")
+            )
+            item_fp_raw = meta.get("filepath")
+            item_fp_str = str(item_fp_raw) if item_fp_raw else None
+            if isinstance(item_info, dict):
+                batch_info_ids.add(id(item_info))
+                for src_k in ("filepath", "source_path"):
+                    if item_info.get(src_k):
+                        batch_fps_norm.add(
+                            os.path.normcase(os.path.normpath(str(item_info[src_k])))
+                        )
+            if isinstance(item, dict):
+                for src_k in ("filepath", "source_path"):
+                    if item.get(src_k):
+                        batch_fps_norm.add(
+                            os.path.normcase(os.path.normpath(str(item[src_k])))
+                        )
+            if item_fp_str:
+                batch_fps_norm.add(os.path.normcase(os.path.normpath(item_fp_str)))
+
+            raw_entries.append(
+                {
+                    "index": idx + 1,
+                    "source_name": source_name,
+                    "target_name": target_name,
+                    "folder": eff_folder,
+                    "norm_folder": norm_folder,
+                    "filepath": item_fp_str,
+                    "has_collision": False,
+                    "collision_reason": None,
+                }
+            )
+
+        # 1. Detect intra-batch duplicates per destination folder
+        counts_per_folder: dict[tuple[str, str], int] = {}
+        for entry in raw_entries:
+            bucket_key = (
+                entry["norm_folder"].lower(),
+                entry["target_name"].lower(),
+            )
+            counts_per_folder[bucket_key] = counts_per_folder.get(bucket_key, 0) + 1
+
+        for entry in raw_entries:
+            bucket_key = (
+                entry["norm_folder"].lower(),
+                entry["target_name"].lower(),
+            )
+            if counts_per_folder.get(bucket_key, 0) > 1:
+                entry["has_collision"] = True
+                entry["collision_reason"] = "duplicate"
+
+        # 2. Detect collisions against existing non-batch plan siblings
+        if self.plan:
+            for entry in raw_entries:
+                if entry["has_collision"]:
+                    continue
+                folder_dict = resolve_plan_folder_dict(
+                    self.plan, entry["folder"], create=False
+                )
+                if not isinstance(folder_dict, dict):
+                    continue
+                target_low = entry["target_name"].lower()
+                for sib_key, sib_node in folder_dict.items():
+                    if isinstance(sib_node, dict):
+                        if id(sib_node) in batch_info_ids:
+                            continue
+                        sib_fp = sib_node.get("filepath") or sib_node.get("source_path")
+                        if (
+                            sib_fp
+                            and os.path.normcase(os.path.normpath(str(sib_fp)))
+                            in batch_fps_norm
+                        ):
+                            continue
+                        sib_tf = sib_node.get("target_filename")
+                        if sib_key.lower() == target_low or (
+                            sib_tf and str(sib_tf).lower() == target_low
+                        ):
+                            entry["has_collision"] = True
+                            entry["collision_reason"] = "plan"
+                            break
+                    elif sib_key.lower() == target_low:
+                        entry["has_collision"] = True
+                        entry["collision_reason"] = "plan"
+                        break
+
+        # 3. Detect collisions against existing files on disk
+        for entry in raw_entries:
+            if entry["has_collision"]:
+                continue
+            eff_folder = entry["folder"]
+            if not (self.base_dir or (eff_folder and _is_absolute_path(eff_folder))):
+                continue
+            if eff_folder and _is_absolute_path(eff_folder):
+                dest_file_path = os.path.normpath(
+                    os.path.join(eff_folder, entry["target_name"])
+                )
+            elif self.base_dir:
+                dest_file_path = os.path.normpath(
+                    os.path.join(self.base_dir, eff_folder, entry["target_name"])
+                )
+            else:
+                dest_file_path = None
+            if dest_file_path and os.path.lexists(dest_file_path):
+                is_same = False
+                item_fp_str = entry["filepath"]
+                if item_fp_str and os.path.lexists(item_fp_str):
+                    try:
+                        is_same = os.path.samefile(dest_file_path, item_fp_str)
+                    except OSError:
+                        is_same = os.path.normcase(
+                            os.path.abspath(dest_file_path)
+                        ) == os.path.normcase(os.path.abspath(item_fp_str))
+                if not is_same:
+                    entry["has_collision"] = True
+                    entry["collision_reason"] = "disk"
+
+        return raw_entries
+
+    def _refresh_batch_preview_list(
+        self, pattern_str: str, dest_override: str = ""
+    ) -> None:
+        """Populate the scrollable batch preview OptionList with all source-to-target pairs."""
+        if not self.files:
+            return
+        try:
+            preview_list = self.query_one("#batch-preview-list", OptionList)
+        except (LookupError, RuntimeError):
+            return
+        entries = self.get_batch_preview_entries(
+            pattern_str, dest_override=dest_override
+        )
+        collision_count = sum(1 for e in entries if e["has_collision"])
+        with contextlib.suppress(Exception):
+            lbl = self.query_one("#label-preview", Label)
+            if collision_count > 0:
+                lbl.update(
+                    f"Batch Preview ({len(entries)} files • {collision_count} collision(s)):"
+                )
+            else:
+                lbl.update(f"Batch Preview ({len(entries)} files):")
+        preview_list.clear_options()
+        width = max(2, len(str(len(entries))))
+        for entry in entries:
+            idx_str = str(entry["index"]).rjust(width, "0")
+            row_text = Text()
+            row_text.append(f"{idx_str}. ", style="dim")
+            row_text.append(str(entry["source_name"]))
+            row_text.append(" → ", style="dim")
+            if entry["has_collision"]:
+                row_text.append(str(entry["target_name"]), style="bold yellow")
+                row_text.append("  [COLLISION]", style="bold yellow")
+            else:
+                row_text.append(str(entry["target_name"]), style="bold")
+            preview_list.add_option(
+                Option(row_text, id=f"batch-preview-{entry['index']}")
+            )
+
     def _evaluate_preview(self, pattern_str: str) -> str:
         """Evaluate formatted pattern string for live preview."""
         if self.files:
             previews = self.get_batch_previews(pattern_str)
             if not previews:
                 return ""
-            if len(previews) == 1:
-                return previews[0]
-            if len(previews) <= 3:
-                return ", ".join(previews)
-            return f"{previews[0]}, {previews[1]}, ... (+{len(previews) - 2} more)"
+            return ", ".join(previews)
 
         from app.core.pattern_formatter import PatternTokenFormatter
 
@@ -655,11 +851,24 @@ class RenameModal(
 
                 yield Label("", id="warning-collision", classes="modal-warning")
 
-                yield Label(
-                    f"Preview: {self._evaluate_preview(self.current_name)}",
-                    id="label-preview",
-                    classes="modal-preview",
-                )
+                if self.files:
+                    yield Label(
+                        f"Batch Preview ({len(self.files)} files):",
+                        id="label-preview",
+                        classes="modal-preview",
+                    )
+                    preview_list = OptionList(
+                        id="batch-preview-list",
+                        classes="batch-preview-list",
+                    )
+                    preview_list.tooltip = "Scrollable preview of all source-to-target filenames in this batch"
+                    yield preview_list
+                else:
+                    yield Label(
+                        f"Preview: {self._evaluate_preview(self.current_name)}",
+                        id="label-preview",
+                        classes="modal-preview",
+                    )
             with Horizontal(classes="button-row"):
                 if not self.is_folder:
                     btn_reset = Button(
@@ -687,6 +896,10 @@ class RenameModal(
             f"Opened rename dialog for '{self.modal_title}'. Enter new name or pattern and press Enter or click Rename."
         )
         self._check_collision_and_update_ui()
+        if self.files:
+            self._refresh_batch_preview_list(
+                self.current_name, dest_override=self.destination_override
+            )
 
     def _validate_path_security(self, path_str: str) -> str | None:
         """Validate path string for directory traversal and illegal characters."""
@@ -1106,17 +1319,28 @@ class RenameModal(
     @on(Input.Changed, "#input-name")
     def on_input_changed(self, event: Input.Changed) -> None:
         """Update live preview and collision status on input value change."""
-        try:
-            preview_str = self._evaluate_preview(event.value)
-            lbl = self.query_one("#label-preview", Label)
-            lbl.update(f"Preview: {preview_str}")
-        except Exception:
-            pass
+        if self.files:
+            dest_val = ""
+            with contextlib.suppress(Exception):
+                dest_val = self.query_one("#input-destination", Input).value.strip()
+            self._refresh_batch_preview_list(event.value, dest_override=dest_val)
+        else:
+            with contextlib.suppress(Exception):
+                preview_str = self._evaluate_preview(event.value)
+                lbl = self.query_one("#label-preview", Label)
+                lbl.update(f"Preview: {preview_str}")
         self._check_collision_and_update_ui()
 
     @on(Input.Changed, "#input-destination")
     def on_destination_changed(self, event: Input.Changed) -> None:
         """Update collision status on destination path override change."""
+        if self.files:
+            name_val = ""
+            with contextlib.suppress(Exception):
+                name_val = self.query_one("#input-name", Input).value
+            self._refresh_batch_preview_list(
+                name_val, dest_override=event.value.strip()
+            )
         self._check_collision_and_update_ui()
 
     @on(Button.Pressed, "#btn-confirm")
@@ -1227,8 +1451,7 @@ class RenameModal(
             with contextlib.suppress(Exception):
                 self.query_one("#input-name", Input).value = "{original}"
                 self.query_one("#input-destination", Input).value = ""
-                lbl = self.query_one("#label-preview", Label)
-                lbl.update(f"Preview: {self._evaluate_preview('{original}')}")
+                self._refresh_batch_preview_list("{original}", dest_override="")
             result = RenameResult(
                 "{original}",
                 destination_override=None,
@@ -2751,25 +2974,41 @@ class UnsavedWorkspaceSwitchModal(ResponsiveModalScreen[bool]):
         self,
         new_sources: list[str] | None = None,
         modification_summary: str = "",
+        *,
+        title: str | None = None,
+        detail: str | None = None,
+        confirm_label: str | None = None,
+        cancel_label: str | None = None,
     ):
         super().__init__()
         self.new_sources: list[str] = list(new_sources or [])
         self.modification_summary = modification_summary
+        self.dialog_title = title or "Discard Unsaved Plan Edits?"
+        self.dialog_detail = detail
+        self.confirm_label = confirm_label or "Discard & Switch"
+        self.cancel_label = cancel_label or "Keep Current"
 
     def compose(self) -> ComposeResult:
         """Compose unsaved workspace switch confirmation dialog."""
         target_str = (
             ", ".join(self.new_sources) if self.new_sources else "selected workspace"
         )
-        detail = (
-            f"Switching to {target_str} will clear {self.modification_summary}."
-            if self.modification_summary
-            else f"Switching to {target_str} will clear unsaved manual plan edits, manual empty folders, and file locks."
-        )
+        if self.dialog_detail:
+            detail = self.dialog_detail
+        elif self.modification_summary:
+            detail = (
+                f"Switching to {target_str} will clear {self.modification_summary}. "
+                "Deferred locks, ratings, and learned rules will not persist unless executed."
+            )
+        else:
+            detail = (
+                f"Switching to {target_str} will clear unsaved manual plan edits, "
+                "manual empty folders, and deferred locks, ratings, and learned rules."
+            )
         with ModalBox(classes="modal-box"):
             with Vertical(classes="modal-body"):
                 yield Heading(
-                    "Discard Unsaved Plan Edits?",
+                    self.dialog_title,
                     level=1,
                     classes="modal-title",
                     id="modal-title",
@@ -2782,22 +3021,20 @@ class UnsavedWorkspaceSwitchModal(ResponsiveModalScreen[bool]):
                 )
             with Horizontal(classes="button-row"):
                 btn_cancel = Button(
-                    "Keep Current",
+                    self.cancel_label,
                     id="btn-cancel-switch",
                     variant="default",
                 )
                 btn_cancel.tooltip = (
-                    "Cancel workspace switch and preserve manual plan edits and locks"
+                    "Cancel action and preserve current staged plan edits"
                 )
                 yield btn_cancel
                 btn_confirm = Button(
-                    "Discard & Switch",
+                    self.confirm_label,
                     id="btn-confirm-switch",
                     variant="warning",
                 )
-                btn_confirm.tooltip = (
-                    "Discard unsaved plan edits and switch to the new workspace"
-                )
+                btn_confirm.tooltip = "Confirm discarding unsaved staged plan edits"
                 yield btn_confirm
 
     def on_mount(self) -> None:

@@ -665,8 +665,12 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                         if len(doc) > 3
                     }.get(norm_rel)
 
-                assert (
-                    _verified_target_path("inbox/inv_1.pdf") == "Finance/2024/Invoices"
+                # Deferred persistence: SQLite is untouched during staging until execution flush
+                assert _verified_target_path("inbox/inv_1.pdf") is None
+                assert any(
+                    v.get("doc_relpath") == "inbox/inv_1.pdf"
+                    and v.get("target_folder") == "Finance/2024/Invoices"
+                    for v in app._pending_persistence.verified_paths.values()
                 )
 
                 # 2. Nested on_reassigned moves tax_2024.pdf from Finance/2024/Invoices -> Legal/Tax/2024
@@ -687,7 +691,12 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                 await pilot.pause(0.05)
 
                 assert "tax_2024.pdf" in app.plan["Legal"]["Tax"]["2024"]
-                assert _verified_target_path("tax_2024.pdf") == "Legal/Tax/2024"
+                assert _verified_target_path("tax_2024.pdf") is None
+                assert any(
+                    v.get("doc_relpath") == "tax_2024.pdf"
+                    and v.get("target_folder") == "Legal/Tax/2024"
+                    for v in app._pending_persistence.verified_paths.values()
+                )
 
                 # 3. Nested on_folder_renamed renames Finance/2024/Invoices -> Finance/2024/PaidInvoices
                 invoices_folder_node = _find_tree_node(
@@ -714,12 +723,14 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
                     "2024_ACME_Invoice.pdf"
                     in app.plan["Finance"]["2024"]["PaidInvoices"]
                 )
-                assert (
-                    _verified_target_path("inbox/inv_1.pdf")
-                    == "Finance/2024/PaidInvoices"
+                assert _verified_target_path("inbox/inv_1.pdf") is None
+                assert any(
+                    v.get("doc_relpath") == "inbox/inv_1.pdf"
+                    and v.get("target_folder") == "Finance/2024/PaidInvoices"
+                    for v in app._pending_persistence.verified_paths.values()
                 )
 
-                # 4. Ctrl+L unlock + re-lock on renamed file updates SQLite via doc_relpath
+                # 4. Ctrl+L unlock + re-lock on renamed file updates deferred queue and flushes to SQLite on execution
                 renamed_inv_node = _find_tree_node(
                     lambda d: (
                         d.get("is_file") and d.get("key") == "2024_ACME_Invoice.pdf"
@@ -732,13 +743,25 @@ def test_manual_edits_persist_sqlite_doc_relpath_nested_ops_and_rescan(
 
                 app.action_toggle_lock()
                 await pilot.pause(0.02)
-                assert _verified_target_path("inbox/inv_1.pdf") is None
+                assert any(
+                    v.get("doc_relpath") == "inbox/inv_1.pdf"
+                    and v.get("target_folder") is None
+                    for v in app._pending_persistence.verified_paths.values()
+                )
                 app.action_toggle_lock()
                 await pilot.pause(0.02)
+                assert any(
+                    v.get("doc_relpath") == "inbox/inv_1.pdf"
+                    and v.get("target_folder") == "Finance/2024/PaidInvoices"
+                    for v in app._pending_persistence.verified_paths.values()
+                )
+                # Flush simulates execution persistence and verifies SQLite doc_relpath records
+                app._pending_persistence.flush_to_storage(app, flush_all=True)
                 assert (
                     _verified_target_path("inbox/inv_1.pdf")
                     == "Finance/2024/PaidInvoices"
                 )
+                assert _verified_target_path("tax_2024.pdf") == "Legal/Tax/2024"
 
                 # 5. Exclude notes.txt and verify rescan preserves manual rename, nested folders, and exclusion
                 for fi in app._collect_file_nodes_from_dict(app.plan):

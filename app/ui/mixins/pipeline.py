@@ -579,16 +579,13 @@ class SortPipelineMixin:
                         )
                 if loaded_manual:
                     self._manual_empty_folders.update(loaded_manual)
-                elif self._manual_empty_folders:
-                    for s_dir in s_dirs:
-                        if s_dir:
-                            self.app_session.cache_manager.save_manual_folders(
-                                str(s_dir), self._manual_empty_folders
-                            )
             except (*DB_ERRORS, OSError, RuntimeError, ValueError, TypeError) as mf_err:
                 logger.debug(f"Manual folder cache sync skipped: {mf_err}")
 
             self._reapply_manual_plan_edits()
+            pending_queue = getattr(self, "_pending_persistence", None)
+            if pending_queue is not None:
+                pending_queue.reapply_to_host(self)
 
             def _finish_scan_tree_rebuild() -> None:
                 if hasattr(self, "selected_paths") and self.selected_paths is not None:
@@ -1514,6 +1511,39 @@ class SortPipelineMixin:
                 self.call_from_thread(self.announce, cancel_msg, priority="assertive")
                 return
 
+            pending_queue = getattr(self, "_pending_persistence", None)
+            if pending_queue is not None and pending_queue.has_pending():
+                (
+                    exec_keys,
+                    exec_rels,
+                    exec_abs,
+                    _,
+                    _,
+                    exec_empty,
+                    moved_relpath_map,
+                    trashed_relpaths,
+                ) = SortPipelineMixin._collect_executed_plan_identities(
+                    self, exec_plan, result
+                )
+                if clear_manual_edits and not result.failed:
+                    pending_queue.flush_to_storage(
+                        self,
+                        moved_relpath_map=moved_relpath_map,
+                        trashed_relpaths=trashed_relpaths,
+                        flush_all=True,
+                    )
+                else:
+                    pending_queue.flush_to_storage(
+                        self,
+                        executed_keys=exec_keys,
+                        executed_relpaths=exec_rels,
+                        executed_abs_paths=exec_abs,
+                        executed_empty_folders=exec_empty,
+                        moved_relpath_map=moved_relpath_map,
+                        trashed_relpaths=trashed_relpaths,
+                        flush_all=False,
+                    )
+
             if clear_manual_edits:
                 self._clear_manual_plan_edits()
             else:
@@ -1521,6 +1551,7 @@ class SortPipelineMixin:
                 if hasattr(self, "selected_paths") and self.selected_paths is not None:
                     self.selected_paths.clear()
                 setattr(self, "_clear_exhausted_filter_after_scan", True)
+                self.call_from_thread(self.update_status)
             if result.failed:
                 msg = (
                     f"Execution completed with {len(result.failed)} failed item(s). "
@@ -1584,12 +1615,21 @@ class SortPipelineMixin:
                 self._active_operation_kind = None
             self.call_from_thread(self.reset_progress_bar)
 
-    def _prune_executed_plan_state(
+    def _collect_executed_plan_identities(
         self: TUIHostProtocol,
         exec_plan: dict[str, Any],
         result: Any,
-    ) -> None:
-        """Prune moved files from manual edits, locks, and exclusions after a partial sort."""
+    ) -> tuple[
+        set[str],
+        set[str],
+        set[str],
+        set[str],
+        set[str],
+        set[str],
+        dict[str, str],
+        set[str],
+    ]:
+        """Collect normalized identities of successfully executed (non-failed, non-skipped) files."""
         from app.core.path_utils import collect_empty_plan_folders
         from app.ui.mixins.selection import (
             _make_manual_edit_key,
@@ -1607,17 +1647,14 @@ class SortPipelineMixin:
                 failed_paths.add(os.path.normpath(src).replace("\\", "/").lstrip("/"))
 
         moved_norm_paths: set[str] = set()
+        trashed_norm_paths: set[str] = set()
         for attr in ("moved", "quarantined", "staged", "trashed"):
             for src in getattr(result, attr, None) or []:
                 if isinstance(src, str) and src:
-                    moved_norm_paths.add(
-                        os.path.normpath(src).replace("\\", "/").lstrip("/")
-                    )
-
-        edits_map = getattr(self, "_manual_plan_edits", None)
-        locked_map = getattr(self, "locked_files", None)
-        excluded_set = getattr(self, "excluded_paths", None)
-        manual_folders = getattr(self, "_manual_empty_folders", None)
+                    norm_src = os.path.normpath(src).replace("\\", "/").lstrip("/")
+                    moved_norm_paths.add(norm_src)
+                    if attr == "trashed":
+                        trashed_norm_paths.add(norm_src)
 
         exec_files = (
             self._collect_file_nodes_from_dict(exec_plan)
@@ -1629,6 +1666,8 @@ class SortPipelineMixin:
         pruned_abs_paths: set[str] = set()
         pruned_lock_keys: set[str] = set(moved_norm_paths)
         pruned_excl_ids: set[str] = set()
+        moved_relpath_map: dict[str, str] = {}
+        trashed_relpaths: set[str] = set(trashed_norm_paths)
 
         for fi in exec_files:
             file_key = str(fi.get("key") or fi.get("target_filename") or "")
@@ -1655,6 +1694,19 @@ class SortPipelineMixin:
                 pruned_relpaths.add(norm_rel)
                 pruned_lock_keys.add(doc_relpath)
                 pruned_lock_keys.add(norm_rel)
+                if (norm_rel and norm_rel in trashed_norm_paths) or (
+                    norm_abs and norm_abs in trashed_norm_paths
+                ):
+                    trashed_relpaths.add(norm_rel)
+                else:
+                    clean_folder = folder.replace("\\", "/").strip("/")
+                    target_name = str(
+                        fi.get("target_filename") or os.path.basename(doc_relpath)
+                    )
+                    if clean_folder and target_name:
+                        moved_relpath_map[norm_rel] = f"{clean_folder}/{target_name}"
+                    elif target_name:
+                        moved_relpath_map[norm_rel] = target_name
             if abs_fp:
                 norm_abs_case = os.path.normcase(os.path.normpath(abs_fp))
                 pruned_abs_paths.add(norm_abs_case)
@@ -1672,6 +1724,44 @@ class SortPipelineMixin:
             if pid:
                 pruned_lock_keys.add(pid)
                 pruned_excl_ids.add(pid)
+
+        executed_empty_folders: set[str] = (
+            set(collect_empty_plan_folders(exec_plan))
+            if isinstance(exec_plan, dict)
+            else set()
+        )
+        return (
+            pruned_edit_keys,
+            pruned_relpaths,
+            pruned_abs_paths,
+            pruned_lock_keys,
+            pruned_excl_ids,
+            executed_empty_folders,
+            moved_relpath_map,
+            trashed_relpaths,
+        )
+
+    def _prune_executed_plan_state(
+        self: TUIHostProtocol,
+        exec_plan: dict[str, Any],
+        result: Any,
+    ) -> None:
+        """Prune moved files from manual edits, locks, and exclusions after a partial sort."""
+        (
+            pruned_edit_keys,
+            pruned_relpaths,
+            pruned_abs_paths,
+            pruned_lock_keys,
+            pruned_excl_ids,
+            executed_empty_folders,
+            _,
+            _,
+        ) = SortPipelineMixin._collect_executed_plan_identities(self, exec_plan, result)
+
+        edits_map = getattr(self, "_manual_plan_edits", None)
+        locked_map = getattr(self, "locked_files", None)
+        excluded_set = getattr(self, "excluded_paths", None)
+        manual_folders = getattr(self, "_manual_empty_folders", None)
 
         if isinstance(edits_map, dict):
             for k in list(edits_map.keys()):
@@ -1704,6 +1794,21 @@ class SortPipelineMixin:
                 ):
                     excluded_set.discard(pid)
 
-        if isinstance(manual_folders, set) and isinstance(exec_plan, dict):
-            for empty_fld in collect_empty_plan_folders(exec_plan):
+        if isinstance(manual_folders, set):
+            for empty_fld in executed_empty_folders:
                 manual_folders.discard(empty_fld)
+
+        pending_queue = getattr(self, "_pending_persistence", None)
+        has_pending_queue = bool(
+            pending_queue is not None and pending_queue.has_pending()
+        )
+        if not (
+            edits_map
+            or locked_map
+            or excluded_set
+            or manual_folders
+            or has_pending_queue
+        ):
+            staging_history = getattr(self, "_staging_history", None)
+            if staging_history is not None:
+                staging_history.clear()

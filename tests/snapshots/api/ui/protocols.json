@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "af8473972895dbc0a68421281e2303d3e4df213d2f7509783f89238dc75d474c"
+    "checksum": "2a052b0395ca3d86c0d2c00aa6f866f395bd61eba63531d3fc8e76eb97015301"
   },
   "classes": [
     {
@@ -184,7 +184,33 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_redo_plan_edit",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_rename_node",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_reset_plan_edits",
           "parameters": [
             {
               "annotation": null,
@@ -281,6 +307,19 @@
           "async": false,
           "decorators": [],
           "name": "action_toggle_selection",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_undo_plan_edit",
           "parameters": [
             {
               "annotation": null,
@@ -1316,6 +1355,19 @@
         {
           "async": false,
           "decorators": [],
+          "name": "_has_pending_staged_edits",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "_is_operation_cancellable",
           "parameters": [
             {
@@ -1781,7 +1833,33 @@
         {
           "async": false,
           "decorators": [],
+          "name": "action_redo_plan_edit",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
           "name": "action_rename_node",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_reset_plan_edits",
           "parameters": [
             {
               "annotation": null,
@@ -1878,6 +1956,19 @@
           "async": false,
           "decorators": [],
           "name": "action_toggle_selection",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "action_undo_plan_edit",
           "parameters": [
             {
               "annotation": null,

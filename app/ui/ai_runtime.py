@@ -64,10 +64,22 @@ def _is_leaf_file_entry(node: dict[str, Any]) -> bool:
 
 def plan_has_manual_modifications(host: Any) -> bool:
     """Return True if the current plan has manual edits, empty folders, locks, or manual exclusions."""
+    staging_history = getattr(host, "_staging_history", None)
+    pending_persistence = getattr(host, "_pending_persistence", None)
     if (
         bool(getattr(host, "_manual_plan_edits", None))
         or bool(getattr(host, "_manual_empty_folders", None))
         or bool(getattr(host, "locked_files", None))
+        or (
+            staging_history is not None
+            and hasattr(staging_history, "can_undo")
+            and bool(staging_history.can_undo())
+        )
+        or (
+            pending_persistence is not None
+            and hasattr(pending_persistence, "has_pending")
+            and bool(pending_persistence.has_pending())
+        )
     ):
         return True
 
