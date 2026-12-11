@@ -109,7 +109,7 @@ print(json.dumps(result))
 def test_numpy_fast_path_bypasses_worker_controller_for_small_lexical_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Small lexical batches (including all-None pre_fetched_vectors) run inline without calling worker controller."""
+    """Small lexical batches (pre_fetched_vectors=None) run inline without calling worker controller."""
     strategy = RecursiveKMeansStrategy()
     strategy.run_in_subprocess = True
 
@@ -135,18 +135,9 @@ def test_numpy_fast_path_bypasses_worker_controller_for_small_lexical_batch(
         stop_words={"the", "and"},
         pre_fetched_vectors=None,
     )
-    plan_all_null, err_all_null = strategy.generate_plan(
-        filenames=filenames,
-        documents=documents,
-        max_folders=2,
-        stop_words={"the", "and"},
-        pre_fetched_vectors=[None, None, None, None],
-    )
 
     assert isinstance(plan_none, SortingPlan)
-    assert isinstance(plan_all_null, SortingPlan)
-    assert plan_none == plan_all_null
-    assert err_none == pytest.approx(err_all_null)
+    assert err_none >= 0.0
 
 
 def test_numpy_fast_path_is_deterministic_with_fixed_seed() -> None:
@@ -338,7 +329,7 @@ def test_large_batch_dense_vectors_and_generative_strategy_route_to_subprocess_w
     assert isinstance(plan_large, SortingPlan)
     assert len(controller_calls) == 1
 
-    # 2. Dense pre_fetched_vectors even below threshold -> subprocess controller
+    # 2. Explicit pre_fetched_vectors (dense or all-None semantic fallback) -> subprocess controller
     strategy.inline_fast_path_max_docs = 250
     plan_dense, _ = strategy.generate_plan(
         filenames=["a.txt", "b.txt", "c.txt"],
@@ -349,6 +340,16 @@ def test_large_batch_dense_vectors_and_generative_strategy_route_to_subprocess_w
     )
     assert isinstance(plan_dense, SortingPlan)
     assert len(controller_calls) == 2
+
+    plan_all_null, _ = strategy.generate_plan(
+        filenames=["a.txt", "b.txt", "c.txt"],
+        documents=["alpha one", "alpha two", "beta one"],
+        max_folders=2,
+        stop_words=set(),
+        pre_fetched_vectors=[None, None, None],
+    )
+    assert isinstance(plan_all_null, SortingPlan)
+    assert len(controller_calls) == 3
 
     # 3. GenerativeNamingStrategy even on small lexical batch -> subprocess controller
     gen_strategy = GenerativeNamingStrategy()
@@ -364,8 +365,8 @@ def test_large_batch_dense_vectors_and_generative_strategy_route_to_subprocess_w
         stop_words=set(),
     )
     assert isinstance(plan_gen, (SortingPlan, dict))
-    assert len(controller_calls) == 3
-    assert controller_calls[2]["strategy_class_name"] == "GenerativeNamingStrategy"
+    assert len(controller_calls) == 4
+    assert controller_calls[3]["strategy_class_name"] == "GenerativeNamingStrategy"
 
 
 def test_numpy_tfidf_and_kmeans_edge_cases() -> None:

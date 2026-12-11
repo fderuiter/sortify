@@ -1293,15 +1293,6 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
     worker_idle_timeout: float = _DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT
     worker_max_requests: int = _DEFAULT_CLUSTERING_WORKER_MAX_REQUESTS
 
-    @staticmethod
-    def _has_dense_vectors(
-        pre_fetched_vectors: list[list[float] | None] | None,
-    ) -> bool:
-        """Return True when at least one non-None dense vector is supplied."""
-        return pre_fetched_vectors is not None and any(
-            v is not None for v in pre_fetched_vectors
-        )
-
     def _should_use_inline_numpy_fast_path(
         self,
         documents: list[str],
@@ -1310,7 +1301,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         """Return True when a small lexical-only batch can run inline with pure NumPy."""
         return (
             type(self) is RecursiveKMeansStrategy
-            and not self._has_dense_vectors(pre_fetched_vectors)
+            and pre_fetched_vectors is None
             and len(documents) <= self.inline_fast_path_max_docs
         )
 
