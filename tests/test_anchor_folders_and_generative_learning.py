@@ -533,6 +533,11 @@ async def test_ac4_tui_reassignment_persists_learned_rule_and_pipeline_applies_t
         modal.action_confirm()
         await pilot.pause()
 
+        # Deferred persistence: learned rule is staged until plan execution flush
+        assert app.get_active_settings().LEARNED_RULES == {}
+        assert app._pending_persistence.learned_rules
+        app._pending_persistence.flush_to_storage(app, flush_all=True)
+
         # Verify a pattern was persisted to folder-scoped LEARNED_RULES -> "Expense_Claims"
         scoped_settings = app.get_active_settings()
         assert scoped_settings.LEARNED_RULES
@@ -655,6 +660,16 @@ async def test_ac5_negative_rating_stops_analyzer_from_repeating_rejected_folder
 
             app.action_rate_negative()
             await pilot.pause()
+
+        # Deferred persistence: rating and rejection target are staged until execution flush
+        assert (
+            session.db.get_all_document_ratings(str(ws)).get("ambiguous_statement.txt")
+            is None
+        )
+        assert app._pending_persistence.ratings
+        assert app._pending_persistence.verified_paths
+        app._pending_persistence.flush_to_storage(app, flush_all=True)
+        session.db_worker.execute_write(lambda: None)
 
         # Confirm DB persisted rating="negative" and "!Invoices" rejection target on relative path
         rating_val = session.db.get_all_document_ratings(str(ws)).get(

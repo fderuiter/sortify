@@ -438,6 +438,13 @@ async def test_alt_r_single_and_batch_reset_persists_across_rescan(
             assert app.plan["Financial"]["scan_02.txt"].get("target_filename") is None
 
         session.db_worker.execute_write(lambda: None)
+        # Deferred persistence: SQLite is untouched until execution flush
+        assert session.db.get_user_verified_target_name(str(ws), "scan_01.txt") is None
+        assert session.db.get_user_verified_target_name(str(ws), "scan_02.txt") is None
+        assert app._pending_persistence.verified_paths
+
+        app._pending_persistence.flush_to_storage(app, flush_all=True)
+        session.db_worker.execute_write(lambda: None)
         assert (
             session.db.get_user_verified_target_name(str(ws), "scan_01.txt")
             == "scan_01.txt"
