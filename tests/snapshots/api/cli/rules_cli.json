@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fd0fa6150e5672e9f4682ad48a195b410f9e1a3bca28f301a9f0a43e127dcd72"
+    "checksum": "73e488ea8d9808a2c4aa6a10609a5e9cd2df5ea426dbcf16b3420ce6728242da"
   },
   "classes": [],
   "cli": [
@@ -241,6 +241,39 @@
         "help": "Starter template pack ID(s) to preview or apply (or 'all')",
         "metavar": "PACK_ID",
         "nargs": "*"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "test"
+      ],
+      "caller": "rules_subparsers",
+      "keywords": {
+        "help": "Test a file or directory against active routing rules without modifying files",
+        "parents": "[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "target_path"
+      ],
+      "caller": "p_test",
+      "keywords": {
+        "help": "File or directory path to test against active routing rules",
+        "metavar": "PATH"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--all-matches"
+      ],
+      "caller": "p_test",
+      "keywords": {
+        "action": "store_true",
+        "help": "Display full details for all shadowed/runner-up matching rules and nested clauses"
       },
       "method": "add_argument"
     },

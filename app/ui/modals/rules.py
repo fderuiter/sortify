@@ -2116,6 +2116,42 @@ class _PolicyClauseRow(Vertical):
             )
             chk_case.tooltip = "Preserve character casing when evaluating this clause"
             yield chk_case
+        yield Label(
+            "",
+            id=f"lbl-clause-badge-{idx}",
+            classes="clause-badge hidden",
+        )
+
+    def set_trace_badge(self, trace: Any | None) -> None:
+        """Update the live pass/fail badge and observed value for this clause row."""
+        from rich.text import Text
+
+        with contextlib.suppress(NoMatches):
+            badge = self.query_one(f"#lbl-clause-badge-{self.row_index}", Label)
+            if trace is None:
+                badge.update("")
+                badge.add_class("hidden")
+                badge.remove_class("clause-pass")
+                badge.remove_class("clause-fail")
+                return
+            obs = str(getattr(trace, "observed", "") or "")
+            if len(obs) > 48:
+                obs = f"{obs[:45]}..."
+            prefix = "✓ PASS" if getattr(trace, "matched", False) else "✗ FAIL"
+            err = getattr(trace, "error", None)
+            text_str = (
+                f"{prefix} | {err}"
+                if err
+                else (f"{prefix} | observed: {obs}" if obs else prefix)
+            )
+            badge.update(Text(text_str))
+            badge.remove_class("hidden")
+            if getattr(trace, "matched", False):
+                badge.add_class("clause-pass")
+                badge.remove_class("clause-fail")
+            else:
+                badge.add_class("clause-fail")
+                badge.remove_class("clause-pass")
 
     def to_condition_dict(self) -> dict[str, Any]:
         """Extract normalized PolicyCondition dictionary from widget state."""
@@ -2225,6 +2261,22 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
     .clause-field-select, .clause-op-select {
         width: 1fr;
     }
+    .clause-badge {
+        width: 100%;
+        height: auto;
+        margin-top: 0;
+    }
+    .clause-badge.hidden {
+        display: none;
+    }
+    .clause-badge.clause-pass {
+        color: $success;
+        text-style: bold;
+    }
+    .clause-badge.clause-fail {
+        color: $error;
+        text-style: bold;
+    }
     .clause-button-row {
         layout: grid;
         grid-size: 2;
@@ -2265,6 +2317,18 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         text-style: bold;
     }
     .preview-status.no-match {
+        color: $warning;
+        text-style: bold;
+    }
+    .preview-details {
+        color: $text-muted;
+        height: auto;
+        margin-top: 0;
+    }
+    .preview-details.hidden {
+        display: none;
+    }
+    .preview-details.shadow-warning {
         color: $warning;
         text-style: bold;
     }
@@ -2455,6 +2519,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         self.source_dirs = source_dirs
         self.db = db
         self._workspace_items: list[tuple[str, str, str]] = []
+        self._total_discovered_files: int = 0
         self._sample_options_seeded: bool = False
         self._workspace_discovery_done: bool = False
         self._text_cache: dict[str, str] = {}
@@ -2716,6 +2781,11 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                         classes="preview-status loading",
                         id="lbl-rule-preview",
                     )
+                    yield Static(
+                        "",
+                        classes="preview-details hidden",
+                        id="lbl-rule-preview-details",
+                    )
                 yield Label("", classes="error-label", id="lbl-rule-error")
             with Horizontal(classes="button-row"):
                 btn_cancel = Button(
@@ -2727,14 +2797,14 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 btn_save.tooltip = "Validate rule conditions and target path, then save"
                 yield btn_save
 
-    def _discover_workspace_files(
+    def _discover_workspace_files_with_total(
         self,
         *,
         settings: Any = None,
         base_dir: str | None = None,
         source_dirs: list[str] | None = None,
-    ) -> list[tuple[str, str, str]]:
-        """Discover candidate workspace files as (item_id, src_root, rel_path) tuples."""
+    ) -> tuple[list[tuple[str, str, str]], int]:
+        """Discover candidate workspace files and return ``(capped_items, total_discovered_count)``."""
         import os
 
         from app.core.scanner import (
@@ -2765,12 +2835,29 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         if not raw_items and eff_base and os.path.isdir(str(eff_base)):
             raw_items = get_files_recursively(str(eff_base), settings=eff_settings)
 
+        total_discovered = len(raw_items)
         discovered: list[tuple[str, str, str]] = []
         for item in raw_items[: self.MAX_WORKSPACE_PREVIEW_FILES]:
             s_root, rel_p = parse_item_identifier(
                 item, default_base_dir=str(eff_base or "")
             )
             discovered.append((item, s_root, rel_p))
+        return discovered, total_discovered
+
+    def _discover_workspace_files(
+        self,
+        *,
+        settings: Any = None,
+        base_dir: str | None = None,
+        source_dirs: list[str] | None = None,
+    ) -> list[tuple[str, str, str]]:
+        """Discover candidate workspace files as (item_id, src_root, rel_path) tuples."""
+        discovered, total_discovered = self._discover_workspace_files_with_total(
+            settings=settings,
+            base_dir=base_dir,
+            source_dirs=source_dirs,
+        )
+        self._total_discovered_files = total_discovered
         return discovered
 
     def _get_item_text(
@@ -2902,15 +2989,17 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             pass
 
         raw_conditions: list[dict[str, Any]] = []
+        clause_row_indices: list[int] = []
         if match_mode != "simple":
             try:
                 clauses_list = self.query_one("#compound-clauses-list", Vertical)
                 rows = list(clauses_list.query(_PolicyClauseRow))
-                raw_conditions = [
-                    r.to_condition_dict()
-                    for r in rows
-                    if r.to_condition_dict().get("value")
-                ] + copy.deepcopy(self._nested_groups)
+                for r in rows:
+                    c_dict = r.to_condition_dict()
+                    if c_dict.get("value"):
+                        raw_conditions.append(c_dict)
+                        clause_row_indices.append(r.row_index)
+                raw_conditions.extend(copy.deepcopy(self._nested_groups))
             except Exception:
                 raw_conditions = copy.deepcopy(self._nested_groups)
 
@@ -2921,6 +3010,7 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             "regex": regex_val,
             "case_sensitive": case_val,
             "conditions": raw_conditions,
+            "clause_row_indices": clause_row_indices,
             "pattern": pattern_val,
             "target": target_val,
             "rename_pattern": rename_val,
@@ -3190,6 +3280,264 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             announce_change,
         )
 
+    def _clear_clause_badges(self) -> None:
+        """Hide live pass/fail trace badges on all mounted ``_PolicyClauseRow`` widgets."""
+        with contextlib.suppress(NoMatches):
+            clauses_list = self.query_one("#compound-clauses-list", Vertical)
+            for row in clauses_list.query(_PolicyClauseRow):
+                row.set_trace_badge(None)
+
+    def _set_preview_details(
+        self,
+        lines: list[str],
+        *,
+        is_warning: bool = False,
+    ) -> None:
+        """Update `#lbl-rule-preview-details` with shadowing, sample, and truncation lines."""
+        from rich.text import Text
+
+        with contextlib.suppress(NoMatches):
+            details = self.query_one("#lbl-rule-preview-details", Static)
+            if not lines:
+                details.update("")
+                details.add_class("hidden")
+                details.remove_class("shadow-warning")
+                return
+            details.update(Text("\n".join(lines)))
+            details.remove_class("hidden")
+            details.set_class(is_warning, "shadow-warning")
+
+    def _build_draft_policy_dict(self, draft: dict[str, Any]) -> dict[str, Any]:
+        """Build an in-memory policy dictionary representing the current draft."""
+        kind = draft["kind"]
+        pol_type = draft["policy_type"]
+        match_mode = draft["match_mode"]
+        is_compound = match_mode != "simple"
+        pattern = draft["pattern"]
+        eff_pattern = pattern
+        if (
+            not is_compound
+            and not eff_pattern
+            and kind == "policy"
+            and pol_type == "duplicate"
+        ):
+            eff_pattern = "*"
+        try:
+            prio_int = int(draft["priority_raw"] or "0")
+        except ValueError:
+            prio_int = 0
+        eff_type = pol_type if kind == "policy" else "keyword"
+        pol_dict: dict[str, Any] = {
+            "type": eff_type,
+            "expression": eff_pattern or "*",
+            "target_path": draft["target"] or "__draft_target__",
+            "priority": prio_int,
+            "halting": draft["halting"],
+            "enabled": True,
+            "_is_draft": True,
+        }
+        if is_compound:
+            pol_dict["match_mode"] = match_mode
+            pol_dict["conditions"] = draft["conditions"]
+        if draft["negate"]:
+            pol_dict["negate"] = True
+        if draft["regex"]:
+            pol_dict["regex"] = True
+        if draft["case_sensitive"]:
+            pol_dict["case_sensitive"] = True
+        if draft["action"]:
+            pol_dict["action"] = draft["action"]
+        return pol_dict
+
+    def _build_draft_preview_settings(
+        self, draft: dict[str, Any], eff_settings: Any
+    ) -> tuple[Any, str, str]:
+        """Clone active settings with the draft rule inserted for precedence shadowing checks.
+
+        Returns ``(preview_settings, draft_kind, draft_sentinel_key)``.
+        """
+        from types import SimpleNamespace
+
+        policies: list[dict[str, Any]] = []
+        raw_pols = getattr(eff_settings, "POLICIES", None) or []
+        skipped_initial_pol = False
+        for p in raw_pols:
+            p_dict = dict(p) if isinstance(p, dict) else p.model_dump()
+            if (
+                not skipped_initial_pol
+                and self.initial_policy is not None
+                and p_dict == self.initial_policy
+            ):
+                skipped_initial_pol = True
+                continue
+            policies.append(p_dict)
+
+        learned = dict(getattr(eff_settings, "LEARNED_RULES", None) or {})
+        keywords = dict(getattr(eff_settings, "KEYWORD_RULES", None) or {})
+        ext_cats = copy.deepcopy(
+            dict(getattr(eff_settings, "EXTENSION_CATEGORIES", None) or {})
+        )
+
+        # Remove pre-edit rule when editing an existing non-policy rule
+        if self.initial_pattern:
+            if self.initial_kind == "learned":
+                learned.pop(self.initial_pattern, None)
+            elif self.initial_kind == "keyword":
+                keywords.pop(self.initial_pattern, None)
+
+        kind = draft["kind"]
+        match_mode = draft["match_mode"]
+        is_compound = match_mode != "simple"
+        has_flags = bool(draft["negate"] or draft["regex"] or draft["case_sensitive"])
+        wants_policy = bool(
+            kind == "policy"
+            or is_compound
+            or has_flags
+            or (
+                kind in ("keyword", "learned", "extension")
+                and (draft["rename_pattern"] or draft["action"])
+            )
+        )
+        draft_target = draft["target"] or "__draft_target__"
+        sentinel_key = draft["pattern"] or "__draft__"
+        draft_kind = "policy" if wants_policy else kind
+
+        if wants_policy:
+            policies.append(self._build_draft_policy_dict(draft))
+        elif kind == "learned":
+            if draft["pattern"]:
+                learned[draft["pattern"]] = draft_target
+        elif kind == "extension":
+            exts = self._parse_extension_patterns(draft["pattern"])
+            if exts:
+                ext_cats["__draft_ext__"] = exts
+                sentinel_key = "__draft_ext__"
+        else:
+            if draft["pattern"]:
+                keywords[draft["pattern"]] = draft_target
+
+        preview_settings = SimpleNamespace(
+            POLICIES=policies,
+            LEARNED_RULES=learned,
+            KEYWORD_RULES=keywords,
+            EXTENSION_CATEGORIES=ext_cats,
+        )
+        return preview_settings, draft_kind, sentinel_key
+
+    def _explain_draft_shadowing(
+        self,
+        draft: dict[str, Any],
+        s_root: str,
+        rel_p: str,
+        doc_text: str,
+        status_tag: str | None,
+        eff_settings: Any,
+    ) -> str | None:
+        """Check whether a higher-priority active rule shadows the draft on ``rel_p``."""
+        import os
+
+        from app.core.metadata import explain_file_routing
+
+        if eff_settings is None:
+            return None
+        preview_settings, draft_kind, sentinel_key = self._build_draft_preview_settings(
+            draft, eff_settings
+        )
+        abs_p = (
+            os.path.abspath(os.path.join(s_root, rel_p))
+            if s_root
+            else os.path.abspath(rel_p)
+        )
+        exp = explain_file_routing(
+            rel_p,
+            preview_settings,
+            doc_text=doc_text,
+            status_match=status_tag,
+            abs_file_path=abs_p,
+            extract_text=False,
+            check_extension_categories=True,
+            include_default_extension_categories=False,
+        )
+        if exp.halted and exp.winning_rule is None:
+            return f"Shadowed: halted by higher-priority rule '{exp.halted_by}' before draft executes."
+        if exp.winning_rule is not None:
+            winner = exp.winning_rule
+            is_draft_winner = (
+                (draft_kind == "policy" and winner.is_draft)
+                or (
+                    draft_kind in ("learned", "keyword")
+                    and winner.rule_kind == draft_kind
+                    and winner.rule_key == sentinel_key
+                )
+                or (
+                    draft_kind == "extension"
+                    and winner.rule_kind == "extension"
+                    and winner.rule_key == sentinel_key
+                )
+            )
+            if not is_draft_winner:
+                dest = winner.target_path or winner.action or "(action)"
+                return (
+                    f"Shadowed on '{rel_p}' by higher-priority {winner.tier} rule "
+                    f"'{winner.rule_label}' -> {dest}"
+                )
+        return None
+
+    def _explain_selected_draft_clauses(
+        self,
+        draft: dict[str, Any],
+        s_root: str,
+        rel_p: str,
+        *,
+        text_cache: dict[str, str] | None = None,
+        new_cache_entries: dict[str, str] | None = None,
+        eff_settings: Any = None,
+        eff_db: Any = None,
+        eff_base: str | None = None,
+    ) -> tuple[dict[int, Any], str, str | None]:
+        """Evaluate per-clause traces for the draft rule on a selected sample file."""
+        import os
+        import re
+
+        from app.core.network_guard import block_external_network
+        from app.core.policy_engine import PolicyEngine
+
+        with block_external_network("inline rule clause explanation"):
+            doc_text = self._get_item_text(
+                s_root,
+                rel_p,
+                text_cache=text_cache,
+                new_cache_entries=new_cache_entries,
+                eff_settings=eff_settings,
+                eff_db=eff_db,
+                eff_base=eff_base,
+            )
+            status_re = (
+                re.match(r"^\[STATUS:(.*?)\]$", doc_text.strip()) if doc_text else None
+            )
+            status_tag = status_re.group(0) if status_re else None
+
+            row_traces: dict[int, Any] = {}
+            if draft["match_mode"] != "simple" and draft["conditions"]:
+                abs_p = (
+                    os.path.abspath(os.path.join(s_root, rel_p))
+                    if s_root
+                    else os.path.abspath(rel_p)
+                )
+                pol_dict = self._build_draft_policy_dict(draft)
+                exp = PolicyEngine.explain_policy(
+                    pol_dict,
+                    rel_p,
+                    doc_text,
+                    status_tag,
+                    abs_file_path=abs_p,
+                )
+                row_indices: list[int] = list(draft.get("clause_row_indices") or [])
+                for pos, row_idx in enumerate(row_indices):
+                    if pos < len(exp.clauses):
+                        row_traces[row_idx] = exp.clauses[pos]
+            return row_traces, doc_text, status_tag
+
     @work(thread=True, exclusive=True, group="workspace-discovery")
     def _discover_workspace_worker(
         self,
@@ -3206,17 +3554,28 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             base_dir=eff_base,
             source_dirs=eff_sources,
         )
+        total_discovered = max(
+            len(discovered),
+            int(getattr(self, "_total_discovered_files", len(discovered))),
+        )
         if worker.is_cancelled:
             return
-        self.dispatch_to_ui(self._apply_discovered_workspace_files, discovered)
+        self.dispatch_to_ui(
+            self._apply_discovered_workspace_files, discovered, total_discovered
+        )
 
     def _apply_discovered_workspace_files(
-        self, discovered: list[tuple[str, str, str]]
+        self,
+        discovered: list[tuple[str, str, str]],
+        total_discovered: int | None = None,
     ) -> None:
         """Populate sample file options on the UI thread after background discovery completes."""
         if not self.is_attached:
             return
         self._workspace_items = list(discovered)
+        self._total_discovered_files = (
+            len(discovered) if total_discovered is None else int(total_discovered)
+        )
         self._sample_options_seeded = True
         self._workspace_discovery_done = True
         with contextlib.suppress(NoMatches):
@@ -3243,8 +3602,11 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         worker = get_current_worker()
         new_cache_entries: dict[str, str] = {}
         match_count = 0
+        matched_samples: list[str] = []
+        first_matched_tuple: tuple[str, str] | None = None
         selected_hit: bool | None = None
         selected_rel_path: str | None = None
+        selected_tuple: tuple[str, str] | None = None
 
         for item_id, s_root, rel_p in workspace_items:
             if worker.is_cancelled or generation != self._preview_generation:
@@ -3261,9 +3623,69 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             )
             if is_hit:
                 match_count += 1
+                if len(matched_samples) < 4:
+                    matched_samples.append(rel_p)
+                if first_matched_tuple is None:
+                    first_matched_tuple = (s_root, rel_p)
             if selected_item is not None and item_id == selected_item:
                 selected_hit = is_hit
                 selected_rel_path = rel_p
+                selected_tuple = (s_root, rel_p)
+
+        if worker.is_cancelled or generation != self._preview_generation:
+            return
+
+        clause_traces_by_row: dict[int, Any] = {}
+        shadow_warning: str | None = None
+
+        if selected_tuple is not None:
+            sel_root, sel_rel = selected_tuple
+            clause_traces_by_row, sel_doc_text, sel_status_tag = (
+                self._explain_selected_draft_clauses(
+                    draft,
+                    sel_root,
+                    sel_rel,
+                    text_cache=text_cache_snapshot,
+                    new_cache_entries=new_cache_entries,
+                    eff_settings=eff_settings,
+                    eff_db=eff_db,
+                    eff_base=eff_base,
+                )
+            )
+            if selected_hit:
+                shadow_warning = self._explain_draft_shadowing(
+                    draft,
+                    sel_root,
+                    sel_rel,
+                    sel_doc_text,
+                    sel_status_tag,
+                    eff_settings,
+                )
+        elif first_matched_tuple is not None:
+            fm_root, fm_rel = first_matched_tuple
+            fm_text = self._get_item_text(
+                fm_root,
+                fm_rel,
+                text_cache=text_cache_snapshot,
+                new_cache_entries=new_cache_entries,
+                eff_settings=eff_settings,
+                eff_db=eff_db,
+                eff_base=eff_base,
+            )
+            import re
+
+            status_re = (
+                re.match(r"^\[STATUS:(.*?)\]$", fm_text.strip()) if fm_text else None
+            )
+            fm_status = status_re.group(0) if status_re else None
+            shadow_warning = self._explain_draft_shadowing(
+                draft,
+                fm_root,
+                fm_rel,
+                fm_text,
+                fm_status,
+                eff_settings,
+            )
 
         if worker.is_cancelled or generation != self._preview_generation:
             return
@@ -3277,6 +3699,9 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             selected_hit,
             new_cache_entries,
             announce_change,
+            matched_samples,
+            clause_traces_by_row,
+            shadow_warning,
         )
 
     def _apply_preview_result(
@@ -3288,8 +3713,11 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         selected_hit: bool | None,
         new_cache_entries: dict[str, str],
         announce_change: bool,
+        matched_samples: list[str] | None = None,
+        clause_traces_by_row: dict[int, Any] | None = None,
+        shadow_warning: str | None = None,
     ) -> None:
-        """Merge extracted text cache and update preview status on the UI thread."""
+        """Merge extracted text cache and update preview status, clause badges, and warnings on the UI thread."""
         if not self.is_attached:
             return
         if new_cache_entries:
@@ -3323,6 +3751,31 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             announce_change=announce_change and not self._suppress_preview_announce,
         )
 
+        # Update live per-clause pass/fail badges
+        if clause_traces_by_row:
+            with contextlib.suppress(NoMatches):
+                clauses_list = self.query_one("#compound-clauses-list", Vertical)
+                for row in clauses_list.query(_PolicyClauseRow):
+                    row.set_trace_badge(clause_traces_by_row.get(row.row_index))
+        else:
+            self._clear_clause_badges()
+
+        # Render shadowing warning, compact matched file sample, and truncation notice
+        detail_lines: list[str] = []
+        if shadow_warning:
+            detail_lines.append(f"⚠ {shadow_warning}")
+        samples = matched_samples or []
+        if samples:
+            shown = ", ".join(samples[:3])
+            extra = f" (+{match_count - 3} more)" if match_count > 3 else ""
+            detail_lines.append(f"Matched sample: {shown}{extra}")
+        if self._total_discovered_files > self.MAX_WORKSPACE_PREVIEW_FILES:
+            detail_lines.append(
+                f"Preview truncated: evaluated first {self.MAX_WORKSPACE_PREVIEW_FILES} "
+                f"of {self._total_discovered_files} discovered workspace files."
+            )
+        self._set_preview_details(detail_lines, is_warning=bool(shadow_warning))
+
     def _refresh_preview(
         self, announce_change: bool = False, *, debounce: bool = False
     ) -> None:
@@ -3339,12 +3792,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
         # Validate regex or metadata expression synchronously so user gets live syntax/ReDoS feedback
         syntax_error = self._validate_draft_syntax(draft)
         if syntax_error is not None:
+            self._clear_clause_badges()
+            self._set_preview_details([])
             self._set_preview_label(
                 lbl, syntax_error, state="no-match", announce_change=announce_change
             )
             return
 
         if not self._workspace_discovery_done:
+            self._clear_clause_badges()
+            self._set_preview_details([])
             self._set_preview_label(
                 lbl,
                 "Scanning workspace files for sample preview...",
@@ -3376,6 +3833,16 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             )
         )
         if not has_testable_input:
+            self._clear_clause_badges()
+            trunc_lines = (
+                [
+                    f"Preview truncated: evaluated first {self.MAX_WORKSPACE_PREVIEW_FILES} "
+                    f"of {self._total_discovered_files} discovered workspace files."
+                ]
+                if self._total_discovered_files > self.MAX_WORKSPACE_PREVIEW_FILES
+                else []
+            )
+            self._set_preview_details(trunc_lines)
             if selected_item:
                 disp = selected_item.split("::", 1)[-1]
                 msg = f"Enter a pattern to test against '{disp}' ({total_files} workspace file(s))."
@@ -3389,6 +3856,8 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
             return
 
         if total_files == 0:
+            self._clear_clause_badges()
+            self._set_preview_details([])
             self._set_preview_label(
                 lbl,
                 "No workspace files available to preview.",
@@ -4134,6 +4603,21 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         margin-top: 0;
         margin-bottom: 0;
     }
+    #rule-test-bar {
+        width: 100%;
+        height: auto;
+        margin-top: 0;
+        margin-bottom: 0;
+        align: left middle;
+    }
+    #lbl-rule-test-file {
+        width: auto;
+        margin-right: 1;
+        text-style: bold;
+    }
+    #select-test-file {
+        width: 1fr;
+    }
     #btn-enable-all-disabled {
         width: auto;
         min-width: 0;
@@ -4162,8 +4646,12 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         text-style: bold;
         color: $accent;
     }
-    #rule-detail-step, #rule-detail-rename, #rule-detail-masking {
+    #rule-detail-step, #rule-detail-rename, #rule-detail-masking, #rule-detail-trace {
         height: auto;
+    }
+    #rule-detail-trace {
+        color: $text;
+        margin-top: 0;
     }
     #rule-detail-masking.detail-warning {
         color: $warning;
@@ -4218,6 +4706,17 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             width: 100%;
             margin-right: 0;
         }
+        &.compact #rule-test-bar, &.narrow #rule-test-bar {
+            layout: vertical;
+            margin-top: 0;
+            margin-bottom: 0;
+        }
+        &.compact #lbl-rule-test-file, &.narrow #lbl-rule-test-file {
+            margin-right: 0;
+        }
+        &.compact #select-test-file, &.narrow #select-test-file {
+            width: 100%;
+        }
         &.compact #btn-enable-all-disabled, &.narrow #btn-enable-all-disabled {
             width: 100%;
             min-width: 0;
@@ -4261,6 +4760,10 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._status_filter: str = "all"
         self._search_query: str = ""
         self._mutated: bool = False
+        self._test_workspace_items: list[tuple[str, str, str]] = []
+        self._selected_test_item: str | None = None
+        self._last_test_explanation: Any | None = None
+        self._winning_rule_identity: tuple[str, Any] | None = None
 
     def _build_scope_options(self) -> tuple[list[tuple[str, str]], str]:
         """Build scope selector options for Global Rules, active folder, and saved scopes."""
@@ -4526,11 +5029,18 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._filtered_rules_data = self._filter_rules_data(self._rules_data)
         table.clear()
         for idx, r in enumerate(self._filtered_rules_data):
+            is_winner = self._row_matches_winner(r)
             order_disp = (
                 str(r["execution_order"])
                 if r.get("execution_order") is not None
                 else "—"
             )
+            if is_winner:
+                from rich.text import Text
+
+                order_disp_cell: Any = Text(f"★ {order_disp}", style="bold green")
+            else:
+                order_disp_cell = order_disp
             target_disp: Any = r["target_folder"]
             if r.get("rename_pattern"):
                 from rich.text import Text
@@ -4540,7 +5050,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     f"{raw_target} [rename]" if raw_target else "[rename]"
                 )
             table.add_row(
-                order_disp,
+                order_disp_cell,
                 r["status"],
                 r["type"],
                 r.get("action", "move"),
@@ -4634,6 +5144,19 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 )
                 inp_filter.tooltip = "Filter rules by pattern, target folder, or type"
                 yield inp_filter
+                with Horizontal(classes="rule-test-bar", id="rule-test-bar"):
+                    yield Label("Test File:", id="lbl-rule-test-file")
+                    test_sel = Select(
+                        [],
+                        allow_blank=True,
+                        prompt="Test workspace file against rules...",
+                        id="select-test-file",
+                        disabled=True,
+                    )
+                    test_sel.tooltip = (
+                        "Run offline five-tier rule explanation on a workspace file"
+                    )
+                    yield test_sel
                 table = DataTable(id="rules-table")
                 self._populate_rules_table(table)
                 yield table
@@ -4653,6 +5176,9 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     if is_warning:
                         mask_widget.add_class("detail-warning")
                     yield mask_widget
+                    trace_widget = Static("", id="rule-detail-trace")
+                    trace_widget.display = False
+                    yield trace_widget
             with Vertical(classes="modal-footer"):
                 with Horizontal(classes="button-row"):
                     btn_toggle = Button(
@@ -4722,6 +5248,236 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             )
         else:
             self.announce("Opened active rule manager.")
+        self._start_test_file_discovery()
+
+    def _row_matches_winner(self, row: dict[str, Any]) -> bool:
+        """Return True if ``row`` matches the winning rule from the active file test."""
+        if self._winning_rule_identity is None:
+            return False
+        win_kind, win_key = self._winning_rule_identity
+        if row.get("kind") != win_kind:
+            return False
+        if win_kind == "policy":
+            return row.get("policy_idx") == win_key
+        return row.get("original_key") == win_key
+
+    def _start_test_file_discovery(self) -> None:
+        """Start background discovery of workspace files for `#select-test-file`."""
+        active_app: Any = None
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            active_app = self.app
+        eff_base = (
+            self._current_scope_value
+            if self._current_scope_value != _GLOBAL_RULE_SCOPE_VALUE
+            else getattr(active_app, "base_dir", None)
+        )
+        eff_sources = (
+            [self._current_scope_value]
+            if self._current_scope_value != _GLOBAL_RULE_SCOPE_VALUE
+            else getattr(active_app, "source_dirs", None)
+        )
+        self._discover_test_files_worker(self.settings, eff_base, eff_sources)
+
+    @work(thread=True, exclusive=True, group="arm-workspace-discovery")
+    def _discover_test_files_worker(
+        self,
+        eff_settings: Any,
+        eff_base: str | None,
+        eff_sources: list[str] | None,
+    ) -> None:
+        """Discover workspace files off the UI thread for the ActiveRuleManagerModal tester."""
+        import os
+
+        from app.core.scanner import (
+            get_files_from_sources,
+            get_files_recursively,
+            parse_item_identifier,
+        )
+
+        worker = get_current_worker()
+        if worker.is_cancelled:
+            return
+        raw_items: list[str] = []
+        if eff_sources and isinstance(eff_sources, list):
+            valid_sources = [s for s in eff_sources if s and os.path.isdir(str(s))]
+            if valid_sources:
+                raw_items = get_files_from_sources(valid_sources, settings=eff_settings)
+        if not raw_items and eff_base and os.path.isdir(str(eff_base)):
+            raw_items = get_files_recursively(str(eff_base), settings=eff_settings)
+
+        discovered: list[tuple[str, str, str]] = []
+        for item in raw_items[: RuleEditModal.MAX_WORKSPACE_PREVIEW_FILES]:
+            s_root, rel_p = parse_item_identifier(
+                item, default_base_dir=str(eff_base or "")
+            )
+            discovered.append((item, s_root, rel_p))
+        if worker.is_cancelled:
+            return
+        self.dispatch_to_ui(self._apply_discovered_test_files, discovered)
+
+    def _apply_discovered_test_files(
+        self, discovered: list[tuple[str, str, str]]
+    ) -> None:
+        """Populate `#select-test-file` on the UI thread."""
+        if not self.is_attached:
+            return
+        self._test_workspace_items = list(discovered)
+        with contextlib.suppress(NoMatches):
+            sel = self.query_one("#select-test-file", Select)
+            options = [(rel_p, item_id) for item_id, _s, rel_p in discovered]
+            sel.set_options(options)
+            sel.disabled = not bool(options)
+
+    @staticmethod
+    def _format_explanation_trace_text(exp: Any) -> str:
+        """Format a ``FileRoutingExplanation`` for display in `#rule-detail-trace`."""
+        lines: list[str] = []
+        if exp.matched and exp.winning_rule is not None:
+            winner = exp.winning_rule
+            dest = winner.target_path or "(no folder move)"
+            act_part = f" | action: {winner.action}" if winner.action else ""
+            lines.append(
+                f"File Test Winner: [{winner.tier}] '{winner.rule_label}' -> {dest}{act_part}"
+            )
+            if exp.clauses:
+                clause_parts: list[str] = []
+                for cl in exp.clauses[:6]:
+                    badge = "✓" if cl.matched else "✗"
+                    neg = "NOT " if cl.negate else ""
+                    clause_parts.append(
+                        f"{badge} {neg}{cl.field} {cl.operator} '{cl.expected}' (obs: {cl.observed})"
+                    )
+                extra_cl = (
+                    f" (+{len(exp.clauses) - 6} more)" if len(exp.clauses) > 6 else ""
+                )
+                lines.append(f"Clauses: {'; '.join(clause_parts)}{extra_cl}")
+        elif exp.halted:
+            lines.append(f"File Test Result: Halted by '{exp.halted_by}' (no winner)")
+        else:
+            lines.append("File Test Result: No active rule matched.")
+
+        if exp.shadowed_matches:
+            first_s = exp.shadowed_matches[0]
+            s_dest = first_s.target_path or first_s.action or "(none)"
+            extra_s = (
+                f" (+{len(exp.shadowed_matches) - 1} more)"
+                if len(exp.shadowed_matches) > 1
+                else ""
+            )
+            lines.append(
+                f"Shadowed: [{first_s.tier}] '{first_s.rule_label}' -> {s_dest}{extra_s}"
+            )
+        return "\n".join(lines)
+
+    @on(Select.Changed, "#select-test-file")
+    def on_test_file_changed(self, event: Select.Changed) -> None:
+        """Run offline five-tier routing explanation when a test file is selected."""
+        if _is_select_blank(event.value):
+            self._selected_test_item = None
+            self._last_test_explanation = None
+            self._winning_rule_identity = None
+            with contextlib.suppress(NoMatches):
+                trace_w = self.query_one("#rule-detail-trace", Static)
+                trace_w.update("")
+                trace_w.display = False
+            self._refresh_table(preserve_focus=False)
+            return
+
+        item_id = str(event.value)
+        self._selected_test_item = item_id
+        selected_tuple = next(
+            (
+                (s_root, rel_p)
+                for iid, s_root, rel_p in self._test_workspace_items
+                if iid == item_id
+            ),
+            None,
+        )
+        if selected_tuple is None:
+            return
+        s_root, rel_p = selected_tuple
+        active_app: Any = None
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            active_app = self.app
+        eff_db = getattr(active_app, "db", None)
+        eff_base = getattr(active_app, "base_dir", None)
+        self._run_file_test_worker(
+            item_id, s_root, rel_p, self.settings, eff_db, eff_base
+        )
+
+    @work(thread=True, exclusive=True, group="arm-file-test")
+    def _run_file_test_worker(
+        self,
+        item_id: str,
+        s_root: str,
+        rel_p: str,
+        eff_settings: Any,
+        eff_db: Any,
+        eff_base: str | None,
+    ) -> None:
+        """Run ``explain_file_routing`` off the UI thread for the selected test file."""
+        import os
+
+        from app.core.metadata import explain_file_routing
+
+        worker = get_current_worker()
+        if worker.is_cancelled:
+            return
+        abs_p = (
+            os.path.abspath(os.path.join(s_root, rel_p))
+            if s_root
+            else os.path.abspath(rel_p)
+        )
+        exp = explain_file_routing(
+            rel_p,
+            eff_settings,
+            abs_file_path=abs_p,
+            db=eff_db,
+            base_dir=s_root or eff_base,
+        )
+        if worker.is_cancelled:
+            return
+        self.dispatch_to_ui(self._apply_file_test_result, item_id, exp)
+
+    def _apply_file_test_result(self, item_id: str, exp: Any) -> None:
+        """Highlight the winning rule row in `#rules-table` and display trace in `#rule-detail-pane`."""
+        from rich.text import Text
+
+        if not self.is_attached or item_id != self._selected_test_item:
+            return
+        self._last_test_explanation = exp
+        if exp.matched and exp.winning_rule is not None:
+            w = exp.winning_rule
+            if w.rule_kind == "policy":
+                self._winning_rule_identity = ("policy", w.policy_index)
+            else:
+                self._winning_rule_identity = (w.rule_kind, w.rule_key)
+        else:
+            self._winning_rule_identity = None
+
+        # Refresh table to show winner star and move cursor to winning row
+        try:
+            table = self.query_one("#rules-table", DataTable)
+            self._populate_rules_table(table)
+            winner_row_idx: int | None = None
+            for idx, r in enumerate(self._filtered_rules_data):
+                if self._row_matches_winner(r):
+                    winner_row_idx = idx
+                    break
+            if winner_row_idx is not None:
+                table.move_cursor(row=winner_row_idx)
+                self._update_detail_pane(self._filtered_rules_data[winner_row_idx])
+        except NoMatches:
+            pass
+
+        trace_text = self._format_explanation_trace_text(exp)
+        with contextlib.suppress(NoMatches):
+            trace_w = self.query_one("#rule-detail-trace", Static)
+            trace_w.update(Text(trace_text))
+            trace_w.display = True
+        self.announce(
+            trace_text.splitlines()[0] if trace_text else "File test complete."
+        )
 
     def _load_rules_data(self) -> list[dict]:
         """Aggregate active and disabled rules in exact runtime evaluation order with masking details."""

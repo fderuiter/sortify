@@ -1,8 +1,29 @@
 {
   "_metadata": {
-    "checksum": "d0986cd069bc7dcf3e1de3a353d8a1d3fd719932f6470accdac5e809fdb38de9"
+    "checksum": "438b0691ad48600cf0af92a9e5945076e9024de44318f44a7201e752d02c093d"
   },
   "classes": [
+    {
+      "class_name": "PolicyClauseTrace",
+      "decorators": [
+        "@dataclass"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "to_dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        }
+      ]
+    },
     {
       "class_name": "PolicyEngine",
       "decorators": [],
@@ -81,6 +102,61 @@
             }
           ],
           "returns": "PolicyEvaluationResult | None | tuple[PolicyEvaluationResult | None, bool]"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "explain_policy",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "dict",
+              "default": null,
+              "name": "rule"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "file_path"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "doc_text"
+            },
+            {
+              "annotation": "str | None",
+              "default": null,
+              "name": "status_match"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "abs_file_path"
+            },
+            {
+              "annotation": "datetime | None",
+              "default": "None",
+              "name": "now"
+            },
+            {
+              "annotation": "_LazyFileAttributes | None",
+              "default": "None",
+              "name": "_attrs"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "is_duplicate"
+            }
+          ],
+          "returns": "PolicyExplainResult"
         },
         {
           "async": false,
@@ -310,6 +386,27 @@
           "returns": "Any"
         }
       ]
+    },
+    {
+      "class_name": "PolicyExplainResult",
+      "decorators": [
+        "@dataclass"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "to_dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        }
+      ]
     }
   ],
   "functions": [
@@ -466,6 +563,24 @@
         }
       ],
       "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "sanitize_observed_value",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "value"
+        },
+        {
+          "annotation": "int",
+          "default": "120",
+          "name": "max_len"
+        }
+      ],
+      "returns": "str"
     },
     {
       "async": false,

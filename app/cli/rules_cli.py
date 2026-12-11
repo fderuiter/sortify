@@ -201,6 +201,23 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         enable_help="Activate newly applied template rules immediately instead of staging disabled",
     )
 
+    p_test = rules_subparsers.add_parser(
+        "test",
+        parents=[build_global_subparser_parent(settings_help=_RULES_SETTINGS_HELP)],
+        help="Test a file or directory against active routing rules without modifying files",
+    )
+    add_rules_common(p_test)
+    p_test.add_argument(
+        "target_path",
+        metavar="PATH",
+        help="File or directory path to test against active routing rules",
+    )
+    p_test.add_argument(
+        "--all-matches",
+        action="store_true",
+        help="Display full details for all shadowed/runner-up matching rules and nested clauses",
+    )
+
     register_crud_subparsers(rules_subparsers, add_rules_common)
 
 
@@ -588,8 +605,190 @@ def _resolve_rules_target_settings(
     return root_settings, root_settings, None
 
 
+def _format_clause_trace_lines(clauses: list[Any], *, indent: int = 4) -> list[str]:
+    """Render per-clause evaluation traces into indented human-readable lines."""
+    lines: list[str] = []
+    pad = " " * indent
+    for clause in clauses:
+        status = "PASS" if clause.matched else "FAIL"
+        neg_prefix = "NOT " if clause.negate else ""
+        if clause.node_type == "group":
+            lines.append(
+                f"{pad}[{status}] {neg_prefix}group({clause.operator}) "
+                f"observed={clause.observed}"
+            )
+            if clause.children:
+                lines.extend(
+                    _format_clause_trace_lines(clause.children, indent=indent + 2)
+                )
+        else:
+            err_suffix = f" [error: {clause.error}]" if clause.error else ""
+            lines.append(
+                f"{pad}[{status}] {neg_prefix}{clause.field} {clause.operator} "
+                f"'{clause.expected}' | observed: {clause.observed}{err_suffix}"
+            )
+    return lines
+
+
+def _print_human_test_report(
+    explanations: list[Any],
+    *,
+    scope_label: str,
+    is_directory: bool,
+    all_matches: bool,
+    quiet: bool,
+) -> None:
+    """Render a human-readable CLI report for ``rules test``."""
+    if quiet:
+        return
+    if is_directory:
+        matched_cnt = sum(1 for item in explanations if item.matched)
+        print(
+            f"Rule Routing Test (scope: {scope_label}) — "
+            f"{matched_cnt} of {len(explanations)} file(s) matched"
+        )
+    for exp in explanations:
+        print(f"File: {exp.file_path}")
+        if exp.matched and exp.winning_rule is not None:
+            winner = exp.winning_rule
+            dest = winner.target_path or "(no folder move)"
+            act_suffix = f" [action={winner.action}]" if winner.action else ""
+            print(
+                f"  Winner: [{winner.tier}] {winner.rule_label} -> {dest}{act_suffix}"
+            )
+            if exp.clauses:
+                print("  Clauses:")
+                for line in _format_clause_trace_lines(exp.clauses):
+                    print(line)
+        elif exp.halted:
+            print(f"  Winner: None (halted by '{exp.halted_by}')")
+        else:
+            print("  Winner: None (no active rule matched)")
+
+        if exp.shadowed_matches:
+            print(f"  Shadowed / Runner-Up Matches ({len(exp.shadowed_matches)}):")
+            for cand in exp.shadowed_matches:
+                c_dest = cand.target_path or "(no folder move)"
+                c_act = f" [action={cand.action}]" if cand.action else ""
+                blocked = " (blocked by halt)" if cand.blocked_by_halt else ""
+                print(
+                    f"    - [{cand.tier}] {cand.rule_label} -> {c_dest}{c_act}{blocked}"
+                )
+                if all_matches and cand.clauses:
+                    for line in _format_clause_trace_lines(cand.clauses, indent=6):
+                        print(line)
+
+
+def _handle_rules_test(
+    args: argparse.Namespace,
+    *,
+    root_settings: AppSettings,
+    target_view: Any,
+    scope_key: str | None,
+    scope_label: str,
+    is_json: bool,
+    quiet: bool,
+) -> NoReturn:
+    """Execute ``smart-autosorter rules test <PATH>`` offline without modifying files."""
+    from app.core.metadata import explain_file_routing
+    from app.core.scanner import get_files_recursively
+
+    raw_target = str(getattr(args, "target_path", "") or "").strip()
+    if not raw_target:
+        emit_cli_error(
+            "Error: Missing file or directory path for 'rules test'.",
+            json_mode=is_json,
+            exit_code=2,
+        )
+
+    target_path = Path(raw_target).expanduser()
+    if not target_path.exists():
+        emit_cli_error(
+            f"Error: Path does not exist: '{raw_target}'.",
+            json_mode=is_json,
+            exit_code=2,
+        )
+
+    all_matches = bool(getattr(args, "all_matches", False))
+    resolved_target = target_path.resolve()
+
+    if resolved_target.is_file():
+        exp = explain_file_routing(
+            str(resolved_target),
+            root_settings,
+            folder=scope_key,
+            abs_file_path=str(resolved_target),
+        )
+        exp_dict = exp.to_dict()
+        payload: dict[str, Any] = {
+            "status": "ok",
+            "scope": scope_label,
+            "is_directory": False,
+            "all_matches": all_matches,
+            **exp_dict,
+            "results": [exp_dict],
+        }
+        if is_json:
+            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+            sys.stdout.flush()
+        else:
+            _print_human_test_report(
+                [exp],
+                scope_label=scope_label,
+                is_directory=False,
+                all_matches=all_matches,
+                quiet=quiet,
+            )
+        sys.exit(0)
+
+    if resolved_target.is_dir():
+        dir_str = str(resolved_target)
+        effective_folder = scope_key or dir_str
+        discovered = sorted(get_files_recursively(dir_str, settings=target_view))
+        explanations = [
+            explain_file_routing(
+                rel_p,
+                root_settings,
+                folder=effective_folder,
+                abs_file_path=os.path.abspath(os.path.join(dir_str, rel_p)),
+                base_dir=dir_str,
+            )
+            for rel_p in discovered
+        ]
+        result_dicts = [item.to_dict() for item in explanations]
+        matched_files = sum(1 for item in explanations if item.matched)
+        payload = {
+            "status": "ok",
+            "scope": scope_label if scope_key else effective_folder,
+            "is_directory": True,
+            "all_matches": all_matches,
+            "directory": dir_str,
+            "total_files": len(explanations),
+            "matched_files": matched_files,
+            "results": result_dicts,
+        }
+        if is_json:
+            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+            sys.stdout.flush()
+        else:
+            _print_human_test_report(
+                explanations,
+                scope_label=scope_label,
+                is_directory=True,
+                all_matches=all_matches,
+                quiet=quiet,
+            )
+        sys.exit(0)
+
+    emit_cli_error(
+        f"Error: Unsupported path type for 'rules test': '{raw_target}'.",
+        json_mode=is_json,
+        exit_code=2,
+    )
+
+
 def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> bool:
-    """Execute ``rules`` subcommands (``import``, ``export``, ``list``, ``add``, ``remove``, ``enable``, ``disable``).
+    """Execute ``rules`` subcommands (``import``, ``export``, ``test``, ``list``, ``add``, ``remove``, ``enable``, ``disable``).
 
     Parameters
     ----------
@@ -926,6 +1125,17 @@ def handle_rules_command(args: argparse.Namespace, settings: AppSettings) -> boo
         elif not quiet:
             _print_export_summary(is_dry=False, target_label=str(written_path))
         sys.exit(0)
+
+    if rules_cmd == "test":
+        _handle_rules_test(
+            args,
+            root_settings=root_settings,
+            target_view=target_view,
+            scope_key=scope_key,
+            scope_label=scope_label,
+            is_json=is_json,
+            quiet=quiet,
+        )
 
     return handle_rules_crud_subcommand(
         rules_cmd,
