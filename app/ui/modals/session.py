@@ -1228,12 +1228,23 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             is_initial_load=True,
         )
 
+    def _is_preflight_ui_active(self) -> bool:
+        """Return True while the modal is mounted, attached, and not being pruned."""
+        return bool(
+            self.is_mounted
+            and self.is_attached
+            and not getattr(self, "_pruning", False)
+        )
+
     def on_unmount(self) -> None:
-        """Cancel any pending debounced search timer when the modal unmounts."""
+        """Cancel any pending debounced search timer and pre-flight workers on unmount."""
+        self._preflight_generation += 1
         timer = self._search_debounce_timer
         if timer is not None:
             timer.stop()
             self._search_debounce_timer = None
+        with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+            self.workers.cancel_group(self, "rollback-preflight")
 
     def _get_allow_missing_value(self) -> bool:
         checkboxes = self.query("#chk-ignore-missing").results(Checkbox)
@@ -1275,7 +1286,7 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
             fallback_items=fallback_items,
         )
 
-    @work(thread=True, exclusive=True)
+    @work(thread=True, exclusive=True, group="rollback-preflight")
     def _load_preflight_worker(
         self,
         *,
@@ -1312,14 +1323,19 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 items=loaded_items,
             )
 
-        if not (self.is_mounted or self.is_attached):
+        if (
+            not self._is_preflight_ui_active()
+            or generation != self._preflight_generation
+        ):
             return
         try:
             app_obj = self.app
         except (AppError, ScreenError, RuntimeError, LookupError):
             return
         if app_obj is not None and hasattr(app_obj, "call_from_thread"):
-            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+            with contextlib.suppress(
+                QueryError, AppError, ScreenError, RuntimeError, LookupError
+            ):
                 app_obj.call_from_thread(
                     self._apply_preflight_result,
                     generation,
@@ -1340,7 +1356,10 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         is_initial_load: bool,
     ) -> None:
         """Apply pre-flight worker results on the UI thread, discarding stale responses."""
-        if not self.is_mounted or generation != self._preflight_generation:
+        if (
+            not self._is_preflight_ui_active()
+            or generation != self._preflight_generation
+        ):
             return
 
         self._preflight_loading = False
@@ -1483,7 +1502,12 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
     def _refresh_table_rows(self) -> None:
         """Filter and repopulate pre-flight table rows without recomputing summary counts."""
-        dt = self.query_one("#rollback-items-table", DataTable)
+        if not self._is_preflight_ui_active():
+            return
+        try:
+            dt = self.query_one("#rollback-items-table", DataTable)
+        except (QueryError, AppError, ScreenError):
+            return
         dt.clear()
 
         query = ""
