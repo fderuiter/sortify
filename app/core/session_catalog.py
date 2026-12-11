@@ -660,6 +660,89 @@ def get_session_moves(session_id: str, store=None) -> list[dict[str, Any]]:
         return history_mgr.get_session_moves(session_id)
 
 
+def get_session_move_details(
+    session_id: str,
+    *,
+    store: Any = None,
+    history_db_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return read-only move rows for any session status, including trashed, failed, rolled-back, and abandoned rows."""
+    if not session_id:
+        return []
+    from app.core.moves import list_session_moves_readonly
+    from app.core.store import open_store
+
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+
+    def _add_row(item: dict[str, Any]) -> None:
+        key = str(item.get("step_id"))
+        if key not in merged:
+            order.append(key)
+            merged[key] = dict(item)
+
+    try:
+        for item in get_session_moves(session_id, store=store):
+            _add_row(item)
+    except (OSError, RuntimeError, ValueError, TypeError):
+        pass
+
+    target_db_path = history_db_path
+    if not target_db_path:
+        if store is not None and getattr(store, "path", None):
+            target_db_path = str(store.path)
+        else:
+            try:
+                target_db_path = str(open_store().path)
+            except (OSError, RuntimeError, ValueError):
+                target_db_path = None
+
+    if target_db_path and os.path.exists(target_db_path):
+        for item in list_session_moves_readonly(target_db_path, session_id):
+            _add_row(item)
+
+    def _sort_key(k: str) -> tuple[int, int | str]:
+        try:
+            return (0, int(k))
+        except ValueError:
+            return (1, k)
+
+    return [merged[k] for k in sorted(order, key=_sort_key)]
+
+
+def search_session_moves(
+    query: str,
+    *,
+    store: Any = None,
+    history_db_path: str | None = None,
+    session_ids: Collection[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Search recorded moves across sessions by case-insensitive substring on ``src`` and ``dst``."""
+    needle = (query or "").strip()
+    if not needle:
+        return {}
+    from app.core.moves import search_moves_by_path
+    from app.core.store import open_store
+
+    target_db_path = history_db_path
+    if not target_db_path:
+        if store is not None and getattr(store, "path", None):
+            target_db_path = str(store.path)
+        else:
+            try:
+                target_db_path = str(open_store().path)
+            except (OSError, RuntimeError, ValueError):
+                return {}
+    if not target_db_path or not os.path.exists(target_db_path):
+        return {}
+    return search_moves_by_path(
+        target_db_path,
+        needle,
+        session_ids=session_ids,
+        exclude_snapshot_sessions=True,
+    )
+
+
 def preview_session_rollback(
     session_id: str | None,
     *,
