@@ -4,8 +4,9 @@ import contextlib
 import json
 import logging
 import os
+import re
 import weakref
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,330 @@ _SQLITE_IN_CHUNK_SIZE = 450
 _TFIDF_DOC_TERMS_INSERT_CHUNK_SIZE = 120
 _TFIDF_VOCAB_UPSERT_CHUNK_SIZE = 150
 _TFIDF_VOCAB_DECREMENT_CHUNK_SIZE = 150
+
+_TFIDF_TOKEN_PATTERN = re.compile(r"(?u)\b\w\w+\b")
+_ENGLISH_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "about",
+        "above",
+        "across",
+        "after",
+        "afterwards",
+        "again",
+        "against",
+        "all",
+        "almost",
+        "alone",
+        "along",
+        "already",
+        "also",
+        "although",
+        "always",
+        "am",
+        "among",
+        "amongst",
+        "amoungst",
+        "amount",
+        "an",
+        "and",
+        "another",
+        "any",
+        "anyhow",
+        "anyone",
+        "anything",
+        "anyway",
+        "anywhere",
+        "are",
+        "around",
+        "as",
+        "at",
+        "back",
+        "be",
+        "became",
+        "because",
+        "become",
+        "becomes",
+        "becoming",
+        "been",
+        "before",
+        "beforehand",
+        "behind",
+        "being",
+        "below",
+        "beside",
+        "besides",
+        "between",
+        "beyond",
+        "bill",
+        "both",
+        "bottom",
+        "but",
+        "by",
+        "call",
+        "can",
+        "cannot",
+        "cant",
+        "co",
+        "con",
+        "could",
+        "couldnt",
+        "cry",
+        "de",
+        "describe",
+        "detail",
+        "do",
+        "done",
+        "down",
+        "due",
+        "during",
+        "each",
+        "eg",
+        "eight",
+        "either",
+        "eleven",
+        "else",
+        "elsewhere",
+        "empty",
+        "enough",
+        "etc",
+        "even",
+        "ever",
+        "every",
+        "everyone",
+        "everything",
+        "everywhere",
+        "except",
+        "few",
+        "fifteen",
+        "fifty",
+        "fill",
+        "find",
+        "fire",
+        "first",
+        "five",
+        "for",
+        "former",
+        "formerly",
+        "forty",
+        "found",
+        "four",
+        "from",
+        "front",
+        "full",
+        "further",
+        "get",
+        "give",
+        "go",
+        "had",
+        "has",
+        "hasnt",
+        "have",
+        "he",
+        "hence",
+        "her",
+        "here",
+        "hereafter",
+        "hereby",
+        "herein",
+        "hereupon",
+        "hers",
+        "herself",
+        "him",
+        "himself",
+        "his",
+        "how",
+        "however",
+        "hundred",
+        "i",
+        "ie",
+        "if",
+        "in",
+        "inc",
+        "indeed",
+        "interest",
+        "into",
+        "is",
+        "it",
+        "its",
+        "itself",
+        "keep",
+        "last",
+        "latter",
+        "latterly",
+        "least",
+        "less",
+        "ltd",
+        "made",
+        "many",
+        "may",
+        "me",
+        "meanwhile",
+        "might",
+        "mill",
+        "mine",
+        "more",
+        "moreover",
+        "most",
+        "mostly",
+        "move",
+        "much",
+        "must",
+        "my",
+        "myself",
+        "name",
+        "namely",
+        "neither",
+        "never",
+        "nevertheless",
+        "next",
+        "nine",
+        "no",
+        "nobody",
+        "none",
+        "noone",
+        "nor",
+        "not",
+        "nothing",
+        "now",
+        "nowhere",
+        "of",
+        "off",
+        "often",
+        "on",
+        "once",
+        "one",
+        "only",
+        "onto",
+        "or",
+        "other",
+        "others",
+        "otherwise",
+        "our",
+        "ours",
+        "ourselves",
+        "out",
+        "over",
+        "own",
+        "part",
+        "per",
+        "perhaps",
+        "please",
+        "put",
+        "rather",
+        "re",
+        "same",
+        "see",
+        "seem",
+        "seemed",
+        "seeming",
+        "seems",
+        "serious",
+        "several",
+        "she",
+        "should",
+        "show",
+        "side",
+        "since",
+        "sincere",
+        "six",
+        "sixty",
+        "so",
+        "some",
+        "somehow",
+        "someone",
+        "something",
+        "sometime",
+        "sometimes",
+        "somewhere",
+        "still",
+        "such",
+        "system",
+        "take",
+        "ten",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "themselves",
+        "then",
+        "thence",
+        "there",
+        "thereafter",
+        "thereby",
+        "therefore",
+        "therein",
+        "thereupon",
+        "these",
+        "they",
+        "thick",
+        "thin",
+        "third",
+        "this",
+        "those",
+        "though",
+        "three",
+        "through",
+        "throughout",
+        "thru",
+        "thus",
+        "to",
+        "together",
+        "too",
+        "top",
+        "toward",
+        "towards",
+        "twelve",
+        "twenty",
+        "two",
+        "un",
+        "under",
+        "until",
+        "up",
+        "upon",
+        "us",
+        "very",
+        "via",
+        "was",
+        "we",
+        "well",
+        "were",
+        "what",
+        "whatever",
+        "when",
+        "whence",
+        "whenever",
+        "where",
+        "whereafter",
+        "whereas",
+        "whereby",
+        "wherein",
+        "whereupon",
+        "wherever",
+        "whether",
+        "which",
+        "while",
+        "whither",
+        "who",
+        "whoever",
+        "whole",
+        "whom",
+        "whose",
+        "why",
+        "will",
+        "with",
+        "within",
+        "without",
+        "would",
+        "yet",
+        "you",
+        "your",
+        "yours",
+        "yourself",
+        "yourselves",
+    }
+)
 
 
 def _iter_chunks(items: Sequence[Any], chunk_size: int):
@@ -719,19 +1044,33 @@ class Database:
             filepath = rel_p
         self.upsert_documents([(base_dir, filepath, file_hash, extracted_text)])
 
-    _default_tfidf_analyzer: Any = None
+    _default_tfidf_analyzer: Callable[[str], list[str]] | None = None
 
     @classmethod
-    def _get_tfidf_analyzer(cls, stop_words_list=None):
-        from sklearn.feature_extraction.text import TfidfVectorizer
+    def _build_tfidf_analyzer(
+        cls, stop_words: frozenset[str]
+    ) -> Callable[[str], list[str]]:
+        if not stop_words:
+            return lambda text: _TFIDF_TOKEN_PATTERN.findall(text.lower())
 
+        def _analyze(text: str) -> list[str]:
+            return [
+                token
+                for token in _TFIDF_TOKEN_PATTERN.findall(text.lower())
+                if token not in stop_words
+            ]
+
+        return _analyze
+
+    @classmethod
+    def _get_tfidf_analyzer(cls, stop_words_list=None) -> Callable[[str], list[str]]:
         if stop_words_list is None or stop_words_list == "english":
             analyzer = cls._default_tfidf_analyzer
             if analyzer is None:
-                analyzer = TfidfVectorizer(stop_words="english").build_analyzer()
+                analyzer = cls._build_tfidf_analyzer(_ENGLISH_STOP_WORDS)
                 cls._default_tfidf_analyzer = analyzer
             return analyzer
-        return TfidfVectorizer(stop_words=stop_words_list).build_analyzer()
+        return cls._build_tfidf_analyzer(frozenset(stop_words_list))
 
     def _compute_term_frequencies(
         self, text: str | None, stop_words_list=None
@@ -739,33 +1078,15 @@ class Database:
         """Tokenize text and calculate term frequencies off-lock on concurrent threads."""
         if not text:
             return {}
-        from collections import Counter
 
         from app.core.text_utils import sanitize_text
 
-        clean_text = sanitize_text(text or "")
+        clean_text = sanitize_text(text)
         if not clean_text:
             return {}
 
-        if stop_words_list is None:
-            stop_words_list = "english"
-
-        try:
-            analyzer = self._get_tfidf_analyzer(stop_words_list)
-            tokens = analyzer(clean_text)
-        except Exception:
-            import re
-
-            tokens = re.findall(r"\b\w\w+\b", clean_text.lower())
-            from sklearn.feature_extraction import text as sklearn_text
-
-            stops = set(sklearn_text.ENGLISH_STOP_WORDS)
-            if isinstance(stop_words_list, str) and stop_words_list == "english":
-                tokens = [t for t in tokens if t not in stops]
-            elif stop_words_list:
-                tokens = [t for t in tokens if t not in stop_words_list]
-
-        return dict(Counter(tokens))
+        analyzer = self._get_tfidf_analyzer(stop_words_list)
+        return dict(Counter(analyzer(clean_text)))
 
     compute_term_frequencies = _compute_term_frequencies
 
