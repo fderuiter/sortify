@@ -1231,11 +1231,12 @@ async def test_drop_plan_confirm_modal_live_trash_stage_summary_and_exclusion_re
         assert "2 hidden staged item(s)" in str(hidden_note.render())
 
         table = modal.query_one("#drop-plan-items-table", DataTable)
-        assert str(table.get_cell_at(Coordinate(0, 0))) == "Trash"
-        assert str(table.get_cell_at(Coordinate(0, 2))) == "Trash"
-        assert str(table.get_cell_at(Coordinate(1, 0))) == "Stage"
-        assert str(table.get_cell_at(Coordinate(1, 2))) == "Staged"
-        assert str(table.get_cell_at(Coordinate(2, 0))) == "Collision"
+        assert str(table.get_cell_at(Coordinate(0, 0))) == "[ ]"
+        assert str(table.get_cell_at(Coordinate(0, 1))) == "Trash"
+        assert str(table.get_cell_at(Coordinate(0, 3))) == "Trash"
+        assert str(table.get_cell_at(Coordinate(1, 1))) == "Stage"
+        assert str(table.get_cell_at(Coordinate(1, 3))) == "Staged"
+        assert str(table.get_cell_at(Coordinate(2, 1))) == "Collision"
 
         # Exclude row 0 (the trashed item): trash count drops to 0 and button reverts
         table.move_cursor(row=0)
@@ -1249,7 +1250,7 @@ async def test_drop_plan_confirm_modal_live_trash_stage_summary_and_exclusion_re
         assert "1 warning(s) detected" in updated_summary
         assert str(confirm_btn.label) == "Move Files"
         assert confirm_btn.variant == "success"
-        assert str(table.get_cell_at(Coordinate(0, 0))) == "Excluded"
+        assert str(table.get_cell_at(Coordinate(0, 1))) == "Excluded"
 
         # Re-include row 0 restores trash count and warning button
         modal.toggle_selected_exclusion()
@@ -1474,3 +1475,374 @@ async def test_dropzone_async_directory_staging_enforces_max_depth_and_cancel(
         await pilot.pause()
         assert not isinstance(cancel_app.screen, DropZoneModal)
         assert cancel_modal._staging_cancel_event.is_set()
+
+
+def test_drop_batch_coordinator_apply_user_overrides_target_filename_validation_and_execution(
+    tmp_path, monkeypatch
+):
+    """DropBatchCoordinator.apply_user_overrides validates target_filename, re-verifies collisions, and moves using the new name."""
+    from app.core.pipeline import DropBatchCoordinator
+
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
+    settings = DummySettings(tmp_path)
+    settings.KEYWORD_RULES = {"invoice": "Finance"}
+
+    src_dir = tmp_path / "src"
+    dest_dir = tmp_path / "dest"
+    src_dir.mkdir()
+    (dest_dir / "Finance").mkdir(parents=True)
+
+    # Pre-existing file at destination creates a collision with invoice.pdf
+    existing = dest_dir / "Finance" / "invoice.pdf"
+    existing.write_text("existing-on-disk")
+
+    src_file = src_dir / "invoice.pdf"
+    src_file.write_text("new-invoice-payload")
+
+    coordinator = DropBatchCoordinator(settings=settings)
+    batch_plan = coordinator.plan_batch([str(src_file)], dest_dir=str(dest_dir))
+    try:
+        assert len(batch_plan.items) == 1
+        item = batch_plan.items[0]
+        assert item.has_collision is True
+        assert any("invoice.pdf" in w for w in batch_plan.warnings)
+
+        # Invalid filenames must be rejected with ValueError
+        for bad_name in (
+            "",
+            "   ",
+            "sub/invoice.pdf",
+            "sub\\invoice.pdf",
+            "..",
+            ".",
+            "../invoice.pdf",
+            "C:invoice.pdf",
+            "bad<name>.pdf",
+            "CON.pdf",
+            "trailing_dot.",
+        ):
+            with pytest.raises(ValueError):
+                coordinator.apply_user_overrides(
+                    batch_plan,
+                    item_overrides={item.item_id: {"target_filename": bad_name}},
+                )
+
+        # Protected path must be rejected with PermissionError
+        settings.PROTECTED_PATHS = [
+            str(dest_dir / "Protected"),
+            str(dest_dir / "Finance" / "protected_target.pdf"),
+        ]
+        with pytest.raises(PermissionError):
+            coordinator.apply_user_overrides(
+                batch_plan,
+                item_overrides={item.item_id: {"target_folder": "Protected"}},
+            )
+        with pytest.raises(PermissionError):
+            coordinator.apply_user_overrides(
+                batch_plan,
+                item_overrides={
+                    item.item_id: {"target_filename": "protected_target.pdf"}
+                },
+            )
+
+        # Valid rename clears the destination collision immediately on re-verification
+        coordinator.apply_user_overrides(
+            batch_plan,
+            item_overrides={item.item_id: {"target_filename": "invoice_q1.pdf"}},
+        )
+        updated_item = batch_plan.items[0]
+        assert updated_item.target_filename == "invoice_q1.pdf"
+        assert updated_item.has_collision is False
+        assert not any("already exists on disk" in w for w in batch_plan.warnings)
+        assert any("invoice_q1.pdf" in line for line in batch_plan.plan_lines)
+
+        # Execute the batch and verify the renamed file is written on disk
+        result = coordinator.execute_batch(batch_plan, close_sessions=False)
+        assert result.moved_count == 1
+        assert (
+            dest_dir / "Finance" / "invoice_q1.pdf"
+        ).read_text() == "new-invoice-payload"
+        assert existing.read_text() == "existing-on-disk"
+    finally:
+        coordinator.close_batch(batch_plan)
+
+
+@pytest.mark.anyio
+async def test_drop_plan_confirm_modal_batch_selection_scope_picker_rename_rationale_and_shortcuts(
+    tmp_path,
+):
+    """DropPlanConfirmModal supports multi-row selection, scoped policies, folder picker, rename, rationale, and keyboard shortcuts."""
+    from textual.coordinate import Coordinate
+    from textual.widgets import DataTable, Input, Select, Static
+
+    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+
+    dest_dir = tmp_path / "dest"
+    (dest_dir / "Finance" / "Invoices").mkdir(parents=True)
+    (dest_dir / "Receipts").mkdir(parents=True)
+    (dest_dir / "Contracts").mkdir(parents=True)
+
+    items = [
+        DropBatchPlanItem(
+            item_id="item_1",
+            queue_priority=0,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "invoice_jan.pdf"),
+            dest_base_dir=str(dest_dir),
+            target_folder="Miscellaneous",
+            target_filename="invoice_jan.pdf",
+            dest_path=str(dest_dir / "Miscellaneous" / "invoice_jan.pdf"),
+            conflict_policy="rename",
+            is_excluded=False,
+            has_collision=False,
+            node_ref={
+                "routed_by": "keyword",
+                "match": "Invoices",
+                "policy_priority": 10,
+            },
+        ),
+        DropBatchPlanItem(
+            item_id="item_2",
+            queue_priority=1,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "invoice_feb.pdf"),
+            dest_base_dir=str(dest_dir),
+            target_folder="Miscellaneous",
+            target_filename="invoice_feb.pdf",
+            dest_path=str(dest_dir / "Miscellaneous" / "invoice_feb.pdf"),
+            conflict_policy="rename",
+            is_excluded=False,
+            has_collision=True,
+            node_ref={
+                "routed_by": "keyword",
+                "match": "Invoices",
+                "policy_priority": 10,
+            },
+        ),
+        DropBatchPlanItem(
+            item_id="item_3",
+            queue_priority=2,
+            source_root=str(tmp_path),
+            source_path=str(tmp_path / "receipt_aws.pdf"),
+            dest_base_dir=str(dest_dir),
+            target_folder="Receipts",
+            target_filename="receipt_aws.pdf",
+            dest_path=str(dest_dir / "Receipts" / "receipt_aws.pdf"),
+            conflict_policy="rename",
+            is_excluded=False,
+            has_collision=False,
+            node_ref={
+                "routed_by": "clustering",
+                "keyword": "aws, cloud",
+            },
+        ),
+    ]
+    batch_plan = DropBatchPlan(
+        validated_paths=[it.source_path for it in items],
+        issues=[],
+        resolved_dest=str(dest_dir),
+        conflict_policy="rename",
+        groups=[],
+        items=items,
+        warnings=[
+            "Destination collision: 'Miscellaneous/invoice_feb.pdf' already exists on disk."
+        ],
+        plan_lines=[
+            "invoice_jan.pdf -> Miscellaneous/invoice_jan.pdf",
+            "invoice_feb.pdf -> Miscellaneous/invoice_feb.pdf [COLLISION: rename]",
+            "receipt_aws.pdf -> Receipts/receipt_aws.pdf",
+        ],
+    )
+
+    class _StubBatchCoordinator:
+        def apply_user_overrides(
+            self,
+            plan: DropBatchPlan,
+            *,
+            conflict_policy: str | None = None,
+            item_overrides: dict | None = None,
+        ) -> DropBatchPlan:
+            if conflict_policy is not None:
+                plan.conflict_policy = conflict_policy
+                for it in plan.items:
+                    it.conflict_policy = conflict_policy
+            if item_overrides:
+                for it in plan.items:
+                    ov = item_overrides.get(it.item_id)
+                    if not ov:
+                        continue
+                    if "is_excluded" in ov:
+                        it.is_excluded = bool(ov["is_excluded"])
+                    if "conflict_policy" in ov:
+                        it.conflict_policy = str(ov["conflict_policy"])
+                    if "target_folder" in ov:
+                        tf = str(ov["target_folder"])
+                        if ".." in tf:
+                            raise ValueError("Cannot traverse parent directories.")
+                        it.target_folder = tf
+                        it.dest_path = str(dest_dir / tf / it.target_filename)
+                    if "target_filename" in ov:
+                        fn = str(ov["target_filename"])
+                        if "/" in fn or "\\" in fn or ".." in fn:
+                            raise ValueError("Invalid filename.")
+                        it.target_filename = fn
+                        it.dest_path = str(dest_dir / it.target_folder / fn)
+                        it.has_collision = False
+                        plan.warnings = []
+                        plan.plan_lines = [
+                            f"{it_p.target_filename} -> {it_p.target_folder}/{it_p.target_filename}"
+                            for it_p in plan.items
+                        ]
+            return plan
+
+    modal = DropPlanConfirmModal(
+        summary="initial",
+        plan_lines=list(batch_plan.plan_lines),
+        warnings=list(batch_plan.warnings),
+        batch_plan=batch_plan,
+        coordinator=_StubBatchCoordinator(),
+    )
+
+    class _ConfirmApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(modal)
+
+    app = _ConfirmApp()
+    async with app.run_test(size=(120, 44)) as pilot:
+        await pilot.pause()
+
+        # Default focus stays on Cancel button for safety
+        assert app.focused is modal.query_one("#btn-cancel-drop-plan", Button)
+
+        table = modal.query_one("#drop-plan-items-table", DataTable)
+        rationale = modal.query_one("#drop-plan-rationale", Static)
+
+        # Rationale shows row 0 routing details initially
+        r0 = str(rationale.render())
+        assert "Keyword Rule" in r0
+        assert "Invoices" in r0
+        assert "priority 10" in r0
+        assert "invoice_jan.pdf" in r0
+
+        # Moving cursor to row 2 updates rationale and rename input
+        table.focus()
+        table.move_cursor(row=2)
+        await pilot.pause()
+        r2 = str(rationale.render())
+        assert "Content Clustering" in r2
+        assert "aws, cloud" in r2
+        assert "receipt_aws.pdf" in r2
+        assert (
+            modal.query_one("#input-plan-filename-override", Input).value
+            == "receipt_aws.pdf"
+        )
+
+        # Space toggles selection on row 0 and row 1
+        table.move_cursor(row=0)
+        await pilot.pause()
+        await pilot.press("space")
+        await pilot.pause()
+        table.move_cursor(row=1)
+        await pilot.pause()
+        await pilot.press("space")
+        await pilot.pause()
+
+        assert str(table.get_cell_at(Coordinate(0, 0))) == "[x]"
+        assert str(table.get_cell_at(Coordinate(1, 0))) == "[x]"
+        assert str(table.get_cell_at(Coordinate(2, 0))) == "[ ]"
+        assert (
+            str(modal.query_one("#btn-policy-scope-selected", Button).label)
+            == "Scope: Selected (2)"
+        )
+        assert str(modal.query_one("#btn-policy-scope-all", Button).label) == "All (3)"
+
+        # Folder picker populates existing destination folders and applies to both marked rows
+        folder_select = modal.query_one("#select-plan-folder-override", Select)
+        folder_select.value = "Finance/Invoices"
+        await pilot.pause()
+        modal.query_one("#btn-apply-folder-override", Button).press()
+        await pilot.pause()
+        assert batch_plan.items[0].target_folder == "Finance/Invoices"
+        assert batch_plan.items[1].target_folder == "Finance/Invoices"
+        assert batch_plan.items[2].target_folder == "Receipts"
+
+        # Invalid folder override announces error without crashing
+        modal.apply_folder_override("../escape")
+        await pilot.pause()
+        assert modal.last_announcement is not None
+        assert "Invalid folder override" in modal.last_announcement
+
+        # Scoped conflict policy (Selected) updates only the 2 marked rows
+        modal.query_one("#btn-policy-skip", Button).press()
+        await pilot.pause()
+        assert batch_plan.items[0].conflict_policy == "skip"
+        assert batch_plan.items[1].conflict_policy == "skip"
+        assert batch_plan.items[2].conflict_policy == "rename"
+
+        # Switching to All scope updates every row in the batch
+        modal.query_one("#btn-policy-scope-all", Button).press()
+        await pilot.pause()
+        modal.query_one("#btn-policy-overwrite", Button).press()
+        await pilot.pause()
+        assert all(it.conflict_policy == "overwrite" for it in batch_plan.items)
+
+        # Keyboard shortcuts: 'c' clears selection, 'a' selects all, 'c' clears again
+        table.focus()
+        await pilot.press("c")
+        await pilot.pause()
+        assert len(modal._selected_item_ids) == 0
+        await pilot.press("a")
+        await pilot.pause()
+        assert len(modal._selected_item_ids) == 3
+        await pilot.press("c")
+        await pilot.pause()
+        assert len(modal._selected_item_ids) == 0
+
+        # 'x' excludes highlighted row (row 1), 'p' cycles policy in Selected scope
+        modal.set_policy_scope("selected")
+        table.move_cursor(row=1)
+        await pilot.pause()
+        await pilot.press("x")
+        await pilot.pause()
+        assert batch_plan.items[1].is_excluded is True
+        assert batch_plan.items[0].is_excluded is False
+        await pilot.press("x")
+        await pilot.pause()
+        assert batch_plan.items[1].is_excluded is False
+
+        await pilot.press("p")
+        await pilot.pause()
+        assert batch_plan.items[1].conflict_policy == "skip"
+        assert batch_plan.items[0].conflict_policy == "overwrite"
+
+        # 'r' focuses filename rename input; typing triage letters into Input does NOT trigger shortcuts
+        await pilot.press("r")
+        await pilot.pause()
+        rename_inp = modal.query_one("#input-plan-filename-override", Input)
+        assert app.focused is rename_inp
+
+        # 'f' focuses folder override input; typing 'a', 'c', 'x', 'p', ' ' inserts text into Input
+        table.focus()
+        await pilot.press("f")
+        await pilot.pause()
+        folder_inp = modal.query_one("#input-plan-folder-override", Input)
+        assert app.focused is folder_inp
+        for ch in ("a", "x", "p", "c", " "):
+            await pilot.press(ch)
+        await pilot.pause()
+        assert folder_inp.value == "axpc "
+        assert len(modal._selected_item_ids) == 0
+        assert batch_plan.items[1].is_excluded is False
+
+        # Per-item filename rename updates collision warnings and plan lines immediately
+        folder_inp.value = ""
+        rename_inp.value = "invoice_feb_clean.pdf"
+        await pilot.pause()
+        modal.query_one("#btn-apply-filename-override", Button).press()
+        await pilot.pause()
+        assert batch_plan.items[1].target_filename == "invoice_feb_clean.pdf"
+        assert batch_plan.items[1].has_collision is False
+        assert modal.query_one("#drop-plan-warnings", Static).has_class("hidden")
+        assert "invoice_feb_clean.pdf" in str(
+            modal.query_one("#drop-plan-tree", Static).render()
+        )

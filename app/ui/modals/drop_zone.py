@@ -7,7 +7,7 @@ import shlex
 import threading
 from contextlib import suppress
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 
 from rich.text import Text
 from textual import events, on, work
@@ -15,30 +15,54 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Button, DataTable, Input, Label, Static
+from textual.widgets import Button, DataTable, Input, Label, Select, Static
 from textual.worker import get_current_worker
 
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
+from app.ui.markup_utils import (
+    escape_textual_markup,
+    format_policy_action_label,
+    format_routing_source_label,
+)
 from app.ui.notifications import TROUBLESHOOTING_URL
 
 logger = logging.getLogger(__name__)
 
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[/\\]")
+_CONFLICT_POLICY_CYCLE: tuple[str, ...] = ("rename", "overwrite", "skip")
 
 
 class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
     """Show the DropZone plan, surface collision warnings, and apply user overrides before moving."""
 
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "select_all_rows",
+            "clear_row_selection",
+            "toggle_exclude",
+            "focus_folder_override",
+            "focus_filename_rename",
+            "cycle_conflict_policy",
+        }
+    )
+
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
+        Binding("space", "toggle_row_selection", "Select row", show=False),
+        Binding("a", "select_all_rows", "Select all", show=False),
+        Binding("c", "clear_row_selection", "Clear selection", show=False),
+        Binding("x", "toggle_exclude", "Exclude", show=False),
+        Binding("f", "focus_folder_override", "Folder", show=False),
+        Binding("r", "focus_filename_rename", "Rename", show=False),
+        Binding("p", "cycle_conflict_policy", "Policy", show=False),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
 
     MODAL_CSS = """
     .modal-box {
-        max-width: 100;
+        max-width: 112;
         max-height: 95%;
     }
     #lbl-drop-plan-summary {
@@ -59,18 +83,44 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
     }
     #drop-plan-tree {
         height: auto;
-        max-height: 10;
+        max-height: 6;
         overflow-y: auto;
         border: solid $secondary;
         padding: 0 1;
     }
     #drop-plan-items-table {
-        height: 5;
-        min-height: 4;
-        max-height: 6;
+        height: 8;
+        min-height: 6;
+        max-height: 10;
         border: solid $accent;
         margin-top: 0;
         margin-bottom: 0;
+    }
+    #drop-plan-rationale {
+        width: 100%;
+        height: auto;
+        max-height: 4;
+        border: solid $primary;
+        background: $surface;
+        color: $text;
+        padding: 0 1;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    .plan-scope-row {
+        width: 100%;
+        height: auto;
+        layout: grid;
+        grid-size: 2;
+        grid-columns: 1fr 1fr;
+        grid-gutter: 0 1;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    .plan-scope-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
     }
     .plan-policy-row {
         width: 100%;
@@ -94,11 +144,31 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         margin-bottom: 0;
         align: left middle;
     }
+    #select-plan-folder-override {
+        width: 1fr;
+        margin: 0 1 0 0;
+    }
     #input-plan-folder-override {
         width: 1fr;
         margin: 0;
     }
     #btn-apply-folder-override {
+        width: auto;
+        min-width: 12;
+        margin: 0 0 0 1;
+    }
+    .plan-rename-row {
+        width: 100%;
+        height: auto;
+        margin-top: 0;
+        margin-bottom: 0;
+        align: left middle;
+    }
+    #input-plan-filename-override {
+        width: 1fr;
+        margin: 0;
+    }
+    #btn-apply-filename-override {
         width: auto;
         min-width: 12;
         margin: 0 0 0 1;
@@ -113,17 +183,55 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
     #lbl-drop-plan-hidden-note.hidden {
         display: none;
     }
+    #lbl-drop-plan-shortcuts {
+        width: 100%;
+        color: $text-muted;
+        height: auto;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
     DropPlanConfirmModal {
+        &.compact #drop-plan-tree {
+            max-height: 4;
+        }
+        &.compact #drop-plan-items-table {
+            height: 6;
+            min-height: 4;
+            max-height: 6;
+        }
+        &.compact .plan-scope-row Button,
         &.compact .plan-policy-row Button,
         &.compact .plan-override-row Button,
+        &.compact .plan-rename-row Button,
         &.compact .button-row Button {
             height: 1;
             min-height: 1;
             border: none;
         }
+        &.compact .plan-override-row Input,
+        &.compact .plan-rename-row Input {
+            height: 1;
+            border: none;
+        }
         &.narrow .plan-policy-row {
             grid-size: 2;
             grid-columns: 1fr 1fr;
+        }
+        &.narrow .plan-override-row {
+            layout: vertical;
+            height: auto;
+        }
+        &.narrow #select-plan-folder-override {
+            width: 100%;
+            margin: 0;
+        }
+        &.narrow #input-plan-folder-override {
+            width: 100%;
+            margin: 0;
+        }
+        &.narrow #btn-apply-folder-override {
+            width: 100%;
+            margin: 0;
         }
     }
     """
@@ -152,11 +260,139 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         self.coordinator = coordinator
         self.flush_trash = bool(flush_trash)
         self.hidden_staged_count = max(0, int(hidden_staged_count))
+        self._selected_item_ids: set[str] = set()
+        self._policy_scope: str = "selected"
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Gate keyboard triage actions when batch_plan is absent or an input/select has focus."""
+        if action == "toggle_row_selection" and (
+            self.batch_plan is None or self._is_character_input_focused()
+        ):
+            return False
+        if action in self.CHARACTER_ONLY_ACTIONS and self.batch_plan is None:
+            return False
+        return super().check_action(action, parameters)
 
     def _format_warnings_text(self) -> str:
         if not self.warnings:
             return ""
         return "\n".join(f"! {w}" for w in self.warnings)
+
+    def _discover_destination_folder_options(self) -> list[tuple[str, str]]:
+        """Collect sorted destination folder options from disk and planned batch items."""
+        folders: set[str] = {"."}
+        base_dirs: set[str] = set()
+        if self.batch_plan is not None:
+            resolved_dest = getattr(self.batch_plan, "resolved_dest", None)
+            if resolved_dest:
+                base_dirs.add(os.path.normpath(str(resolved_dest)))
+            for it in getattr(self.batch_plan, "items", None) or []:
+                tf = str(getattr(it, "target_folder", "") or "").strip()
+                if tf:
+                    folders.add(tf.replace("\\", "/"))
+                dbase = getattr(it, "dest_base_dir", None)
+                if dbase:
+                    base_dirs.add(os.path.normpath(str(dbase)))
+
+        scan_filter: Any = None
+        settings = getattr(self.coordinator, "settings", None)
+        with suppress(ImportError, AttributeError, TypeError):
+            from app.core.scanner import ScanFilter
+
+            scan_filter = ScanFilter.from_settings(settings=settings)
+
+        discovered_on_disk = 0
+        max_disk_folders = 60
+        for bdir in sorted(base_dirs):
+            if not bdir or not os.path.isdir(bdir):
+                continue
+            with suppress(OSError):
+                for entry in sorted(os.scandir(bdir), key=lambda e: e.name.lower()):
+                    if discovered_on_disk >= max_disk_folders:
+                        break
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name.startswith("."):
+                        continue
+                    if scan_filter is not None and scan_filter.is_protected(entry.path):
+                        continue
+                    rel_l1 = entry.name
+                    folders.add(rel_l1)
+                    discovered_on_disk += 1
+                    with suppress(OSError):
+                        for sub in sorted(
+                            os.scandir(entry.path), key=lambda e: e.name.lower()
+                        ):
+                            if discovered_on_disk >= max_disk_folders:
+                                break
+                            if not sub.is_dir(follow_symlinks=False):
+                                continue
+                            if sub.name.startswith("."):
+                                continue
+                            if scan_filter is not None and scan_filter.is_protected(
+                                sub.path
+                            ):
+                                continue
+                            folders.add(f"{rel_l1}/{sub.name}")
+                            discovered_on_disk += 1
+
+        options: list[tuple[str, str]] = [("Root (.)", ".")]
+        for folder in sorted(f for f in folders if f != "."):
+            options.append((folder, folder))
+        return options
+
+    @staticmethod
+    def _format_rationale_markup(item: Any) -> str:
+        """Format a compact routing rationale line for ``item``."""
+        if item is None:
+            return "[bold primary]Rationale:[/bold primary] No planned item selected."
+        node_ref = getattr(item, "node_ref", None)
+        info: dict[str, Any] = node_ref if isinstance(node_ref, dict) else {}
+
+        parts: list[str] = []
+        routing_src = info.get("routed_by")
+        pol_prio = info.get("policy_priority")
+        match_val = info.get("match") or info.get("keyword")
+        pol_act = info.get("policy_action")
+        dup_act = info.get("duplicate_action")
+
+        if routing_src:
+            src_label = format_routing_source_label(routing_src)
+            segment = f"Routed by {src_label}"
+            if match_val and str(match_val).strip().lower() != "none":
+                if str(routing_src).strip().lower() == "clustering":
+                    segment += f" (keywords: {match_val})"
+                else:
+                    segment += f" '{match_val}'"
+            if pol_prio is not None:
+                segment += f" (priority {pol_prio})"
+            parts.append(segment)
+        elif match_val and str(match_val).strip().lower() != "none":
+            parts.append(f"Matched rule '{match_val}'")
+
+        if pol_act:
+            parts.append(f"Action: {format_policy_action_label(pol_act)}")
+        elif dup_act:
+            parts.append(f"Duplicate: {format_policy_action_label(dup_act)}")
+
+        if getattr(item, "is_excluded", False):
+            parts.append("Excluded")
+        elif info.get("rename_source"):
+            parts.append(f"Rename: {info.get('rename_source')}")
+
+        tf = str(getattr(item, "target_folder", "") or "").strip()
+        fn = str(getattr(item, "target_filename", "") or "").strip()
+        if fn:
+            dest_display = fn if tf in ("", ".") else f"{tf}/{fn}"
+        else:
+            dest_display = str(getattr(item, "dest_path", "") or "")
+
+        lead = "; ".join(parts) if parts else "Planned destination"
+        return (
+            f"[bold primary]Rationale:[/bold primary] "
+            f"{escape_textual_markup(lead)} -> "
+            f"[bold]{escape_textual_markup(dest_display)}[/bold]"
+        )
 
     def compose(self) -> ComposeResult:
         """Compose the plan preview, collision warnings, override controls, and action buttons."""
@@ -177,8 +413,39 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                 if self.batch_plan is not None:
                     items_table = DataTable(id="drop-plan-items-table")
                     items_table.cursor_type = "row"
-                    items_table.tooltip = "Planned drop items; select a row to override its folder or exclusion"
+                    items_table.tooltip = (
+                        "Planned drop items; press Space to select rows, A for all, "
+                        "X to exclude, F for folder, R to rename, P to cycle policy"
+                    )
                     yield items_table
+
+                    yield Static(
+                        self._format_rationale_markup(None),
+                        id="drop-plan-rationale",
+                        markup=True,
+                    )
+
+                    with Horizontal(classes="plan-scope-row"):
+                        btn_scope_sel = Button(
+                            "Scope: Selected (1)",
+                            id="btn-policy-scope-selected",
+                            variant="primary",
+                        )
+                        btn_scope_sel.tooltip = (
+                            "Apply conflict policy buttons only to marked rows "
+                            "(or the highlighted row when none are marked)"
+                        )
+                        yield btn_scope_sel
+
+                        btn_scope_all = Button(
+                            f"All ({len(getattr(self.batch_plan, 'items', []) or [])})",
+                            id="btn-policy-scope-all",
+                            variant="default",
+                        )
+                        btn_scope_all.tooltip = (
+                            "Apply conflict policy buttons to every item in the batch"
+                        )
+                        yield btn_scope_all
 
                     with Horizontal(classes="plan-policy-row"):
                         btn_ren = Button(
@@ -212,15 +479,27 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                             id="btn-toggle-plan-exclude",
                             variant="error",
                         )
-                        btn_exc.tooltip = "Exclude or re-include the selected file from this drop execution"
+                        btn_exc.tooltip = "Exclude or re-include the selected file(s) from this drop execution"
                         yield btn_exc
 
                     with Horizontal(classes="plan-override-row"):
+                        folder_options = self._discover_destination_folder_options()
+                        folder_select: Select[str] = Select(
+                            folder_options,
+                            allow_blank=True,
+                            prompt="Existing destination folder...",
+                            id="select-plan-folder-override",
+                        )
+                        folder_select.tooltip = "Choose an existing destination folder for the selected item(s)"
+                        yield folder_select
+
                         folder_inp = Input(
-                            placeholder="Override target folder for selected item (e.g. Finance or .)...",
+                            placeholder="Custom subfolder (e.g. Finance/Q1 or .)...",
                             id="input-plan-folder-override",
                         )
-                        folder_inp.tooltip = "Enter a target category folder override for the selected item"
+                        folder_inp.tooltip = (
+                            "Enter a custom subfolder override for the selected item(s)"
+                        )
                         yield folder_inp
 
                         btn_folder = Button(
@@ -228,8 +507,35 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                             id="btn-apply-folder-override",
                             variant="primary",
                         )
-                        btn_folder.tooltip = "Apply the entered target folder override to the selected item"
+                        btn_folder.tooltip = "Apply the chosen or entered target folder override to the selected item(s)"
                         yield btn_folder
+
+                    with Horizontal(classes="plan-rename-row"):
+                        rename_inp = Input(
+                            placeholder="Rename target filename for highlighted item...",
+                            id="input-plan-filename-override",
+                        )
+                        rename_inp.tooltip = (
+                            "Enter a new target filename for the highlighted item"
+                        )
+                        yield rename_inp
+
+                        btn_rename = Button(
+                            "Rename",
+                            id="btn-apply-filename-override",
+                            variant="default",
+                        )
+                        btn_rename.tooltip = (
+                            "Apply the target filename rename to the highlighted item"
+                        )
+                        yield btn_rename
+
+                    yield Label(
+                        "[Space] Select  [A] All  [C] Clear  [X] Exclude  "
+                        "[F] Folder  [R] Rename  [P] Policy  [Esc] Cancel",
+                        id="lbl-drop-plan-shortcuts",
+                        markup=False,
+                    )
 
                 hidden_note_text = (
                     f"Filtered run: {self.hidden_staged_count} hidden staged item(s) "
@@ -302,10 +608,69 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             return items[row_idx]
         return items[0] if items else None
 
+    def _target_plan_items(self) -> list[Any]:
+        """Return marked items when a selection exists, or the single highlighted item."""
+        if self.batch_plan is None or not getattr(self.batch_plan, "items", None):
+            return []
+        items = list(self.batch_plan.items)
+        marked = [it for it in items if it.item_id in self._selected_item_ids]
+        if marked:
+            return marked
+        sel = self._selected_plan_item()
+        return [sel] if sel is not None else []
+
+    def _sync_scope_buttons(self) -> None:
+        """Update policy scope toggle labels and active button styling."""
+        if self.batch_plan is None:
+            return
+        total_count = len(getattr(self.batch_plan, "items", []) or [])
+        target_count = len(self._target_plan_items())
+        with suppress(NoMatches):
+            btn_sel = self.query_one("#btn-policy-scope-selected", Button)
+            btn_all = self.query_one("#btn-policy-scope-all", Button)
+            btn_sel.label = f"Scope: Selected ({target_count})"
+            btn_all.label = f"All ({total_count})"
+            if self._policy_scope == "selected":
+                btn_sel.variant = "primary"
+                btn_all.variant = "default"
+            else:
+                btn_sel.variant = "default"
+                btn_all.variant = "primary"
+
+    def _sync_highlighted_item_details(self, *, sync_rename_input: bool = True) -> None:
+        """Update the routing rationale panel and rename input for the highlighted row."""
+        item = self._selected_plan_item()
+        with suppress(NoMatches):
+            self.query_one("#drop-plan-rationale", Static).update(
+                self._format_rationale_markup(item)
+            )
+        if sync_rename_input:
+            with suppress(NoMatches):
+                rename_inp = self.query_one("#input-plan-filename-override", Input)
+                if not rename_inp.has_focus:
+                    rename_inp.value = (
+                        str(getattr(item, "target_filename", "") or "")
+                        if item is not None
+                        else ""
+                    )
+
+    def _sync_folder_picker_options(self) -> None:
+        """Refresh the destination folder picker options while keeping current choice if valid."""
+        with suppress(NoMatches):
+            folder_select = self.query_one("#select-plan-folder-override", Select)
+            prev_val = None if folder_select.is_blank() else folder_select.value
+            options = self._discover_destination_folder_options()
+            valid_values = {val for _lbl, val in options}
+            folder_select.set_options(options)
+            if prev_val is not None and prev_val in valid_values:
+                folder_select.value = prev_val
+
     def _refresh_plan_view(self) -> None:
         """Synchronize summary, warnings, plan lines, and interactive item table from batch_plan."""
         trashed_count = 0
         if self.batch_plan is not None:
+            valid_ids = {it.item_id for it in self.batch_plan.items}
+            self._selected_item_ids.intersection_update(valid_ids)
             base_warnings = list(getattr(self.batch_plan, "warnings", None) or [])
             self.plan_lines = list(
                 getattr(self.batch_plan, "plan_lines", None) or self.plan_lines
@@ -379,8 +744,14 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                 table = self.query_one("#drop-plan-items-table", DataTable)
                 prev_cursor = table.cursor_row or 0
                 table.clear(columns=True)
-                table.add_columns("State", "File", "Target Folder", "Policy")
+                table.add_columns("Sel", "State", "File", "Target Folder", "Policy")
                 for it in self.batch_plan.items:
+                    is_marked = it.item_id in self._selected_item_ids
+                    sel_cell = (
+                        Text("[x]", style="bold cyan")
+                        if is_marked
+                        else Text("[ ]", style="dim")
+                    )
                     kind = self._item_action_kind(it)
                     if kind == "excluded":
                         state: str | Text = Text("Excluded", style="dim")
@@ -395,12 +766,20 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                         state = Text("Collision", style="bold yellow")
                         target_col = it.target_folder
                     else:
-                        state = "Include"
+                        state = Text("Include", style="green")
                         target_col = it.target_folder
+                    src_name = os.path.basename(it.source_path)
+                    tgt_name = str(getattr(it, "target_filename", "") or src_name)
+                    file_col = (
+                        f"{src_name} -> {tgt_name}"
+                        if tgt_name != src_name
+                        else src_name
+                    )
                     table.add_row(
+                        sel_cell,
                         state,
-                        os.path.basename(it.source_path),
-                        target_col,
+                        escape_textual_markup(file_col),
+                        escape_textual_markup(target_col),
                         it.conflict_policy,
                     )
                 if self.batch_plan.items:
@@ -409,85 +788,213 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                     )
             except Exception:
                 pass
+            self._sync_scope_buttons()
+            self._sync_folder_picker_options()
+            self._sync_highlighted_item_details()
+
+    def toggle_row_selection(self) -> None:
+        """Toggle multi-row selection state for the currently highlighted plan item."""
+        if self.batch_plan is None:
+            return
+        sel = self._selected_plan_item()
+        if sel is None:
+            return
+        if sel.item_id in self._selected_item_ids:
+            self._selected_item_ids.discard(sel.item_id)
+            verb = "Deselected"
+        else:
+            self._selected_item_ids.add(sel.item_id)
+            verb = "Selected"
+        self._refresh_plan_view()
+        self.announce(
+            f"{verb} '{os.path.basename(sel.source_path)}' "
+            f"({len(self._selected_item_ids)} selected)."
+        )
+
+    def select_all_rows(self) -> None:
+        """Mark all planned items in the table as selected."""
+        if self.batch_plan is None or not getattr(self.batch_plan, "items", None):
+            return
+        self._selected_item_ids = {it.item_id for it in self.batch_plan.items}
+        self._refresh_plan_view()
+        self.announce(f"Selected all {len(self._selected_item_ids)} item(s).")
+
+    def clear_row_selection(self) -> None:
+        """Clear all multi-row selection marks."""
+        if self.batch_plan is None:
+            return
+        self._selected_item_ids.clear()
+        self._refresh_plan_view()
+        self.announce("Cleared row selection.")
+
+    def set_policy_scope(self, scope: str) -> None:
+        """Switch conflict policy scope between 'selected' and 'all'."""
+        norm = str(scope).strip().lower()
+        if norm not in ("selected", "all"):
+            return
+        self._policy_scope = norm
+        self._sync_scope_buttons()
+        label = "Selected" if norm == "selected" else "All"
+        self.announce(f"Conflict policy scope set to {label}.")
 
     def set_conflict_policy(self, policy: str, *, selected_only: bool = False) -> None:
-        """Apply ``policy`` ('rename', 'overwrite', 'skip') globally or to the selected item."""
+        """Apply ``policy`` ('rename', 'overwrite', 'skip') globally or to targeted item(s)."""
         if self.batch_plan is None or self.coordinator is None:
             return
         if selected_only:
-            sel = self._selected_plan_item()
-            if sel is None:
+            targets = self._target_plan_items()
+            if not targets:
                 return
             self.coordinator.apply_user_overrides(
                 self.batch_plan,
-                item_overrides={sel.item_id: {"conflict_policy": policy}},
+                item_overrides={
+                    it.item_id: {"conflict_policy": policy} for it in targets
+                },
+            )
+            self._refresh_plan_view()
+            self.announce(
+                f"Set conflict policy to '{policy}' for {len(targets)} item(s)."
             )
         else:
             self.coordinator.apply_user_overrides(
                 self.batch_plan, conflict_policy=policy
             )
-        self._refresh_plan_view()
-        self.announce(f"Set drop conflict policy to '{policy}'.")
+            self._refresh_plan_view()
+            self.announce(f"Set drop conflict policy to '{policy}'.")
 
     def toggle_selected_exclusion(self) -> None:
-        """Toggle ``is_excluded`` on the currently highlighted plan item."""
+        """Toggle ``is_excluded`` on marked plan items (or the highlighted item)."""
         if self.batch_plan is None or self.coordinator is None:
             return
-        sel = self._selected_plan_item()
-        if sel is None:
+        targets = self._target_plan_items()
+        if not targets:
             return
-        new_excl = not bool(sel.is_excluded)
+        new_excl = any(not bool(it.is_excluded) for it in targets)
         self.coordinator.apply_user_overrides(
             self.batch_plan,
-            item_overrides={sel.item_id: {"is_excluded": new_excl}},
+            item_overrides={it.item_id: {"is_excluded": new_excl} for it in targets},
         )
         self._refresh_plan_view()
         verb = "Excluded" if new_excl else "Included"
-        self.announce(f"{verb} '{os.path.basename(sel.source_path)}'.")
+        if len(targets) == 1:
+            self.announce(f"{verb} '{os.path.basename(targets[0].source_path)}'.")
+        else:
+            self.announce(f"{verb} {len(targets)} item(s).")
+
+    def _resolve_folder_override_input(self) -> str:
+        """Combine destination folder picker selection and custom subfolder input."""
+        custom_val = ""
+        try:
+            inp = self.query_one("#input-plan-folder-override", Input)
+            custom_val = inp.value.strip()
+        except Exception:
+            custom_val = ""
+
+        picked_val = ""
+        with suppress(NoMatches):
+            folder_select = self.query_one("#select-plan-folder-override", Select)
+            if not folder_select.is_blank() and folder_select.value is not None:
+                picked_val = str(folder_select.value).strip()
+
+        if custom_val and picked_val and picked_val != ".":
+            if os.path.isabs(custom_val) or custom_val == ".":
+                return custom_val
+            return f"{picked_val}/{custom_val}"
+        return custom_val or picked_val
 
     def apply_folder_override(self, folder: str | None = None) -> None:
-        """Override the target category folder of the currently highlighted plan item."""
+        """Override the target category folder of marked plan item(s) (or highlighted item)."""
         if self.batch_plan is None or self.coordinator is None:
             return
-        sel = self._selected_plan_item()
-        if sel is None:
+        targets = self._target_plan_items()
+        if not targets:
             return
-        raw_folder = folder
-        if raw_folder is None:
-            try:
-                inp = self.query_one("#input-plan-folder-override", Input)
-                raw_folder = inp.value.strip()
-            except Exception:
-                raw_folder = ""
-        if raw_folder is None or raw_folder == "":
+        raw_folder = (
+            folder.strip()
+            if folder is not None
+            else self._resolve_folder_override_input()
+        )
+        if not raw_folder:
             return
         try:
             self.coordinator.apply_user_overrides(
                 self.batch_plan,
-                item_overrides={sel.item_id: {"target_folder": raw_folder}},
+                item_overrides={
+                    it.item_id: {"target_folder": raw_folder} for it in targets
+                },
             )
             try:
                 self.query_one("#input-plan-folder-override", Input).value = ""
             except Exception:
                 pass
             self._refresh_plan_view()
-            self.announce(
-                f"Overrode folder for '{os.path.basename(sel.source_path)}' to '{raw_folder}'."
-            )
+            if len(targets) == 1:
+                self.announce(
+                    f"Overrode folder for '{os.path.basename(targets[0].source_path)}' to '{raw_folder}'."
+                )
+            else:
+                self.announce(
+                    f"Overrode folder for {len(targets)} item(s) to '{raw_folder}'."
+                )
         except (ValueError, PermissionError) as exc:
             self.announce(f"Invalid folder override: {exc}")
 
+    def apply_filename_override(self, filename: str | None = None) -> None:
+        """Override the target filename of the currently highlighted plan item."""
+        if self.batch_plan is None or self.coordinator is None:
+            return
+        sel = self._selected_plan_item()
+        if sel is None:
+            return
+        raw_fn = filename.strip() if filename is not None else ""
+        if filename is None:
+            with suppress(NoMatches):
+                raw_fn = self.query_one(
+                    "#input-plan-filename-override", Input
+                ).value.strip()
+        if not raw_fn:
+            self.announce("Invalid filename override: filename cannot be empty.")
+            return
+        try:
+            self.coordinator.apply_user_overrides(
+                self.batch_plan,
+                item_overrides={sel.item_id: {"target_filename": raw_fn}},
+            )
+            self._refresh_plan_view()
+            self.announce(
+                f"Renamed target filename for '{os.path.basename(sel.source_path)}' to '{raw_fn}'."
+            )
+        except (ValueError, PermissionError) as exc:
+            self.announce(f"Invalid filename override: {exc}")
+
+    @on(DataTable.RowHighlighted, "#drop-plan-items-table")
+    def _on_plan_row_highlighted(self, _event: DataTable.RowHighlighted) -> None:
+        self._sync_highlighted_item_details()
+        self._sync_scope_buttons()
+
+    @on(Button.Pressed, "#btn-policy-scope-selected")
+    def _on_scope_selected(self) -> None:
+        self.set_policy_scope("selected")
+
+    @on(Button.Pressed, "#btn-policy-scope-all")
+    def _on_scope_all(self) -> None:
+        self.set_policy_scope("all")
+
     @on(Button.Pressed, "#btn-policy-rename")
     def _on_policy_rename(self) -> None:
-        self.set_conflict_policy("rename")
+        self.set_conflict_policy(
+            "rename", selected_only=self._policy_scope == "selected"
+        )
 
     @on(Button.Pressed, "#btn-policy-overwrite")
     def _on_policy_overwrite(self) -> None:
-        self.set_conflict_policy("overwrite")
+        self.set_conflict_policy(
+            "overwrite", selected_only=self._policy_scope == "selected"
+        )
 
     @on(Button.Pressed, "#btn-policy-skip")
     def _on_policy_skip(self) -> None:
-        self.set_conflict_policy("skip")
+        self.set_conflict_policy("skip", selected_only=self._policy_scope == "selected")
 
     @on(Button.Pressed, "#btn-toggle-plan-exclude")
     def _on_toggle_exclude(self) -> None:
@@ -500,7 +1007,68 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
     @on(Input.Submitted, "#input-plan-folder-override")
     def _on_submit_folder_override(self, event: Input.Submitted) -> None:
         if event.value.strip():
-            self.apply_folder_override(event.value.strip())
+            self.apply_folder_override()
+
+    @on(Button.Pressed, "#btn-apply-filename-override")
+    def _on_apply_filename_override(self) -> None:
+        self.apply_filename_override()
+
+    @on(Input.Submitted, "#input-plan-filename-override")
+    def _on_submit_filename_override(self, event: Input.Submitted) -> None:
+        self.apply_filename_override(event.value.strip())
+
+    def action_toggle_row_selection(self) -> None:
+        """Keyboard action (Space): toggle selection on the highlighted row."""
+        self.toggle_row_selection()
+
+    def action_select_all_rows(self) -> None:
+        """Keyboard action (a): select all planned rows."""
+        self.select_all_rows()
+
+    def action_clear_row_selection(self) -> None:
+        """Keyboard action (c): clear all row selection marks."""
+        self.clear_row_selection()
+
+    def action_toggle_exclude(self) -> None:
+        """Keyboard action (x): toggle exclusion for targeted row(s)."""
+        self.toggle_selected_exclusion()
+
+    def action_focus_folder_override(self) -> None:
+        """Keyboard action (f): focus the custom folder override input."""
+        with suppress(NoMatches):
+            self.query_one("#input-plan-folder-override", Input).focus()
+
+    def action_focus_filename_rename(self) -> None:
+        """Keyboard action (r): focus the per-item filename rename input."""
+        self._sync_highlighted_item_details(sync_rename_input=True)
+        with suppress(NoMatches):
+            self.query_one("#input-plan-filename-override", Input).focus()
+
+    def action_cycle_conflict_policy(self) -> None:
+        """Keyboard action (p): cycle conflict policy for the current scope."""
+        if self.batch_plan is None or self.coordinator is None:
+            return
+        selected_only = self._policy_scope == "selected"
+        if selected_only:
+            targets = self._target_plan_items()
+            if not targets:
+                return
+            current_pol = str(
+                getattr(targets[0], "conflict_policy", "rename") or "rename"
+            ).lower()
+        else:
+            current_pol = str(
+                getattr(self.batch_plan, "conflict_policy", "rename") or "rename"
+            ).lower()
+        try:
+            next_idx = (_CONFLICT_POLICY_CYCLE.index(current_pol) + 1) % len(
+                _CONFLICT_POLICY_CYCLE
+            )
+        except ValueError:
+            next_idx = 0
+        self.set_conflict_policy(
+            _CONFLICT_POLICY_CYCLE[next_idx], selected_only=selected_only
+        )
 
     @on(Button.Pressed, "#btn-confirm-drop-plan")
     def action_confirm(self) -> None:
