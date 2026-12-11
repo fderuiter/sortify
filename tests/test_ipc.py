@@ -595,3 +595,108 @@ async def test_ipc_recent_events_dispatch_and_limit(tmp_path):
             await client.send_command("recent_events", params={"limit": True})
     finally:
         server.stop()
+
+
+@pytest.mark.anyio
+async def test_ipc_client_offloads_pid_and_liveness_checks_off_event_loop(tmp_path):
+    """DaemonIPCClient.send_command executes read_pid_file and is_process_alive off the event loop thread."""
+    import threading
+
+    loop_thread_id = threading.get_ident()
+    pid_thread_ids: list[int] = []
+    alive_thread_ids: list[int] = []
+
+    def tracking_read_pid(base_dir: str):
+        pid_thread_ids.append(threading.get_ident())
+        return {
+            "pid": os.getpid(),
+            "socket_path": str(tmp_path / "missing.sock"),
+        }
+
+    def tracking_is_alive(pid: int) -> bool:
+        alive_thread_ids.append(threading.get_ident())
+        return False
+
+    client = DaemonIPCClient(str(tmp_path))
+    with (
+        mock.patch("app.core.ipc.read_pid_file", side_effect=tracking_read_pid),
+        mock.patch("app.core.ipc.is_process_alive", side_effect=tracking_is_alive),
+    ):
+        with pytest.raises(RuntimeError, match="is not running"):
+            await client.send_command("status")
+
+    assert len(pid_thread_ids) == 1
+    assert len(alive_thread_ids) == 1
+    assert pid_thread_ids[0] != loop_thread_id
+    assert alive_thread_ids[0] != loop_thread_id
+
+
+@pytest.mark.anyio
+async def test_ipc_client_consumes_and_clears_prefetched_pid_info(tmp_path):
+    """_prefetched_pid_info is used once without re-reading disk, then cleared for subsequent calls."""
+    from app.config import AppSettings
+
+    settings = AppSettings()
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon.state = DaemonState.RUNNING
+
+    server = DaemonIPCServer(daemon)
+    await server.start()
+    try:
+        pid_info = read_pid_file(str(tmp_path))
+        assert pid_info is not None
+
+        client = DaemonIPCClient(str(tmp_path))
+        client._prefetched_pid_info = pid_info
+
+        with (
+            mock.patch(
+                "app.core.ipc.read_pid_file", wraps=read_pid_file
+            ) as mock_read_pid,
+            mock.patch(
+                "app.core.ipc.is_process_alive", wraps=is_process_alive
+            ) as mock_is_alive,
+        ):
+            res1 = await client.send_command("status")
+            assert res1["status"] == "running"
+            assert client._prefetched_pid_info is None
+            assert mock_read_pid.call_count == 0
+            assert mock_is_alive.call_count == 0
+
+            # Second call reads fresh PID info off-thread.
+            res2 = await client.send_command("status")
+            assert res2["status"] == "running"
+            assert mock_read_pid.call_count == 1
+            assert mock_is_alive.call_count == 1
+    finally:
+        server.stop()
+
+
+@pytest.mark.anyio
+async def test_ipc_client_missing_unix_socket_raises_without_os_path_exists(tmp_path):
+    """Missing Unix sockets raise RuntimeError via FileNotFoundError without calling os.path.exists."""
+    missing_sock = str(tmp_path / "does_not_exist.sock")
+    client = DaemonIPCClient(str(tmp_path))
+    client._prefetched_pid_info = {
+        "pid": os.getpid(),
+        "socket_path": missing_sock,
+        "auth_token": "tok",
+    }
+
+    async def fake_open_unix_connection(path: str):
+        raise FileNotFoundError(path)
+
+    with (
+        mock.patch("os.path.exists", side_effect=AssertionError("sync exists called")),
+        mock.patch.object(
+            asyncio,
+            "open_unix_connection",
+            side_effect=fake_open_unix_connection,
+            create=True,
+        ),
+    ):
+        with pytest.raises(
+            RuntimeError, match=f"Socket file '{missing_sock}' does not exist."
+        ):
+            await client.send_command("status")
+    assert client._prefetched_pid_info is None

@@ -615,23 +615,40 @@ class DaemonIPCClient:
 
     def __init__(self, base_dir: str):
         self.base_dir = normalize_watch_path(base_dir)
+        self._prefetched_pid_info: dict[str, Any] | None = None
 
     async def send_command(
         self, method: str, params: dict | None = None, timeout: float = 15.0
     ) -> dict[str, Any]:
         """Send a JSON-RPC method request to the daemon IPC server and return result dict."""
-        pid_info = read_pid_file(self.base_dir)
-        if not pid_info:
-            raise RuntimeError(f"No active daemon lockfile found in '{self.base_dir}'.")
+        prefetched_pid_info = self._prefetched_pid_info
+        self._prefetched_pid_info = None
+        if prefetched_pid_info is not None:
+            pid_info: dict[str, Any] | None = prefetched_pid_info
+            if not pid_info:
+                raise RuntimeError(
+                    f"No active daemon lockfile found in '{self.base_dir}'."
+                )
+            pid = pid_info.get("pid")
+            if not pid:
+                raise RuntimeError(
+                    f"Daemon process (PID {pid}) is not running for '{self.base_dir}'."
+                )
+        else:
+            pid_info = await asyncio.to_thread(read_pid_file, self.base_dir)
+            if not pid_info:
+                raise RuntimeError(
+                    f"No active daemon lockfile found in '{self.base_dir}'."
+                )
 
-        pid = pid_info.get("pid")
+            pid = pid_info.get("pid")
+            if not pid or not await asyncio.to_thread(is_process_alive, pid):
+                raise RuntimeError(
+                    f"Daemon process (PID {pid}) is not running for '{self.base_dir}'."
+                )
+
         socket_path = pid_info.get("socket_path")
         auth_token = pid_info.get("auth_token") or pid_info.get("token")
-
-        if not pid or not is_process_alive(pid):
-            raise RuntimeError(
-                f"Daemon process (PID {pid}) is not running for '{self.base_dir}'."
-            )
 
         if not socket_path:
             raise RuntimeError("Invalid socket path in daemon lockfile.")
@@ -662,14 +679,17 @@ class DaemonIPCClient:
                 host, port_str = socket_path[6:].split(":")
                 reader, writer = await asyncio.open_connection(host, int(port_str))
             else:
-                if not os.path.exists(socket_path):
-                    raise RuntimeError(f"Socket file '{socket_path}' does not exist.")
                 open_unix_connection = getattr(asyncio, "open_unix_connection", None)
                 if open_unix_connection is None:
                     raise RuntimeError(
                         f"Unix domain sockets are not supported on this platform: '{socket_path}'"
                     )
-                reader, writer = await open_unix_connection(socket_path)
+                try:
+                    reader, writer = await open_unix_connection(socket_path)
+                except FileNotFoundError as exc:
+                    raise RuntimeError(
+                        f"Socket file '{socket_path}' does not exist."
+                    ) from exc
 
             try:
                 writer.write(req_bytes)

@@ -909,3 +909,102 @@ def test_model_manager_whisper_status_plain_language_labels(tmp_path) -> None:
                 assert raw_status not in rendered
 
     asyncio.run(_test())
+
+
+def test_model_manager_progress_only_ticks_skip_full_ui_refresh(temp_workspace):
+    """Progress-only download ticks update progress widgets without calling _refresh_ui_state or _refresh_app_status."""
+    from app.core.downloader import DownloadState
+
+    async def _test():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+
+        async with app.run_test() as pilot:
+            app.action_open_model_manager()
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, ModelManagerModal)
+
+            dm = DownloadManager.get_instance()
+            with (
+                patch.object(
+                    modal, "_refresh_ui_state", wraps=modal._refresh_ui_state
+                ) as mock_refresh_ui,
+                patch.object(
+                    modal, "_refresh_app_status", wraps=modal._refresh_app_status
+                ) as mock_refresh_app,
+            ):
+                # Lifecycle transition: idle -> downloading triggers full refresh once.
+                dm.state["is_downloading"] = True
+                dm.state["progress"] = 0.1
+                dm.state["status_text"] = "Downloading 10%"
+                dm.state["error"] = None
+                dm.state["success"] = False
+                dm.state["status"] = DownloadState.DOWNLOADING
+                modal._poll_download_status()
+                assert mock_refresh_ui.call_count == 1
+                assert mock_refresh_app.call_count == 1
+
+                # Progress-only ticks update #progress-bar and #lbl-progress-status but skip full refresh.
+                for prog, text in (
+                    (0.35, "Downloading 35%"),
+                    (0.70, "Downloading 70%"),
+                ):
+                    dm.state["progress"] = prog
+                    dm.state["status_text"] = text
+                    modal._poll_download_status()
+
+                    pb = modal.query_one("#progress-bar", ProgressBar)
+                    lbl = modal.query_one("#lbl-progress-status", Label)
+                    assert pb.progress == pytest.approx(prog * 100.0)
+                    assert text in str(lbl.render())
+                    assert mock_refresh_ui.call_count == 1
+                    assert mock_refresh_app.call_count == 1
+
+                # Lifecycle transition: downloading -> completed triggers full refresh again.
+                dm.state["is_downloading"] = False
+                dm.state["progress"] = 1.0
+                dm.state["status_text"] = "Download complete!"
+                dm.state["error"] = None
+                dm.state["success"] = True
+                dm.state["status"] = DownloadState.COMPLETED
+                modal._poll_download_status()
+                assert mock_refresh_ui.call_count == 2
+                assert mock_refresh_app.call_count == 2
+
+    asyncio.run(_test())
+
+
+def test_model_registry_caches_find_spec_probes_across_calls(monkeypatch):
+    """inspect_easyocr_runtime_state and inspect_whisper_runtime_state cache find_spec probes per sys.path."""
+    import importlib.util
+    import sys
+
+    from app.core import model_registry
+
+    calls: list[str] = []
+
+    def fake_find_spec(name: str):
+        calls.append(name)
+        return None
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+    with model_registry._PACKAGE_SPEC_LOCK:
+        model_registry._PACKAGE_SPEC_CACHE.clear()
+
+    model_registry.inspect_easyocr_runtime_state()
+    model_registry.inspect_easyocr_runtime_state()
+    model_registry.inspect_whisper_runtime_state()
+    model_registry.inspect_whisper_runtime_state()
+
+    assert calls == ["easyocr", "whisper"]
+
+    # Changing sys.path invalidates the cache key and triggers a fresh probe.
+    monkeypatch.setattr(sys, "path", [*sys.path, "/nonexistent-sortify-cache-test"])
+    model_registry.inspect_easyocr_runtime_state()
+    model_registry.inspect_whisper_runtime_state()
+
+    assert calls == ["easyocr", "whisper", "easyocr", "whisper"]

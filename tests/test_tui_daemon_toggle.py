@@ -364,3 +364,135 @@ def test_daemon_idle_poll_executes_zero_stat_calls(temp_workspace):
                 assert app._get_daemon_status_badge() == "[Daemon: Idle]"
 
     asyncio.run(_test())
+
+
+def test_daemon_poll_skips_overlap_and_resets_guard_on_cancel_and_error(temp_workspace):
+    """Overlapping _poll_daemon_status calls return early and finally always clears the guard."""
+
+    async def _test():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+        assert app._daemon_poll_in_flight is False
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        call_count = 0
+
+        async def blocked_send(self_client, cmd, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            started.set()
+            await release.wait()
+            return {"status": "running", "is_running": True, "is_paused": False}
+
+        fake_pid_info = {"pid": 99999, "socket_path": "/fake/socket"}
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
+
+            with (
+                patch("app.core.ipc.read_pid_file", return_value=fake_pid_info),
+                patch("app.core.ipc.is_process_alive", return_value=True),
+                patch(
+                    "app.core.ipc.DaemonIPCClient.send_command",
+                    autospec=True,
+                    side_effect=blocked_send,
+                ),
+            ):
+                first_task = asyncio.create_task(app._poll_daemon_status())
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+                assert app._daemon_poll_in_flight is True
+
+                # Second overlapping poll returns immediately without invoking IPC.
+                await app._poll_daemon_status()
+                assert call_count == 1
+
+                # Cancelling the in-flight poll still resets _daemon_poll_in_flight.
+                first_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first_task
+                assert app._daemon_poll_in_flight is False
+
+                # Subsequent poll runs normally after cancellation.
+                release.set()
+                await app._poll_daemon_status()
+                assert call_count == 2
+                assert app._daemon_poll_in_flight is False
+                assert app._daemon_state == "active"
+
+        # Unexpected exception inside _collect_watched_poll_dirs still resets the guard.
+        with patch.object(
+            app, "_collect_watched_poll_dirs", side_effect=RuntimeError("boom")
+        ):
+            with pytest.raises(RuntimeError, match="boom"):
+                await app._poll_daemon_status()
+        assert app._daemon_poll_in_flight is False
+
+    asyncio.run(_test())
+
+
+def test_daemon_poll_parallelizes_folders_and_attaches_prefetched_pid_info(tmp_path):
+    """_poll_daemon_status polls candidate folders concurrently and attaches _prefetched_pid_info."""
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    async def _test():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings._settings_model.WATCH_DIRECTORIES = [str(dir_a), str(dir_b)]
+        app = AutoSorterTUI(settings=settings, base_dir=str(dir_a), skip_wizard=True)
+
+        both_started = asyncio.Event()
+        in_flight = 0
+        seen_prefetched: list[dict[str, object] | None] = []
+
+        async def concurrent_send(self_client, method, timeout=15.0):
+            nonlocal in_flight
+            assert method == "status"
+            assert timeout == 1.0
+            seen_prefetched.append(self_client._prefetched_pid_info)
+            in_flight += 1
+            if in_flight == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=2.0)
+            return {
+                "status": "running",
+                "is_running": True,
+                "is_paused": False,
+                "is_moving": False,
+            }
+
+        def fake_read_pid(folder: str) -> dict[str, object]:
+            return {"pid": 42424, "socket_path": f"/fake/{folder}.sock"}
+
+        with (
+            patch("app.core.ipc.read_pid_file", side_effect=fake_read_pid),
+            patch("app.core.ipc.is_process_alive", return_value=True),
+            patch(
+                "app.core.ipc.DaemonIPCClient.send_command",
+                autospec=True,
+                side_effect=concurrent_send,
+            ),
+        ):
+            async with app.run_test() as pilot:
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+
+                seen_prefetched.clear()
+                in_flight = 0
+                both_started.clear()
+
+                await app._poll_daemon_status()
+                assert len(seen_prefetched) == 2
+                assert all(
+                    isinstance(info, dict) and info.get("pid") == 42424
+                    for info in seen_prefetched
+                )
+                assert app._daemon_state == "active"
+
+    asyncio.run(_test())

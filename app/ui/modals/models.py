@@ -256,6 +256,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._changed_fields: set[str] = set()
         self._pending_consent_switch_reverts = 0
         self._last_poll_snapshot: tuple[Any, ...] | None = None
+        self._last_lifecycle_snapshot: tuple[Any, ...] | None = None
         self._active_busy_token: dict[str, Any] | None = None
 
     def _resolve_model_dir(self) -> str:
@@ -782,6 +783,9 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             btn_start.focus()
         self.announce("Opened Model Management dialog.")
         self._last_poll_snapshot = self._snapshot_download_state()
+        self._last_lifecycle_snapshot = self._extract_lifecycle_snapshot(
+            self._last_poll_snapshot
+        )
         self.set_interval(0.2, self._poll_download_status)
 
     def _persist_settings_now(self) -> None:
@@ -1416,6 +1420,20 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._last_block_reason,
         )
 
+    @staticmethod
+    def _extract_lifecycle_snapshot(
+        poll_snapshot: tuple[Any, ...],
+    ) -> tuple[Any, ...]:
+        """Extract lifecycle fields from a poll snapshot, excluding progress and status text."""
+        return (
+            poll_snapshot[0],
+            poll_snapshot[3],
+            poll_snapshot[4],
+            poll_snapshot[5],
+            poll_snapshot[6],
+            poll_snapshot[7],
+        )
+
     def _refresh_app_status(self) -> None:
         """Refresh parent application status bar badge if supported."""
         update_fn = getattr(self.app, "update_status", None)
@@ -1446,11 +1464,12 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
         )
 
+        err_str = str(err) if err is not None else None
         poll_snapshot = (
             is_dl,
             round(prog, 4),
             status_text,
-            str(err) if err is not None else None,
+            err_str,
             succ,
             status,
             is_cancelled,
@@ -1459,6 +1478,9 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if poll_snapshot == self._last_poll_snapshot:
             return
         self._last_poll_snapshot = poll_snapshot
+        lifecycle_snapshot = self._extract_lifecycle_snapshot(poll_snapshot)
+        lifecycle_changed = lifecycle_snapshot != self._last_lifecycle_snapshot
+        self._last_lifecycle_snapshot = lifecycle_snapshot
 
         pb = self.query_one("#progress-bar", ProgressBar)
         pb.progress = min(100.0, max(0.0, prog * 100.0))
@@ -1495,8 +1517,9 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._prev_is_downloading = is_dl
         self._prev_status_text = status_text
 
-        self._refresh_ui_state()
-        self._refresh_app_status()
+        if lifecycle_changed:
+            self._refresh_ui_state()
+            self._refresh_app_status()
 
     def _check_download_prerequisites(self) -> tuple[bool, str]:
         """Verify AI consent and ONNX runtime (or explicit prefetch override) before downloading."""
@@ -1733,6 +1756,9 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             token=token,
         )
         self._last_poll_snapshot = self._snapshot_download_state()
+        self._last_lifecycle_snapshot = self._extract_lifecycle_snapshot(
+            self._last_poll_snapshot
+        )
         self._refresh_ui_state()
         self._refresh_app_status()
         lbl_prog = self.query_one("#lbl-progress-status", Label)

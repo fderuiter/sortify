@@ -819,6 +819,7 @@ class AutoSorterTUI(
         self.collision_paths: set[str] = set()
         self._daemon_state: str = "idle"
         self._daemon_is_moving: bool = False
+        self._daemon_poll_in_flight: bool = False
         self._pending_flush_trash: bool = False
         self._pending_ai_active_rescan: bool = False
         self._last_ai_poll_token: tuple[Any, ...] | None = None
@@ -1665,29 +1666,57 @@ class AutoSorterTUI(
 
     async def _poll_daemon_status(self) -> None:
         """Asynchronously poll centralized daemon lockfiles across base_dir, source_dirs, and WATCH_DIRECTORIES."""
-        candidate_dirs = self._collect_watched_poll_dirs()
-        new_state = "idle"
-        is_moving = False
-        has_active = False
-        has_paused = False
+        if getattr(self, "_daemon_poll_in_flight", False):
+            return
+        self._daemon_poll_in_flight = True
+        try:
+            candidate_dirs = self._collect_watched_poll_dirs()
+            new_state = "idle"
+            is_moving = False
+            has_active = False
+            has_paused = False
 
-        if candidate_dirs:
-            try:
-                import asyncio
+            if candidate_dirs:
+                try:
+                    import asyncio
 
-                from app.core.ipc import (
-                    DaemonIPCClient,
-                    is_process_alive,
-                    read_pid_file,
-                )
+                    from app.core.ipc import (
+                        DaemonIPCClient,
+                        is_process_alive,
+                        read_pid_file,
+                    )
 
-                for folder in candidate_dirs:
-                    pid_info = await asyncio.to_thread(read_pid_file, folder)
-                    if not pid_info or not is_process_alive(pid_info.get("pid", 0)):
-                        continue
-                    try:
-                        client = DaemonIPCClient(folder)
-                        res = await client.send_command("status", timeout=1.0)
+                    async def _poll_folder(folder: str) -> dict[str, Any] | None:
+                        pid_info = await asyncio.to_thread(read_pid_file, folder)
+                        if not pid_info:
+                            return None
+                        pid = pid_info.get("pid", 0)
+                        if not pid or not await asyncio.to_thread(
+                            is_process_alive, pid
+                        ):
+                            return None
+                        try:
+                            client = DaemonIPCClient(folder)
+                            client._prefetched_pid_info = pid_info
+                            return await client.send_command("status", timeout=1.0)
+                        except (TimeoutError, OSError, RuntimeError, ValueError) as e:
+                            logger.debug(f"Daemon IPC polling error for {folder}: {e}")
+                            return None
+
+                    results = await asyncio.gather(
+                        *(_poll_folder(folder) for folder in candidate_dirs),
+                        return_exceptions=True,
+                    )
+                    for folder, res in zip(candidate_dirs, results, strict=False):
+                        if isinstance(res, BaseException):
+                            if isinstance(res, asyncio.CancelledError):
+                                raise res
+                            logger.debug(
+                                f"Daemon IPC polling error for {folder}: {res}"
+                            )
+                            continue
+                        if not isinstance(res, dict):
+                            continue
                         if (
                             res.get("is_paused") is True
                             or res.get("status") == "paused"
@@ -1700,37 +1729,37 @@ class AutoSorterTUI(
                             has_active = True
                         if bool(res.get("is_moving", False)):
                             is_moving = True
-                    except (TimeoutError, OSError, RuntimeError, ValueError) as e:
-                        logger.debug(f"Daemon IPC polling error for {folder}: {e}")
-            except Exception as e:
-                logger.debug(f"Daemon IPC polling error: {e}")
+                except Exception as e:
+                    logger.debug(f"Daemon IPC polling error: {e}")
 
-        if has_active:
-            new_state = "active"
-        elif has_paused:
-            new_state = "paused"
-        else:
-            new_state = "idle"
+            if has_active:
+                new_state = "active"
+            elif has_paused:
+                new_state = "paused"
+            else:
+                new_state = "idle"
 
-        self._daemon_is_moving = is_moving
-        prev_state = getattr(self, "_daemon_state", "idle")
-        self._daemon_state = new_state
+            self._daemon_is_moving = is_moving
+            prev_state = getattr(self, "_daemon_state", "idle")
+            self._daemon_state = new_state
 
-        if not getattr(self, "_daemon_initialized", False):
-            self._daemon_initialized = True
-            self.update_status()
-            if new_state == "active":
-                self.announce("Watchdog daemon active.", priority="assertive")
-            elif new_state == "paused":
-                self.announce("Watchdog daemon paused.", priority="assertive")
-        elif prev_state != new_state:
-            self.update_status()
-            if new_state == "active":
-                self.announce("Watchdog daemon resumed.", priority="assertive")
-            elif new_state == "paused":
-                self.announce("Watchdog daemon paused.", priority="assertive")
-            elif new_state == "idle":
-                self.announce("Watchdog daemon idle.", priority="assertive")
+            if not getattr(self, "_daemon_initialized", False):
+                self._daemon_initialized = True
+                self.update_status()
+                if new_state == "active":
+                    self.announce("Watchdog daemon active.", priority="assertive")
+                elif new_state == "paused":
+                    self.announce("Watchdog daemon paused.", priority="assertive")
+            elif prev_state != new_state:
+                self.update_status()
+                if new_state == "active":
+                    self.announce("Watchdog daemon resumed.", priority="assertive")
+                elif new_state == "paused":
+                    self.announce("Watchdog daemon paused.", priority="assertive")
+                elif new_state == "idle":
+                    self.announce("Watchdog daemon idle.", priority="assertive")
+        finally:
+            self._daemon_poll_in_flight = False
 
     def _compute_ai_poll_token(self) -> tuple[Any, ...]:
         """Build an in-memory token of consent, ONNX readiness, and DownloadManager state without disk stat calls."""
