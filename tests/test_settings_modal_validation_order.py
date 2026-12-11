@@ -15,7 +15,11 @@ from textual.widgets import Button, Input, Select, Static, Switch, TabbedContent
 from app.config import AppSettings
 from app.core.db import Database
 from app.core.db_worker import DBWorker
-from app.ui.modals.settings import ConsentRevocationModal, SettingsModal
+from app.ui.modals.settings import (
+    ConsentRevocationModal,
+    SettingsModal,
+    UnsavedSettingsModal,
+)
 from app.ui.tui import AutoSorterTUI
 
 pytestmark = [
@@ -391,9 +395,12 @@ def test_cancel_after_failed_save_preserves_vectors_and_model_cache(
                 assert model_file.exists()
 
                 modal.query_one("#btn-cancel", Button).press()
+                unsaved_modal = await _wait_for_screen(app, UnsavedSettingsModal, pilot)
+                unsaved_modal.query_one("#btn-discard-changes", Button).press()
                 await pilot.pause(0.1)
 
                 assert not isinstance(app.screen, SettingsModal)
+                assert not isinstance(app.screen, UnsavedSettingsModal)
                 assert modal._staged_consent_revocation is False
                 assert settings.AI_CONSENT_GRANTED is True
                 assert db.get_document_vectors_count() == 1
