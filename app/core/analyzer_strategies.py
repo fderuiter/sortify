@@ -10,7 +10,7 @@ import re
 import sys
 import threading
 import weakref
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -253,6 +253,8 @@ class IsolatedStrategyMixin:
         "db",
         "base_dir",
         "pre_fetched_corpus",
+        "_use_numpy_fast_path",
+        "_cancel_check",
     }
 
     def __init__(self, *args, **kwargs):
@@ -1131,14 +1133,186 @@ class ClusteringStrategy(Protocol):
         ...
 
 
+_DEFAULT_INLINE_FAST_PATH_MAX_DOCS = 250
+_NUMPY_TFIDF_TOKEN_RE = re.compile(r"(?u)\b\w\w+\b")
+
+
+class _InlineClusteringCancelled(Exception):
+    """Internal control-flow signal raised when inline clustering is cancelled."""
+
+
+def _numpy_tfidf_fit_transform(
+    documents: list[str],
+    *,
+    stop_words: set | list[str] | tuple[str, ...] | None = None,
+    max_features: int | None = None,
+) -> tuple[Any, list[str]]:
+    """Compute L2-normalized smooth TF-IDF matrix using only stdlib and NumPy."""
+    import numpy as np
+
+    stop_set = (
+        frozenset(str(word).lower() for word in stop_words)
+        if stop_words
+        else frozenset()
+    )
+
+    doc_term_counts: list[Counter[str]] = []
+    corpus_counts: Counter[str] = Counter()
+    doc_freq: Counter[str] = Counter()
+
+    for doc in documents:
+        text = str(doc).lower() if doc else ""
+        tokens = [
+            tok for tok in _NUMPY_TFIDF_TOKEN_RE.findall(text) if tok not in stop_set
+        ]
+        counts = Counter(tokens)
+        doc_term_counts.append(counts)
+        if counts:
+            corpus_counts.update(counts)
+            doc_freq.update(counts.keys())
+
+    if not corpus_counts:
+        raise ValueError(
+            "empty vocabulary; perhaps the documents only contain stop words"
+        )
+
+    if (
+        max_features is not None
+        and max_features > 0
+        and len(corpus_counts) > max_features
+    ):
+        top_terms = sorted(
+            corpus_counts.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[:max_features]
+        feature_names = sorted(term for term, _ in top_terms)
+    else:
+        feature_names = sorted(corpus_counts.keys())
+
+    vocab_index = {term: idx for idx, term in enumerate(feature_names)}
+    n_docs = len(documents)
+    n_features = len(feature_names)
+
+    tf = np.zeros((n_docs, n_features), dtype=np.float64)
+    for row_idx, counts in enumerate(doc_term_counts):
+        for term, count in counts.items():
+            col_idx = vocab_index.get(term)
+            if col_idx is not None:
+                tf[row_idx, col_idx] = float(count)
+
+    df = np.array([float(doc_freq[term]) for term in feature_names], dtype=np.float64)
+    idf = np.log((1.0 + n_docs) / (1.0 + df)) + 1.0
+    tfidf = tf * idf
+
+    norms = np.linalg.norm(tfidf, axis=1, keepdims=True)
+    nonzero = norms > 0.0
+    tfidf = np.where(nonzero, tfidf / np.where(nonzero, norms, 1.0), 0.0)
+    return tfidf, feature_names
+
+
+def _numpy_kmeans_fit_predict(
+    X: Any,
+    n_clusters: int,
+    *,
+    random_state: int = 42,
+    max_iter: int = 100,
+    n_init: int = 3,
+    tol: float = 1e-4,
+) -> tuple[Any, float]:
+    """Deterministic pure-NumPy KMeans++ initialization and Lloyd iterations."""
+    import numpy as np
+
+    data = np.asarray(X, dtype=np.float64)
+    n_samples, n_features = data.shape
+    k = max(1, min(int(n_clusters), n_samples))
+
+    rng = np.random.default_rng(random_state)
+    x_sq = np.sum(data * data, axis=1, keepdims=True)
+
+    best_labels: Any = None
+    best_inertia = float("inf")
+
+    for _ in range(max(1, n_init)):
+        centers = np.empty((k, n_features), dtype=np.float64)
+        first_idx = int(rng.integers(0, n_samples))
+        centers[0] = data[first_idx]
+        closest_dist_sq = np.sum((data - centers[0]) ** 2, axis=1)
+
+        for c_idx in range(1, k):
+            total_dist = float(np.sum(closest_dist_sq))
+            if total_dist <= 1e-12:
+                next_idx = int(rng.integers(0, n_samples))
+            else:
+                cumulative = np.cumsum(closest_dist_sq / total_dist)
+                next_idx = int(
+                    min(
+                        int(np.searchsorted(cumulative, float(rng.random()))),
+                        n_samples - 1,
+                    )
+                )
+            centers[c_idx] = data[next_idx]
+            new_dist_sq = np.sum((data - centers[c_idx]) ** 2, axis=1)
+            closest_dist_sq = np.minimum(closest_dist_sq, new_dist_sq)
+
+        labels = np.zeros(n_samples, dtype=np.int64)
+        for _iter in range(max_iter):
+            c_sq = np.sum(centers * centers, axis=1)[np.newaxis, :]
+            dists_sq = np.maximum(x_sq + c_sq - 2.0 * (data @ centers.T), 0.0)
+            labels = np.argmin(dists_sq, axis=1)
+
+            new_centers = centers.copy()
+            for c_idx in range(k):
+                mask = labels == c_idx
+                if np.any(mask):
+                    new_centers[c_idx] = np.mean(data[mask], axis=0)
+
+            shift = float(np.sum((new_centers - centers) ** 2))
+            centers = new_centers
+            if shift <= tol:
+                break
+
+        c_sq = np.sum(centers * centers, axis=1)[np.newaxis, :]
+        final_dists_sq = np.maximum(x_sq + c_sq - 2.0 * (data @ centers.T), 0.0)
+        labels = np.argmin(final_dists_sq, axis=1)
+        inertia = float(np.sum(final_dists_sq[np.arange(n_samples), labels]))
+
+        if inertia < best_inertia:
+            best_inertia = inertia
+            best_labels = labels
+
+    return best_labels, best_inertia
+
+
 class RecursiveKMeansStrategy(IsolatedStrategyMixin):
     """Strategy that uses recursive KMeans to cluster documents."""
 
     # Clustering runs in a spawned child process so a cancel can kill it and
     # its memory is reclaimed. Set False to cluster in this process instead.
     run_in_subprocess: bool = True
+    inline_fast_path_max_docs: int = _DEFAULT_INLINE_FAST_PATH_MAX_DOCS
     worker_idle_timeout: float = _DEFAULT_CLUSTERING_WORKER_IDLE_TIMEOUT
     worker_max_requests: int = _DEFAULT_CLUSTERING_WORKER_MAX_REQUESTS
+
+    @staticmethod
+    def _has_dense_vectors(
+        pre_fetched_vectors: list[list[float] | None] | None,
+    ) -> bool:
+        """Return True when at least one non-None dense vector is supplied."""
+        return pre_fetched_vectors is not None and any(
+            v is not None for v in pre_fetched_vectors
+        )
+
+    def _should_use_inline_numpy_fast_path(
+        self,
+        documents: list[str],
+        pre_fetched_vectors: list[list[float] | None] | None,
+    ) -> bool:
+        """Return True when a small lexical-only batch can run inline with pure NumPy."""
+        return (
+            type(self) is RecursiveKMeansStrategy
+            and not self._has_dense_vectors(pre_fetched_vectors)
+            and len(documents) <= self.inline_fast_path_max_docs
+        )
 
     def _get_worker_controller(self) -> _PersistentClusteringWorkerController:
         """Lazily initialize and return the persistent clustering worker controller."""
@@ -1173,6 +1347,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         max_depth: int = 5,
         max_features: int = 3,
         pre_fetched_vectors: list[list[float] | None] | None = None,
+        cancel_check=None,
+        use_numpy_fast_path: bool | None = None,
     ) -> tuple[dict, float]:
         """Original inline implementation of clustering."""
         self.stop_words = stop_words
@@ -1180,6 +1356,17 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         self.max_depth = max_depth
         self.max_features = max_features
         self._error = 0.0
+        self._cancel_check = cancel_check
+        self._use_numpy_fast_path = (
+            self._should_use_inline_numpy_fast_path(documents, pre_fetched_vectors)
+            if use_numpy_fast_path is None
+            else bool(use_numpy_fast_path)
+        )
+
+        if cancel_check is not None and cancel_check():
+            self._cancel_check = None
+            self._use_numpy_fast_path = False
+            return {}, 0.0
 
         vector_buffers = []
         if pre_fetched_vectors is not None:
@@ -1196,7 +1383,11 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             plan = self._cluster_recursive(filenames, documents, depth=1)
             validated_plan = _validate_sorting_plan_nodes(plan)
             return SortingPlan(plan=validated_plan), self._error
+        except _InlineClusteringCancelled:
+            return {}, 0.0
         finally:
+            self._cancel_check = None
+            self._use_numpy_fast_path = False
             zero_vector_buffer(vector_buffers)
             if getattr(self, "_vector_map", None):
                 zero_vector_buffer(self._vector_map)
@@ -1233,7 +1424,10 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             self._vector_map = {}
 
         try:
-            if not self.run_in_subprocess:
+            use_numpy_fast_path = self._should_use_inline_numpy_fast_path(
+                documents, pre_fetched_vectors
+            )
+            if not self.run_in_subprocess or use_numpy_fast_path:
                 return self._generate_plan_inline(
                     filenames,
                     documents,
@@ -1242,6 +1436,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     max_depth,
                     max_features,
                     pre_fetched_vectors,
+                    cancel_check=cancel_check,
+                    use_numpy_fast_path=use_numpy_fast_path,
                 )
 
             # Retrieve the thread limit from the parent process global registry
@@ -1307,6 +1503,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     max_depth,
                     max_features,
                     pre_fetched_vectors,
+                    cancel_check=cancel_check,
+                    use_numpy_fast_path=False,
                 )
 
             if result and result.get("status") == "success":
@@ -1351,6 +1549,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     max_depth,
                     max_features,
                     pre_fetched_vectors,
+                    cancel_check=cancel_check,
+                    use_numpy_fast_path=False,
                 )
         finally:
             zero_vector_buffer(vector_buffers)
@@ -1372,7 +1572,6 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             return []
         try:
             import numpy as np
-            from sklearn.feature_extraction.text import TfidfVectorizer
 
             from app.core.text_utils import sanitize_secret_patterns
 
@@ -1385,11 +1584,20 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             if skip_status_docs and not any(d.strip() for d in sanitized_docs):
                 return []
 
-            vectorizer = TfidfVectorizer(
-                stop_words=list(self.stop_words), max_features=self.max_features
-            )
-            X = vectorizer.fit_transform(sanitized_docs)
-            feature_names = vectorizer.get_feature_names_out()
+            if getattr(self, "_use_numpy_fast_path", False):
+                X, feature_names = _numpy_tfidf_fit_transform(
+                    sanitized_docs,
+                    stop_words=self.stop_words,
+                    max_features=self.max_features,
+                )
+            else:
+                from sklearn.feature_extraction.text import TfidfVectorizer
+
+                vectorizer = TfidfVectorizer(
+                    stop_words=list(self.stop_words), max_features=self.max_features
+                )
+                X = vectorizer.fit_transform(sanitized_docs)
+                feature_names = vectorizer.get_feature_names_out()
             if len(feature_names) == 0:
                 return []
 
@@ -1441,6 +1649,10 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             }
 
     def _cluster_recursive(self, filenames: list, documents: list, depth: int) -> dict:
+        cancel_check = getattr(self, "_cancel_check", None)
+        if cancel_check is not None and cancel_check():
+            raise _InlineClusteringCancelled()
+
         plan = {}
 
         if depth >= self.max_depth or len(documents) < 3:
@@ -1484,18 +1696,29 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 )
                 use_dense_vectors = False
 
+        use_numpy_fast_path = not use_dense_vectors and bool(
+            getattr(self, "_use_numpy_fast_path", False)
+        )
+
         if not use_dense_vectors:
             try:
-                from sklearn.feature_extraction.text import TfidfVectorizer
-
                 sanitized_docs = [
                     sanitize_text(doc) if doc else "" for doc in documents
                 ]
 
-                vectorizer = TfidfVectorizer(
-                    stop_words=list(self.stop_words), max_features=1000
-                )
-                X = vectorizer.fit_transform(sanitized_docs)
+                if use_numpy_fast_path:
+                    X, _ = _numpy_tfidf_fit_transform(
+                        sanitized_docs,
+                        stop_words=self.stop_words,
+                        max_features=1000,
+                    )
+                else:
+                    from sklearn.feature_extraction.text import TfidfVectorizer
+
+                    vectorizer = TfidfVectorizer(
+                        stop_words=list(self.stop_words), max_features=1000
+                    )
+                    X = vectorizer.fit_transform(sanitized_docs)
             except Exception:
                 self._populate_cluster_leaf_nodes(plan, filenames, documents)
                 return {"Miscellaneous": plan} if depth == 1 else plan
@@ -1504,11 +1727,17 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         if actual_k < 2:
             actual_k = 2
 
-        from sklearn.cluster import MiniBatchKMeans
+        if use_numpy_fast_path:
+            labels, inertia = _numpy_kmeans_fit_predict(X, actual_k, random_state=42)
+            self._error += inertia
+        else:
+            from sklearn.cluster import MiniBatchKMeans
 
-        kmeans = MiniBatchKMeans(n_clusters=actual_k, random_state=42, n_init="auto")
-        labels = kmeans.fit_predict(X)
-        self._error += kmeans.inertia_
+            kmeans = MiniBatchKMeans(
+                n_clusters=actual_k, random_state=42, n_init="auto"
+            )
+            labels = kmeans.fit_predict(X)
+            self._error += kmeans.inertia_
 
         topic_groups = defaultdict(list)
         for i, label in enumerate(labels):
@@ -1531,6 +1760,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 target = plan.setdefault(folder_name, {}) if depth == 1 else plan
                 self._populate_cluster_leaf_nodes(target, sub_filenames, sub_documents)
             else:
+                if cancel_check is not None and cancel_check():
+                    raise _InlineClusteringCancelled()
                 sub_plan = self._cluster_recursive(
                     sub_filenames, sub_documents, depth + 1
                 )
