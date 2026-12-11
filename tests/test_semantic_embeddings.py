@@ -484,38 +484,83 @@ def test_vector_field_level_encryption_raw_db(db, temp_dir):
 
 
 def test_vector_unencrypted_purge_on_startup(temp_dir, db_worker):
-    """Verify that on startup, the database automatically purges any unencrypted vectors."""
-    db_file = temp_dir / "migration_test.db"
-
-    # Create a properly encrypted SQLCipher database first
-    database = Database(db_file, db_worker)
-
-    # Write an unencrypted vector directly into the SQLCipher database
+    """Verify that upgrading from prior schema version purges plaintext JSON vectors while preserving encrypted vectors."""
     import json
 
+    from app.core.db import MAIN_DB_MIGRATIONS
     from app.core.db_conn import clear_connection_cache, get_db_connection
+    from app.core.migrations import schema_version
+    from app.core.store import STORE_MIGRATIONS, open_store
 
+    db_file = temp_dir / "migration_test.db"
+
+    # Create a properly encrypted SQLCipher database first and store a valid encrypted vector
+    database = Database(db_file, db_worker)
+    database.upsert_document_vectors("/base", [("doc_encrypted.txt", [0.1, 0.2, 0.3])])
+    db_worker.execute_write(lambda: None)
+
+    # Simulate a pre-migration v8 standalone database with unencrypted str and bytes JSON vectors
     conn = get_db_connection(str(db_file))
     with conn:
-        plain_vector = json.dumps([0.5, 0.6, 0.7])
         conn.execute(
             "INSERT INTO document_vectors (base_dir, filepath, vector) VALUES (?, ?, ?)",
-            ("/base", "doc_insecure.txt", plain_vector),
+            ("/base", "doc_insecure_str.txt", json.dumps([0.5, 0.6, 0.7])),
         )
+        conn.execute(
+            "INSERT INTO document_vectors (base_dir, filepath, vector) VALUES (?, ?, ?)",
+            ("/base", "doc_insecure_bytes.txt", json.dumps([0.8, 0.9]).encode("utf-8")),
+        )
+        conn.execute("PRAGMA user_version = 8")
     clear_connection_cache()
 
-    # Now load the database again using Database class, which triggers init_db() and the purge
+    # Reopen standalone Database: triggers v8 -> v9 migration
     database_new = Database(db_file, db_worker)
 
-    # Verify that the unencrypted vector has been purged from the table
-    retrieved = database_new.get_document_vector("/base", "doc_insecure.txt")
-    assert retrieved is None
+    # Plaintext vectors must be purged, while the encrypted vector remains intact
+    assert database_new.get_document_vector("/base", "doc_insecure_str.txt") is None
+    assert database_new.get_document_vector("/base", "doc_insecure_bytes.txt") is None
+    assert database_new.get_document_vector("/base", "doc_encrypted.txt") == [
+        0.1,
+        0.2,
+        0.3,
+    ]
 
-    # Connect to verify the row was indeed deleted
     conn2 = get_db_connection(str(db_file))
     with conn2:
-        cursor = conn2.execute("SELECT count(*) FROM document_vectors")
-        assert cursor.fetchone()[0] == 0
+        assert schema_version(conn2) == MAIN_DB_MIGRATIONS[-1].version == 9
+        cursor = conn2.execute("SELECT filepath FROM document_vectors")
+        assert [row[0] for row in cursor.fetchall()] == ["doc_encrypted.txt"]
+    clear_connection_cache()
+
+    # Also verify app store v7 -> v8 upgrade purges plaintext JSON vectors
+    store_dir = temp_dir / "app_store_dir"
+    store = open_store(store_dir, legacy_session_root=temp_dir / "no_legacy")
+    store_db = store.database(db_worker)
+    store_db.upsert_document_vectors("/base", [("store_encrypted.txt", [0.4, 0.5])])
+    db_worker.execute_write(lambda: None)
+
+    store_conn = get_db_connection(str(store.path))
+    with store_conn:
+        store_conn.execute(
+            "INSERT INTO document_vectors (base_dir, filepath, vector) VALUES (?, ?, ?)",
+            ("/base", "store_plaintext.txt", "  [1.0, 2.0]  "),
+        )
+        store_conn.execute("PRAGMA user_version = 7")
+    clear_connection_cache()
+
+    store_reopened = open_store(store_dir, legacy_session_root=temp_dir / "no_legacy")
+    store_db_reopened = store_reopened.database(db_worker)
+    assert store_db_reopened.get_document_vector("/base", "store_plaintext.txt") is None
+    assert store_db_reopened.get_document_vector("/base", "store_encrypted.txt") == [
+        0.4,
+        0.5,
+    ]
+
+    store_conn2 = get_db_connection(str(store_reopened.path))
+    with store_conn2:
+        assert schema_version(store_conn2) == STORE_MIGRATIONS[-1].version == 8
+        rows = store_conn2.execute("SELECT filepath FROM document_vectors").fetchall()
+        assert [row[0] for row in rows] == ["store_encrypted.txt"]
     clear_connection_cache()
 
 

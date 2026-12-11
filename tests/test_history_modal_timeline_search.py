@@ -364,7 +364,8 @@ async def test_history_modal_undo_sets_has_mutations_filters_snapshots_and_trigg
         confirm = app.screen
         assert isinstance(confirm, RollbackConfirmModal)
 
-        # Wait for pre-flight worker to enable confirm button
+        # Wait for modal mount and pre-flight worker to enable confirm button
+        await pilot.pause()
         await app.workers.wait_for_complete()
         await pilot.pause()
         btn_confirm = confirm.query_one("#btn-confirm-rollback", Button)

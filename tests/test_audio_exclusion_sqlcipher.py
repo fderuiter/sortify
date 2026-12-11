@@ -148,11 +148,16 @@ def test_startup_purging_legacy_audio_terms(tmp_path):
             "INSERT INTO tfidf_vocab (base_dir, term, df) VALUES (?, ?, ?)",
             (base_dir, "pdf", 1),
         )
+        conn.execute(
+            "INSERT INTO tfidf_vocab (base_dir, term, df) VALUES (?, ?, ?)",
+            (base_dir, "stale_zero", 0),
+        )
+        conn.execute("PRAGMA user_version = 8")
 
     db_worker.stop()
     clear_connection_cache(only_current_and_inactive=False)
 
-    # Re-initialize Database (simulates app launch / startup migration)
+    # Re-initialize Database (simulates app launch / v8 -> v9 migration)
     new_worker = DBWorker()
     new_db = Database(db_path=db_path, worker=new_worker)
     new_worker.stop()
@@ -160,6 +165,7 @@ def test_startup_purging_legacy_audio_terms(tmp_path):
     # Verify purge
     with closing(get_db_connection(str(db_path))) as conn, conn:
         cursor = conn.cursor()
+        assert cursor.execute("PRAGMA user_version").fetchone()[0] == 9
         # Audio terms in tfidf_doc_terms MUST be purged
         cursor.execute(
             "SELECT COUNT(*) FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ?",
@@ -174,10 +180,10 @@ def test_startup_purging_legacy_audio_terms(tmp_path):
         )
         assert cursor.fetchone()[0] == 2
 
-        # Term unique to audio ('transcript') MUST be deleted from tfidf_vocab
+        # Term unique to audio ('transcript') and stale df <= 0 rows MUST be deleted from tfidf_vocab
         cursor.execute(
-            "SELECT COUNT(*) FROM tfidf_vocab WHERE base_dir = ? AND term = ?",
-            (base_dir, "transcript"),
+            "SELECT COUNT(*) FROM tfidf_vocab WHERE base_dir = ? AND term IN ('transcript', 'stale_zero')",
+            (base_dir,),
         )
         assert cursor.fetchone()[0] == 0
 
@@ -274,6 +280,7 @@ def test_startup_purging_zero_decryption_calls_for_valid_documents(
                 (base_dir, "report", 1),
             ],
         )
+        conn.execute("PRAGMA user_version = 8")
 
     db_worker.stop()
     clear_connection_cache(only_current_and_inactive=False)
@@ -377,6 +384,7 @@ def test_startup_no_legacy_audio_zero_documents_table_queries(tmp_path):
                 (base_dir, "content", 1),
             ],
         )
+        conn.execute("PRAGMA user_version = 8")
 
     db_worker.stop()
     clear_connection_cache(only_current_and_inactive=False)
@@ -435,3 +443,76 @@ def test_is_tfidf_eligible_extension_normalization():
     assert Database._is_tfidf_eligible_extension("sub\\notes.TXT") is True
     assert Database._is_tfidf_eligible_extension("file.docx") is True
     assert Database._is_tfidf_eligible_extension("sheet.xls") is True
+
+
+def test_migrated_database_init_runs_zero_legacy_purge_table_scans(
+    tmp_path, monkeypatch
+):
+    """Verify already-migrated standalone and app-store databases skip TF-IDF and vector scans in init_db()."""
+    import app.core.db as db_module
+    from app.core.store import STORE_MIGRATIONS, open_store
+
+    forbidden_tables = ("tfidf_doc_terms", "tfidf_vocab", "document_vectors")
+
+    def _trace_init_queries(db_path, migrations=None) -> list[str]:
+        executed_queries: list[str] = []
+        orig_get_db_connection = db_module.get_db_connection
+
+        def tracking_get_db_connection(*args, **kwargs):
+            conn = orig_get_db_connection(*args, **kwargs)
+            conn.set_trace_callback(executed_queries.append)
+            return conn
+
+        monkeypatch.setattr(db_module, "get_db_connection", tracking_get_db_connection)
+        worker = DBWorker()
+        try:
+            if migrations is None:
+                Database(db_path=db_path, worker=worker)
+            else:
+                Database(db_path=db_path, worker=worker, migrations=migrations)
+        finally:
+            worker.stop()
+            monkeypatch.setattr(db_module, "get_db_connection", orig_get_db_connection)
+            clear_connection_cache(only_current_and_inactive=False)
+        return executed_queries
+
+    # 1. Standalone database already at head (v9)
+    standalone_path = tmp_path / "migrated_standalone.db"
+    init_worker = DBWorker()
+    standalone_db = Database(db_path=standalone_path, worker=init_worker)
+    standalone_db.upsert_document(str(tmp_path), "doc1.pdf", "h1", "hello world")
+    standalone_db.upsert_document_vectors(str(tmp_path), [("doc1.pdf", [0.1, 0.2])])
+    init_worker.execute_write(lambda: None)
+    init_worker.stop()
+    clear_connection_cache(only_current_and_inactive=False)
+
+    standalone_queries = _trace_init_queries(standalone_path)
+    forbidden_standalone = [
+        q
+        for q in standalone_queries
+        if any(tbl in str(q).lower() for tbl in forbidden_tables)
+    ]
+    assert forbidden_standalone == [], (
+        f"Expected 0 legacy purge scans on migrated standalone DB, got: {forbidden_standalone}"
+    )
+
+    # 2. App store database already at head (v8)
+    store_dir = tmp_path / "migrated_store"
+    store = open_store(store_dir, legacy_session_root=tmp_path / "no_legacy")
+    store_worker = DBWorker()
+    store_db = store.database(store_worker)
+    store_db.upsert_document(str(tmp_path), "doc2.txt", "h2", "store content")
+    store_db.upsert_document_vectors(str(tmp_path), [("doc2.txt", [0.3, 0.4])])
+    store_worker.execute_write(lambda: None)
+    store_worker.stop()
+    clear_connection_cache(only_current_and_inactive=False)
+
+    store_queries = _trace_init_queries(store.path, migrations=STORE_MIGRATIONS)
+    forbidden_store = [
+        q
+        for q in store_queries
+        if any(tbl in str(q).lower() for tbl in forbidden_tables)
+    ]
+    assert forbidden_store == [], (
+        f"Expected 0 legacy purge scans on migrated app store, got: {forbidden_store}"
+    )

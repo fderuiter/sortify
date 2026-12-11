@@ -160,13 +160,17 @@ def test_shared_plan_helpers_resolve_collect_and_prune() -> None:
 def test_migrations_add_user_verified_target_name_and_preserve_folder_only_semantics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 1. Verify legacy v7 main DB upgrades cleanly to v8
+    # 1. Verify legacy v7 main DB upgrades cleanly to v8 and head version
     raw_main = sqlite3.connect(":memory:")
-    migrate(raw_main, MAIN_DB_MIGRATIONS[:-1], label="main-v7")
+    migrate(raw_main, MAIN_DB_MIGRATIONS[:1], label="main-v7")
     assert raw_main.execute("PRAGMA user_version").fetchone()[0] == 7
     assert "user_verified_target_name" not in table_columns(raw_main, "documents")
-    assert migrate(raw_main, MAIN_DB_MIGRATIONS, label="main-v8") == 8
+    assert migrate(raw_main, MAIN_DB_MIGRATIONS[:2], label="main-v8") == 8
     assert "user_verified_target_name" in table_columns(raw_main, "documents")
+    assert (
+        migrate(raw_main, MAIN_DB_MIGRATIONS, label="main-head")
+        == MAIN_DB_MIGRATIONS[-1].version
+    )
     raw_main.close()
 
     # 2. Verify legacy v4 store upgrades cleanly to v5 and head version

@@ -102,7 +102,10 @@ def test_main_baseline_upgrades_legacy_v6_database(conn):
     conn.execute("PRAGMA user_version = 6")
     conn.commit()
 
-    assert migrate(conn, MAIN_DB_MIGRATIONS, label="main") == 8
+    assert (
+        migrate(conn, MAIN_DB_MIGRATIONS, label="main")
+        == MAIN_DB_MIGRATIONS[-1].version
+    )
 
     assert "rating" in table_columns(conn, "documents")
     assert "user_verified_target_name" in table_columns(conn, "documents")
@@ -153,3 +156,45 @@ def test_sidecar_baselines_create_their_tables(conn, module, attr, table):
     migrations = getattr(importlib.import_module(module), attr)
     assert migrate(conn, migrations, label=module) == migrations[-1].version
     assert table in _tables(conn)
+
+
+def test_purge_migration_failure_rolls_back_and_preserves_prior_version(conn):
+    """A failure during the v8->v9 purge migration rolls back deletions and keeps user_version at 8."""
+    assert migrate(conn, MAIN_DB_MIGRATIONS[:2], label="main-v8") == 8
+    conn.execute(
+        "INSERT INTO tfidf_doc_terms (base_dir, filepath, term, tf) VALUES ('/b', 'voice.mp3', 'audio', 1)"
+    )
+    conn.execute(
+        "INSERT INTO tfidf_vocab (base_dir, term, df) VALUES ('/b', 'audio', 1)"
+    )
+    conn.execute(
+        "INSERT INTO document_vectors (base_dir, filepath, vector) VALUES ('/b', 'doc.txt', '[0.1, 0.2]')"
+    )
+    # Trigger an atomic failure during the second half (vector deletion) after TF-IDF terms were deleted
+    conn.execute(
+        """
+        CREATE TRIGGER fail_vector_delete
+        BEFORE DELETE ON document_vectors
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated vector purge failure');
+        END
+        """
+    )
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="simulated vector purge failure"):
+        migrate(conn, MAIN_DB_MIGRATIONS, label="main-v9")
+
+    assert schema_version(conn) == 8
+    # TF-IDF deletion from the same transaction must have been rolled back
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM tfidf_doc_terms WHERE filepath = 'voice.mp3'"
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        conn.execute("SELECT df FROM tfidf_vocab WHERE term = 'audio'").fetchone()[0]
+        == 1
+    )
+    assert conn.execute("SELECT COUNT(*) FROM document_vectors").fetchone()[0] == 1

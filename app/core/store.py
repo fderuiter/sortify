@@ -17,6 +17,7 @@ from app.core.cache import CacheManager, _cache_db_baseline
 from app.core.db import (
     Database,
     _main_db_baseline,
+    _migrate_purge_legacy_index_and_plaintext_vectors,
     migrate_add_user_verified_target_name,
 )
 from app.core.db_conn import DB_ERRORS, get_db_connection
@@ -87,6 +88,11 @@ STORE_MIGRATIONS = (
     Migration(5, "user_verified_target_name", migrate_add_user_verified_target_name),
     Migration(6, "key_audit_ledger", _migrate_key_audit_ledger),
     Migration(7, "session_summary_meta", _migrate_session_summary_meta),
+    Migration(
+        8,
+        "purge_legacy_index_and_plaintext_vectors",
+        _migrate_purge_legacy_index_and_plaintext_vectors,
+    ),
 )
 
 
