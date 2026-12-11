@@ -1,6 +1,7 @@
 """Local database management for autosorter."""
 
 import contextlib
+import json
 import logging
 import os
 import weakref
@@ -215,6 +216,111 @@ def migrate_add_user_verified_target_name(conn) -> None:
         add_missing_columns(conn, "documents", {"user_verified_target_name": "TEXT"})
 
 
+def _migrate_purge_legacy_index_and_plaintext_vectors(conn) -> None:
+    """One-time purge of non-eligible TF-IDF terms, stale vocab rows, and plaintext vectors."""
+    if table_columns(conn, "tfidf_doc_terms"):
+        has_tfidf_vocab = bool(table_columns(conn, "tfidf_vocab"))
+        invalidated_base_dirs: set[str] = set()
+        indexed_docs = conn.execute(
+            "SELECT DISTINCT base_dir, filepath FROM tfidf_doc_terms"
+        ).fetchall()
+        for b_dir, f_path in indexed_docs:
+            if Database._is_tfidf_eligible_extension(f_path):
+                continue
+            if f_path is None:
+                existing_terms = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT DISTINCT term FROM tfidf_doc_terms "
+                        "WHERE base_dir = ? AND filepath IS NULL",
+                        (b_dir,),
+                    ).fetchall()
+                ]
+                if existing_terms:
+                    conn.execute(
+                        "DELETE FROM tfidf_doc_terms "
+                        "WHERE base_dir = ? AND filepath IS NULL",
+                        (b_dir,),
+                    )
+            else:
+                orig_filepath = f_path
+                norm_filepath = f_path.replace("\\", "/")
+                existing_terms = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT DISTINCT term FROM tfidf_doc_terms "
+                        "WHERE base_dir = ? AND (filepath = ? OR filepath = ?)",
+                        (b_dir, norm_filepath, orig_filepath),
+                    ).fetchall()
+                ]
+                if existing_terms:
+                    conn.execute(
+                        "DELETE FROM tfidf_doc_terms "
+                        "WHERE base_dir = ? AND (filepath = ? OR filepath = ?)",
+                        (b_dir, norm_filepath, orig_filepath),
+                    )
+            if existing_terms:
+                if has_tfidf_vocab:
+                    conn.executemany(
+                        "UPDATE tfidf_vocab SET df = df - 1 "
+                        "WHERE base_dir = ? AND term = ?",
+                        [(b_dir, term) for term in existing_terms],
+                    )
+                if b_dir:
+                    invalidated_base_dirs.add(b_dir)
+
+        if has_tfidf_vocab:
+            conn.execute("DELETE FROM tfidf_vocab WHERE df <= 0")
+        if invalidated_base_dirs and table_columns(conn, "tfidf_matrix_cache"):
+            conn.executemany(
+                "DELETE FROM tfidf_matrix_cache WHERE base_dir = ?",
+                [(b_dir,) for b_dir in invalidated_base_dirs],
+            )
+    elif table_columns(conn, "tfidf_vocab"):
+        conn.execute("DELETE FROM tfidf_vocab WHERE df <= 0")
+
+    if table_columns(conn, "document_vectors"):
+        candidate_rows = conn.execute(
+            """
+            SELECT base_dir, filepath, vector
+            FROM document_vectors
+            WHERE vector IS NOT NULL
+              AND typeof(vector) IN ('text', 'blob')
+              AND substr(
+                  trim(CAST(vector AS TEXT), ' ' || char(9) || char(10) || char(13)),
+                  1,
+                  1
+              ) = '['
+              AND substr(
+                  trim(CAST(vector AS TEXT), ' ' || char(9) || char(10) || char(13)),
+                  -1,
+                  1
+              ) = ']'
+            """
+        ).fetchall()
+        unencrypted_keys: list[tuple[Any, Any]] = []
+        for b_dir, f_path, vector in candidate_rows:
+            text: str | None = None
+            if isinstance(vector, str):
+                text = vector.strip()
+            elif isinstance(vector, bytes):
+                try:
+                    text = vector.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    text = None
+            if text and text.startswith("[") and text.endswith("]"):
+                try:
+                    json.loads(text)
+                except ValueError:
+                    continue
+                unencrypted_keys.append((b_dir, f_path))
+        if unencrypted_keys:
+            conn.executemany(
+                "DELETE FROM document_vectors WHERE base_dir = ? AND filepath = ?",
+                unencrypted_keys,
+            )
+
+
 def _normalize_verified_target_name(target_name: Any) -> str | None:
     """Normalize a user-verified target filename; return None when empty or path-like."""
     if not isinstance(target_name, str):
@@ -233,6 +339,11 @@ def _normalize_verified_target_name(target_name: Any) -> str | None:
 MAIN_DB_MIGRATIONS = (
     Migration(7, "baseline", _main_db_baseline),
     Migration(8, "user_verified_target_name", migrate_add_user_verified_target_name),
+    Migration(
+        9,
+        "purge_legacy_index_and_plaintext_vectors",
+        _migrate_purge_legacy_index_and_plaintext_vectors,
+    ),
 )
 
 
@@ -274,66 +385,6 @@ class Database:
         conn = get_db_connection(self.db_path)
         with conn:
             migrate(conn, self.migrations, label=f"Database {self.db_path}")
-
-            # Purge existing audio-derived or non-eligible index terms from legacy databases
-            try:
-                purge_cursor = conn.cursor()
-                purge_cursor.execute(
-                    "SELECT DISTINCT base_dir, filepath FROM tfidf_doc_terms"
-                )
-                indexed_docs = purge_cursor.fetchall()
-                for b_dir, f_path in indexed_docs:
-                    if not self._is_tfidf_eligible_extension(f_path):
-                        self._update_tfidf_for_document_conn(
-                            conn, b_dir, f_path, None, False
-                        )
-                conn.execute("DELETE FROM tfidf_vocab WHERE df <= 0")
-            except Exception:
-                pass
-
-            # Purge existing unencrypted vector cache on startup to prevent reading insecure data
-            cursor = conn.cursor()
-            try:
-                cursor.execute(
-                    "SELECT base_dir, filepath, vector FROM document_vectors"
-                )
-                rows = cursor.fetchall()
-                unencrypted_keys = []
-                for b_dir, f_path, vector in rows:
-                    if vector:
-                        is_unencrypted = False
-                        if isinstance(vector, str):
-                            stripped = vector.strip()
-                            if stripped.startswith("[") and stripped.endswith("]"):
-                                try:
-                                    import json
-
-                                    _ = json.loads(stripped)
-                                    is_unencrypted = True
-                                except Exception:
-                                    pass
-                        elif isinstance(vector, bytes):
-                            try:
-                                decoded = vector.decode("utf-8").strip()
-                                if decoded.startswith("[") and decoded.endswith("]"):
-                                    import json
-
-                                    _ = json.loads(decoded)
-                                    is_unencrypted = True
-                            except Exception:
-                                pass
-
-                        if is_unencrypted:
-                            unencrypted_keys.append((b_dir, f_path))
-
-                if unencrypted_keys:
-                    for b_dir, f_path in unencrypted_keys:
-                        conn.execute(
-                            "DELETE FROM document_vectors WHERE base_dir = ? AND filepath = ?",
-                            (b_dir, f_path),
-                        )
-            except Exception:
-                pass
 
     def invalidate_cache(self, base_dir: str | None = None):
         """Invalidate the in-memory decrypted documents cache and matrix LRU cache."""
