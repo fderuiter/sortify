@@ -505,14 +505,32 @@ class DaemonIPCServer:
 
         from app.core.daemon import ContinuousWatchdogDaemon
 
-        validate_fn = getattr(self.daemon, "_validate_drop_batch", None)
-        validated_paths, resolved_dest, _errors, coordinator, _ = (
-            validate_fn(path_list, dest_dir=dest_dir, caller_mode="ipc")
-            if callable(validate_fn)
-            else ContinuousWatchdogDaemon._validate_drop_batch(
-                self.daemon, path_list, dest_dir=dest_dir, caller_mode="ipc"
+        validate_fn: Any = getattr(self.daemon, "_validate_drop_batch", None)
+        if callable(validate_fn):
+            bound_validate: Any = validate_fn
+            (
+                validated_paths,
+                resolved_dest,
+                _errors,
+                coordinator,
+                _,
+            ) = await asyncio.to_thread(
+                bound_validate, path_list, dest_dir=dest_dir, caller_mode="ipc"
             )
-        )
+        else:
+            (
+                validated_paths,
+                resolved_dest,
+                _errors,
+                coordinator,
+                _,
+            ) = await asyncio.to_thread(
+                ContinuousWatchdogDaemon._validate_drop_batch,
+                self.daemon,
+                path_list,
+                dest_dir=dest_dir,
+                caller_mode="ipc",
+            )
 
         async def _dispatch_drop(fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
             if hasattr(self.daemon, "_in_sort_thread") and callable(

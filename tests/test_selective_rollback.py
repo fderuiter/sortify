@@ -662,3 +662,71 @@ async def test_rollback_stale_preflight_generation_is_ignored(selective_env):
         assert modal.history_error is None
         assert modal._step_preview_by_id == original_preview
         assert len(modal.all_items) == 3
+
+
+@pytest.mark.anyio
+async def test_rollback_preflight_worker_unmount_and_pruning_race_safe(
+    selective_env, monkeypatch
+):
+    """Completing pre-flight while RollbackConfirmModal is pruning or unmounted must not raise NoMatches."""
+    import threading
+
+    import app.core.session_catalog as sc
+
+    session_id = selective_env["session_id"]
+    history_mgr = selective_env["history_mgr"]
+    session_info = {
+        "session_id": session_id,
+        "base_dir": str(selective_env["base_dir"]),
+        "timestamp": 1234567890,
+        "items": history_mgr.get_session_moves(session_id),
+    }
+
+    started = threading.Event()
+    release = threading.Event()
+    orig_preview = sc.preview_session_rollback
+
+    def _slow_preview(*args, **kwargs):
+        started.set()
+        release.wait(timeout=5.0)
+        return orig_preview(*args, **kwargs)
+
+    monkeypatch.setattr(sc, "preview_session_rollback", _slow_preview)
+
+    app = AutoSorterTUI(settings=AppSettings())
+    async with app.run_test() as pilot:
+        modal = RollbackConfirmModal(session_info=session_info)
+        app.push_screen(modal)
+        await pilot.pause()
+
+        assert started.wait(timeout=5.0)
+        gen = modal._preflight_generation
+
+        # Simulate mid-pruning state (is_mounted still True, _pruning True)
+        modal._pruning = True
+        modal._apply_preflight_result(
+            generation=gen,
+            loaded_items=[],
+            step_map={},
+            history_error=None,
+            load_moves=False,
+            is_initial_load=True,
+        )
+        modal._pruning = False
+
+        # Pop the modal while the background worker is still blocked, then release it
+        app.pop_screen()
+        await pilot.pause()
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # Calling _apply_preflight_result after unmount must also return safely
+        modal._apply_preflight_result(
+            generation=gen,
+            loaded_items=[],
+            step_map={},
+            history_error=None,
+            load_moves=False,
+            is_initial_load=True,
+        )

@@ -891,6 +891,7 @@ class ScanFilter:
         self._compiled_ignored_dirs: tuple[tuple[bool, re.Pattern[str]], ...] = tuple(
             compiled_ignored
         )
+        self._cache_lock = threading.Lock()
         self._plist_bundle_cache: dict[str, bool] = {}
         self._project_sentinel_cache: dict[str, bool] = {}
         self._root_project_sentinel_cache: dict[str, bool] = {}
@@ -1027,12 +1028,12 @@ class ScanFilter:
             return os.path.abspath(expanded)
         return os.path.abspath(os.path.join(eff_base, expanded))
 
-    @staticmethod
     def _probe_cached_dir(
-        dir_abs: str, cache: dict[str, bool], probe: Callable[[str], bool]
+        self, dir_abs: str, cache: dict[str, bool], probe: Callable[[str], bool]
     ) -> bool:
         norm_key = _norm_boundary_path(dir_abs)
-        cached = cache.get(norm_key)
+        with self._cache_lock:
+            cached = cache.get(norm_key)
         if cached is not None:
             return cached
         matched = False
@@ -1041,14 +1042,16 @@ class ScanFilter:
                 matched = bool(probe(dir_abs))
         except OSError:
             matched = False
-        cache[norm_key] = matched
+        with self._cache_lock:
+            cache[norm_key] = matched
         return matched
 
     def _load_sortifyignore_rules(
         self, dir_abs: str
     ) -> tuple[tuple[bool, bool, bool, re.Pattern[str]], ...]:
         norm_key = _norm_boundary_path(dir_abs)
-        cached = self._sortifyignore_cache.get(norm_key)
+        with self._cache_lock:
+            cached = self._sortifyignore_cache.get(norm_key)
         if cached is not None:
             return cached
         rules: list[tuple[bool, bool, bool, re.Pattern[str]]] = []
@@ -1063,7 +1066,8 @@ class ScanFilter:
         except OSError:
             pass
         result = tuple(rules)
-        self._sortifyignore_cache[norm_key] = result
+        with self._cache_lock:
+            self._sortifyignore_cache[norm_key] = result
         return result
 
     def _bundle_exclusion_reason(
