@@ -64,6 +64,7 @@ from app.ui.modals.settings import (
     ConsentRevocationModal,
     ScrubArtifactsModal,
     SettingsModal,
+    UnsavedSettingsModal,
 )
 from app.ui.modals.wizard import WizardModal
 from app.ui.tui import AutoSorterTUI
@@ -410,6 +411,13 @@ CATALOG_REGISTRY: list[dict[str, Any]] = [
         "factory": lambda settings=None: ConsentRevocationModal(
             vector_count=100, cache_size_mb=12.5
         ),
+    },
+    {
+        "id": "unsaved_settings_modal",
+        "name": "Unsaved Settings Modal",
+        "category": "modal",
+        "description": "Modal dialog asking confirmation before discarding unsaved settings edits.",
+        "factory": lambda settings=None: UnsavedSettingsModal(),
     },
     {
         "id": "settings_modal",

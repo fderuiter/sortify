@@ -34,6 +34,10 @@ from app.ui.widgets.labeled_switch import LabeledSwitch
 logger = logging.getLogger(__name__)
 
 _MISSING = object()
+_GEN_STRATEGY_READY_LABEL = "Generative AI (Local GGUF)"
+_GEN_STRATEGY_UNAVAILABLE_LABEL = (
+    "Generative AI (Unavailable — Local GGUF Setup Required)"
+)
 
 _SETTING_KEY_TO_WIDGET_ID: dict[str, str] = {
     "PROTECTED_PATHS": "#input-protected",
@@ -116,14 +120,10 @@ def _get_model_cache_footprint_mb() -> float:
     return get_model_cache_footprint_mb()
 
 
-class _ArtifactConfirmModal(ResponsiveModalScreen[bool]):
-    """Private base confirmation modal for AI artifact scrubbing dialogs."""
+class _ConfirmDialogModal(ResponsiveModalScreen[bool]):
+    """Private base confirmation modal providing shared Esc/confirm/cancel dispatch."""
 
-    MODAL_TITLE: str = ""
-    WARNING_TEXT: str = ""
-    CANCEL_LABEL: str = "Cancel"
     CANCEL_BUTTON_ID: str = "btn-cancel"
-    CONFIRM_LABEL: str = "Confirm"
     CONFIRM_BUTTON_ID: str = "btn-confirm"
 
     BINDINGS = [
@@ -131,6 +131,31 @@ class _ArtifactConfirmModal(ResponsiveModalScreen[bool]):
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
+
+    @on(Button.Pressed)
+    def _on_button_pressed(self, event: Button.Pressed) -> None:
+        """Dispatch confirm or cancel action based on configured button IDs."""
+        if event.button.id == self.CONFIRM_BUTTON_ID:
+            self.action_confirm()
+        elif event.button.id == self.CANCEL_BUTTON_ID:
+            self.action_cancel()
+
+    def action_confirm(self) -> None:
+        """Confirm action and dismiss modal with True."""
+        self.dismiss(True)
+
+    def action_cancel(self) -> None:
+        """Cancel action and dismiss modal with False."""
+        self.dismiss(False)
+
+
+class _ArtifactConfirmModal(_ConfirmDialogModal):
+    """Private base confirmation modal for AI artifact scrubbing dialogs."""
+
+    MODAL_TITLE: str = ""
+    WARNING_TEXT: str = ""
+    CANCEL_LABEL: str = "Cancel"
+    CONFIRM_LABEL: str = "Confirm"
 
     MODAL_CSS = """
     .info-label {
@@ -199,22 +224,6 @@ class _ArtifactConfirmModal(ResponsiveModalScreen[bool]):
                     self.CONFIRM_LABEL, id=self.CONFIRM_BUTTON_ID, variant="error"
                 )
 
-    @on(Button.Pressed)
-    def _on_button_pressed(self, event: Button.Pressed) -> None:
-        """Dispatch confirm or cancel action based on configured button IDs."""
-        if event.button.id == self.CONFIRM_BUTTON_ID:
-            self.action_confirm()
-        elif event.button.id == self.CANCEL_BUTTON_ID:
-            self.action_cancel()
-
-    def action_confirm(self) -> None:
-        """Confirm action and dismiss modal with True."""
-        self.dismiss(True)
-
-    def action_cancel(self) -> None:
-        """Cancel action and dismiss modal with False."""
-        self.dismiss(False)
-
 
 class ScrubArtifactsModal(_ArtifactConfirmModal):
     """Modal dialog for confirming manual scrubbing of AI vector database rows and model cache files."""
@@ -244,6 +253,115 @@ class ConsentRevocationModal(_ArtifactConfirmModal):
     CANCEL_BUTTON_ID = "btn-cancel-revoke"
     CONFIRM_LABEL = "Revoke Consent & Scrub Data"
     CONFIRM_BUTTON_ID = "btn-confirm-revoke"
+
+
+class UnsavedSettingsModal(_ConfirmDialogModal):
+    """Confirmation dialog shown when dismissing SettingsModal with unsaved edits."""
+
+    CANCEL_BUTTON_ID = "btn-keep-editing"
+    CONFIRM_BUTTON_ID = "btn-discard-changes"
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Keep editing", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+    ]
+
+    MODAL_CSS = """
+    UnsavedSettingsModal .modal-box {
+        border: thick $warning;
+        max-width: 68;
+        height: auto;
+    }
+    UnsavedSettingsModal .modal-body {
+        height: auto;
+    }
+    UnsavedSettingsModal .modal-title {
+        color: $warning;
+    }
+    .unsaved-info-label {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        color: $text;
+    }
+    .unsaved-warning-label {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        margin-bottom: 1;
+        color: $warning;
+        text-style: bold;
+    }
+    UnsavedSettingsModal .button-row {
+        dock: none;
+        min-height: 3;
+    }
+    .button-row Button {
+        margin-left: 1;
+    }
+    UnsavedSettingsModal {
+        &.compact .unsaved-info-label {
+            margin-top: 0;
+        }
+        &.compact .unsaved-warning-label {
+            margin-top: 0;
+            margin-bottom: 0;
+        }
+        &.narrow .button-row {
+            layout: grid;
+            grid-size: 1;
+            grid-columns: 1fr;
+        }
+        &.narrow .button-row Button {
+            width: 100%;
+            min-width: 0;
+            margin-left: 0;
+        }
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        """Compose unsaved-changes confirmation modal."""
+        with ModalBox(classes="modal-box"):
+            with Vertical(classes="modal-body"):
+                yield Heading(
+                    "Unsaved Settings Changes", level=1, classes="modal-title"
+                )
+                yield Static(
+                    "You have unsaved edits in Application Settings. "
+                    "Changes made in Model Manager are already saved.",
+                    classes="unsaved-info-label",
+                    id="lbl-unsaved-info",
+                    markup=False,
+                )
+                yield Static(
+                    "Discarding will lose your unapplied form edits.",
+                    classes="unsaved-warning-label",
+                    id="lbl-unsaved-warning",
+                    markup=False,
+                )
+            with Horizontal(classes="button-row"):
+                yield Button(
+                    "Keep Editing",
+                    id=self.CANCEL_BUTTON_ID,
+                    variant="default",
+                )
+                yield Button(
+                    "Discard Changes",
+                    id=self.CONFIRM_BUTTON_ID,
+                    variant="error",
+                )
+
+    def on_mount(self) -> None:
+        """Announce unsaved changes confirmation dialog for screen readers."""
+        super().on_mount()
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#btn-keep-editing", Button).focus()
+        self.announce(
+            "Unsaved settings changes. Choose Keep Editing or Discard Changes.",
+            priority="assertive",
+        )
 
 
 class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
@@ -340,6 +458,11 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         width: 100%;
         color: $warning;
     }
+    .readiness-sync {
+        width: 100%;
+        color: $accent;
+        margin-top: 1;
+    }
     SettingsModal.compact .readiness-panel {
         padding: 0;
         margin-bottom: 0;
@@ -392,6 +515,8 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._ai_assisted_naming_touched: bool = False
         self._syncing_ai_switches: bool = False
         self._pending_programmatic_ai_switch_values: list[bool] = []
+        self._pending_programmatic_consent_switch_values: list[bool] = []
+        self._baseline_snapshot: dict[str, Any] = {}
         self._preserve_hierarchy_promoted_depth: bool = False
         self._syncing_scan_depth_promotion: bool = False
         self._pending_programmatic_scan_depths: list[str] = []
@@ -784,9 +909,9 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         self._last_valid_strategy = "default"
 
                     gen_option_label = (
-                        "Generative AI (Local GGUF)"
+                        _GEN_STRATEGY_READY_LABEL
                         if self._generative_ready
-                        else "Generative AI (Unavailable — Local GGUF Setup Required)"
+                        else _GEN_STRATEGY_UNAVAILABLE_LABEL
                     )
                     yield Heading("Sorting Strategy:", level=2, classes="field-label")
                     options = [
@@ -836,6 +961,14 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         )
                         lbl_guidance.display = bool(gguf_guidance_txt)
                         yield lbl_guidance
+                        lbl_sync = Label(
+                            "",
+                            id="lbl-model-manager-sync",
+                            classes="readiness-sync",
+                            markup=False,
+                        )
+                        lbl_sync.display = False
+                        yield lbl_sync
 
                     yield Label(
                         "Model Inference Threads (1-32):",
@@ -1329,12 +1462,53 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         return onnx_txt, gguf_txt, guidance_txt
 
     def _apply_generative_select_gate(self) -> None:
-        """Disable or enable the 'generative' option inside #select-strategy's OptionList."""
+        """Refresh generative option label and enable/disable it in #select-strategy."""
         from textual.widgets._select import SelectOverlay
 
         try:
             sel = self.query_one("#select-strategy", Select)
             overlay = sel.query_one(SelectOverlay)
+            expected_label = (
+                _GEN_STRATEGY_READY_LABEL
+                if self._generative_ready
+                else _GEN_STRATEGY_UNAVAILABLE_LABEL
+            )
+            raw_options = list(getattr(sel, "_options", []))
+            needs_label_refresh = any(
+                val == "generative" and str(prompt) != expected_label
+                for prompt, val in raw_options
+            )
+            if needs_label_refresh:
+                current_val = sel.value
+                rebuilt_options: list[tuple[Any, Any]] = []
+                for prompt, val in raw_options:
+                    if _is_select_blank(val):
+                        continue
+                    if val == "generative":
+                        rebuilt_options.append((expected_label, val))
+                    else:
+                        rebuilt_options.append((prompt, val))
+                target_val: Any = (
+                    current_val
+                    if not _is_select_blank(current_val)
+                    and any(val == current_val for _p, val in rebuilt_options)
+                    else self._last_valid_strategy
+                )
+                prevent_ctx = (
+                    sel.prevent(Select.Changed)
+                    if hasattr(sel, "prevent")
+                    else contextlib.nullcontext()
+                )
+                self._syncing_strategy_select = True
+                try:
+                    with prevent_ctx:
+                        sel.set_options(rebuilt_options)
+                        if any(val == target_val for _p, val in rebuilt_options):
+                            sel.value = target_val
+                finally:
+                    self._syncing_strategy_select = False
+                overlay = sel.query_one(SelectOverlay)
+
             for idx, (_prompt, val) in enumerate(getattr(sel, "_options", [])):
                 if val == "generative":
                     if self._generative_ready:
@@ -1373,6 +1547,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Focus initial input field on mount and emit announcement."""
         super().on_mount()
         self._apply_generative_select_gate()
+        self._baseline_snapshot = self._capture_settings_snapshot()
         self.query_one("#input-protected", Input).focus(scroll_visible=False)
         self.query_one(".modal-box", ModalBox).scroll_home(
             animate=False, immediate=True
@@ -1587,6 +1762,12 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         ):
             self._pending_programmatic_ai_switch_values.pop(0)
             return
+        if (
+            event.switch.id == "switch-ai-consent"
+            and self._pending_programmatic_consent_switch_values
+            and bool(event.value) == self._pending_programmatic_consent_switch_values[0]
+        ):
+            return
         event_time = getattr(event, "time", None)
         if (
             isinstance(event_time, (int, float))
@@ -1666,6 +1847,14 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Switch.Changed, "#switch-ai-consent")
     def on_ai_consent_changed(self, event: Switch.Changed) -> None:
         """Prompt user confirmation when AI consent switch is toggled off."""
+        if self._syncing_ai_switches:
+            return
+        if (
+            self._pending_programmatic_consent_switch_values
+            and bool(event.value) == self._pending_programmatic_consent_switch_values[0]
+        ):
+            self._pending_programmatic_consent_switch_values.pop(0)
+            return
         if event.value:
             self._staged_consent_revocation = False
             self._set_ai_assisted_switch_enabled(
@@ -2478,12 +2667,149 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self.announce("Saved application settings.")
         self.dismiss(res)
 
-    @on(Button.Pressed, "#btn-cancel")
-    def action_cancel(self) -> None:
-        """Cancel settings modification."""
+    def _snapshot_setting_value(self, key: str, selector: str) -> Any:
+        """Read current UI widget state for a single setting key."""
+        if key == "AUTO_QUARANTINE_RATINGS":
+            crit = self._read_switch_value("#switch-quarantine-critical", default=False)
+            high = self._read_switch_value("#switch-quarantine-high", default=False)
+            return (crit, high)
+        widget = self.query_one(selector)
+        if isinstance(widget, Switch):
+            return bool(widget.value)
+        if isinstance(widget, Select):
+            return _read_select_value(widget, "")
+        if isinstance(widget, Input):
+            return widget.value
+        return getattr(widget, "value", None)
+
+    def _capture_settings_snapshot(
+        self, keys: tuple[str, ...] | list[str] | None = None
+    ) -> dict[str, Any]:
+        """Capture current widget values for all tracked settings (or a subset)."""
+        target_keys = (
+            keys if keys is not None else tuple(_SETTING_KEY_TO_WIDGET_ID.keys())
+        )
+        snapshot: dict[str, Any] = {}
+        for key in target_keys:
+            selector = _SETTING_KEY_TO_WIDGET_ID.get(key)
+            if not selector:
+                continue
+            with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                snapshot[key] = self._snapshot_setting_value(key, selector)
+        return snapshot
+
+    def _has_unsaved_changes(self) -> bool:
+        """Return True when any tracked setting widget differs from the baseline snapshot."""
+        if not self._baseline_snapshot:
+            return False
+        current = self._capture_settings_snapshot(list(self._baseline_snapshot.keys()))
+        return any(
+            current.get(key) != baseline_val
+            for key, baseline_val in self._baseline_snapshot.items()
+            if key in current
+        )
+
+    def _dismiss_cancelled(self) -> None:
+        """Clear staged consent revocation and dismiss SettingsModal with None."""
         self._staged_consent_revocation = False
         self.announce("Cancelled settings modification.")
         self.dismiss(None)
+
+    def _sync_from_model_manager(self, result: dict[str, Any] | None = None) -> None:
+        """Synchronize AI consent, assisted naming, readiness, and strategy state after ModelManagerModal closes."""
+        ai_consent = bool(getattr(self.settings, "AI_CONSENT_GRANTED", False))
+        ai_assisted = bool(
+            ai_consent and getattr(self.settings, "AI_ASSISTED_NAMING", False)
+        )
+        prev_ready = self._generative_ready
+        consent_changed = False
+        assisted_changed = False
+
+        self._staged_consent_revocation = False
+        self._remembered_ai_assisted_val = bool(
+            getattr(self.settings, "AI_ASSISTED_NAMING", False)
+        )
+
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            sw_consent = self.query_one("#switch-ai-consent", Switch)
+            consent_changed = bool(sw_consent.value) != ai_consent
+            if consent_changed:
+                has_prevent = hasattr(sw_consent, "prevent")
+                prevent_ctx = (
+                    sw_consent.prevent(Switch.Changed)
+                    if has_prevent
+                    else contextlib.nullcontext()
+                )
+                self._syncing_ai_switches = True
+                try:
+                    if not has_prevent:
+                        self._pending_programmatic_consent_switch_values.append(
+                            ai_consent
+                        )
+                    with prevent_ctx:
+                        sw_consent.value = ai_consent
+                finally:
+                    self._syncing_ai_switches = False
+
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            sw_assisted = self.query_one("#switch-ai-assisted-naming", Switch)
+            assisted_changed = bool(sw_assisted.value) != ai_assisted or bool(
+                sw_assisted.disabled
+            ) != (not ai_consent)
+        self._set_ai_assisted_switch_enabled(ai_consent, value=ai_assisted)
+
+        self._refresh_ai_readiness_ui()
+        readiness_changed = self._generative_ready != prev_ready
+
+        mm_changed = bool(isinstance(result, dict) and result.get("changed"))
+        any_changed = (
+            mm_changed or consent_changed or assisted_changed or readiness_changed
+        )
+        sync_msg = (
+            "Synced from Model Manager: AI consent and model readiness updated."
+            if any_changed
+            else "Synced from Model Manager: AI consent and model readiness synced."
+        )
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            lbl_sync = self.query_one("#lbl-model-manager-sync", Label)
+            lbl_sync.update(sync_msg)
+            lbl_sync.display = True
+
+        synced_keys = ["AI_CONSENT_GRANTED", "AI_ASSISTED_NAMING"]
+        if isinstance(result, dict):
+            raw_fields = result.get("fields")
+            if isinstance(raw_fields, (list, tuple, set)):
+                for field_name in raw_fields:
+                    if (
+                        isinstance(field_name, str)
+                        and field_name in _SETTING_KEY_TO_WIDGET_ID
+                        and field_name not in synced_keys
+                    ):
+                        synced_keys.append(field_name)
+        if self._baseline_snapshot:
+            self._baseline_snapshot.update(self._capture_settings_snapshot(synced_keys))
+
+        if any_changed and hasattr(self, "announce"):
+            self.announce(sync_msg, priority="polite")
+
+    @on(Button.Pressed, "#btn-cancel")
+    def action_cancel(self) -> None:
+        """Cancel settings modification, prompting confirmation if edits are unsaved."""
+        if not self._has_unsaved_changes() or not (hasattr(self, "app") and self.app):
+            self._dismiss_cancelled()
+            return
+
+        def _on_unsaved_decision(discard: bool | None) -> None:
+            if discard:
+                self._dismiss_cancelled()
+                return
+            if hasattr(self, "announce"):
+                self.announce(
+                    "Returned to application settings with edits intact.",
+                    priority="polite",
+                )
+
+        self.app.push_screen(UnsavedSettingsModal(), _on_unsaved_decision)
 
     @on(Button.Pressed, "#btn-model-mgr")
     def action_open_model_manager(self) -> None:
@@ -2491,5 +2817,5 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if hasattr(self, "app") and self.app:
             self.app.push_screen(
                 ModelManagerModal(self.settings),
-                lambda _res=None: self._refresh_ai_readiness_ui(),
+                self._sync_from_model_manager,
             )
