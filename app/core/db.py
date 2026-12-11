@@ -63,6 +63,16 @@ def _normalize_verified_target_folder(folder: str | None) -> str | None:
     return norm
 
 
+def _filepath_where_clause(filepath: str) -> tuple[str, tuple[str, ...]]:
+    """Build a primary-key indexed SQLite WHERE clause for a normalized filepath."""
+    if "/" in filepath:
+        return (
+            "base_dir = ? AND filepath IN (?, ?)",
+            (filepath, filepath.replace("/", "\\")),
+        )
+    return "base_dir = ? AND filepath = ?", (filepath,)
+
+
 def _main_db_baseline(conn) -> None:
     """Bring a new or pre-migration main database to the schema of version 7.
 
@@ -1561,11 +1571,12 @@ class Database:
     def get_user_verified_target_name(self, base_dir: str, filepath: str) -> str | None:
         """Retrieve the persisted user-verified target filename for a specific document."""
         filepath = filepath.replace("\\", "/")
+        where_clause, fp_params = _filepath_where_clause(filepath)
         conn = get_db_connection(self.db_path)
         with conn:
             cur = conn.execute(
-                "SELECT user_verified_target_name FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                (base_dir, filepath, filepath),
+                f"SELECT user_verified_target_name FROM documents WHERE {where_clause}",
+                (base_dir, *fp_params),
             )
             row = cur.fetchone()
             return _normalize_verified_target_name(row[0]) if row and row[0] else None
@@ -1612,13 +1623,14 @@ class Database:
         """Persist or clear the user-verified target filename for a specific document path."""
         filepath = filepath.replace("\\", "/")
         clean_name = _normalize_verified_target_name(target_name)
+        where_clause, fp_params = _filepath_where_clause(filepath)
 
         def _write() -> None:
             conn = get_db_connection(self.db_path)
             with conn:
                 upd_cur = conn.execute(
-                    "UPDATE documents SET user_verified_target_name = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                    (clean_name, base_dir, filepath, filepath),
+                    f"UPDATE documents SET user_verified_target_name = ? WHERE {where_clause}",
+                    (clean_name, base_dir, *fp_params),
                 )
                 if (
                     upd_cur.rowcount == 0
@@ -1669,7 +1681,6 @@ class Database:
             if target_name is not None
             else None
         )
-        self._populate_cache_if_needed(base_dir)
         with self._cache_lock:
             if self._cached_base_dir == base_dir and self._cached_documents is not None:
                 if hasattr(self._cached_documents, "get") and not isinstance(
@@ -1695,7 +1706,7 @@ class Database:
                     self._cached_documents = new_docs
 
         precomputed_counts = None
-        if target_path:
+        if target_path and self._is_tfidf_eligible_extension(filepath):
             try:
                 doc = self.get_document(base_dir, filepath)
                 if doc and doc.get("extracted_text"):
@@ -1705,24 +1716,28 @@ class Database:
             except Exception:
                 pass
 
+        where_clause, fp_params = _filepath_where_clause(filepath)
+        inserted_missing = False
+        inserted_f_hash: str | None = None
+
         def _write():
+            nonlocal inserted_missing, inserted_f_hash
             conn = get_db_connection(self.db_path)
-            inserted_missing = False
             with conn:
                 if target_name is not None:
                     upd_cur = conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                        (target_path, clean_target_name, base_dir, filepath, filepath),
+                        f"UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = ? WHERE {where_clause}",
+                        (target_path, clean_target_name, base_dir, *fp_params),
                     )
                 elif raw_target_is_clear:
                     upd_cur = conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = NULL WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                        (target_path, base_dir, filepath, filepath),
+                        f"UPDATE documents SET user_verified_target_path = ?, user_verified_target_name = NULL WHERE {where_clause}",
+                        (target_path, base_dir, *fp_params),
                     )
                 else:
                     upd_cur = conn.execute(
-                        "UPDATE documents SET user_verified_target_path = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                        (target_path, base_dir, filepath, filepath),
+                        f"UPDATE documents SET user_verified_target_path = ? WHERE {where_clause}",
+                        (target_path, base_dir, *fp_params),
                     )
                 if (
                     upd_cur.rowcount == 0
@@ -1756,6 +1771,7 @@ class Database:
                         """,
                         (base_dir, filepath, f_hash, target_path, clean_target_name),
                     )
+                    inserted_f_hash = f_hash
                     inserted_missing = True
                 self._update_tfidf_on_verified_target_change(
                     conn,
@@ -1764,10 +1780,26 @@ class Database:
                     target_path,
                     term_counts=precomputed_counts,
                 )
-            if inserted_missing:
-                self.invalidate_cache(base_dir)
 
         self.worker.execute_write(_write)
+        if inserted_missing:
+            with self._cache_lock:
+                if (
+                    self._cached_base_dir == base_dir
+                    and self._cached_documents is not None
+                ):
+                    doc_tuple = (filepath, None, inserted_f_hash, target_path)
+                    if hasattr(
+                        self._cached_documents, "__setitem__"
+                    ) and not isinstance(self._cached_documents, list):
+                        self._cached_documents[filepath] = doc_tuple
+                    elif isinstance(self._cached_documents, list):
+                        for i, r in enumerate(self._cached_documents):
+                            if r[0] == filepath or r[0].replace("\\", "/") == filepath:
+                                self._cached_documents[i] = doc_tuple
+                                break
+                        else:
+                            self._cached_documents.append(doc_tuple)
 
     @staticmethod
     def _is_tfidf_eligible_extension(filepath: str) -> bool:
@@ -2447,9 +2479,10 @@ class Database:
                         base_remove.add(prev_state[1])
                 dirty_matrix_base_dirs.add(base_dir)
 
+                where_clause, fp_params = _filepath_where_clause(del_filepath)
                 conn.execute(
-                    "DELETE FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                    (base_dir, del_filepath, del_filepath),
+                    f"DELETE FROM documents WHERE {where_clause}",
+                    (base_dir, *fp_params),
                 )
                 base_vt.pop(del_filepath, None)
                 del_hash = base_hash.pop(del_filepath, None)
