@@ -135,7 +135,6 @@ convention = "numpy"
 # Exception-handling baseline for #783: files that predate the rule, ratcheted
 # by scripts/check_ruff_exception_ceilings.py. Lower ceilings or delete entries
 # as files are cleaned up; never add wildcards or new files.
-".agents/skills/run-sortify/driver.py" = ["BLE001"]
 "app/core/analyzer_strategies.py" = ["BLE001", "S110", "SIM105"]
 "app/core/db.py" = ["BLE001", "S110", "SIM105"]
 "app/core/db_conn.py" = ["BLE001", "S110", "SIM105"]
@@ -302,7 +301,6 @@ show_missing = true
 # across app/, scripts/, and .agents/, enforced by
 # scripts/check_ruff_exception_ceilings.py. Unlisted files must have 0 violations.
 [tool.sortify.ruff-exception-ceilings]
-".agents/skills/run-sortify/driver.py" = 1
 "app/core/analyzer_strategies.py" = 61
 "app/core/db.py" = 44
 "app/core/db_conn.py" = 32
