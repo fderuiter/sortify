@@ -2268,8 +2268,9 @@ class DropBatchCoordinator:
         conflict_policy: str | None = None,
         item_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> DropBatchPlan:
-        """Apply conflict policy, folder overrides, and exclusions onto planned nodes and re-verify."""
+        """Apply conflict policy, folder/filename overrides, and exclusions onto planned nodes and re-verify."""
         from app.core.mover import is_subpath_or_equal
+        from app.core.path_utils import is_valid_name
         from app.core.scanner import ScanFilter
 
         scan_filter = ScanFilter.from_settings(settings=self.settings)
@@ -2290,7 +2291,11 @@ class DropBatchCoordinator:
                 if not isinstance(spec, dict):
                     continue
                 norm_key = os.path.normcase(os.path.abspath(str(raw_key)))
-                target_item = by_id.get(norm_key) or by_src.get(str(raw_key))
+                target_item = (
+                    by_id.get(str(raw_key))
+                    or by_id.get(norm_key)
+                    or by_src.get(str(raw_key))
+                )
                 if target_item is None:
                     continue
                 node = target_item.node_ref
@@ -2323,6 +2328,11 @@ class DropBatchCoordinator:
                         if os.path.isabs(raw_folder):
                             resolved_folder = os.path.normpath(raw_folder)
                         else:
+                            for seg in parts:
+                                if not is_valid_name(seg):
+                                    raise ValueError(
+                                        f"Folder override '{raw_folder}' contains invalid segment '{seg}'."
+                                    )
                             resolved_folder = os.path.normpath(
                                 os.path.join(target_item.dest_base_dir, *parts)
                             )
@@ -2337,6 +2347,48 @@ class DropBatchCoordinator:
                             f"Folder override '{resolved_folder}' is a protected path."
                         )
                     node["destination_override"] = resolved_folder
+                if "target_filename" in spec and spec["target_filename"] is not None:
+                    raw_fn = str(spec["target_filename"]).strip()
+                    if not raw_fn:
+                        raise ValueError("Filename override cannot be empty.")
+                    if (
+                        "/" in raw_fn
+                        or "\\" in raw_fn
+                        or raw_fn in (".", "..")
+                        or (
+                            len(raw_fn) >= 2
+                            and raw_fn[1] == ":"
+                            and raw_fn[0].isalpha()
+                        )
+                    ):
+                        raise ValueError(
+                            f"Filename override '{raw_fn}' cannot contain path separators or parent traversal."
+                        )
+                    if not is_valid_name(raw_fn):
+                        raise ValueError(
+                            f"Filename override '{raw_fn}' contains invalid characters or a reserved name."
+                        )
+                    eff_dest_override = node.get("destination_override")
+                    if eff_dest_override:
+                        eff_dest_dir = os.path.normpath(str(eff_dest_override))
+                    else:
+                        eff_dest_dir = os.path.normpath(
+                            os.path.dirname(target_item.dest_path)
+                        )
+                    resolved_dest = os.path.normpath(os.path.join(eff_dest_dir, raw_fn))
+                    if not is_subpath_or_equal(
+                        resolved_dest, target_item.dest_base_dir
+                    ):
+                        raise ValueError(
+                            f"Filename override '{raw_fn}' escapes base directory '{target_item.dest_base_dir}'."
+                        )
+                    if scan_filter.is_protected(resolved_dest):
+                        raise PermissionError(
+                            f"Filename override '{resolved_dest}' is a protected path."
+                        )
+                    node["target_filename"] = raw_fn
+                    node["confirmed"] = True
+                    node["rename_source"] = "Manual"
 
         return self.refresh_verification(batch_plan)
 

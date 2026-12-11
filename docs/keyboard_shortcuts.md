@@ -35,6 +35,18 @@ Press `?` or `F1` in the app to see these shortcuts.
 | `UP` | Move selection up |
 | `Down` | Move selection down |
 
+### Drop Plan Confirm
+
+| Keys | Action |
+|---|---|
+| `Space` | Select row |
+| `a` | Select all |
+| `c` | Clear selection |
+| `x` | Exclude |
+| `f` | Folder |
+| `r` | Rename |
+| `p` | Policy |
+
 ### History
 
 | Keys | Action |
