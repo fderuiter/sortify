@@ -2108,11 +2108,11 @@ usage: smart-autosorter rules [-h]
                               [--defer-model-download]
                               [--prefetch-without-runtime] [--skip-wizard]
                               [--non-interactive] [--folder FOLDER]
-                              {import,export,templates,list,add,remove,enable,disable}
+                              {import,export,templates,test,list,add,remove,enable,disable}
                               ...
 
 positional arguments:
-  {import,export,templates,list,add,remove,enable,disable}
+  {import,export,templates,test,list,add,remove,enable,disable}
                         Rule management subcommands
     import              Parse, preview, and merge external rule packages into
                         Sortify settings
@@ -2120,6 +2120,8 @@ positional arguments:
                         JSON, Hazel, or DropIt INI
     templates           List, preview, and stage built-in starter rule
                         template packs
+    test                Test a file or directory against active routing rules
+                        without modifying files
     list                List active and disabled rules in global or folder-
                         scoped settings
     add                 Add or update a keyword, learned, extension, or policy
@@ -2435,6 +2437,55 @@ options:
   --disabled            Stage new template rules disabled for review (default)
   --enable, --enabled   Activate newly applied template rules immediately
                         instead of staging disabled
+```
+
+###### `rules test`
+```text
+usage: smart-autosorter rules test [-h]
+                                   [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                   [--create-profile] [-q] [--no-color]
+                                   [--json] [--tui] [--interactive]
+                                   [--accept-ai-consent | --decline-ai-consent]
+                                   [--defer-model-download]
+                                   [--prefetch-without-runtime]
+                                   [--skip-wizard] [--non-interactive]
+                                   [--folder FOLDER] [--all-matches]
+                                   PATH
+
+positional arguments:
+  PATH                  File or directory path to test against active routing
+                        rules
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Optional path to a specific Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --folder FOLDER       Scope rule operation to a specific target directory
+  --all-matches         Display full details for all shadowed/runner-up
+                        matching rules and nested clauses
 ```
 
 ###### `rules list`

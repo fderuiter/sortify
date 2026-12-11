@@ -123,24 +123,34 @@ def simulate_corpus_classification(
         - staged_disabled: bool
         - from_selected_pack: bool
     """
-    from app.core.policy_engine import PolicyEngine
+    from types import SimpleNamespace
+
+    from app.core.metadata import explain_file_routing
     from app.core.rule_templates import get_starter_template_by_id
 
     keyword_rules: dict[str, str] = {}
+    learned_rules: dict[str, str] = {}
     policies: list[dict[str, Any]] = []
     extension_categories: dict[str, list[str]] = {}
     pack_keyword_keys: set[str] = set()
-    pack_policy_ids: set[int] = set()
+    pack_policy_indices: set[int] = set()
     pack_ext_pairs: set[tuple[str, str]] = set()
 
     # Load base rules from settings if provided
     if settings is not None:
+        raw_learned = getattr(settings, "LEARNED_RULES", None)
+        if isinstance(raw_learned, dict) and raw_learned:
+            learned_rules.update(raw_learned)
         raw_kw = getattr(settings, "KEYWORD_RULES", None)
         if isinstance(raw_kw, dict) and raw_kw:
             keyword_rules.update(raw_kw)
         raw_policies = getattr(settings, "POLICIES", None)
         if raw_policies:
-            policies.extend([dict(p) for p in raw_policies])
+            for p in raw_policies:
+                if isinstance(p, dict):
+                    policies.append(dict(p))
+                elif hasattr(p, "model_dump"):
+                    policies.append(p.model_dump())
         raw_ext_cats = getattr(settings, "EXTENSION_CATEGORIES", None)
         if isinstance(raw_ext_cats, dict):
             for cat, exts in raw_ext_cats.items():
@@ -159,8 +169,8 @@ def simulate_corpus_classification(
                 for policy in pack.policies:
                     if policy not in policies:
                         copied_policy = dict(policy)
+                        pack_policy_indices.add(len(policies))
                         policies.append(copied_policy)
-                        pack_policy_ids.add(id(copied_policy))
                 for cat, exts in pack.extension_categories.items():
                     if isinstance(exts, (list, tuple, set)):
                         cat_key = str(cat)
@@ -172,7 +182,12 @@ def simulate_corpus_classification(
                                 pack_ext_pairs.add((cat_key, ext_low))
                         extension_categories[cat_key] = merged_exts
 
-    sorted_policies = PolicyEngine.sort_policies(policies)
+    sim_settings = SimpleNamespace(
+        POLICIES=policies,
+        LEARNED_RULES=learned_rules,
+        KEYWORD_RULES=keyword_rules,
+        EXTENSION_CATEGORIES=extension_categories,
+    )
     sample_items = get_sample_corpus_items()
     results: dict[str, dict[str, Any]] = {}
 
@@ -183,109 +198,79 @@ def simulate_corpus_classification(
         confidence = 0.0
         from_selected_pack = False
 
-        # 1. Evaluate compliance policies (highest priority)
-        matched_policy = None
-        for policy in sorted_policies:
-            if PolicyEngine.match_policy(policy, filename, content, None):
-                matched_policy = policy
-                break
+        exp = explain_file_routing(
+            filename,
+            sim_settings,
+            doc_text=content,
+            extract_text=False,
+            check_extension_categories=True,
+            include_default_extension_categories=False,
+        )
 
-        if matched_policy:
-            raw_target = str(matched_policy.get("target_path", "Compliance"))
+        if exp.matched and exp.winning_rule is not None:
+            winner = exp.winning_rule
+            raw_target = str(winner.target_path or "Compliance")
             category = raw_target.split("/")[0] if "/" in raw_target else raw_target
             target_path = (
                 raw_target
                 if raw_target.endswith(filename)
                 else os.path.join(raw_target, filename)
             )
-            expr = matched_policy.get("expression", "policy")
-            matched_rule = f"Policy ({expr})"
-            confidence = 0.95
-            from_selected_pack = id(matched_policy) in pack_policy_ids
+            if winner.rule_kind == "policy":
+                matched_rule = f"Policy ({winner.rule_label})"
+                confidence = 0.95
+                from_selected_pack = winner.policy_index in pack_policy_indices
+            elif winner.rule_kind == "learned":
+                matched_rule = f"Learned ({winner.rule_label})"
+                confidence = 0.92
+                from_selected_pack = False
+            elif winner.rule_kind == "keyword":
+                matched_rule = f"Keyword ({winner.rule_label})"
+                confidence = 0.88
+                from_selected_pack = winner.rule_key in pack_keyword_keys
+            elif winner.rule_kind == "extension":
+                ext = os.path.splitext(filename.lower())[1]
+                ext_no_dot = ext.lstrip(".")
+                matched_rule = f"Extension ({winner.rule_label})"
+                confidence = 0.85
+                from_selected_pack = (
+                    raw_target,
+                    ext,
+                ) in pack_ext_pairs or (
+                    raw_target,
+                    ext_no_dot,
+                ) in pack_ext_pairs
         else:
-            # 2. Evaluate keyword rules
-            matched_kw = None
-            matched_folder = None
+            # Fallback semantic heuristics when no deterministic rule matched
             content_lower = content.lower() if content else ""
             filename_lower = filename.lower()
-
-            for kw, folder in keyword_rules.items():
-                kw_lower = str(kw).lower()
-                if kw_lower and (
-                    kw_lower in filename_lower or kw_lower in content_lower
-                ):
-                    matched_kw = kw
-                    matched_folder = folder
-                    break
-
-            if matched_kw and matched_folder:
-                category = (
-                    matched_folder.split("/")[0]
-                    if "/" in matched_folder
-                    else matched_folder
-                )
-                target_path = (
-                    matched_folder
-                    if matched_folder.endswith(filename)
-                    else os.path.join(matched_folder, filename)
-                )
-                matched_rule = f"Keyword ({matched_kw})"
-                confidence = 0.88
-                from_selected_pack = matched_kw in pack_keyword_keys
-            else:
-                # 3. Evaluate configured extension category mappings
-                ext = os.path.splitext(filename_lower)[1]
-                ext_no_dot = ext.lstrip(".")
-                matched_ext_folder = None
-                if ext:
-                    for cat_folder, ext_list in extension_categories.items():
-                        if ext in ext_list or ext_no_dot in ext_list:
-                            matched_ext_folder = cat_folder
-                            break
-                if matched_ext_folder:
-                    category = (
-                        matched_ext_folder.split("/")[0]
-                        if "/" in matched_ext_folder
-                        else matched_ext_folder
-                    )
-                    target_path = os.path.join(matched_ext_folder, filename)
-                    matched_rule = f"Extension ({ext})"
-                    confidence = 0.85
-                    from_selected_pack = (
-                        matched_ext_folder,
-                        ext,
-                    ) in pack_ext_pairs or (
-                        matched_ext_folder,
-                        ext_no_dot,
-                    ) in pack_ext_pairs
-                # 4. Fallback semantic heuristics
-                elif (
-                    "finance" in filename_lower
-                    or "finance" in content_lower
-                    or "money" in content_lower
-                ):
-                    category = "Financial"
-                    target_path = f"Financial/Invoices/{filename}"
-                    confidence = 0.75
-                    matched_rule = "Semantic (finance)"
-                elif (
-                    "tech" in filename_lower
-                    or "software" in content_lower
-                    or "computer" in content_lower
-                ):
-                    category = "Technology"
-                    target_path = f"Technology/Notes/{filename}"
-                    confidence = 0.75
-                    matched_rule = "Semantic (technology)"
-                elif (
-                    "health" in filename_lower
-                    or "medical" in content_lower
-                    or "doctor" in content_lower
-                ):
-                    category = "Medical"
-                    target_path = f"Medical/Records/{filename}"
-                    confidence = 0.75
-                    matched_rule = "Semantic (medical)"
+            if (
+                "finance" in filename_lower
+                or "finance" in content_lower
+                or "money" in content_lower
+            ):
+                category = "Financial"
+                target_path = f"Financial/Invoices/{filename}"
+                confidence = 0.75
+                matched_rule = "Semantic (finance)"
+            elif (
+                "tech" in filename_lower
+                or "software" in content_lower
+                or "computer" in content_lower
+            ):
+                category = "Technology"
+                target_path = f"Technology/Notes/{filename}"
+                confidence = 0.75
+                matched_rule = "Semantic (technology)"
+            elif (
+                "health" in filename_lower
+                or "medical" in content_lower
+                or "doctor" in content_lower
+            ):
+                category = "Medical"
+                target_path = f"Medical/Records/{filename}"
+                confidence = 0.75
+                matched_rule = "Semantic (medical)"
 
         is_staged = bool(stage_disabled and from_selected_pack)
         if is_staged:

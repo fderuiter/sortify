@@ -6,11 +6,21 @@ import mimetypes
 import os
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from app.core.extractor import get_file_hash
 from app.core.extractor_strategies import registry
-from app.core.policy_engine import PolicyEngine, is_pre_learned_policy
+from app.core.network_guard import block_external_network
+from app.core.policy_engine import (
+    PolicyClauseTrace,
+    PolicyEngine,
+    _extract_observed_snippet,
+    _LazyFileAttributes,
+    is_pre_learned_policy,
+    sanitize_observed_value,
+)
 from app.core.progress import emit_progress
 from app.core.rule_scopes import resolve_scoped_settings
 
@@ -612,6 +622,466 @@ def evaluate_static_file_routing(
             halt_evaluation = True
 
     return matched_target, matched_action, halt_evaluation
+
+
+@dataclass
+class RuleMatchCandidate:
+    """Single matching rule candidate captured during five-tier routing explanation."""
+
+    tier: (
+        str  # "pre_learned", "learned", "post_learned", "keyword", "extension_category"
+    )
+    rule_kind: str  # "policy", "learned", "keyword", "extension"
+    rule_label: str
+    target_path: str | None
+    action: str | None = None
+    priority: int = 0
+    halting: bool = False
+    policy_index: int | None = None
+    rule_key: str | None = None
+    is_draft: bool = False
+    blocked_by_halt: bool = False
+    clauses: list[PolicyClauseTrace] = field(default_factory=list)
+    rule_dict: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this match candidate to a JSON-compatible dictionary."""
+        data: dict[str, Any] = {
+            "tier": self.tier,
+            "rule_kind": self.rule_kind,
+            "rule_label": self.rule_label,
+            "target_path": self.target_path,
+            "action": self.action,
+            "priority": self.priority,
+            "halting": self.halting,
+            "clauses": [c.to_dict() for c in self.clauses],
+        }
+        if self.policy_index is not None:
+            data["policy_index"] = self.policy_index
+        if self.rule_key is not None:
+            data["rule_key"] = self.rule_key
+        if self.is_draft:
+            data["is_draft"] = True
+        if self.blocked_by_halt:
+            data["blocked_by_halt"] = True
+        return data
+
+
+@dataclass
+class FileRoutingExplanation:
+    """Complete offline explanation of how a file routes through Sortify's five rule tiers."""
+
+    file_path: str
+    scope: str
+    matched: bool
+    winning_tier: str | None = None
+    winning_rule: RuleMatchCandidate | None = None
+    target_path: str | None = None
+    action: str | None = None
+    halted: bool = False
+    halted_by: str | None = None
+    shadowed_matches: list[RuleMatchCandidate] = field(default_factory=list)
+    clauses: list[PolicyClauseTrace] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this routing explanation to a JSON-compatible dictionary."""
+        return {
+            "file_path": sanitize_observed_value(self.file_path, max_len=260),
+            "scope": sanitize_observed_value(self.scope, max_len=260),
+            "matched": self.matched,
+            "winning_tier": self.winning_tier,
+            "winning_rule": (
+                self.winning_rule.to_dict() if self.winning_rule is not None else None
+            ),
+            "target_path": self.target_path,
+            "action": self.action,
+            "halted": self.halted,
+            "halted_by": self.halted_by,
+            "shadowed_matches": [m.to_dict() for m in self.shadowed_matches],
+            "clauses": [c.to_dict() for c in self.clauses],
+        }
+
+
+def _match_user_extension_category(
+    item: str, settings: object
+) -> tuple[str | None, str | None, str | None]:
+    """Return ``(target_folder, matched_ext, rule_key)`` from user ``EXTENSION_CATEGORIES``."""
+    candidate_exts = _iter_candidate_extensions(item)
+    if not candidate_exts:
+        return None, None, None
+    ext_categories = getattr(settings, "EXTENSION_CATEGORIES", {})
+    if not isinstance(ext_categories, dict):
+        return None, None, None
+    for cand_ext in candidate_exts:
+        cand_no_dot = cand_ext.lstrip(".")
+        if cand_ext in ext_categories and isinstance(ext_categories[cand_ext], str):
+            return ext_categories[cand_ext], cand_ext, cand_ext
+        if cand_no_dot in ext_categories and isinstance(
+            ext_categories[cand_no_dot], str
+        ):
+            return ext_categories[cand_no_dot], cand_ext, cand_no_dot
+        for cat_folder, ext_list in ext_categories.items():
+            if not isinstance(cat_folder, str):
+                continue
+            if _match_extension_in_collection(cand_ext, cand_no_dot, ext_list):
+                return cat_folder, cand_ext, cat_folder
+            if isinstance(ext_list, dict):
+                for sub_folder, sub_exts in ext_list.items():
+                    if isinstance(sub_folder, str) and _match_extension_in_collection(
+                        cand_ext, cand_no_dot, sub_exts
+                    ):
+                        return (
+                            f"{cat_folder.rstrip('/')}/{sub_folder.lstrip('/')}",
+                            cand_ext,
+                            cat_folder,
+                        )
+    return None, None, None
+
+
+def _format_policy_rule_label(pol: dict[str, Any]) -> str:
+    """Format a concise human-readable label for a policy rule."""
+    expr = str(pol.get("expression") or "").strip()
+    if expr:
+        return expr
+    p_type = str(pol.get("type") or "policy").strip()
+    action = str(pol.get("action") or "").strip()
+    return f"{p_type}:{action}" if action else p_type
+
+
+def explain_file_routing(
+    file_path: str,
+    settings: object,
+    *,
+    folder: str | None = None,
+    doc_text: str | None = None,
+    status_match: str | None = None,
+    abs_file_path: str | None = None,
+    extract_text: bool = True,
+    db: Any = None,
+    base_dir: str | None = None,
+    check_extension_categories: bool = True,
+    include_default_extension_categories: bool = True,
+    defer_content_inspection: bool = False,
+    now: datetime | None = None,
+    is_duplicate: bool = False,
+) -> FileRoutingExplanation:
+    """Explain how a file routes through Sortify's five-tier precedence stack offline.
+
+    Mirrors runtime routing precedence in ``app/core/metadata.py``:
+    1. ``pre_learned`` policies (sorted by priority descending)
+    2. ``LEARNED_RULES``
+    3. ``post_learned`` policies (sorted by priority descending)
+    4. ``KEYWORD_RULES``
+    5. ``EXTENSION_CATEGORIES`` (user-configured and optional built-in/MIME defaults)
+
+    Runs completely offline inside :func:`block_external_network` without moving,
+    renaming, or mutating any files on disk.
+    """
+    with block_external_network("rule routing explanation"):
+        scoped_settings = (
+            resolve_scoped_settings(settings, folder, fallback_to_global=True)
+            if folder
+            else settings
+        )
+        scope_label = folder if folder else "global"
+
+        fp_str = str(file_path or "")
+        clean_fp = fp_str.split("::", 1)[1] if "::" in fp_str else fp_str
+        basename_raw = os.path.basename(clean_fp)
+        fn_lower = basename_raw.lower()
+        _, ext = os.path.splitext(clean_fp)
+        is_supported = registry.is_supported(ext)
+
+        resolved_abs: str | None = abs_file_path
+        if resolved_abs is None:
+            if fp_str and os.path.isfile(fp_str):
+                resolved_abs = os.path.abspath(fp_str)
+            elif folder and clean_fp:
+                cand_abs = os.path.abspath(os.path.join(folder, clean_fp))
+                if os.path.isfile(cand_abs):
+                    resolved_abs = cand_abs
+            elif base_dir and clean_fp:
+                cand_abs = os.path.abspath(os.path.join(base_dir, clean_fp))
+                if os.path.isfile(cand_abs):
+                    resolved_abs = cand_abs
+
+        # Resolve document text and status tag offline
+        resolved_status = status_match
+        if doc_text is not None:
+            resolved_text = str(doc_text)
+        elif defer_content_inspection:
+            resolved_text = ""
+            if resolved_status is None:
+                resolved_status = (
+                    "[STATUS:STATIC]" if is_supported else "[STATUS:UNSUPPORTED]"
+                )
+        elif extract_text and resolved_abs and os.path.isfile(resolved_abs):
+            from app.core.extractor import _read_preview_text_offline
+
+            raw_text, _src = _read_preview_text_offline(
+                resolved_abs,
+                settings=scoped_settings,
+                db=db,
+                base_dir=folder or base_dir,
+                fast_preview=True,
+            )
+            resolved_text = raw_text or ""
+            if resolved_status is None and resolved_text:
+                status_re = re.match(r"^\[STATUS:(.*?)\]$", resolved_text.strip())
+                if status_re:
+                    resolved_status = status_re.group(0)
+        else:
+            resolved_text = ""
+
+        has_extracted_text = not bool(resolved_status)
+        is_static = PolicyEngine.is_static_status(resolved_status)
+        attrs = _LazyFileAttributes(resolved_abs)
+
+        # Partition policies with original settings indices preserved
+        raw_policies = (
+            getattr(scoped_settings, "POLICIES", []) if scoped_settings else []
+        )
+        indexed_policies: list[tuple[int, dict[str, Any]]] = []
+        if isinstance(raw_policies, (list, tuple)):
+            for idx, pol in enumerate(raw_policies):
+                if isinstance(pol, dict):
+                    indexed_policies.append((idx, pol))
+                elif hasattr(pol, "model_dump"):
+                    indexed_policies.append((idx, pol.model_dump()))
+
+        sorted_indexed = sorted(
+            indexed_policies,
+            key=lambda item: int(item[1].get("priority", 0) or 0),
+            reverse=True,
+        )
+        pre_learned_pols = [
+            item for item in sorted_indexed if is_pre_learned_policy(item[1])
+        ]
+        post_learned_pols = [
+            item for item in sorted_indexed if not is_pre_learned_policy(item[1])
+        ]
+
+        winner: RuleMatchCandidate | None = None
+        halted = False
+        halted_by: str | None = None
+        shadowed: list[RuleMatchCandidate] = []
+
+        def _record_candidate(cand: RuleMatchCandidate) -> None:
+            nonlocal winner
+            if winner is None and not halted:
+                winner = cand
+            else:
+                if halted and winner is None:
+                    cand.blocked_by_halt = True
+                shadowed.append(cand)
+
+        def _evaluate_policy_tier(
+            tier_name: str, tier_policies: list[tuple[int, dict[str, Any]]]
+        ) -> None:
+            nonlocal halted, halted_by
+            for pol_idx, pol in tier_policies:
+                if pol.get("enabled", True) is False:
+                    continue
+                exp = PolicyEngine.explain_policy(
+                    pol,
+                    fp_str,
+                    resolved_text,
+                    resolved_status,
+                    abs_file_path=resolved_abs,
+                    now=now,
+                    _attrs=attrs,
+                    is_duplicate=is_duplicate,
+                )
+                raw_t = pol.get("target_path")
+                raw_a = pol.get("action")
+                m_target = str(raw_t) if raw_t else None
+                valid_action = (
+                    str(raw_a).strip()
+                    if raw_a and PolicyEngine.validate_policy_action(str(raw_a))
+                    else None
+                )
+                if exp.matched and (m_target or valid_action):
+                    cand = RuleMatchCandidate(
+                        tier=tier_name,
+                        rule_kind="policy",
+                        rule_label=_format_policy_rule_label(pol),
+                        target_path=m_target,
+                        action=valid_action,
+                        priority=int(pol.get("priority", 0) or 0),
+                        halting=bool(pol.get("halting", False)),
+                        policy_index=pol_idx,
+                        is_draft=bool(pol.get("_is_draft", False)),
+                        clauses=exp.clauses,
+                        rule_dict=pol,
+                    )
+                    _record_candidate(cand)
+                else:
+                    if winner is None and not halted:
+                        is_halting = bool(pol.get("halting", False))
+                        if is_halting or (
+                            is_static
+                            and defer_content_inspection
+                            and is_supported
+                            and PolicyEngine.rule_inspects_content(pol)
+                        ):
+                            halted = True
+                            halted_by = _format_policy_rule_label(pol)
+
+        # Tier 1: pre_learned policies
+        _evaluate_policy_tier("pre_learned", pre_learned_pols)
+
+        # Tier 2: LEARNED_RULES
+        learned_rules = (
+            getattr(scoped_settings, "LEARNED_RULES", {}) if scoped_settings else {}
+        )
+        if isinstance(learned_rules, dict) and learned_rules:
+            for kw, target_folder in learned_rules.items():
+                kw_str = str(kw)
+                if not kw_str.strip() or not target_folder:
+                    continue
+                if matches_learned_rule_pattern(kw_str, fn_lower):
+                    _record_candidate(
+                        RuleMatchCandidate(
+                            tier="learned",
+                            rule_kind="learned",
+                            rule_label=kw_str,
+                            target_path=str(target_folder),
+                            priority=90,
+                            rule_key=kw_str,
+                            clauses=[
+                                PolicyClauseTrace(
+                                    node_type="clause",
+                                    field="name",
+                                    operator="learned_pattern",
+                                    expected=kw_str,
+                                    negate=False,
+                                    raw_matched=True,
+                                    matched=True,
+                                    observed=sanitize_observed_value(basename_raw),
+                                )
+                            ],
+                        )
+                    )
+
+        # Tier 3: post_learned policies
+        _evaluate_policy_tier("post_learned", post_learned_pols)
+
+        # Tier 4: KEYWORD_RULES
+        kw_rules = (
+            getattr(scoped_settings, "KEYWORD_RULES", {}) if scoped_settings else {}
+        )
+        if isinstance(kw_rules, dict) and kw_rules:
+            doc_lower = resolved_text.lower() if resolved_text else ""
+            text_to_search = (
+                f"{fn_lower} {doc_lower}" if has_extracted_text else fn_lower
+            )
+            for kw, target_folder in kw_rules.items():
+                kw_str = str(kw)
+                if not kw_str.strip() or not target_folder:
+                    continue
+                if kw_str.lower() in text_to_search:
+                    obs_val = (
+                        sanitize_observed_value(basename_raw)
+                        if kw_str.lower() in fn_lower
+                        else _extract_observed_snippet(resolved_text, kw_str)
+                    )
+                    _record_candidate(
+                        RuleMatchCandidate(
+                            tier="keyword",
+                            rule_kind="keyword",
+                            rule_label=kw_str,
+                            target_path=str(target_folder),
+                            priority=80,
+                            rule_key=kw_str,
+                            clauses=[
+                                PolicyClauseTrace(
+                                    node_type="clause",
+                                    field="any_text",
+                                    operator="contains",
+                                    expected=kw_str,
+                                    negate=False,
+                                    raw_matched=True,
+                                    matched=True,
+                                    observed=obs_val,
+                                )
+                            ],
+                        )
+                    )
+                elif (
+                    winner is None
+                    and not halted
+                    and defer_content_inspection
+                    and is_supported
+                ):
+                    halted = True
+                    halted_by = f"keyword:{kw_str} (deferred for content)"
+
+        # Tier 5: EXTENSION_CATEGORIES
+        if check_extension_categories:
+            user_ext_target, matched_ext, ext_rule_key = _match_user_extension_category(
+                clean_fp, scoped_settings
+            )
+            if user_ext_target:
+                _record_candidate(
+                    RuleMatchCandidate(
+                        tier="extension_category",
+                        rule_kind="extension",
+                        rule_label=str(matched_ext or ext or ""),
+                        target_path=str(user_ext_target),
+                        priority=50,
+                        rule_key=ext_rule_key,
+                        clauses=[
+                            PolicyClauseTrace(
+                                node_type="clause",
+                                field="extension",
+                                operator="equals",
+                                expected=str(matched_ext or ext or ""),
+                                negate=False,
+                                raw_matched=True,
+                                matched=True,
+                                observed=ext.lstrip(".") if ext else "(none)",
+                            )
+                        ],
+                    )
+                )
+            elif include_default_extension_categories:
+                cat_target = get_extension_category_target(clean_fp, scoped_settings)
+                if cat_target:
+                    _record_candidate(
+                        RuleMatchCandidate(
+                            tier="extension_category",
+                            rule_kind="extension",
+                            rule_label=ext.lower() if ext else "default",
+                            target_path=str(cat_target),
+                            priority=50,
+                            clauses=[
+                                PolicyClauseTrace(
+                                    node_type="clause",
+                                    field="extension",
+                                    operator="default_category",
+                                    expected=ext.lower() if ext else "(none)",
+                                    negate=False,
+                                    raw_matched=True,
+                                    matched=True,
+                                    observed=ext.lstrip(".") if ext else "(none)",
+                                )
+                            ],
+                        )
+                    )
+
+        return FileRoutingExplanation(
+            file_path=fp_str,
+            scope=scope_label,
+            matched=winner is not None,
+            winning_tier=winner.tier if winner is not None else None,
+            winning_rule=winner,
+            target_path=winner.target_path if winner is not None else None,
+            action=winner.action if winner is not None else None,
+            halted=halted,
+            halted_by=halted_by,
+            shadowed_matches=shadowed,
+            clauses=list(winner.clauses) if winner is not None else [],
+        )
 
 
 class MetadataPass:

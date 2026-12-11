@@ -1,8 +1,29 @@
 {
   "_metadata": {
-    "checksum": "28b0a587c67e1c4c1b34fa3dcca53b752c83fcc81daf3edabd61362b5e358039"
+    "checksum": "4ba0c078aa8dbf02aee47967096eb84dbf71d65676440cacdf63db2197d3dcfc"
   },
   "classes": [
+    {
+      "class_name": "FileRoutingExplanation",
+      "decorators": [
+        "@dataclass"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "to_dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        }
+      ]
+    },
     {
       "class_name": "MetadataPass",
       "decorators": [],
@@ -58,6 +79,27 @@
           "returns": "list"
         }
       ]
+    },
+    {
+      "class_name": "RuleMatchCandidate",
+      "decorators": [
+        "@dataclass"
+      ],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "to_dict",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "dict[str, Any]"
+        }
+      ]
     }
   ],
   "functions": [
@@ -111,6 +153,84 @@
         }
       ],
       "returns": "tuple[str | None, bool, bool]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "explain_file_routing",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "file_path"
+        },
+        {
+          "annotation": "object",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "folder"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "doc_text"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "status_match"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "abs_file_path"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "extract_text"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "db"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "base_dir"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "check_extension_categories"
+        },
+        {
+          "annotation": "bool",
+          "default": "True",
+          "name": "include_default_extension_categories"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "defer_content_inspection"
+        },
+        {
+          "annotation": "datetime | None",
+          "default": "None",
+          "name": "now"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "is_duplicate"
+        }
+      ],
+      "returns": "FileRoutingExplanation"
     },
     {
       "async": false,
