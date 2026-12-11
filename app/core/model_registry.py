@@ -9,12 +9,34 @@ import importlib.util
 import logging
 import os
 import shutil
+import sys
 import threading
 from typing import Any
 
 from app.core.network_guard import block_external_network
 from app.core.network_guard import install as apply_global_socket_sandbox
 from app.core.path_utils import scrub_user_home_paths
+
+_PACKAGE_SPEC_LOCK = threading.Lock()
+_PACKAGE_SPEC_CACHE: dict[tuple[str, tuple[str, ...], int], bool] = {}
+
+
+def _is_package_spec_available(module_name: str) -> bool:
+    """Check whether a module spec is discoverable without importing the module."""
+    cache_key = (module_name, tuple(sys.path), id(importlib.util.find_spec))
+    with _PACKAGE_SPEC_LOCK:
+        cached = _PACKAGE_SPEC_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        available = importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError, AttributeError):
+        available = False
+
+    with _PACKAGE_SPEC_LOCK:
+        _PACKAGE_SPEC_CACHE[cache_key] = available
+    return available
 
 
 def _read_str_setting(settings: Any, attr_name: str) -> str:
@@ -114,7 +136,7 @@ def inspect_easyocr_runtime_state(settings: Any = None) -> dict[str, Any]:
     else:
         source = "default"
 
-    package_available = importlib.util.find_spec("easyocr") is not None
+    package_available = _is_package_spec_available("easyocr")
     model_dir = resolve_easyocr_model_dir(settings=settings)
     display_dir = scrub_user_home_paths(model_dir) if model_dir else "~/.EasyOCR/model"
     weight_files = _find_easyocr_weight_files(model_dir)
@@ -188,7 +210,7 @@ def inspect_whisper_runtime_state(settings: Any = None) -> dict[str, Any]:
     ffmpeg_path = _resolve_executable_path(ffmpeg_exe)
     whisper_available = whisper_path is not None
     ffmpeg_available = ffmpeg_path is not None
-    package_available = importlib.util.find_spec("whisper") is not None
+    package_available = _is_package_spec_available("whisper")
 
     if whisper_available and ffmpeg_available:
         status = "READY"
