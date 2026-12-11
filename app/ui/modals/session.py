@@ -1229,12 +1229,8 @@ class RollbackConfirmModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
 
     def _is_preflight_ui_active(self) -> bool:
-        """Return True while the modal is mounted, attached, and not being pruned."""
-        return bool(
-            self.is_mounted
-            and self.is_attached
-            and not getattr(self, "_pruning", False)
-        )
+        """Return True while the modal is attached and not being pruned."""
+        return bool(self.is_attached and not getattr(self, "_pruning", False))
 
     def on_unmount(self) -> None:
         """Cancel any pending debounced search timer and pre-flight workers on unmount."""
