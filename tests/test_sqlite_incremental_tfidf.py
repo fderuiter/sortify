@@ -1,16 +1,22 @@
 import math
+import os
+import subprocess
+import sys
 import tempfile
+import textwrap
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
-from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 
 from app.core.analyzer_strategies import GenerativeNamingStrategy
-from app.core.db import Database
+from app.core.db import _ENGLISH_STOP_WORDS, Database
 from app.core.db_conn import clear_connection_cache, get_db_connection
 from app.core.db_worker import DBWorker
+from app.core.text_utils import sanitize_text
 
 
 @contextmanager
@@ -439,3 +445,207 @@ def test_tfidf_matrix_cache_invalidated_on_document_move_and_custom_stopwords():
             )
             assert "quantum" not in custom_counts
             assert custom_counts["photonics"] == 1
+
+
+def test_compute_term_frequencies_matches_tfidf_vectorizer_parity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify static regex + stopword analyzer matches TfidfVectorizer across edge cases."""
+    assert len(_ENGLISH_STOP_WORDS) == 318
+    assert _ENGLISH_STOP_WORDS == ENGLISH_STOP_WORDS
+
+    prev_cached = Database._default_tfidf_analyzer
+    try:
+        Database._default_tfidf_analyzer = None
+        default_none = Database._get_tfidf_analyzer(None)
+        default_implicit = Database._get_tfidf_analyzer()
+        default_english = Database._get_tfidf_analyzer("english")
+        assert default_none is default_implicit is default_english
+        assert default_none is Database._default_tfidf_analyzer
+
+        custom_analyzer = Database._get_tfidf_analyzer(["quantum"])
+        assert custom_analyzer is not default_none
+        assert Database._default_tfidf_analyzer is default_none
+    finally:
+        Database._default_tfidf_analyzer = prev_cached
+
+    samples = [
+        "The Quick BROWN Fox Jumps Over THE Lazy Dog, and the FOX ran!",
+        "don't email-address foo_bar 2025 v2 a_b 42! (hello, world)",
+        "Café naïve résumé Über München 日本語 テスト Straße",
+        "a b c x y z I 1 2 9 ok go",
+        "the and of to in is it that for on with",
+        "Quantum Photonics LASER quantum laser research and the lab",
+    ]
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        with managed_sqlite_db(tmp_dir, "test_parity.db") as (db, _db_path, _db_worker):
+            english_analyzer = TfidfVectorizer(stop_words="english").build_analyzer()
+            empty_sw_analyzer = TfidfVectorizer(stop_words=[]).build_analyzer()
+            custom_sw_analyzer = TfidfVectorizer(
+                stop_words=["quantum", "laser"]
+            ).build_analyzer()
+
+            for sample in samples:
+                cleaned = sanitize_text(sample)
+                expected_english = dict(Counter(english_analyzer(cleaned)))
+                assert db.compute_term_frequencies(sample) == expected_english
+                assert (
+                    db.compute_term_frequencies(sample, stop_words_list=None)
+                    == expected_english
+                )
+                assert (
+                    db.compute_term_frequencies(sample, stop_words_list="english")
+                    == expected_english
+                )
+
+                expected_no_sw = dict(Counter(empty_sw_analyzer(cleaned)))
+                assert (
+                    db.compute_term_frequencies(sample, stop_words_list=[])
+                    == expected_no_sw
+                )
+
+                expected_custom = dict(Counter(custom_sw_analyzer(cleaned)))
+                assert (
+                    db.compute_term_frequencies(
+                        sample, stop_words_list=["quantum", "laser"]
+                    )
+                    == expected_custom
+                )
+                assert (
+                    db.compute_term_frequencies(
+                        sample, stop_words_list=("quantum", "laser")
+                    )
+                    == expected_custom
+                )
+                assert (
+                    db.compute_term_frequencies(
+                        sample, stop_words_list={"quantum", "laser"}
+                    )
+                    == expected_custom
+                )
+                assert (
+                    db.compute_term_frequencies(
+                        sample, stop_words_list=(w for w in ("quantum", "laser"))
+                    )
+                    == expected_custom
+                )
+
+            assert db.compute_term_frequencies(None) == {}
+            assert db.compute_term_frequencies("") == {}
+            assert db.compute_term_frequencies("   \t\n  ") == {}
+
+            monkeypatch.setattr("app.core.text_utils.sanitize_text", lambda _text: "")
+            assert db.compute_term_frequencies("redacted secret payload") == {}
+
+
+def test_compute_term_frequencies_and_sort_pipeline_execute_avoid_sklearn_and_scipy(
+    isolated_app_dir: Path, tmp_path: Path
+):
+    """Verify Database.compute_term_frequencies and SortPipeline.execute never import sklearn or scipy."""
+    work_dir = tmp_path / "workspace"
+    work_dir.mkdir()
+    (work_dir / "invoice_alpha.txt").write_text(
+        "Quarterly invoice ledger payment reconciliation alpha", encoding="utf-8"
+    )
+    (work_dir / "invoice_beta.txt").write_text(
+        "Quarterly invoice ledger payment reconciliation beta", encoding="utf-8"
+    )
+    (work_dir / "quantum_notes.txt").write_text(
+        "Quantum photonics laser spectroscopy laboratory notes", encoding="utf-8"
+    )
+
+    script = textwrap.dedent(
+        """
+        import sys
+        from pathlib import Path
+
+        from app.config import AppSettings
+        from app.core.db import Database
+        from app.core.db_conn import clear_connection_cache
+        from app.core.db_worker import DBWorker
+        from app.core.pipeline import SortPipeline
+        from app.core.session import AppSession
+
+
+        def assert_no_ml_imports(stage: str) -> None:
+            loaded = sorted(
+                mod
+                for mod in sys.modules
+                if mod == "sklearn"
+                or mod.startswith("sklearn.")
+                or mod == "scipy"
+                or mod.startswith("scipy.")
+            )
+            assert not loaded, f"Unexpected sklearn/scipy imports after {stage}: {loaded}"
+
+
+        work_dir = Path(sys.argv[1])
+        db_path = Path(sys.argv[2])
+
+        worker = DBWorker()
+        try:
+            db = Database(db_path, worker)
+            assert db.compute_term_frequencies("The quantum laser lab") == {
+                "quantum": 1,
+                "laser": 1,
+                "lab": 1,
+            }
+            assert db.compute_term_frequencies(
+                "The quantum laser lab", stop_words_list=[]
+            ) == {
+                "the": 1,
+                "quantum": 1,
+                "laser": 1,
+                "lab": 1,
+            }
+            assert db.compute_term_frequencies(
+                "The quantum laser lab", stop_words_list=["quantum"]
+            ) == {
+                "the": 1,
+                "laser": 1,
+                "lab": 1,
+            }
+            assert_no_ml_imports("Database.compute_term_frequencies")
+        finally:
+            worker.stop()
+            clear_connection_cache(only_current_and_inactive=False)
+
+        settings = AppSettings()
+        settings.AI_CONSENT_GRANTED = False
+        session = AppSession(settings, str(work_dir))
+        try:
+            pipeline = SortPipeline(session)
+            plan = pipeline.plan()
+            assert plan, "Expected non-empty sort plan"
+            assert_no_ml_imports("SortPipeline.plan")
+
+            outcome = pipeline.execute(plan)
+            assert outcome.ok, f"SortPipeline.execute failed: {outcome}"
+            assert len(outcome.moved) == 3
+
+            session.db_worker.q.join()
+            doc_count, top_terms, _doc_terms, _doc_metadata = session.db.get_tfidf_stats(
+                str(work_dir)
+            )
+            assert doc_count == 3
+            assert any(term == "quantum" for term, _df in top_terms)
+            assert_no_ml_imports("SortPipeline.execute")
+        finally:
+            session.close()
+            clear_connection_cache(only_current_and_inactive=False)
+        """
+    )
+
+    env = os.environ.copy()
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(work_dir), str(tmp_path / "direct.db")],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0, (
+        f"Subprocess failed (rc={proc.returncode}):\n"
+        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
