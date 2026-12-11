@@ -13,7 +13,10 @@ import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from app.core.analyzer import IncrementalAnalyzer
-from app.core.analyzer_strategies import RecursiveKMeansStrategy
+from app.core.analyzer_strategies import (
+    RecursiveKMeansStrategy,
+    _numpy_tfidf_fit_transform,
+)
 from app.core.db import Database
 from app.core.db_worker import DBWorker
 
@@ -186,12 +189,20 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
                 model_path=os.path.join(base_dir, "non_existent_directory_path"),
             )
 
-        with patch(
-            "sklearn.feature_extraction.text.TfidfVectorizer.fit_transform",
-            wraps=TfidfVectorizer.fit_transform,
-        ) as mock_tfidf:
-            analyzer.generate_sorting_plan(base_dir)
-            assert mock_tfidf.called
+        with (
+            patch(
+                "sklearn.feature_extraction.text.TfidfVectorizer.fit_transform",
+                wraps=TfidfVectorizer.fit_transform,
+            ) as mock_tfidf,
+            patch(
+                "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
+                wraps=_numpy_tfidf_fit_transform,
+            ) as mock_numpy_tfidf,
+        ):
+            plan = analyzer.generate_sorting_plan(base_dir)
+            assert analyzer.embedding_manager.is_mock
+            assert mock_tfidf.called or mock_numpy_tfidf.called
+            assert len(plan) > 0
     finally:
         if analyzer:
             analyzer.close()
@@ -213,12 +224,20 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
                 model_path=model_path,  # model_path contains mock model which fails to load
             )
 
-        with patch(
-            "sklearn.feature_extraction.text.TfidfVectorizer.fit_transform",
-            wraps=TfidfVectorizer.fit_transform,
-        ) as mock_tfidf:
-            analyzer_corrupt.generate_sorting_plan(base_dir)
-            assert mock_tfidf.called
+        with (
+            patch(
+                "sklearn.feature_extraction.text.TfidfVectorizer.fit_transform",
+                wraps=TfidfVectorizer.fit_transform,
+            ) as mock_tfidf,
+            patch(
+                "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
+                wraps=_numpy_tfidf_fit_transform,
+            ) as mock_numpy_tfidf,
+        ):
+            plan_corrupt = analyzer_corrupt.generate_sorting_plan(base_dir)
+            assert analyzer_corrupt.embedding_manager.is_mock
+            assert mock_tfidf.called or mock_numpy_tfidf.called
+            assert len(plan_corrupt) > 0
     finally:
         if analyzer_corrupt:
             analyzer_corrupt.close()
