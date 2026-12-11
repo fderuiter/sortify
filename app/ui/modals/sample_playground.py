@@ -511,6 +511,9 @@ class SamplePlaygroundModal(ResponsiveModalScreen[None]):
                 f"Committed sample documents to workspace '{result.target_dir}'."
             )
 
+        clear_edits = getattr(self.app, "_clear_manual_plan_edits", None)
+        if callable(clear_edits):
+            clear_edits()
         if hasattr(self.app, "base_dir"):
             setattr(self.app, "base_dir", result.target_dir)
         if hasattr(self.app, "source_dirs"):

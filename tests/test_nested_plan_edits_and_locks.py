@@ -329,9 +329,12 @@ def test_nested_reassign_and_folder_rename_update_tree_db_and_avoid_false_duplic
                 assert "Financial" not in app.plan
                 assert "inv_01.pdf" in app.plan["Taxes"]["Returns"]
                 assert "return_2024.pdf" in app.plan["Taxes"]["Returns"]
-                assert (
-                    _verified_target_path(session.db, str(ws), "inv_01.pdf")
-                    == "Taxes/Returns"
+                # Deferred persistence: DB is not written until execution flush
+                assert _verified_target_path(session.db, str(ws), "inv_01.pdf") is None
+                assert any(
+                    v.get("doc_relpath") == "inv_01.pdf"
+                    and v.get("target_folder") == "Taxes/Returns"
+                    for v in app._pending_persistence.verified_paths.values()
                 )
 
                 # Zero false self-collisions in VerificationEngine.get_duplicate_groups
@@ -364,6 +367,8 @@ def test_nested_reassign_and_folder_rename_update_tree_db_and_avoid_false_duplic
                 assert "Taxes" not in app.plan
                 assert "inv_01.pdf" in app.plan["Archive"]["TaxFilings"]
                 assert "return_2024.pdf" in app.plan["Archive"]["TaxFilings"]
+                assert _verified_target_path(session.db, str(ws), "inv_01.pdf") is None
+                app._pending_persistence.flush_to_storage(app, flush_all=True)
                 assert (
                     _verified_target_path(session.db, str(ws), "inv_01.pdf")
                     == "Archive/TaxFilings"
@@ -587,15 +592,17 @@ def test_f2_single_and_batch_renames_persist_in_sqlite_across_fresh_sessions(
                 await pilot.pause()
 
                 assert app.app_session is not None
-                stored_folder = _verified_target_path(
-                    app.app_session.db, str(ws), "scan_001.txt"
+                # Deferred persistence: SQLite untouched during staging until execution flush
+                assert (
+                    _verified_target_path(app.app_session.db, str(ws), "scan_001.txt")
+                    is None
                 )
-                stored_name = app.app_session.db.get_user_verified_target_name(
-                    str(ws), "scan_001.txt"
+                assert any(
+                    v.get("doc_relpath") == "scan_001.txt"
+                    and v.get("target_folder") == "Financial/Invoices"
+                    and v.get("target_name") == "2025_Q1_Acme_Invoice.txt"
+                    for v in app._pending_persistence.verified_paths.values()
                 )
-                assert stored_folder == "Financial/Invoices"
-                assert stored_name == "2025_Q1_Acme_Invoice.txt"
-                assert "2025_Q1_Acme_Invoice" not in (stored_folder or "")
 
                 # Now check both files and perform a batch F2 rename on scan_002.txt + scan_001.txt
                 # First test rescan inside same TUI session
@@ -638,6 +645,8 @@ def test_f2_single_and_batch_renames_persist_in_sqlite_across_fresh_sessions(
                 batch_modal.action_confirm()
                 await pilot.pause()
 
+                # Flush deferred persistence (simulating plan execution) before checking SQLite
+                app._pending_persistence.flush_to_storage(app, flush_all=True)
                 assert (
                     _verified_target_path(app.app_session.db, str(ws), "scan_001.txt")
                     == "Archive/2025/Invoices"
@@ -741,8 +750,13 @@ def test_ctrl_n_nested_empty_folder_validation_cache_persistence_and_ctrl_e_exec
                 )
                 assert leaf_folder_node is not None
 
-                # Persisted in CacheManager
+                # Deferred persistence: CacheManager untouched until execution flush
                 assert app.app_session is not None
+                assert (
+                    app.app_session.cache_manager.load_manual_folders(str(ws)) == set()
+                )
+                assert app._pending_persistence.manual_folders_dirty is True
+                app._pending_persistence.flush_to_storage(app, flush_all=True)
                 cached_manual = app.app_session.cache_manager.load_manual_folders(
                     str(ws)
                 )

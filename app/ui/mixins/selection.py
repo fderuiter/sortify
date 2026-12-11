@@ -260,6 +260,33 @@ def _resolve_source_identity(
     return db_base_dir, doc_relpath, abs_fp
 
 
+def _get_pending_persistence(host: Any) -> Any:
+    """Return or lazily initialize ``host._pending_persistence``."""
+    from app.ui.staging_history import PendingPersistenceQueue
+
+    queue = getattr(host, "_pending_persistence", None)
+    if queue is None:
+        queue = PendingPersistenceQueue()
+        setattr(host, "_pending_persistence", queue)
+    return queue
+
+
+def _commit_staging_edit(
+    host: Any, action: str, description: str, before_snapshot: Any
+) -> None:
+    """Record a completed staging edit on ``host._staging_history`` and refresh status."""
+    from app.ui.staging_history import StagingHistoryManager, capture_staging_snapshot
+
+    history = getattr(host, "_staging_history", None)
+    if history is None:
+        history = StagingHistoryManager()
+        setattr(host, "_staging_history", history)
+    history.record(action, description, before_snapshot, capture_staging_snapshot(host))
+    update_status = getattr(host, "update_status", None)
+    if callable(update_status):
+        update_status()
+
+
 def _record_manual_edit(
     host: Any,
     db_base_dir: str,
@@ -840,6 +867,9 @@ class SelectionActionsMixin:
             self.announce("No file items available to exclude.")
             return
 
+        from app.ui.staging_history import capture_staging_snapshot
+
+        before_snap = capture_staging_snapshot(self)
         info_index = _build_info_key_index(self.plan)
         for fi in target_files:
             fi["is_checked"] = False
@@ -866,6 +896,9 @@ class SelectionActionsMixin:
             )
 
         SelectionActionsMixin._clear_transient_selection(self)
+        _commit_staging_edit(
+            self, "exclude", f"exclude {len(target_files)} file(s)", before_snap
+        )
         self.rebuild_tree()
         self.announce(f"Excluded {len(target_files)} file(s) from sorting plan.")
 
@@ -883,6 +916,9 @@ class SelectionActionsMixin:
             self.announce("No file items available to include.")
             return
 
+        from app.ui.staging_history import capture_staging_snapshot
+
+        before_snap = capture_staging_snapshot(self)
         info_index = _build_info_key_index(self.plan)
         for fi in target_files:
             fi["is_checked"] = True
@@ -909,6 +945,9 @@ class SelectionActionsMixin:
             )
 
         SelectionActionsMixin._clear_transient_selection(self)
+        _commit_staging_edit(
+            self, "include", f"include {len(target_files)} file(s)", before_snap
+        )
         self.rebuild_tree()
         self.announce(f"Included {len(target_files)} file(s) in sorting plan.")
 
@@ -973,10 +1012,13 @@ class SelectionActionsMixin:
                 )
                 return
 
-            from app.config import resolve_scoped_settings
+            from app.ui.staging_history import capture_staging_snapshot
 
+            before_snap = capture_staging_snapshot(host)
+            pending_q = _get_pending_persistence(host)
             settings_obj = getattr(host, "settings", None)
             scoped_learned_updates: dict[str, dict[str, str]] = {}
+            rule_file_keys: dict[tuple[str, str], set[str]] = {}
             manual_folders = getattr(host, "_manual_empty_folders", set())
 
             fallback_shared_pattern = ""
@@ -1068,13 +1110,15 @@ class SelectionActionsMixin:
                             if fi.get("target_filename")
                             else None
                         )
-                        if host.app_session:
-                            host.app_session.db.set_user_verified_target_path(
-                                db_base,
-                                doc_relpath,
-                                target_folder,
-                                target_name=persisted_tf,
-                            )
+                        scoped_key = _make_manual_edit_key(db_base, doc_relpath)
+                        pending_q.queue_verified_target_path(
+                            scoped_key,
+                            db_base,
+                            doc_relpath,
+                            target_folder,
+                            target_name=persisted_tf,
+                            abs_filepath=abs_fp,
+                        )
                         edit_kwargs: dict[str, Any] = {
                             "folder": target_folder,
                             "is_locked": True,
@@ -1100,43 +1144,39 @@ class SelectionActionsMixin:
                             scoped_learned_updates.setdefault(scope_dir, {})[
                                 pattern_to_save
                             ] = target_folder
+                            if doc_relpath:
+                                rule_file_keys.setdefault(
+                                    (scope_dir, pattern_to_save), set()
+                                ).add(_make_manual_edit_key(db_base, doc_relpath))
 
                     reassigned_count += 1
 
             saved_rule_patterns: list[str] = []
             if scoped_learned_updates and settings_obj is not None:
                 for scope_dir, updates in scoped_learned_updates.items():
-                    scoped_view = resolve_scoped_settings(
-                        settings_obj,
-                        scope_dir if scope_dir else None,
-                        fallback_to_global=True,
-                    )
-                    learned_rules = dict(
-                        getattr(scoped_view, "LEARNED_RULES", {}) or {}
-                    )
-                    dis_learned = dict(
-                        getattr(scoped_view, "DISABLED_LEARNED_RULES", {}) or {}
-                    )
-                    dis_changed = False
                     for pat, dest in updates.items():
-                        learned_rules[pat] = dest
+                        pending_q.queue_learned_rule_upsert(
+                            scope_dir,
+                            pat,
+                            dest,
+                            rule_file_keys.get((scope_dir, pat), set()),
+                        )
                         if pat not in saved_rule_patterns:
                             saved_rule_patterns.append(pat)
-                        if pat in dis_learned:
-                            dis_learned.pop(pat, None)
-                            dis_changed = True
-                    scoped_view.LEARNED_RULES = learned_rules
-                    if dis_changed:
-                        scoped_view.DISABLED_LEARNED_RULES = dis_learned
-                if hasattr(settings_obj, "flush"):
-                    settings_obj.flush()
 
             SelectionActionsMixin._clear_transient_selection(host)
+            if reassigned_count > 0:
+                _commit_staging_edit(
+                    host,
+                    "reassign",
+                    f"reassign {reassigned_count} file(s) to '{target_folder}'",
+                    before_snap,
+                )
             host.rebuild_tree()
             if saved_rule_patterns:
                 host.announce(
                     f"Reassigned {reassigned_count} file(s) to folder '{target_folder}' "
-                    f"and saved filename rule '{saved_rule_patterns[0]}' (priority 90)."
+                    f"and queued filename rule '{saved_rule_patterns[0]}' (priority 90, applies on execute)."
                 )
             else:
                 host.announce(
@@ -1386,6 +1426,10 @@ class SelectionActionsMixin:
                 )
             )
 
+        from app.ui.staging_history import capture_staging_snapshot
+
+        before_snap = capture_staging_snapshot(self)
+        pending_q = _get_pending_persistence(self)
         all_locked = all(_is_info_locked(fi) for fi in target_files)
         should_lock = not all_locked
 
@@ -1449,9 +1493,13 @@ class SelectionActionsMixin:
                 if doc_relpath:
                     self.locked_files.pop(doc_relpath, None)
                 fi["is_locked"] = False
-                if self.app_session and doc_relpath:
-                    self.app_session.db.set_user_verified_target_path(
-                        db_base, doc_relpath, None
+                if doc_relpath:
+                    pending_q.queue_verified_target_path(
+                        _make_manual_edit_key(db_base, doc_relpath),
+                        db_base,
+                        doc_relpath,
+                        None,
+                        abs_filepath=abs_fp,
                     )
                 _record_manual_edit(
                     self,
@@ -1471,9 +1519,14 @@ class SelectionActionsMixin:
                 locked_tf = (
                     str(fi["target_filename"]) if fi.get("target_filename") else None
                 )
-                if self.app_session and doc_relpath:
-                    self.app_session.db.set_user_verified_target_path(
-                        db_base, doc_relpath, folder, target_name=locked_tf
+                if doc_relpath:
+                    pending_q.queue_verified_target_path(
+                        _make_manual_edit_key(db_base, doc_relpath),
+                        db_base,
+                        doc_relpath,
+                        folder,
+                        target_name=locked_tf,
+                        abs_filepath=abs_fp,
                     )
                 edit_kwargs: dict[str, Any] = {"folder": folder, "is_locked": True}
                 if locked_tf:
@@ -1500,6 +1553,12 @@ class SelectionActionsMixin:
             msg = f"{action_word} {len(target_files)} file(s) in sorting plan."
 
         SelectionActionsMixin._clear_transient_selection(self)
+        _commit_staging_edit(
+            self,
+            "lock",
+            f"{'lock' if should_lock else 'unlock'} {len(target_files)} file(s)",
+            before_snap,
+        )
         self.announce(msg)
         self.rebuild_tree()
 
@@ -1919,6 +1978,10 @@ class SelectionActionsMixin:
                 if not eff_folder_path or eff_folder_path == old_folder_path:
                     return
 
+                from app.ui.staging_history import capture_staging_snapshot
+
+                before_snap = capture_staging_snapshot(self)
+                pending_q = _get_pending_persistence(self)
                 manual_folders = getattr(self, "_manual_empty_folders", set())
                 old_content: dict[str, Any] | None = None
                 popped_parent_prefix = ""
@@ -1956,7 +2019,7 @@ class SelectionActionsMixin:
                     if changed_manual:
                         self._manual_empty_folders = updated_manual
                         manual_folders = updated_manual
-                        _persist_manual_folders_to_cache(self)
+                        pending_q.mark_manual_folders_dirty()
 
                 if popped_parent_prefix:
                     prune_empty_plan_ancestors(
@@ -1964,6 +2027,8 @@ class SelectionActionsMixin:
                         popped_parent_prefix,
                         preserve_folders=manual_folders,
                     )
+
+                folder_file_keys: set[str] = set()
 
                 def _recursively_update_folder(
                     content_dict: dict[str, Any], parent_folder: str
@@ -1994,13 +2059,16 @@ class SelectionActionsMixin:
                                         if v.get("target_filename")
                                         else None
                                     )
-                                    if self.app_session:
-                                        self.app_session.db.set_user_verified_target_path(
-                                            db_b,
-                                            doc_rel,
-                                            parent_folder,
-                                            target_name=persisted_tf,
-                                        )
+                                    scoped_key = _make_manual_edit_key(db_b, doc_rel)
+                                    folder_file_keys.add(scoped_key)
+                                    pending_q.queue_verified_target_path(
+                                        scoped_key,
+                                        db_b,
+                                        doc_rel,
+                                        parent_folder,
+                                        target_name=persisted_tf,
+                                        abs_filepath=abs_fp,
+                                    )
                                     edit_kwargs: dict[str, Any] = {
                                         "folder": parent_folder,
                                         "is_locked": True,
@@ -2022,24 +2090,25 @@ class SelectionActionsMixin:
                 existing_dest = _resolve_plan_folder_dict(
                     self.plan, eff_folder_path, create=False
                 )
-                remapped_rules = _remap_learned_rules_for_folder_rename(
-                    getattr(self, "settings", None),
-                    old_folder_path,
-                    eff_folder_path,
-                    base_dir=getattr(self, "base_dir", None),
-                )
-                remap_suffix = (
-                    f" (updated {remapped_rules} learned rule(s))"
-                    if remapped_rules > 0
-                    else ""
-                )
                 if existing_dest is not None:
                     _merge_plan_dicts(existing_dest, old_content)
                     _recursively_update_folder(existing_dest, eff_folder_path)
+                    pending_q.queue_learned_rule_remap(
+                        old_folder_path,
+                        eff_folder_path,
+                        base_dir=getattr(self, "base_dir", None),
+                        file_keys=folder_file_keys,
+                    )
                     SelectionActionsMixin._clear_transient_selection(self)
+                    _commit_staging_edit(
+                        self,
+                        "folder_merge",
+                        f"merge folder '{old_folder_path}' into '{eff_folder_path}'",
+                        before_snap,
+                    )
                     self.rebuild_tree(run_validation=True)
                     self.announce(
-                        f"Merged folder category '{old_folder_path}' into '{eff_folder_path}'{remap_suffix}"
+                        f"Merged folder category '{old_folder_path}' into '{eff_folder_path}'"
                     )
                 else:
                     dest_dict = _resolve_plan_folder_dict(
@@ -2051,10 +2120,22 @@ class SelectionActionsMixin:
                     else:
                         dest_dict.update(old_content)
                     _recursively_update_folder(dest_dict, eff_folder_path)
+                    pending_q.queue_learned_rule_remap(
+                        old_folder_path,
+                        eff_folder_path,
+                        base_dir=getattr(self, "base_dir", None),
+                        file_keys=folder_file_keys,
+                    )
                     SelectionActionsMixin._clear_transient_selection(self)
+                    _commit_staging_edit(
+                        self,
+                        "folder_rename",
+                        f"rename folder '{old_folder_path}' to '{eff_folder_path}'",
+                        before_snap,
+                    )
                     self.rebuild_tree(run_validation=True)
                     self.announce(
-                        f"Renamed folder category '{old_folder_path}' -> '{eff_folder_path}'{remap_suffix}"
+                        f"Renamed folder category '{old_folder_path}' -> '{eff_folder_path}'"
                     )
 
             self.push_screen(modal, on_folder_renamed)
@@ -2134,6 +2215,10 @@ class SelectionActionsMixin:
                             }
                         )
 
+                from app.ui.staging_history import capture_staging_snapshot
+
+                before_snap = capture_staging_snapshot(self)
+                pending_q = _get_pending_persistence(self)
                 manual_folders = getattr(self, "_manual_empty_folders", set())
                 renamed_count = 0
                 reverted_count = 0
@@ -2229,12 +2314,13 @@ class SelectionActionsMixin:
                         if old_name and old_name != restored_key:
                             self.locked_files.pop(old_name, None)
                         if doc_relpath:
-                            if self.app_session:
-                                self.app_session.db.set_user_verified_target_name(
-                                    db_base,
-                                    doc_relpath,
-                                    item_orig_basename,
-                                )
+                            pending_q.queue_verified_target_name(
+                                _make_manual_edit_key(db_base, doc_relpath),
+                                db_base,
+                                doc_relpath,
+                                item_orig_basename,
+                                abs_filepath=abs_fp,
+                            )
                             _record_manual_edit(
                                 self,
                                 db_base,
@@ -2311,13 +2397,14 @@ class SelectionActionsMixin:
                     self.locked_files[new_filename] = target_folder
                     if doc_relpath:
                         self.locked_files[doc_relpath] = target_folder
-                        if self.app_session:
-                            self.app_session.db.set_user_verified_target_path(
-                                db_base,
-                                doc_relpath,
-                                target_folder,
-                                target_name=new_filename,
-                            )
+                        pending_q.queue_verified_target_path(
+                            _make_manual_edit_key(db_base, doc_relpath),
+                            db_base,
+                            doc_relpath,
+                            target_folder,
+                            target_name=new_filename,
+                            abs_filepath=abs_fp,
+                        )
                         _record_manual_edit(
                             self,
                             db_base,
@@ -2333,6 +2420,13 @@ class SelectionActionsMixin:
                     renamed_count += 1
 
                 SelectionActionsMixin._clear_transient_selection(self)
+                if renamed_count > 0 or reverted_count > 0:
+                    desc = (
+                        f"restore filenames for {reverted_count} file(s)"
+                        if (reverted_count and not renamed_count)
+                        else f"batch rename {renamed_count} file(s)"
+                    )
+                    _commit_staging_edit(self, "batch_rename", desc, before_snap)
                 self.rebuild_tree(run_validation=True)
                 if reverted_count and not renamed_count:
                     self.announce(
@@ -2497,6 +2591,10 @@ class SelectionActionsMixin:
                     if not has_active_rename and not is_reset:
                         return
 
+                    from app.ui.staging_history import capture_staging_snapshot
+
+                    before_snap = capture_staging_snapshot(self)
+                    pending_q = _get_pending_persistence(self)
                     old_folder = str(folder_cat or "")
                     old_container = _resolve_plan_folder_dict(self.plan, old_folder)
                     if old_container is None or old_name not in old_container:
@@ -2547,12 +2645,13 @@ class SelectionActionsMixin:
                     if old_name and old_name != restored_key:
                         self.locked_files.pop(old_name, None)
                     if doc_relpath:
-                        if self.app_session:
-                            self.app_session.db.set_user_verified_target_name(
-                                db_base,
-                                doc_relpath,
-                                orig_basename or restored_key,
-                            )
+                        pending_q.queue_verified_target_name(
+                            _make_manual_edit_key(db_base, doc_relpath),
+                            db_base,
+                            doc_relpath,
+                            orig_basename or restored_key,
+                            abs_filepath=abs_fp,
+                        )
                         _record_manual_edit(
                             self,
                             db_base,
@@ -2565,6 +2664,12 @@ class SelectionActionsMixin:
                         )
                     data["key"] = restored_key
                     SelectionActionsMixin._clear_transient_selection(self)
+                    _commit_staging_edit(
+                        self,
+                        "rename",
+                        f"restore filename '{restored_key}'",
+                        before_snap,
+                    )
                     self.rebuild_tree(run_validation=True)
                     self.announce(f"Restored original filename '{restored_key}'")
                     return
@@ -2576,6 +2681,10 @@ class SelectionActionsMixin:
                 ):
                     return
 
+                from app.ui.staging_history import capture_staging_snapshot
+
+                before_snap = capture_staging_snapshot(self)
+                pending_q = _get_pending_persistence(self)
                 manual_folders = getattr(self, "_manual_empty_folders", set())
                 old_folder = str(folder_cat or "")
 
@@ -2664,13 +2773,14 @@ class SelectionActionsMixin:
                 self.locked_files[new_filename] = target_folder
                 if doc_relpath:
                     self.locked_files[doc_relpath] = target_folder
-                    if self.app_session:
-                        self.app_session.db.set_user_verified_target_path(
-                            db_base,
-                            doc_relpath,
-                            target_folder,
-                            target_name=new_filename,
-                        )
+                    pending_q.queue_verified_target_path(
+                        _make_manual_edit_key(db_base, doc_relpath),
+                        db_base,
+                        doc_relpath,
+                        target_folder,
+                        target_name=new_filename,
+                        abs_filepath=abs_fp,
+                    )
                     _record_manual_edit(
                         self,
                         db_base,
@@ -2684,6 +2794,12 @@ class SelectionActionsMixin:
                         confirmed=True,
                     )
                 SelectionActionsMixin._clear_transient_selection(self)
+                _commit_staging_edit(
+                    self,
+                    "rename",
+                    f"rename '{old_name}' to '{new_filename}'",
+                    before_snap,
+                )
                 self.rebuild_tree(run_validation=True)
                 self.announce(f"Renamed target file to '{new_filename}' [Locked]")
 
@@ -2708,18 +2824,39 @@ class SelectionActionsMixin:
 
             existing = _resolve_plan_folder_dict(self.plan, clean_folder, create=False)
             if existing is None:
+                from app.ui.staging_history import capture_staging_snapshot
+
+                before_snap = capture_staging_snapshot(self)
+                pending_q = _get_pending_persistence(self)
                 created = _resolve_plan_folder_dict(
                     self.plan, clean_folder, create=True
                 )
                 if created is None:
                     self.plan[clean_folder] = {}
                 self._manual_empty_folders.add(clean_folder)
-                _persist_manual_folders_to_cache(self)
+                pending_q.mark_manual_folders_dirty()
+                _commit_staging_edit(
+                    self,
+                    "new_folder",
+                    f"create folder '{clean_folder}'",
+                    before_snap,
+                )
                 self.rebuild_tree()
                 self.announce(f"Created new folder category: '{clean_folder}'")
             else:
-                self._manual_empty_folders.add(clean_folder)
-                _persist_manual_folders_to_cache(self)
+                if clean_folder not in self._manual_empty_folders:
+                    from app.ui.staging_history import capture_staging_snapshot
+
+                    before_snap = capture_staging_snapshot(self)
+                    pending_q = _get_pending_persistence(self)
+                    self._manual_empty_folders.add(clean_folder)
+                    pending_q.mark_manual_folders_dirty()
+                    _commit_staging_edit(
+                        self,
+                        "new_folder",
+                        f"pin folder '{clean_folder}'",
+                        before_snap,
+                    )
                 self.announce(f"Folder category '{clean_folder}' already exists.")
 
         self.push_screen(NewFolderModal(), on_created)
@@ -2854,6 +2991,10 @@ class SelectionActionsMixin:
             )
             return fkey, ffolder, fp, doc_rel if doc_rel else "", curr
 
+        from app.ui.staging_history import capture_staging_snapshot
+
+        before_snap = capture_staging_snapshot(host)
+        pending_q = _get_pending_persistence(host)
         contexts = [(fi, *_resolve_rating_context(fi)) for fi in target_files]
         all_already_rated = all(ctx[5] == rating for ctx in contexts)
         rating_to_set = None if all_already_rated else rating
@@ -2915,13 +3056,25 @@ class SelectionActionsMixin:
                     is_excluded=False,
                 )
 
-            if host.app_session and doc_relpath:
-                host.app_session.db.set_document_rating(
-                    host.base_dir, doc_relpath, rating_to_set
+            if doc_relpath:
+                effective_base = str(db_b or getattr(host, "base_dir", "") or "")
+                scoped_key = _make_manual_edit_key(
+                    effective_base, doc_rel_ident or doc_relpath
+                )
+                pending_q.queue_document_rating(
+                    scoped_key,
+                    effective_base,
+                    doc_relpath,
+                    rating_to_set,
+                    abs_filepath=abs_fp,
                 )
                 if rating_to_set == "negative" and current_folder:
-                    host.app_session.db.set_user_verified_target_path(
-                        host.base_dir, doc_relpath, f"!{current_folder}"
+                    pending_q.queue_verified_target_path(
+                        scoped_key,
+                        effective_base,
+                        doc_relpath,
+                        f"!{current_folder}",
+                        abs_filepath=abs_fp,
                     )
                 elif current == "negative" and rating_to_set != "negative":
                     restored_target = (
@@ -2929,8 +3082,12 @@ class SelectionActionsMixin:
                         if rating_to_set == "positive" and current_folder
                         else None
                     )
-                    host.app_session.db.set_user_verified_target_path(
-                        host.base_dir, doc_relpath, restored_target
+                    pending_q.queue_verified_target_path(
+                        scoped_key,
+                        effective_base,
+                        doc_relpath,
+                        restored_target,
+                        abs_filepath=abs_fp,
                     )
 
         if (
@@ -2949,6 +3106,12 @@ class SelectionActionsMixin:
                 node.data["is_checked"] = True
 
         SelectionActionsMixin._clear_transient_selection(host)
+        _commit_staging_edit(
+            host,
+            "rating",
+            f"set rating '{rating_to_set or 'cleared'}' for {len(target_files)} file(s)",
+            before_snap,
+        )
         host.rebuild_tree()
         if len(target_files) == 1:
             msg = f"Set rating '{rating_to_set or 'cleared'}' for '{last_key}'"
