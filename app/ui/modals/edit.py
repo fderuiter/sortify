@@ -39,6 +39,8 @@ _WORKSPACE_BOUNDARY_ERROR = (
     "Destination must stay inside the current workspace. "
     "Use Ctrl+B to switch workspaces."
 )
+_BATCH_PREVIEW_DEBOUNCE_THRESHOLD = 50
+_BATCH_PREVIEW_DEBOUNCE_SECONDS = 0.15
 
 
 def resolve_workspace_subfolder(
@@ -369,6 +371,24 @@ class RenameModal(
                 self.source_path, base_dir=self.base_dir
             )
         self._last_collision_state: str | None = None
+        self._batch_cache_key: tuple[int, int, int] | None = None
+        self._batch_items_cache: list[
+            tuple[
+                dict[str, Any],
+                str,
+                str,
+                str,
+                dict[str, Any] | None,
+                str | None,
+                str | None,
+            ]
+        ] = []
+        self._batch_info_ids: set[int] = set()
+        self._batch_fps_norm: set[str] = set()
+        self._plan_cache_id: int | None = None
+        self._plan_sibling_cache: dict[str, set[str]] = {}
+        self._disk_dir_cache: dict[str, set[str]] = {}
+        self._batch_refresh_timer: Any = None
 
     def _extract_file_metadata(
         self, f: Any, seq: int
@@ -503,61 +523,58 @@ class RenameModal(
         }
         return meta, key_str, key_str, self.category, None
 
-    def get_batch_previews(self, pattern_str: str) -> list[str]:
-        """Calculate sequential seq numbering and preview token substitution for each checked file."""
+    def _ensure_batch_cache(
+        self,
+    ) -> list[
+        tuple[
+            dict[str, Any],
+            str,
+            str,
+            str,
+            dict[str, Any] | None,
+            str | None,
+            str | None,
+        ]
+    ]:
+        """Populate and return cached batch metadata, source paths, and identity sets."""
         if not self.files:
+            if self._batch_cache_key is not None:
+                self._batch_cache_key = None
+                self._batch_items_cache = []
+                self._batch_info_ids = set()
+                self._batch_fps_norm = set()
+                self._plan_sibling_cache.clear()
+                self._plan_cache_id = None
             return []
-        from app.core.pattern_formatter import PatternTokenFormatter
 
-        previews = []
-        for idx, f in enumerate(self.files):
-            file_seq = self.seq + idx
-            meta, fallback, _, _, _ = self._extract_file_metadata(f, file_seq)
-            item_fp = meta.get("filepath")
-            formatted = PatternTokenFormatter.format_pattern(
-                pattern=pattern_str,
-                metadata=meta,
-                seq=file_seq,
-                fallback_original=fallback,
-                file_path=str(item_fp) if item_fp else None,
-            )
-            previews.append(formatted)
-        return previews
+        cache_key = (id(self.files), len(self.files), self.seq)
+        if self._batch_cache_key == cache_key:
+            return self._batch_items_cache
 
-    def get_batch_preview_entries(
-        self, pattern_str: str, dest_override: str = ""
-    ) -> list[dict[str, Any]]:
-        """Return full source-to-target batch rename preview entries with collision flags."""
-        if not self.files:
-            return []
-        previews = self.get_batch_previews(pattern_str)
-        norm_dest = ""
-        if dest_override:
-            resolved_dest, dest_err = resolve_workspace_subfolder(
-                dest_override, self.base_dir
-            )
-            if not dest_err and resolved_dest is not None:
-                norm_dest = resolved_dest
-
+        cached_items: list[
+            tuple[
+                dict[str, Any],
+                str,
+                str,
+                str,
+                dict[str, Any] | None,
+                str | None,
+                str | None,
+            ]
+        ] = []
         batch_info_ids: set[int] = set()
         batch_fps_norm: set[str] = set()
-        raw_entries: list[dict[str, Any]] = []
 
         for idx, item in enumerate(self.files):
             file_seq = self.seq + idx
             meta, fallback, key, item_folder, item_info = self._extract_file_metadata(
                 item, file_seq
             )
-            source_name = str(key or fallback)
-            target_name = previews[idx] if idx < len(previews) else fallback
-            eff_folder = str(norm_dest if norm_dest else (item_folder or ""))
-            norm_folder = (
-                eff_folder
-                if _is_absolute_path(eff_folder)
-                else eff_folder.replace("\\", "/").strip("/")
-            )
             item_fp_raw = meta.get("filepath")
             item_fp_str = str(item_fp_raw) if item_fp_raw else None
+            item_fp_abs_norm = (
+                os.path.normcase(os.path.abspath(item_fp_str)) if item_fp_str else None
+            )
             if isinstance(item_info, dict):
                 batch_info_ids.add(id(item_info))
                 for src_k in ("filepath", "source_path"):
@@ -574,6 +591,162 @@ class RenameModal(
             if item_fp_str:
                 batch_fps_norm.add(os.path.normcase(os.path.normpath(item_fp_str)))
 
+            cached_items.append(
+                (
+                    meta,
+                    fallback,
+                    key,
+                    item_folder,
+                    item_info,
+                    item_fp_str,
+                    item_fp_abs_norm,
+                )
+            )
+
+        self._batch_cache_key = cache_key
+        self._batch_items_cache = cached_items
+        self._batch_info_ids = batch_info_ids
+        self._batch_fps_norm = batch_fps_norm
+        self._plan_sibling_cache.clear()
+        self._plan_cache_id = None
+        return cached_items
+
+    def _get_plan_siblings(self, folder: str) -> set[str]:
+        """Lazily index non-batch sibling keys and target filenames for a plan folder."""
+        if not self.plan:
+            return set()
+        plan_id = id(self.plan)
+        if self._plan_cache_id != plan_id:
+            self._plan_sibling_cache.clear()
+            self._plan_cache_id = plan_id
+
+        cached = self._plan_sibling_cache.get(folder)
+        if cached is not None:
+            return cached
+
+        siblings: set[str] = set()
+        folder_dict = resolve_plan_folder_dict(self.plan, folder, create=False)
+        if isinstance(folder_dict, dict):
+            batch_info_ids = self._batch_info_ids
+            batch_fps_norm = self._batch_fps_norm
+            for sib_key, sib_node in folder_dict.items():
+                if isinstance(sib_node, dict):
+                    if id(sib_node) in batch_info_ids:
+                        continue
+                    sib_fp = sib_node.get("filepath") or sib_node.get("source_path")
+                    if (
+                        sib_fp
+                        and os.path.normcase(os.path.normpath(str(sib_fp)))
+                        in batch_fps_norm
+                    ):
+                        continue
+                    siblings.add(sib_key.lower())
+                    sib_tf = sib_node.get("target_filename")
+                    if sib_tf:
+                        siblings.add(str(sib_tf).lower())
+                else:
+                    siblings.add(sib_key.lower())
+
+        self._plan_sibling_cache[folder] = siblings
+        return siblings
+
+    def _get_disk_dir_entries(self, dest_dir: str) -> set[str]:
+        """Lazily scan and cache lowercase filenames present in a destination directory."""
+        norm_dir = os.path.normcase(os.path.normpath(dest_dir))
+        cached = self._disk_dir_cache.get(norm_dir)
+        if cached is not None:
+            return cached
+
+        entries: set[str] = set()
+        try:
+            with os.scandir(dest_dir) as it:
+                for entry in it:
+                    entries.add(entry.name.lower())
+        except OSError:
+            entries = set()
+        self._disk_dir_cache[norm_dir] = entries
+        return entries
+
+    def _cancel_batch_refresh_timer(self) -> None:
+        """Cancel any pending debounced batch preview refresh timer."""
+        timer = self._batch_refresh_timer
+        if timer is not None:
+            timer.stop()
+            self._batch_refresh_timer = None
+
+    def get_batch_previews(self, pattern_str: str) -> list[str]:
+        """Calculate sequential seq numbering and preview token substitution for each checked file."""
+        cached_items = self._ensure_batch_cache()
+        if not cached_items:
+            return []
+        from app.core.pattern_formatter import PatternTokenFormatter
+
+        previews: list[str] = []
+        for idx, (
+            meta,
+            fallback,
+            _key,
+            _folder,
+            _info,
+            item_fp,
+            _item_fp_abs,
+        ) in enumerate(cached_items):
+            file_seq = self.seq + idx
+            formatted = PatternTokenFormatter.format_pattern(
+                pattern=pattern_str,
+                metadata=meta,
+                seq=file_seq,
+                fallback_original=fallback,
+                file_path=item_fp,
+            )
+            previews.append(formatted)
+        return previews
+
+    def get_batch_preview_entries(
+        self, pattern_str: str, dest_override: str = ""
+    ) -> list[dict[str, Any]]:
+        """Return full source-to-target batch rename preview entries with collision flags."""
+        cached_items = self._ensure_batch_cache()
+        if not cached_items:
+            return []
+        from app.core.pattern_formatter import PatternTokenFormatter
+
+        norm_dest = ""
+        if dest_override:
+            resolved_dest, dest_err = resolve_workspace_subfolder(
+                dest_override, self.base_dir
+            )
+            if not dest_err and resolved_dest is not None:
+                norm_dest = resolved_dest
+
+        raw_entries: list[dict[str, Any]] = []
+        entry_fp_abs_norms: list[str | None] = []
+
+        for idx, (
+            meta,
+            fallback,
+            key,
+            item_folder,
+            _item_info,
+            item_fp_str,
+            item_fp_abs_norm,
+        ) in enumerate(cached_items):
+            file_seq = self.seq + idx
+            source_name = str(key or fallback)
+            target_name = PatternTokenFormatter.format_pattern(
+                pattern=pattern_str,
+                metadata=meta,
+                seq=file_seq,
+                fallback_original=fallback,
+                file_path=item_fp_str,
+            )
+            eff_folder = str(norm_dest if norm_dest else (item_folder or ""))
+            norm_folder = (
+                eff_folder
+                if _is_absolute_path(eff_folder)
+                else eff_folder.replace("\\", "/").strip("/")
+            )
+
             raw_entries.append(
                 {
                     "index": idx + 1,
@@ -586,6 +759,7 @@ class RenameModal(
                     "collision_reason": None,
                 }
             )
+            entry_fp_abs_norms.append(item_fp_abs_norm)
 
         # 1. Detect intra-batch duplicates per destination folder
         counts_per_folder: dict[tuple[str, str], int] = {}
@@ -610,62 +784,51 @@ class RenameModal(
             for entry in raw_entries:
                 if entry["has_collision"]:
                     continue
-                folder_dict = resolve_plan_folder_dict(
-                    self.plan, entry["folder"], create=False
-                )
-                if not isinstance(folder_dict, dict):
-                    continue
                 target_low = entry["target_name"].lower()
-                for sib_key, sib_node in folder_dict.items():
-                    if isinstance(sib_node, dict):
-                        if id(sib_node) in batch_info_ids:
-                            continue
-                        sib_fp = sib_node.get("filepath") or sib_node.get("source_path")
-                        if (
-                            sib_fp
-                            and os.path.normcase(os.path.normpath(str(sib_fp)))
-                            in batch_fps_norm
-                        ):
-                            continue
-                        sib_tf = sib_node.get("target_filename")
-                        if sib_key.lower() == target_low or (
-                            sib_tf and str(sib_tf).lower() == target_low
-                        ):
-                            entry["has_collision"] = True
-                            entry["collision_reason"] = "plan"
-                            break
-                    elif sib_key.lower() == target_low:
-                        entry["has_collision"] = True
-                        entry["collision_reason"] = "plan"
-                        break
+                if target_low in self._get_plan_siblings(entry["folder"]):
+                    entry["has_collision"] = True
+                    entry["collision_reason"] = "plan"
 
         # 3. Detect collisions against existing files on disk
-        for entry in raw_entries:
+        for idx, entry in enumerate(raw_entries):
             if entry["has_collision"]:
                 continue
             eff_folder = entry["folder"]
             if not (self.base_dir or (eff_folder and _is_absolute_path(eff_folder))):
                 continue
             if eff_folder and _is_absolute_path(eff_folder):
-                dest_file_path = os.path.normpath(
-                    os.path.join(eff_folder, entry["target_name"])
-                )
+                dest_dir = eff_folder
             elif self.base_dir:
-                dest_file_path = os.path.normpath(
-                    os.path.join(self.base_dir, eff_folder, entry["target_name"])
+                dest_dir = (
+                    os.path.join(self.base_dir, eff_folder)
+                    if eff_folder
+                    else self.base_dir
                 )
             else:
-                dest_file_path = None
-            if dest_file_path and os.path.lexists(dest_file_path):
+                dest_dir = None
+            if not dest_dir:
+                continue
+
+            target_name = entry["target_name"]
+            if not target_name:
+                continue
+            dir_entries = self._get_disk_dir_entries(dest_dir)
+            if target_name.lower() not in dir_entries:
+                continue
+
+            dest_file_path = os.path.normpath(os.path.join(dest_dir, target_name))
+            if os.path.lexists(dest_file_path):
                 is_same = False
                 item_fp_str = entry["filepath"]
-                if item_fp_str and os.path.lexists(item_fp_str):
+                item_fp_abs_norm = entry_fp_abs_norms[idx]
+                dest_abs_norm = os.path.normcase(os.path.abspath(dest_file_path))
+                if item_fp_abs_norm and dest_abs_norm == item_fp_abs_norm:
+                    is_same = True
+                elif item_fp_str and os.path.lexists(item_fp_str):
                     try:
                         is_same = os.path.samefile(dest_file_path, item_fp_str)
                     except OSError:
-                        is_same = os.path.normcase(
-                            os.path.abspath(dest_file_path)
-                        ) == os.path.normcase(os.path.abspath(item_fp_str))
+                        is_same = False
                 if not is_same:
                     entry["has_collision"] = True
                     entry["collision_reason"] = "disk"
@@ -673,7 +836,11 @@ class RenameModal(
         return raw_entries
 
     def _refresh_batch_preview_list(
-        self, pattern_str: str, dest_override: str = ""
+        self,
+        pattern_str: str,
+        dest_override: str = "",
+        *,
+        entries: list[dict[str, Any]] | None = None,
     ) -> None:
         """Populate the scrollable batch preview OptionList with all source-to-target pairs."""
         if not self.files:
@@ -682,9 +849,10 @@ class RenameModal(
             preview_list = self.query_one("#batch-preview-list", OptionList)
         except (LookupError, RuntimeError):
             return
-        entries = self.get_batch_preview_entries(
-            pattern_str, dest_override=dest_override
-        )
+        if entries is None:
+            entries = self.get_batch_preview_entries(
+                pattern_str, dest_override=dest_override
+            )
         collision_count = sum(1 for e in entries if e["has_collision"])
         with contextlib.suppress(Exception):
             lbl = self.query_one("#label-preview", Label)
@@ -694,7 +862,7 @@ class RenameModal(
                 )
             else:
                 lbl.update(f"Batch Preview ({len(entries)} files):")
-        preview_list.clear_options()
+        options: list[Option] = []
         width = max(2, len(str(len(entries))))
         for entry in entries:
             idx_str = str(entry["index"]).rjust(width, "0")
@@ -707,9 +875,8 @@ class RenameModal(
                 row_text.append("  [COLLISION]", style="bold yellow")
             else:
                 row_text.append(str(entry["target_name"]), style="bold")
-            preview_list.add_option(
-                Option(row_text, id=f"batch-preview-{entry['index']}")
-            )
+            options.append(Option(row_text, id=f"batch-preview-{entry['index']}"))
+        preview_list.set_options(options)
 
     def _evaluate_preview(self, pattern_str: str) -> str:
         """Evaluate formatted pattern string for live preview."""
@@ -779,10 +946,7 @@ class RenameModal(
                 )
                 if self.files:
                     batch_exts: set[str] = set()
-                    for idx, item in enumerate(self.files):
-                        item_meta, _, _, _, _ = self._extract_file_metadata(
-                            item, self.seq + idx
-                        )
+                    for item_meta, _, _, _, _, _, _ in self._ensure_batch_cache():
                         batch_exts.add(str(item_meta.get("extension") or "").lower())
                     non_empty_exts = {e for e in batch_exts if e}
                     if len(batch_exts) == 1 and len(non_empty_exts) == 1:
@@ -895,11 +1059,17 @@ class RenameModal(
         self.announce(
             f"Opened rename dialog for '{self.modal_title}'. Enter new name or pattern and press Enter or click Rename."
         )
-        self._check_collision_and_update_ui()
         if self.files:
-            self._refresh_batch_preview_list(
+            self._refresh_batch_ui(
                 self.current_name, dest_override=self.destination_override
             )
+        else:
+            self._check_collision_and_update_ui()
+
+    def on_unmount(self) -> None:
+        """Cancel pending debounce timers when modal unmounts."""
+        self._cancel_batch_refresh_timer()
+        super().on_unmount()
 
     def _validate_path_security(self, path_str: str) -> str | None:
         """Validate path string for directory traversal and illegal characters."""
@@ -912,7 +1082,59 @@ class RenameModal(
             return "Directory traversal ('..') segments are not permitted."
         return None
 
-    def _check_collision_and_update_ui(self) -> tuple[bool, str | None]:
+    def _refresh_batch_ui(
+        self,
+        pattern_str: str | None = None,
+        dest_override: str | None = None,
+    ) -> tuple[bool, str | None]:
+        """Evaluate batch entries once and update both preview list and collision banner."""
+        if pattern_str is None:
+            try:
+                name_val = self.query_one("#input-name", Input).value.strip()
+            except (LookupError, RuntimeError):
+                name_val = ""
+        else:
+            name_val = pattern_str.strip()
+
+        if dest_override is None:
+            try:
+                dest_val = self.query_one("#input-destination", Input).value.strip()
+            except (LookupError, RuntimeError):
+                dest_val = ""
+        else:
+            dest_val = dest_override.strip()
+
+        entries = self.get_batch_preview_entries(name_val, dest_override=dest_val)
+        self._refresh_batch_preview_list(
+            name_val, dest_override=dest_val, entries=entries
+        )
+        return self._check_collision_and_update_ui(batch_entries=entries)
+
+    def _schedule_or_run_batch_refresh(
+        self,
+        *,
+        pattern_str: str | None = None,
+        dest_override: str | None = None,
+    ) -> None:
+        """Run unified batch refresh immediately for small batches or debounced for large batches."""
+        self._cancel_batch_refresh_timer()
+        if not self.files or len(self.files) <= _BATCH_PREVIEW_DEBOUNCE_THRESHOLD:
+            self._refresh_batch_ui(pattern_str=pattern_str, dest_override=dest_override)
+            return
+
+        def _run_debounced() -> None:
+            self._batch_refresh_timer = None
+            if not self.is_attached:
+                return
+            self._refresh_batch_ui()
+
+        self._batch_refresh_timer = self.set_timer(
+            _BATCH_PREVIEW_DEBOUNCE_SECONDS, _run_debounced
+        )
+
+    def _check_collision_and_update_ui(
+        self, *, batch_entries: list[dict[str, Any]] | None = None
+    ) -> tuple[bool, str | None]:
         """Run live collision check and path validation across plan and filesystem.
 
         Returns (is_blocked, message).
@@ -957,32 +1179,39 @@ class RenameModal(
                 return True, msg
 
         # Check illegal characters and locked extensions in filename
-        batch_previews: list[str] = []
+        resolved_batch_entries: list[dict[str, Any]] = []
         formatted_name = ""
         if self.files:
-            batch_previews = self.get_batch_previews(name_val) if name_val else []
-            for idx, formatted_item in enumerate(batch_previews):
-                if any(c in formatted_item for c in '<>:"/\\|?*\x00'):
-                    msg = "Filename contains illegal filesystem characters."
-                    self._set_collision_warning(
-                        f"⚠️ Validation Error: {msg}", is_error=True
+            cached_items = self._ensure_batch_cache()
+            if name_val:
+                resolved_batch_entries = (
+                    batch_entries
+                    if batch_entries is not None
+                    else self.get_batch_preview_entries(
+                        name_val, dest_override=dest_val
                     )
-                    return True, msg
-                if idx < len(self.files):
-                    item_meta, _, _, _, _ = self._extract_file_metadata(
-                        self.files[idx], self.seq + idx
-                    )
-                    ext_err = _check_extension_modification(
-                        name_val,
-                        formatted_item,
-                        str(item_meta.get("extension") or ""),
-                        str(item_meta.get("original") or ""),
-                    )
-                    if ext_err:
+                )
+                for idx, entry in enumerate(resolved_batch_entries):
+                    formatted_item = str(entry["target_name"])
+                    if any(c in formatted_item for c in '<>:"/\\|?*\x00'):
+                        msg = "Filename contains illegal filesystem characters."
                         self._set_collision_warning(
-                            f"⚠️ Validation Error: {ext_err}", is_error=True
+                            f"⚠️ Validation Error: {msg}", is_error=True
                         )
-                        return True, ext_err
+                        return True, msg
+                    if idx < len(cached_items):
+                        item_meta = cached_items[idx][0]
+                        ext_err = _check_extension_modification(
+                            name_val,
+                            formatted_item,
+                            str(item_meta.get("extension") or ""),
+                            str(item_meta.get("original") or ""),
+                        )
+                        if ext_err:
+                            self._set_collision_warning(
+                                f"⚠️ Validation Error: {ext_err}", is_error=True
+                            )
+                            return True, ext_err
         else:
             formatted = self._evaluate_preview(name_val) if name_val else ""
             if (
@@ -1087,152 +1316,35 @@ class RenameModal(
                             "Contents will merge safely."
                         )
         elif self.files:
-            if batch_previews:
-                batch_resolved: list[
-                    tuple[str, str, str, str | None, dict[str, Any] | None]
-                ] = []
-                batch_info_ids: set[int] = set()
-                batch_fps_norm: set[str] = set()
-
-                for idx, item in enumerate(self.files):
-                    if idx >= len(batch_previews):
+            if resolved_batch_entries:
+                first_dup: dict[str, Any] | None = None
+                first_plan: dict[str, Any] | None = None
+                first_disk: dict[str, Any] | None = None
+                for entry in resolved_batch_entries:
+                    reason = entry.get("collision_reason")
+                    if reason == "duplicate":
+                        first_dup = entry
                         break
-                    _meta, _fb, _key, item_folder, item_info = (
-                        self._extract_file_metadata(item, self.seq + idx)
-                    )
-                    fn = batch_previews[idx]
-                    eff_folder = str(
-                        norm_dest_val if norm_dest_val else (item_folder or "")
-                    )
-                    norm_folder = (
-                        eff_folder
-                        if _is_absolute_path(eff_folder)
-                        else eff_folder.replace("\\", "/").strip("/")
-                    )
-                    item_fp_raw = _meta.get("filepath")
-                    item_fp_str = str(item_fp_raw) if item_fp_raw else None
-                    if isinstance(item_info, dict):
-                        batch_info_ids.add(id(item_info))
-                        for src_k in ("filepath", "source_path"):
-                            if item_info.get(src_k):
-                                batch_fps_norm.add(
-                                    os.path.normcase(
-                                        os.path.normpath(str(item_info[src_k]))
-                                    )
-                                )
-                    if isinstance(item, dict):
-                        for src_k in ("filepath", "source_path"):
-                            if item.get(src_k):
-                                batch_fps_norm.add(
-                                    os.path.normcase(os.path.normpath(str(item[src_k])))
-                                )
-                    if item_fp_str:
-                        batch_fps_norm.add(
-                            os.path.normcase(os.path.normpath(item_fp_str))
-                        )
-                    batch_resolved.append(
-                        (eff_folder, norm_folder, fn, item_fp_str, item_info)
-                    )
+                    if reason == "plan" and first_plan is None:
+                        first_plan = entry
+                    elif reason == "disk" and first_disk is None:
+                        first_disk = entry
 
-                # 1. Group duplicates per resolved destination folder
-                seen_per_folder: dict[str, set[str]] = {}
-                dup_name: str | None = None
-                dup_folder: str = ""
-                for eff_folder, norm_folder, fn, _fp, _info in batch_resolved:
-                    fld_bucket = seen_per_folder.setdefault(norm_folder.lower(), set())
-                    if fn.lower() in fld_bucket:
-                        dup_name = fn
-                        dup_folder = eff_folder
-                        break
-                    fld_bucket.add(fn.lower())
-
-                if dup_name:
+                if first_dup is not None:
                     collision_msg = (
-                        f"Collision detected: Multiple files resolve to duplicate name '{dup_name}' "
-                        f"in '{dup_folder or 'root'}'. Names will be disambiguated upon renaming."
+                        f"Collision detected: Multiple files resolve to duplicate name '{first_dup['target_name']}' "
+                        f"in '{first_dup['folder'] or 'root'}'. Names will be disambiguated upon renaming."
                     )
-
-                # 2. Inspect every checked target folder in self.plan
-                if not collision_msg and self.plan:
-                    for eff_folder, _norm_folder, fn, _fp, _info in batch_resolved:
-                        folder_dict = resolve_plan_folder_dict(
-                            self.plan, eff_folder, create=False
-                        )
-                        if not isinstance(folder_dict, dict):
-                            continue
-                        for sib_key, sib_node in folder_dict.items():
-                            if isinstance(sib_node, dict):
-                                if id(sib_node) in batch_info_ids:
-                                    continue
-                                sib_fp = sib_node.get("filepath") or sib_node.get(
-                                    "source_path"
-                                )
-                                if (
-                                    sib_fp
-                                    and os.path.normcase(os.path.normpath(str(sib_fp)))
-                                    in batch_fps_norm
-                                ):
-                                    continue
-                                sib_tf = sib_node.get("target_filename")
-                                if sib_key.lower() == fn.lower() or (
-                                    sib_tf and str(sib_tf).lower() == fn.lower()
-                                ):
-                                    collision_msg = (
-                                        f"Collision detected: '{fn}' already exists in "
-                                        f"'{eff_folder or 'root'}'. Overwrite will be blocked (names disambiguated)."
-                                    )
-                                    break
-                            elif sib_key.lower() == fn.lower():
-                                collision_msg = (
-                                    f"Collision detected: '{fn}' already exists in "
-                                    f"'{eff_folder or 'root'}'. Overwrite will be blocked (names disambiguated)."
-                                )
-                                break
-                        if collision_msg:
-                            break
-
-                # 3. Run os.path.lexists disk checks per destination folder
-                if not collision_msg:
-                    for (
-                        eff_folder,
-                        _norm_folder,
-                        fn,
-                        item_fp_str,
-                        _info,
-                    ) in batch_resolved:
-                        if not (
-                            self.base_dir
-                            or (eff_folder and _is_absolute_path(eff_folder))
-                        ):
-                            continue
-                        if eff_folder and _is_absolute_path(eff_folder):
-                            dest_file_path = os.path.normpath(
-                                os.path.join(eff_folder, fn)
-                            )
-                        elif self.base_dir:
-                            dest_file_path = os.path.normpath(
-                                os.path.join(self.base_dir, eff_folder, fn)
-                            )
-                        else:
-                            dest_file_path = None
-
-                        if dest_file_path and os.path.lexists(dest_file_path):
-                            is_same = False
-                            if item_fp_str and os.path.lexists(item_fp_str):
-                                try:
-                                    is_same = os.path.samefile(
-                                        dest_file_path, item_fp_str
-                                    )
-                                except OSError:
-                                    is_same = os.path.normcase(
-                                        os.path.abspath(dest_file_path)
-                                    ) == os.path.normcase(os.path.abspath(item_fp_str))
-                            if not is_same:
-                                collision_msg = (
-                                    f"Collision detected: File '{fn}' exists on disk at destination. "
-                                    "Overwrite will be blocked (names disambiguated)."
-                                )
-                                break
+                elif first_plan is not None:
+                    collision_msg = (
+                        f"Collision detected: '{first_plan['target_name']}' already exists in "
+                        f"'{first_plan['folder'] or 'root'}'. Overwrite will be blocked (names disambiguated)."
+                    )
+                elif first_disk is not None:
+                    collision_msg = (
+                        f"Collision detected: File '{first_disk['target_name']}' exists on disk at destination. "
+                        "Overwrite will be blocked (names disambiguated)."
+                    )
         else:
             target_folder = norm_dest_val if norm_dest_val else self.category
             if formatted_name:
@@ -1320,32 +1432,27 @@ class RenameModal(
     def on_input_changed(self, event: Input.Changed) -> None:
         """Update live preview and collision status on input value change."""
         if self.files:
-            dest_val = ""
-            with contextlib.suppress(Exception):
-                dest_val = self.query_one("#input-destination", Input).value.strip()
-            self._refresh_batch_preview_list(event.value, dest_override=dest_val)
-        else:
-            with contextlib.suppress(Exception):
-                preview_str = self._evaluate_preview(event.value)
-                lbl = self.query_one("#label-preview", Label)
-                lbl.update(f"Preview: {preview_str}")
+            self._schedule_or_run_batch_refresh(pattern_str=event.value)
+            return
+        with contextlib.suppress(Exception):
+            preview_str = self._evaluate_preview(event.value)
+            lbl = self.query_one("#label-preview", Label)
+            lbl.update(f"Preview: {preview_str}")
         self._check_collision_and_update_ui()
 
     @on(Input.Changed, "#input-destination")
     def on_destination_changed(self, event: Input.Changed) -> None:
         """Update collision status on destination path override change."""
         if self.files:
-            name_val = ""
-            with contextlib.suppress(Exception):
-                name_val = self.query_one("#input-name", Input).value
-            self._refresh_batch_preview_list(
-                name_val, dest_override=event.value.strip()
-            )
+            self._schedule_or_run_batch_refresh(dest_override=event.value)
+            return
         self._check_collision_and_update_ui()
 
     @on(Button.Pressed, "#btn-confirm")
     def action_confirm(self) -> None:
         """Confirm renaming action."""
+        self._cancel_batch_refresh_timer()
+        self._disk_dir_cache.clear()
         is_blocked, err = self._check_collision_and_update_ui()
         if is_blocked:
             self.announce(f"Cannot confirm rename: {err}")
@@ -1369,13 +1476,19 @@ class RenameModal(
                 self.dismiss(None)
                 return
 
+            cached_items = self._ensure_batch_cache()
             batch_previews = self.get_batch_previews(val)
             batch_items = []
-            for idx, f in enumerate(self.files):
-                file_seq = self.seq + idx
-                _meta, fallback, key, folder, info = self._extract_file_metadata(
-                    f, file_seq
-                )
+            for idx, (
+                _meta,
+                fallback,
+                key,
+                folder,
+                info,
+                _fp,
+                _fp_abs,
+            ) in enumerate(cached_items):
+                f = self.files[idx]
                 formatted_name = (
                     batch_previews[idx] if idx < len(batch_previews) else fallback
                 )
@@ -1430,13 +1543,20 @@ class RenameModal(
         """Reset single or batch rename input to original source filename(s) and confirm revert."""
         if self.is_folder:
             return
+        self._cancel_batch_refresh_timer()
         if self.files:
+            cached_items = self._ensure_batch_cache()
             batch_items = []
-            for idx, f in enumerate(self.files):
-                file_seq = self.seq + idx
-                _meta, fallback, key, folder, info = self._extract_file_metadata(
-                    f, file_seq
-                )
+            for idx, (
+                _meta,
+                fallback,
+                key,
+                folder,
+                info,
+                _fp,
+                _fp_abs,
+            ) in enumerate(cached_items):
+                f = self.files[idx]
                 batch_items.append(
                     {
                         "file": f,
@@ -1485,6 +1605,7 @@ class RenameModal(
     @on(Button.Pressed, "#btn-cancel")
     def action_cancel(self) -> None:
         """Cancel renaming action."""
+        self._cancel_batch_refresh_timer()
         self.announce("Cancelled rename action.")
         self.dismiss(None)
 
