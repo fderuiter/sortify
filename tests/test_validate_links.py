@@ -1,5 +1,4 @@
 import os
-import subprocess
 import sys
 import urllib.error
 from unittest.mock import MagicMock, patch
@@ -25,49 +24,17 @@ def test_get_all_target_files():
 
 
 def test_get_all_target_files_includes_dot_directories_in_git_repo():
-    """Verify git-tracked .py and .md files under dot-directories (e.g. .github/) are included."""
+    """Verify git-tracked .py and .md files under .agents/ and .github/ are included."""
     files = [
         f.replace("\\", "/") for f in get_all_target_files(extensions=(".py", ".md"))
     ]
+    assert any(f.startswith(".agents/") for f in files), (
+        "Expected tracked files under .agents/ to be scanned"
+    )
     assert any(f.startswith(".github/") for f in files), (
         "Expected tracked files under .github/ to be scanned"
     )
     assert not any(f.startswith("tests/") for f in files)
-
-
-def test_get_all_target_files_git_ls_files_includes_dot_directories(
-    tmp_path, monkeypatch
-):
-    """Verify git ls-files mode includes tracked .agents/ and .github/ files while excluding tests/."""
-    (tmp_path / ".agents" / "skills").mkdir(parents=True)
-    (tmp_path / ".agents" / "skills" / "guide.md").write_text("hi\n", encoding="utf-8")
-    (tmp_path / ".github").mkdir(parents=True)
-    (tmp_path / ".github" / "pull_request_template.md").write_text(
-        "pr\n", encoding="utf-8"
-    )
-    (tmp_path / "tests").mkdir(parents=True)
-    (tmp_path / "tests" / "test_sample.py").write_text("x = 1\n", encoding="utf-8")
-
-    monkeypatch.chdir(tmp_path)
-    fake_stdout = (
-        b".agents/skills/guide.md\0"
-        b".github/pull_request_template.md\0"
-        b"tests/test_sample.py\0"
-    )
-    monkeypatch.setattr(
-        "scripts.validate_links.subprocess.run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(
-            args=["git", "ls-files", "-z"],
-            returncode=0,
-            stdout=fake_stdout,
-            stderr=b"",
-        ),
-    )
-
-    files = sorted(
-        f.replace("\\", "/") for f in get_all_target_files(extensions=(".py", ".md"))
-    )
-    assert files == [".agents/skills/guide.md", ".github/pull_request_template.md"]
 
 
 def test_get_all_target_files_non_git_fallback(tmp_path, monkeypatch):

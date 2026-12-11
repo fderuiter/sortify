@@ -27,7 +27,7 @@ Local, offline-first Python 3.12 file sorter (`smart-autosorter`). Read `CONTEXT
 
 ## Agent skills
 
-Skills live in `.agents/skills/` (Claude Code reads the same folder through the `.claude/skills` symlink). `/ask-matt` routes to the right one.
+Skills live in `.agents/skills/` (Claude Code reads the same folder through the `.claude/skills` symlink), including `run-sortify` for driving and smoke-testing the TUI and CLI.
 
 ### Issue tracker
 
