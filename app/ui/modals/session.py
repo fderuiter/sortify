@@ -16,8 +16,7 @@ from textual.coordinate import Coordinate
 from textual.css.query import QueryError
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
-from app.config import get_app_dir
-from app.core.path_utils import scrub_user_home_paths
+from app.core.path_utils import get_app_dir, scrub_user_home_paths
 from app.core.resilient_file_ops import _set_posix_mode
 from app.core.text_utils import sanitize_secret_patterns
 from app.log_filter import scrub_diagnostic_text

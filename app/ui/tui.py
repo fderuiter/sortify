@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import copy
+import importlib
 import inspect
 import logging
 import os
@@ -43,59 +44,6 @@ from app.ui.layout import ResponsiveLayoutMixin
 from app.ui.mixins.pipeline import EXECUTE_NEEDS_SCAN_TOOLTIP, SortPipelineMixin
 from app.ui.mixins.selection import SelectionActionsMixin
 from app.ui.mixins.tree_view import TreeViewMixin
-from app.ui.modals.command_palette import CommandPaletteModal, PaletteCommand
-from app.ui.modals.drop_zone import DropPlanConfirmModal as DropPlanConfirmModal
-from app.ui.modals.drop_zone import DropZoneModal
-from app.ui.modals.edit import (
-    DirectorySelectModal,
-    UnsavedWorkspaceSwitchModal,
-)
-from app.ui.modals.edit import (
-    DuplicateReviewModal as DuplicateReviewModal,
-)
-from app.ui.modals.edit import (
-    FilteredExecutionConfirmModal as FilteredExecutionConfirmModal,
-)
-from app.ui.modals.edit import (
-    InteractiveCollisionResolverModal as InteractiveCollisionResolverModal,
-)
-from app.ui.modals.edit import (
-    ManualPathFallbackModal as ManualPathFallbackModal,
-)
-from app.ui.modals.edit import NewFolderModal as NewFolderModal
-from app.ui.modals.edit import ReassignModal as ReassignModal
-from app.ui.modals.edit import RenameModal as RenameModal
-from app.ui.modals.help import ShortcutCheatSheetModal
-from app.ui.modals.help import TroubleshootingHelpModal as TroubleshootingHelpModal
-from app.ui.modals.models import ModelManagerModal
-from app.ui.modals.profile import ProfileSwitcherModal as ProfileSwitcherModal
-from app.ui.modals.quarantine import QuarantineVaultModal
-from app.ui.modals.reports import (
-    AuditReportModal,
-    ExportReportModal,
-    ExtractionPreviewModal,
-)
-from app.ui.modals.rules import ActiveRuleManagerModal as ActiveRuleManagerModal
-from app.ui.modals.rules import ExportRulesModal as ExportRulesModal
-from app.ui.modals.rules import RuleImportModal as RuleImportModal
-from app.ui.modals.rules import TemplateGalleryModal as TemplateGalleryModal
-from app.ui.modals.session import (
-    HistoryModal,
-    MultiSessionRecoveryModal,
-    SessionRecoveryModal,
-)
-from app.ui.modals.session import RollbackConfirmModal as RollbackConfirmModal
-from app.ui.modals.session import RollbackErrorModal as RollbackErrorModal
-from app.ui.modals.settings import ConsentRevocationModal as ConsentRevocationModal
-from app.ui.modals.settings import ScrubArtifactsModal as ScrubArtifactsModal
-from app.ui.modals.settings import (
-    SettingsModal,
-)
-from app.ui.modals.settings import (
-    _get_model_cache_footprint_mb as _get_model_cache_footprint_mb,
-)
-from app.ui.modals.settings import _get_vector_count as _get_vector_count
-from app.ui.modals.wizard import WizardModal
 from app.ui.protocols import TUIHostProtocol as TUIHostProtocol
 from app.ui.tree_search import (
     handle_search_and_tree_key,
@@ -115,7 +63,149 @@ from app.ui.widgets.path_diff import (
 )
 from app.ui.widgets.vim_tree import VimTree
 
+if TYPE_CHECKING:
+    from app.ui.modals.command_palette import (
+        CommandPaletteModal as CommandPaletteModal,
+    )
+    from app.ui.modals.command_palette import (
+        PaletteCommand as PaletteCommand,
+    )
+    from app.ui.modals.drop_zone import (
+        DropPlanConfirmModal as DropPlanConfirmModal,
+    )
+    from app.ui.modals.drop_zone import DropZoneModal as DropZoneModal
+    from app.ui.modals.edit import (
+        DirectorySelectModal as DirectorySelectModal,
+    )
+    from app.ui.modals.edit import (
+        DuplicateReviewModal as DuplicateReviewModal,
+    )
+    from app.ui.modals.edit import (
+        FilteredExecutionConfirmModal as FilteredExecutionConfirmModal,
+    )
+    from app.ui.modals.edit import (
+        InteractiveCollisionResolverModal as InteractiveCollisionResolverModal,
+    )
+    from app.ui.modals.edit import (
+        ManualPathFallbackModal as ManualPathFallbackModal,
+    )
+    from app.ui.modals.edit import NewFolderModal as NewFolderModal
+    from app.ui.modals.edit import ReassignModal as ReassignModal
+    from app.ui.modals.edit import RenameModal as RenameModal
+    from app.ui.modals.edit import (
+        UnsavedWorkspaceSwitchModal as UnsavedWorkspaceSwitchModal,
+    )
+    from app.ui.modals.help import (
+        ShortcutCheatSheetModal as ShortcutCheatSheetModal,
+    )
+    from app.ui.modals.help import (
+        TroubleshootingHelpModal as TroubleshootingHelpModal,
+    )
+    from app.ui.modals.models import ModelManagerModal as ModelManagerModal
+    from app.ui.modals.profile import (
+        ProfileSwitcherModal as ProfileSwitcherModal,
+    )
+    from app.ui.modals.quarantine import (
+        QuarantineVaultModal as QuarantineVaultModal,
+    )
+    from app.ui.modals.reports import AuditReportModal as AuditReportModal
+    from app.ui.modals.reports import ExportReportModal as ExportReportModal
+    from app.ui.modals.reports import (
+        ExtractionPreviewModal as ExtractionPreviewModal,
+    )
+    from app.ui.modals.rules import (
+        ActiveRuleManagerModal as ActiveRuleManagerModal,
+    )
+    from app.ui.modals.rules import ExportRulesModal as ExportRulesModal
+    from app.ui.modals.rules import RuleImportModal as RuleImportModal
+    from app.ui.modals.rules import (
+        TemplateGalleryModal as TemplateGalleryModal,
+    )
+    from app.ui.modals.session import HistoryModal as HistoryModal
+    from app.ui.modals.session import (
+        MultiSessionRecoveryModal as MultiSessionRecoveryModal,
+    )
+    from app.ui.modals.session import (
+        RollbackConfirmModal as RollbackConfirmModal,
+    )
+    from app.ui.modals.session import (
+        RollbackErrorModal as RollbackErrorModal,
+    )
+    from app.ui.modals.session import (
+        SessionRecoveryModal as SessionRecoveryModal,
+    )
+    from app.ui.modals.settings import (
+        ConsentRevocationModal as ConsentRevocationModal,
+    )
+    from app.ui.modals.settings import (
+        ScrubArtifactsModal as ScrubArtifactsModal,
+    )
+    from app.ui.modals.settings import SettingsModal as SettingsModal
+    from app.ui.modals.settings import (
+        _get_model_cache_footprint_mb as _get_model_cache_footprint_mb,
+    )
+    from app.ui.modals.settings import (
+        _get_vector_count as _get_vector_count,
+    )
+    from app.ui.modals.wizard import WizardModal as WizardModal
+
 logger = logging.getLogger(__name__)
+
+_LAZY_MODAL_EXPORTS: dict[str, str] = {
+    "CommandPaletteModal": "app.ui.modals.command_palette",
+    "PaletteCommand": "app.ui.modals.command_palette",
+    "DropPlanConfirmModal": "app.ui.modals.drop_zone",
+    "DropZoneModal": "app.ui.modals.drop_zone",
+    "DirectorySelectModal": "app.ui.modals.edit",
+    "DuplicateReviewModal": "app.ui.modals.edit",
+    "FilteredExecutionConfirmModal": "app.ui.modals.edit",
+    "InteractiveCollisionResolverModal": "app.ui.modals.edit",
+    "ManualPathFallbackModal": "app.ui.modals.edit",
+    "NewFolderModal": "app.ui.modals.edit",
+    "ReassignModal": "app.ui.modals.edit",
+    "RenameModal": "app.ui.modals.edit",
+    "UnsavedWorkspaceSwitchModal": "app.ui.modals.edit",
+    "ShortcutCheatSheetModal": "app.ui.modals.help",
+    "TroubleshootingHelpModal": "app.ui.modals.help",
+    "ModelManagerModal": "app.ui.modals.models",
+    "ProfileSwitcherModal": "app.ui.modals.profile",
+    "QuarantineVaultModal": "app.ui.modals.quarantine",
+    "AuditReportModal": "app.ui.modals.reports",
+    "ExportReportModal": "app.ui.modals.reports",
+    "ExtractionPreviewModal": "app.ui.modals.reports",
+    "ActiveRuleManagerModal": "app.ui.modals.rules",
+    "ExportRulesModal": "app.ui.modals.rules",
+    "RuleImportModal": "app.ui.modals.rules",
+    "TemplateGalleryModal": "app.ui.modals.rules",
+    "HistoryModal": "app.ui.modals.session",
+    "MultiSessionRecoveryModal": "app.ui.modals.session",
+    "RollbackConfirmModal": "app.ui.modals.session",
+    "RollbackErrorModal": "app.ui.modals.session",
+    "SessionRecoveryModal": "app.ui.modals.session",
+    "ConsentRevocationModal": "app.ui.modals.settings",
+    "ScrubArtifactsModal": "app.ui.modals.settings",
+    "SettingsModal": "app.ui.modals.settings",
+    "_get_model_cache_footprint_mb": "app.ui.modals.settings",
+    "_get_vector_count": "app.ui.modals.settings",
+    "WizardModal": "app.ui.modals.wizard",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily expose modal classes and helpers for backward-compatible imports."""
+    module_name = _LAZY_MODAL_EXPORTS.get(name)
+    if module_name is not None:
+        return getattr(importlib.import_module(module_name), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _is_screen_instance(screen: Any, module_name: str, class_name: str) -> bool:
+    """Return True when screen is an instance of module_name.class_name without importing it."""
+    mod = sys.modules.get(module_name)
+    if mod is None:
+        return False
+    cls = getattr(mod, class_name, None)
+    return isinstance(cls, type) and isinstance(screen, cls)
 
 
 class _StableFooter(Footer):
@@ -1235,6 +1325,8 @@ class AutoSorterTUI(
                     elif choice == "clean":
                         self._do_recovery_clean(session_info)
 
+                from app.ui.modals.session import SessionRecoveryModal
+
                 self.push_screen(SessionRecoveryModal(session_info), on_recovery_choice)
             else:
 
@@ -1292,6 +1384,8 @@ class AutoSorterTUI(
                         self._do_recovery_rollback(target_session)
                     elif action == "clean" and target_session:
                         self._do_recovery_clean(target_session)
+
+                from app.ui.modals.session import MultiSessionRecoveryModal
 
                 self.push_screen(
                     MultiSessionRecoveryModal(abandoned, settings=self.settings),
@@ -1373,6 +1467,8 @@ class AutoSorterTUI(
                 allow_missing=allow_missing,
                 selected_step_ids=selected_step_ids,
             )
+
+        from app.ui.modals.session import RollbackConfirmModal
 
         self.push_screen(
             RollbackConfirmModal(
@@ -1893,7 +1989,11 @@ class AutoSorterTUI(
         """Check whether an action is enabled before dispatching key bindings."""
         focused = self.focused
         if action == "open_command_palette":
-            if isinstance(self.screen, CommandPaletteModal):
+            if _is_screen_instance(
+                self.screen,
+                "app.ui.modals.command_palette",
+                "CommandPaletteModal",
+            ):
                 return False
             if (
                 getattr(focused, "id", None) != "tree-search-input"
@@ -2048,6 +2148,8 @@ class AutoSorterTUI(
                         if confirmed is True:
                             self._apply_selected_workspace(valid_paths, prev_sources)
 
+                    from app.ui.modals.edit import UnsavedWorkspaceSwitchModal
+
                     self.push_screen(
                         UnsavedWorkspaceSwitchModal(
                             new_sources=valid_paths,
@@ -2064,6 +2166,8 @@ class AutoSorterTUI(
                 err_msg = rejection_err or f"Target directory does not exist: {path}"
                 self.announce(err_msg, priority="assertive")
                 notify(err_msg, type="error")
+
+        from app.ui.modals.edit import DirectorySelectModal
 
         self.push_screen(
             DirectorySelectModal(
@@ -2208,6 +2312,8 @@ class AutoSorterTUI(
                     if confirmed is True:
                         self._apply_switched_profile(target_abs)
 
+                from app.ui.modals.edit import UnsavedWorkspaceSwitchModal
+
                 self.push_screen(
                     UnsavedWorkspaceSwitchModal(
                         new_sources=[f"profile '{target_label}'"],
@@ -2218,6 +2324,8 @@ class AutoSorterTUI(
                 return
 
             self._apply_switched_profile(target_abs)
+
+        from app.ui.modals.profile import ProfileSwitcherModal
 
         self.push_screen(
             ProfileSwitcherModal(
@@ -2591,6 +2699,8 @@ class AutoSorterTUI(
             if self.base_dir:
                 self.action_scan_directory()
 
+        from app.ui.modals.settings import SettingsModal
+
         self.push_screen(SettingsModal(self.settings), on_saved)
 
     def action_open_extraction_preview(self) -> None:
@@ -2667,6 +2777,8 @@ class AutoSorterTUI(
                 )
                 if hasattr(self, "action_scan_directory"):
                     self.action_scan_directory()
+
+        from app.ui.modals.reports import ExtractionPreviewModal
 
         self.push_screen(
             ExtractionPreviewModal(
@@ -2789,7 +2901,7 @@ class AutoSorterTUI(
         if focused_id != "tree-search-input" and self._is_text_control_focused():
             return
 
-        def on_command_selected(cmd: PaletteCommand | None) -> None:
+        def on_command_selected(cmd: "PaletteCommand | None") -> None:
             try:
                 self.query_one("#plan-tree", Tree).focus()
             except Exception:
@@ -2812,6 +2924,8 @@ class AutoSorterTUI(
                     priority="assertive",
                 )
 
+        from app.ui.modals.command_palette import CommandPaletteModal
+
         self.push_screen(
             CommandPaletteModal(catalog=build_palette_commands(app=self)),
             on_command_selected,
@@ -2832,6 +2946,8 @@ class AutoSorterTUI(
                 if self.base_dir:
                     self.action_scan_directory()
 
+        from app.ui.modals.rules import ActiveRuleManagerModal
+
         self.push_screen(
             ActiveRuleManagerModal(self.get_active_settings()), on_rules_closed
         )
@@ -2847,6 +2963,8 @@ class AutoSorterTUI(
             except Exception:
                 pass
 
+        from app.ui.modals.rules import TemplateGalleryModal
+
         self.push_screen(
             TemplateGalleryModal(self.get_active_settings()), on_gallery_closed
         )
@@ -2861,6 +2979,8 @@ class AutoSorterTUI(
                 self.query_one("#plan-tree", Tree).focus()
             except Exception:
                 pass
+
+        from app.ui.modals.rules import ExportRulesModal
 
         self.push_screen(ExportRulesModal(self.get_active_settings()), on_export_closed)
 
@@ -2878,6 +2998,8 @@ class AutoSorterTUI(
                 self.query_one("#plan-tree", Tree).focus()
             except Exception:
                 pass
+
+        from app.ui.modals.rules import RuleImportModal
 
         self.push_screen(RuleImportModal(self.get_active_settings()), on_import_closed)
 
@@ -2897,14 +3019,18 @@ class AutoSorterTUI(
                 if self.base_dir:
                     self.action_scan_directory()
 
+        from app.ui.modals.models import ModelManagerModal
+
         self.push_screen(ModelManagerModal(self.settings), on_model_manager_closed)
 
     def action_open_wizard(self) -> None:
         """Open model onboarding wizard modal screen."""
         if self._is_text_control_focused(allow_tree_search=True):
             return
-        if isinstance(self.screen, WizardModal):
+        if _is_screen_instance(self.screen, "app.ui.modals.wizard", "WizardModal"):
             return
+        from app.ui.modals.wizard import WizardModal
+
         self.push_screen(WizardModal(self.settings, current_dir=self.base_dir))
 
     def action_open_cro_forensic(self) -> None:
@@ -2932,8 +3058,12 @@ class AutoSorterTUI(
         elif from_character is None:
             if self._is_text_control_focused(allow_tree_search=True):
                 return
-        if isinstance(self.screen, ShortcutCheatSheetModal):
+        if _is_screen_instance(
+            self.screen, "app.ui.modals.help", "ShortcutCheatSheetModal"
+        ):
             return
+        from app.ui.modals.help import ShortcutCheatSheetModal
+
         self.push_screen(ShortcutCheatSheetModal())
 
     def action_toggle_character_shortcuts(self) -> None:
@@ -2979,6 +3109,8 @@ class AutoSorterTUI(
                     ):
                         self.action_scan_directory()
 
+        from app.ui.modals.drop_zone import DropZoneModal
+
         self.push_screen(
             DropZoneModal(
                 settings=self.settings,
@@ -3023,6 +3155,8 @@ class AutoSorterTUI(
             except Exception as e:
                 logger.error(f"Error exporting simulation report: {e}")
                 self.announce(f"Export error: {e}")
+
+        from app.ui.modals.reports import ExportReportModal
 
         self.push_screen(
             ExportReportModal(default_path=default_out, default_format="html"),
@@ -3103,6 +3237,8 @@ class AutoSorterTUI(
                     os.path.isdir(d) for d in self.source_dirs
                 ):
                     self._start_scan()
+
+        from app.ui.modals.session import HistoryModal
 
         self.push_screen(
             HistoryModal(sessions=sessions, base_dir=self.base_dir),
@@ -3196,6 +3332,8 @@ class AutoSorterTUI(
                 self.update_status("Reset all staged plan edits.")
                 self.announce("Reset all staged plan edits.")
 
+        from app.ui.modals.edit import UnsavedWorkspaceSwitchModal
+
         self.push_screen(
             UnsavedWorkspaceSwitchModal(
                 modification_summary=summary,
@@ -3272,6 +3410,8 @@ class AutoSorterTUI(
                 allow_missing=allow_missing,
                 selected_step_ids=selected_step_ids,
             )
+
+        from app.ui.modals.session import RollbackConfirmModal
 
         self.push_screen(
             RollbackConfirmModal(session_info=target_sess),
@@ -3386,6 +3526,8 @@ class AutoSorterTUI(
         except Exception:
             pass
 
+        from app.ui.modals.session import RollbackErrorModal
+
         self.push_screen(
             RollbackErrorModal(
                 title="Undo Failed",
@@ -3448,6 +3590,8 @@ class AutoSorterTUI(
             )
 
         if audit_report:
+            from app.ui.modals.reports import AuditReportModal
+
             self.push_screen(AuditReportModal(audit_report, session=self.app_session))
         else:
             self.announce(
@@ -3472,6 +3616,8 @@ class AutoSorterTUI(
         def _on_vault_closed(changed: bool | None) -> None:
             if changed and getattr(self, "base_dir", None):
                 self.action_scan_directory()
+
+        from app.ui.modals.quarantine import QuarantineVaultModal
 
         self.push_screen(
             QuarantineVaultModal(
@@ -3637,7 +3783,9 @@ class AutoSorterTUI(
             not getattr(self, "non_interactive", False)
             and self._has_pending_staged_edits()
         ):
-            if isinstance(self.screen, UnsavedWorkspaceSwitchModal):
+            if _is_screen_instance(
+                self.screen, "app.ui.modals.edit", "UnsavedWorkspaceSwitchModal"
+            ):
                 return
             summary = self._describe_manual_modifications()
             detail = (
@@ -3649,6 +3797,8 @@ class AutoSorterTUI(
             def _on_confirm_quit(confirmed: bool | None) -> None:
                 if confirmed is True:
                     self.exit()
+
+            from app.ui.modals.edit import UnsavedWorkspaceSwitchModal
 
             self.push_screen(
                 UnsavedWorkspaceSwitchModal(
