@@ -2,13 +2,13 @@
 
 import re
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Input, Label, Markdown
+from textual.widgets import Button, Input, Label
 
 from app.core.path_utils import get_base_path
 from app.ui.command_registry import CheatSheetEntry, build_cheat_sheet_sections
@@ -399,6 +399,8 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 id="modal-title",
             )
             with Vertical(classes="modal-body"):
+                from textual.widgets import Markdown
+
                 yield Markdown(
                     self.section_markdown,
                     id="help-markdown",
@@ -454,6 +456,8 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
 
     def _render_current_section(self) -> None:
         """Refresh heading, Markdown viewer, and Back button visibility."""
+        from textual.widgets import Markdown
+
         self.query_one("#modal-title", Heading).update(
             f"Troubleshooting: {self.section_title}"
         )
@@ -464,9 +468,10 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         else:
             btn_back.add_class("hidden")
 
-    @on(Markdown.LinkClicked, "#help-markdown")
-    def on_help_markdown_link_clicked(self, event: Markdown.LinkClicked) -> None:
+    def on_markdown_link_clicked(self, event: Any) -> None:
         """Render bundled docs/ links in place and forward http/https links to app.open_url."""
+        if getattr(getattr(event, "markdown", None), "id", None) != "help-markdown":
+            return
         event.stop()
         event.prevent_default()
         href = (event.href or "").strip()

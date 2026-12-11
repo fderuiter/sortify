@@ -1,7 +1,7 @@
 """Plan tree selection, include/exclude, reassign, rename, lock and rating actions."""
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from textual.widgets.tree import TreeNode
 
@@ -9,15 +9,11 @@ from app.ui.mixins.tree_view import (
     _is_structured_tree_query,
     resolve_file_selection_id,
 )
-from app.ui.modals.edit import (
-    NewFolderModal,
-    ReassignModal,
-    RenameModal,
-    RenameResult,
-    resolve_workspace_subfolder,
-)
 from app.ui.protocols import TUIHostProtocol
 from app.ui.tree_search import collect_scoped_file_nodes
+
+if TYPE_CHECKING:
+    from app.ui.modals.edit import RenameResult
 
 
 def _resolve_plan_folder_dict(
@@ -992,6 +988,8 @@ class SelectionActionsMixin:
             ).strip()
             target_folder = str(raw_target_folder)
 
+            from app.ui.modals.edit import resolve_workspace_subfolder
+
             host: Any = self
             can_learn_rule = False
             resolved_tf, tf_err = resolve_workspace_subfolder(
@@ -1182,6 +1180,8 @@ class SelectionActionsMixin:
                 host.announce(
                     f"Reassigned {reassigned_count} file(s) to folder '{target_folder}'."
                 )
+
+        from app.ui.modals.edit import ReassignModal
 
         self.push_screen(
             ReassignModal(
@@ -1915,6 +1915,8 @@ class SelectionActionsMixin:
 
         # Rename focused folder when no child in that folder belongs to selected_paths
         if is_focused_folder and (not selected_keys or not folder_has_selected_child):
+            from app.ui.modals.edit import RenameModal, resolve_workspace_subfolder
+
             data = node.data
             old_name = str(data.get("key") or "")
             old_folder_path = str(data.get("folder") or old_name)
@@ -2146,6 +2148,8 @@ class SelectionActionsMixin:
 
         # Branch to batch rename when multiple files are selected for edit
         if len(checked_keys) > 1:
+            from app.ui.modals.edit import RenameModal, resolve_workspace_subfolder
+
             first_folder = checked_entries[0].get("folder", "")
             default_batch_pattern = (
                 str(
@@ -2164,7 +2168,7 @@ class SelectionActionsMixin:
                 files=checked_entries,
             )
 
-            def on_batch_renamed(result: str | RenameResult | None) -> None:
+            def on_batch_renamed(result: "str | RenameResult | None") -> None:
                 if not result:
                     return
 
@@ -2506,6 +2510,8 @@ class SelectionActionsMixin:
             resolved_keywords = _resolve_item_keywords(
                 self, info_dict, db_base_init, doc_relpath_init
             )
+            from app.ui.modals.edit import RenameModal, resolve_workspace_subfolder
+
             modal = RenameModal(
                 title=f"Rename File: {orig_basename or old_name}",
                 current_name=active_stem,
@@ -2858,6 +2864,8 @@ class SelectionActionsMixin:
                         before_snap,
                     )
                 self.announce(f"Folder category '{clean_folder}' already exists.")
+
+        from app.ui.modals.edit import NewFolderModal
 
         self.push_screen(NewFolderModal(), on_created)
 

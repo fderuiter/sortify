@@ -10,11 +10,6 @@ from textual.app import ScreenStackError
 from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static
 
-from app.ui.modals.edit import (
-    DuplicateReviewModal,
-    FilteredExecutionConfirmModal,
-    InteractiveCollisionResolverModal,
-)
 from app.ui.protocols import TUIHostProtocol
 
 logger = logging.getLogger(__name__)
@@ -763,6 +758,8 @@ class SortPipelineMixin:
                             self, visible_only=False
                         )
 
+                from app.ui.modals.edit import FilteredExecutionConfirmModal
+
                 self.push_screen(
                     FilteredExecutionConfirmModal(
                         filter_query=raw_filter_query,
@@ -899,6 +896,8 @@ class SortPipelineMixin:
                         clear_manual_edits=not visible_only,
                     )
 
+                from app.ui.modals.edit import InteractiveCollisionResolverModal
+
                 self.push_screen(
                     InteractiveCollisionResolverModal(
                         collision_groups=collision_groups,
@@ -948,6 +947,8 @@ class SortPipelineMixin:
                         primary_overrides=primary_overrides or None,
                     )
                     _continue_with_collision_check()
+
+                from app.ui.modals.edit import DuplicateReviewModal
 
                 self.push_screen(
                     DuplicateReviewModal(duplicate_groups=duplicate_groups),

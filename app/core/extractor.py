@@ -9,12 +9,12 @@ import inspect
 import json
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 
-import pypdf.errors
 from pydantic import BaseModel, ConfigDict
 
 from app.core.extractor_strategies import _load_app_settings, registry
@@ -23,6 +23,15 @@ from app.core.progress import emit_progress
 from app.core.text_utils import sanitize_text
 
 logger = logging.getLogger(__name__)
+
+
+def _is_pypdf_not_decrypted_error(exc: BaseException) -> bool:
+    """Return True when exc is pypdf.errors.FileNotDecryptedError without importing pypdf."""
+    pypdf_errors = sys.modules.get("pypdf.errors")
+    if pypdf_errors is None:
+        return False
+    err_cls = getattr(pypdf_errors, "FileNotDecryptedError", None)
+    return isinstance(err_cls, type) and isinstance(exc, err_cls)
 
 
 class ExtractionStatus(StrEnum):
@@ -432,9 +441,9 @@ def extract_file_text(
             )
         else:
             return ExtractionResult(text="", status=ExtractionStatus.UNSUPPORTED)
-    except pypdf.errors.FileNotDecryptedError:
-        return ExtractionResult(text="", status=ExtractionStatus.ENCRYPTED)
     except Exception as e:
+        if _is_pypdf_not_decrypted_error(e):
+            return ExtractionResult(text="", status=ExtractionStatus.ENCRYPTED)
         logging.error(
             f"Failed to extract text from {file_path}. Error: {str(e)}", exc_info=True
         )
@@ -514,9 +523,10 @@ def _read_preview_text_offline(
 
         ext = os.path.splitext(abs_path)[1].lower()
         if ext == ".pdf":
-            try:
-                import pypdf
+            import pypdf
+            import pypdf.errors
 
+            try:
                 pages_text: list[str] = []
                 with open(abs_path, "rb") as f_pdf:
                     reader = pypdf.PdfReader(f_pdf)
