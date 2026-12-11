@@ -8,6 +8,7 @@ import contextlib
 import json
 import logging
 import os
+import stat
 import threading
 import unicodedata
 import uuid
@@ -280,6 +281,151 @@ def _is_same_path(p1: str, p2: str) -> bool:
     )
 
 
+def _resolve_path_with_cache(
+    p: Path, resolved_cache: dict[str, Path] | None = None
+) -> Path:
+    """Resolve symlinks and Windows 8.3 short paths using an optional per-run directory cache."""
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        p = p.expanduser()
+
+    if resolved_cache is not None:
+        cached = resolved_cache.get(str(p))
+        if cached is not None:
+            return cached
+
+    if ".." not in p.parts:
+        with contextlib.suppress(OSError):
+            lst = p.lstat()
+            mode = lst.st_mode
+            if stat.S_ISLNK(mode):
+                return p.resolve()
+            if stat.S_ISDIR(mode):
+                resolved = p.resolve()
+                if resolved_cache is not None:
+                    resolved_cache[str(p)] = resolved
+                return resolved
+            # Existing regular file (not a symlink or directory):
+            # resolve its parent via cache unless Windows 8.3 short name may apply.
+            if os.name == "nt" and "~" in p.name:
+                return p.resolve()
+            parent = p.parent
+            if parent != p:
+                parent_resolved = _resolve_path_with_cache(parent, resolved_cache)
+                return parent_resolved / p.name
+            return p.resolve()
+    else:
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            if p.exists():
+                resolved = p.resolve()
+                if resolved_cache is not None and p.is_dir():
+                    resolved_cache[str(p)] = resolved
+                return resolved
+
+    parts: list[str] = []
+    unresolved_paths: list[Path] = []
+    curr = p
+    curr_resolved: Path | None = None
+    while True:
+        if resolved_cache is not None:
+            cached_curr = resolved_cache.get(str(curr))
+            if cached_curr is not None:
+                curr_resolved = cached_curr
+                break
+        curr_exists = False
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            curr_exists = curr.exists()
+        if curr_exists:
+            break
+        parent_curr = curr.parent
+        if parent_curr == curr:
+            break
+        parts.append(curr.name)
+        unresolved_paths.append(curr)
+        curr = parent_curr
+
+    if curr_resolved is None:
+        try:
+            curr_resolved = curr.resolve()
+        except (OSError, RuntimeError, ValueError):
+            curr_resolved = curr
+        if resolved_cache is not None:
+            resolved_cache[str(curr)] = curr_resolved
+
+    for part, orig_path in zip(
+        reversed(parts), reversed(unresolved_paths), strict=True
+    ):
+        curr_resolved = curr_resolved / part
+        if resolved_cache is not None and orig_path != p:
+            resolved_cache[str(orig_path)] = curr_resolved
+
+    return curr_resolved
+
+
+class _ScopedSubpathChecker:
+    """Run-scoped boundary checker that resolves base_dir once and caches resolved parent directories."""
+
+    def __init__(self, parent: str | None) -> None:
+        self._resolved_cache: dict[str, Path] = {}
+        self._clean_parent: str | None = (
+            str(parent).replace("\\", "/") if parent is not None else None
+        )
+        self._p_parent: Path | None = None
+        self._s_parent: str | None = None
+        self._parent_resolved_ok: bool = False
+        if self._clean_parent is not None:
+            try:
+                p_parent = _resolve_path_with_cache(
+                    Path(self._clean_parent), self._resolved_cache
+                )
+                self._p_parent = p_parent
+                self._s_parent = str(p_parent).replace("\\", "/").rstrip("/").lower()
+                self._parent_resolved_ok = True
+            except (OSError, RuntimeError, ValueError, TypeError):
+                self._parent_resolved_ok = False
+
+    def is_subpath_or_equal(self, child: str | None) -> bool:
+        """Check whether child resolves equal to or inside the configured parent directory."""
+        if child is None or self._clean_parent is None:
+            return False
+
+        clean_child = str(child).replace("\\", "/")
+
+        if (
+            self._parent_resolved_ok
+            and self._p_parent is not None
+            and self._s_parent is not None
+        ):
+            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError):
+                p_child = _resolve_path_with_cache(
+                    Path(clean_child), self._resolved_cache
+                )
+                if p_child == self._p_parent:
+                    return True
+                with contextlib.suppress(AttributeError, ValueError):
+                    if p_child.is_relative_to(self._p_parent):
+                        return True
+
+                s_child = str(p_child).replace("\\", "/").rstrip("/").lower()
+                if s_child == self._s_parent:
+                    return True
+                return s_child.startswith(self._s_parent + "/")
+
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            abs_c = os.path.abspath(clean_child).replace("\\", "/").rstrip("/").lower()
+            abs_p = (
+                os.path.abspath(self._clean_parent)
+                .replace("\\", "/")
+                .rstrip("/")
+                .lower()
+            )
+            if abs_c == abs_p:
+                return True
+            if abs_c.startswith(abs_p + "/"):
+                return True
+
+        return False
+
+
 def _resolve_path(p: Path) -> Path:
     """Resolve symlinks and Windows 8.3 short paths, even if trailing components do not exist.
 
@@ -362,6 +508,7 @@ def is_subpath_or_equal(child: str, parent: str) -> bool:
             return True
         if s_child.startswith(s_parent + "/"):
             return True
+        return False
     except Exception:
         pass
 
@@ -1683,6 +1830,7 @@ def _resolve_prepared_destination(
     pending_links: list | None,
     reserved_dests: set[str] | None = None,
     next_counters: dict[tuple[str, str, str], int] | None = None,
+    path_checker: _ScopedSubpathChecker | None = None,
 ) -> str:
     """Resolve collision policy, boundary safety, quarantine staging, and link tracking for a prepared item.
 
@@ -1752,7 +1900,12 @@ def _resolve_prepared_destination(
         )
     dest_path = unicodedata.normalize("NFC", dest_path)
 
-    if not is_subpath_or_equal(dest_path, base_dir):
+    in_boundary = (
+        path_checker.is_subpath_or_equal(dest_path)
+        if path_checker is not None
+        else is_subpath_or_equal(dest_path, base_dir)
+    )
+    if not in_boundary:
         msg = f"Runtime boundary violation: Destination path '{dest_path}' attempts to escape target base directory '{base_dir}'."
         logging.error(msg)
         raise ValueError(msg)
@@ -3569,6 +3722,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
 
             # Materialize any explicit empty folder categories preserved in the plan
             # (such as user-created Ctrl+N folders) within base_dir.
+            run_path_checker = _ScopedSubpathChecker(base_dir)
             empty_plan_folders = collect_empty_plan_folders(plan)
             for empty_rel in empty_plan_folders:
                 if _is_absolute_path(empty_rel):
@@ -3583,7 +3737,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     target_empty_dir = os.path.normpath(
                         os.path.join(base_dir, clean_empty_rel)
                     )
-                    if not is_subpath_or_equal(target_empty_dir, base_dir):
+                    if not run_path_checker.is_subpath_or_equal(target_empty_dir):
                         raise ValueError(
                             f"Empty folder target escapes base directory: {empty_rel}"
                         )
@@ -4043,6 +4197,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 pending_links=pending_links,
                                 reserved_dests=reserved_dests,
                                 next_counters=move_next_counters,
+                                path_checker=run_path_checker,
                             )
                         except Exception as res_err:
                             if not is_partial_commit:

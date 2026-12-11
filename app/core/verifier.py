@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import re
+import stat
 from collections.abc import Mapping
 from typing import Any
 
@@ -1260,12 +1261,114 @@ class VirtualFilesystemTracker:
         self._inode_counter += 1
         return self._inode_counter
 
-    def populate_from_disk(self, base_dir: str):
-        """Traverse base_dir recursively and populate the virtual filesystem."""
+    def _probe_disk_path(self, abs_path: str) -> None:
+        """Probe a single path on disk via lstat and register it as a VirtualNode if present."""
+        try:
+            lst = os.lstat(abs_path)
+        except OSError:
+            return
+
+        mode = lst.st_mode
+        symlink_target = None
+        shortcut_target = None
+
+        if stat.S_ISLNK(mode):
+            with contextlib.suppress(OSError):
+                symlink_target = os.readlink(abs_path)
+            is_dir = False
+            try:
+                is_dir = stat.S_ISDIR(os.stat(abs_path).st_mode)
+            except OSError:
+                is_dir = False
+            inode = lst.st_ino
+            size = lst.st_size
+        else:
+            is_dir = stat.S_ISDIR(mode)
+            inode = lst.st_ino
+            size = lst.st_size
+            if not is_dir and abs_path.lower().endswith(".lnk"):
+                info = LinkManager.get_link_info(abs_path)
+                if info and info.get("type") == "lnk":
+                    shortcut_target = info.get("target")
+                elif pylnk3:
+                    try:
+                        lnk = pylnk3.parse(abs_path)
+                        shortcut_target = lnk.path
+                    except Exception:
+                        logger.debug(
+                            "Could not parse shortcut %s",
+                            abs_path,
+                            exc_info=True,
+                        )
+            elif is_dir:
+                info = LinkManager.get_link_info(abs_path)
+                if info and info.get("type") in ("symlink", "junction"):
+                    symlink_target = info.get("target")
+
+        self.nodes[abs_path] = VirtualNode(
+            abs_path,
+            is_dir=is_dir,
+            inode=inode,
+            size=size,
+            symlink_target=symlink_target,
+            shortcut_target=shortcut_target,
+        )
+
+    def _populate_from_disk_scoped(self, base_dir: str, moves_list: list) -> None:
+        """Probe only base_dir, move sources/destinations, destination ancestors, and registered links."""
         if not base_dir or not os.path.exists(base_dir):
             return
 
         base_dir_abs = os.path.abspath(base_dir)
+        base_dir_norm = os.path.normcase(base_dir_abs)
+        base_dir_prefix = (
+            base_dir_norm if base_dir_norm.endswith(os.sep) else base_dir_norm + os.sep
+        )
+
+        probed: set[str] = set()
+
+        def _probe_once(path: str) -> None:
+            if path in probed:
+                return
+            probed.add(path)
+            self._probe_disk_path(path)
+
+        # 1. Probe base_dir itself
+        _probe_once(base_dir_abs)
+
+        # 2. Probe each planned source, destination, and destination ancestors up to base_dir
+        for _rel_path, src, dst in moves_list:
+            abs_src = os.path.abspath(src)
+            abs_dst = os.path.abspath(dst)
+            _probe_once(abs_src)
+            _probe_once(abs_dst)
+
+            current = os.path.dirname(abs_dst)
+            while current and len(current) >= len(base_dir_abs):
+                if current in probed:
+                    break
+                _probe_once(current)
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+
+        # 3. Probe any LinkManager._registry entries located under base_dir
+        for reg_path, _reg_info in LinkManager._registry.items():
+            abs_reg = os.path.abspath(reg_path)
+            norm_reg = os.path.normcase(abs_reg)
+            if norm_reg == base_dir_norm or norm_reg.startswith(base_dir_prefix):
+                _probe_once(abs_reg)
+
+    def populate_from_disk(self, base_dir: str):
+        """Traverse base_dir recursively (pruning ignored directories) and populate the virtual filesystem."""
+        if not base_dir or not os.path.exists(base_dir):
+            return
+
+        from app.core.scanner import PROJECT_DIR_NAMES, ScanFilter
+
+        base_dir_abs = os.path.abspath(base_dir)
+        scan_filter = ScanFilter.from_settings(base_dir=base_dir_abs, max_depth=None)
 
         # Add base_dir itself
         try:
@@ -1280,6 +1383,28 @@ class VirtualFilesystemTracker:
         )
 
         for root, dirs, files in os.walk(base_dir):
+            pruned_dirs = []
+            for d in dirs:
+                dir_path = os.path.join(root, d)
+                abs_dir_path = os.path.abspath(dir_path)
+                if (
+                    (
+                        scan_filter.protect_project_dirs
+                        and d.lower() in PROJECT_DIR_NAMES
+                    )
+                    or scan_filter.is_ignored_dir(abs_dir_path, base_dir=base_dir_abs)
+                    or scan_filter.is_sortifyignored(
+                        abs_dir_path, base_dir=base_dir_abs, is_dir=True
+                    )
+                    or scan_filter.is_package_bundle(
+                        abs_dir_path, base_dir=base_dir_abs
+                    )
+                    or scan_filter.is_protected(abs_dir_path, base_dir=base_dir_abs)
+                ):
+                    continue
+                pruned_dirs.append(d)
+            dirs[:] = pruned_dirs
+
             for d in dirs:
                 dir_path = os.path.join(root, d)
                 abs_dir_path = os.path.abspath(dir_path)
@@ -1547,13 +1672,32 @@ class VirtualFilesystemTracker:
         self, moves_list: list, base_dir: str, final_nodes: dict
     ) -> list:
         """Validate symbolic links and Windows shortcut targets after simulating moves."""
+        from app.core.path_utils import safe_relpath
+
         broken_links = []
         base_dir_abs = os.path.abspath(base_dir) if base_dir else ""
+        base_dir_norm = os.path.normcase(base_dir_abs) if base_dir_abs else ""
+        base_dir_prefix = (
+            (
+                base_dir_norm
+                if base_dir_norm.endswith(os.sep)
+                else base_dir_norm + os.sep
+            )
+            if base_dir_norm
+            else ""
+        )
 
-        path_map = {
-            os.path.normcase(os.path.abspath(src)): os.path.abspath(dst)
-            for _, src, dst in moves_list
-        }
+        path_map: dict[str, str] = {}
+        dest_to_src_norm: dict[str, str] = {}
+        for _, src, dst in moves_list:
+            abs_src = os.path.abspath(src)
+            abs_dst = os.path.abspath(dst)
+            norm_src = os.path.normcase(abs_src)
+            norm_dst = os.path.normcase(abs_dst)
+            path_map[norm_src] = abs_dst
+            dest_to_src_norm.setdefault(norm_dst, abs_src)
+
+        moved_sources_norm = set(path_map.keys())
 
         # Case-normalization map for final nodes
         final_nodes_norm = {os.path.normcase(p): p for p in final_nodes}
@@ -1572,15 +1716,8 @@ class VirtualFilesystemTracker:
             if not target_path:
                 continue
 
-            # Determine original absolute target path before moves
-            orig_src = None
-            for rel_path, src, dst in moves_list:
-                if os.path.normcase(os.path.abspath(dst)) == os.path.normcase(abs_path):
-                    orig_src = os.path.abspath(src)
-                    break
-
-            if orig_src is None:
-                orig_src = abs_path
+            # Determine original absolute target path before moves via O(1) lookup
+            orig_src = dest_to_src_norm.get(os.path.normcase(abs_path), abs_path)
 
             if os.path.isabs(target_path):
                 abs_target_orig = os.path.abspath(target_path)
@@ -1589,31 +1726,45 @@ class VirtualFilesystemTracker:
                     os.path.join(os.path.dirname(orig_src), target_path)
                 )
 
-            # Final absolute target path after moves
+            # Final absolute target path after moves via exact lookup + ancestor walk
             norm_target_orig = os.path.normcase(abs_target_orig)
             abs_target_final = path_map.get(norm_target_orig)
             if not abs_target_final:
-                for src_norm, dst_path in path_map.items():
-                    if norm_target_orig.startswith(src_norm + os.sep):
-                        from app.core.path_utils import safe_relpath
-
-                        rel = safe_relpath(abs_target_orig, src_norm)
+                curr = os.path.dirname(abs_target_orig)
+                while curr:
+                    curr_norm = os.path.normcase(curr)
+                    dst_path = path_map.get(curr_norm)
+                    if dst_path is not None:
+                        rel = safe_relpath(abs_target_orig, curr)
                         abs_target_final = os.path.normpath(os.path.join(dst_path, rel))
                         break
+                    if base_dir_norm and curr_norm == base_dir_norm:
+                        break
+                    parent = os.path.dirname(curr)
+                    if parent == curr:
+                        break
+                    curr = parent
             if not abs_target_final:
                 abs_target_final = abs_target_orig
 
-            # Verify target existence using case-normalized lookup
+            # Verify target existence using case-normalized lookup with targeted disk fallback
+            norm_target_final = os.path.normcase(abs_target_final)
             is_inside_base = (
-                os.path.normcase(abs_target_final).startswith(
-                    os.path.normcase(base_dir_abs)
+                (
+                    norm_target_final == base_dir_norm
+                    or norm_target_final.startswith(base_dir_prefix)
                 )
-                if base_dir_abs
+                if base_dir_norm
                 else False
             )
 
             if is_inside_base:
-                target_exists = os.path.normcase(abs_target_final) in final_nodes_norm
+                if norm_target_final in final_nodes_norm:
+                    target_exists = True
+                elif norm_target_final in moved_sources_norm:
+                    target_exists = False
+                else:
+                    target_exists = os.path.exists(abs_target_final)
             else:
                 target_exists = os.path.exists(abs_target_final)
 
@@ -1636,8 +1787,8 @@ class VirtualFilesystemTracker:
         """Run complete virtual filesystem simulation and integrity check."""
         moves_list = VerificationEngine.get_moves(base_dir, plan)
 
-        # Populate initial VFS state
-        self.populate_from_disk(base_dir)
+        # Populate initial VFS state using move-scoped probing
+        self._populate_from_disk_scoped(base_dir, moves_list)
         self.populate_from_moves(moves_list)
 
         # Trace and analyze issues
@@ -1756,14 +1907,15 @@ class VirtualFilesystemTracker:
 
     def check_escaping_paths(self, moves_list: list, base_dir: str) -> list:
         """Validate that all destination target paths resolve strictly within base_dir."""
-        from app.core.mover import is_subpath_or_equal
+        from app.core.mover import _ScopedSubpathChecker
 
         escaping_paths = []
         base_dir_abs = os.path.abspath(base_dir) if base_dir else ""
+        path_checker = _ScopedSubpathChecker(base_dir_abs)
 
         for rel_path, src, dst in moves_list:
             abs_dst = os.path.abspath(dst)
-            if not is_subpath_or_equal(abs_dst, base_dir_abs):
+            if not path_checker.is_subpath_or_equal(abs_dst):
                 message = f"Destination path '{abs_dst}' attempts to escape target base directory '{base_dir_abs}'."
                 escaping_paths.append(
                     {
