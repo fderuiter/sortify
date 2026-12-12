@@ -1453,3 +1453,81 @@ def test_rule_edit_modal_populates_sample_options_and_preview_before_on_mount(
             orig_manager_on_mount(app.screen)
 
     asyncio.run(_run_before_on_mount())
+
+
+def test_cached_metadata_parsers_and_single_stat_reuse(tmp_path, monkeypatch):
+    """Verify metadata expression LRU caching, ValueError propagation, and single os.stat reuse."""
+    import app.core.policy_engine as pe
+
+    pe._parse_size_expression.cache_clear()
+    pe._parse_age_expression.cache_clear()
+    pe._parse_date_expression.cache_clear()
+
+    # Repeated parses hit LRU caches
+    assert pe._parse_size_expression("> 10MB") == pe._parse_size_expression("> 10MB")
+    assert pe._parse_size_expression.cache_info().hits >= 1
+    assert pe._parse_age_expression("> 30d") == pe._parse_age_expression("> 30d")
+    assert pe._parse_age_expression.cache_info().hits >= 1
+    assert pe._parse_date_expression("before 2025-01-01") == pe._parse_date_expression(
+        "before 2025-01-01"
+    )
+    assert pe._parse_date_expression.cache_info().hits >= 1
+
+    # Malformed expressions still raise ValueError on every call
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            pe._parse_size_expression("not a size")
+        with pytest.raises(ValueError):
+            pe._parse_age_expression("not an age")
+        with pytest.raises(ValueError):
+            pe._parse_date_expression("not a date")
+
+    # _LazyFileAttributes.get_stat handles missing paths, directories, and null bytes cleanly
+    assert pe._LazyFileAttributes(str(tmp_path / "missing.txt")).get_stat() is None
+    assert pe._LazyFileAttributes(str(tmp_path)).get_stat() is None
+    assert pe._LazyFileAttributes(str(tmp_path / "bad\x00name.txt")).get_stat() is None
+
+    # Regular file uses a single os.stat call across multiple metadata rules in evaluate_policies
+    sample = tmp_path / "archive_candidate.bin"
+    sample.write_bytes(b"x" * 2048)
+    ts_2022 = datetime.datetime(2022, 6, 15, 12, 0, 0).timestamp()
+    os.utime(sample, (ts_2022, ts_2022))
+
+    real_stat = os.stat
+    stat_calls = 0
+
+    def _counting_stat(path, *args, **kwargs):
+        nonlocal stat_calls
+        if str(path) == str(sample):
+            stat_calls += 1
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(pe.os, "stat", _counting_stat)
+
+    policies = [
+        {"type": "size", "expression": "> 50MB", "target_path": "Huge", "priority": 90},
+        {"type": "age", "expression": "< 1d", "target_path": "Fresh", "priority": 80},
+        {
+            "type": "modified_date",
+            "expression": "after 2025-01-01",
+            "target_path": "Recent",
+            "priority": 70,
+        },
+        {
+            "type": "size",
+            "expression": ">= 1KB",
+            "target_path": "MatchedSize",
+            "priority": 60,
+        },
+    ]
+    res = PolicyEngine.evaluate_policies(
+        "archive_candidate.bin",
+        "",
+        "[STATUS:UNSUPPORTED]",
+        policies,
+        abs_file_path=str(sample),
+        now=datetime.datetime(2026, 1, 1, 0, 0, 0),
+    )
+    assert isinstance(res, pe.PolicyEvaluationResult)
+    assert res.target_path == "MatchedSize"
+    assert stat_calls == 1

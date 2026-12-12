@@ -576,3 +576,103 @@ def test_shared_post_sensitivity_helpers_and_static_routing_parity(tmp_path):
             None,
         )
     assert img_bypassed == ["Screenshot_2026-12-07.png"]
+
+
+def test_metadata_pass_reuses_single_os_stat_across_policy_tiers(tmp_path, monkeypatch):
+    """Verify MetadataPass.run and _evaluate_metadata_policy_tier share one _LazyFileAttributes across pre/post metadata tiers."""
+    import os
+
+    import app.core.policy_engine as pe
+    from app.config import AppSettings
+    from app.core.metadata import _evaluate_metadata_policy_tier
+
+    sample = tmp_path / "report.bin"
+    sample.write_bytes(b"a" * 4096)
+
+    pre_pols = [
+        {
+            "type": "size",
+            "expression": "> 50MB",
+            "target_path": "PreHuge",
+            "priority": 95,
+            "precedence": "pre_learned",
+        },
+        {
+            "type": "age",
+            "expression": "> 3650d",
+            "target_path": "PreAncient",
+            "priority": 90,
+            "precedence": "pre_learned",
+        },
+    ]
+    post_pols = [
+        {
+            "type": "size",
+            "expression": "< 10B",
+            "target_path": "PostTiny",
+            "priority": 80,
+            "precedence": "post_learned",
+        },
+        {
+            "type": "size",
+            "expression": ">= 1KB",
+            "target_path": "PostMatched",
+            "priority": 70,
+            "precedence": "post_learned",
+        },
+    ]
+
+    real_stat = os.stat
+    stat_calls = 0
+
+    def _counting_stat(path, *args, **kwargs):
+        nonlocal stat_calls
+        if str(path) == str(sample):
+            stat_calls += 1
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(pe.os, "stat", _counting_stat)
+
+    # Direct _evaluate_metadata_policy_tier reuses one _LazyFileAttributes across rules in a tier
+    matched, target, _action, halted, deferred = _evaluate_metadata_policy_tier(
+        post_pols,
+        str(sample),
+        "[STATUS:UNSUPPORTED]",
+        is_supported=False,
+    )
+    assert (matched, target, halted, deferred) == (True, "PostMatched", False, False)
+    assert stat_calls == 1
+
+    # MetadataPass.run reuses one _LazyFileAttributes across both pre_pols and post_pols
+    stat_calls = 0
+    seen_attrs_ids: list[int] = []
+    orig_match_policy = pe.PolicyEngine.match_policy
+
+    def _recording_match_policy(*args, **kwargs):
+        attrs_arg = kwargs.get("_attrs")
+        if attrs_arg is not None:
+            seen_attrs_ids.append(id(attrs_arg))
+        return orig_match_policy(*args, **kwargs)
+
+    monkeypatch.setattr(pe.PolicyEngine, "match_policy", _recording_match_policy)
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = [*pre_pols, *post_pols]
+    settings.LEARNED_RULES = {}
+    settings.KEYWORD_RULES = {}
+    settings.EXTENSION_CATEGORIES = {}
+
+    db = MagicMock()
+    db.get_all_documents.return_value = []
+    db.get_all_document_ratings.return_value = {}
+
+    with patch("app.core.metadata.get_file_hash", side_effect=lambda p: f"h_{p}"):
+        bypassed = MetadataPass.run(
+            str(tmp_path), ["report.bin"], settings, db, None, None
+        )
+
+    assert bypassed == ["report.bin"]
+    assert len(seen_attrs_ids) == 4
+    assert len(set(seen_attrs_ids)) == 1
+    # 1 os.stat from MetadataPass.run's os.path.isfile guard + 1 shared across all 4 metadata rules
+    assert stat_calls == 2

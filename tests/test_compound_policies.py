@@ -1318,3 +1318,168 @@ async def test_rule_edit_modal_clause_limit_errors_and_compound_to_simple_cleanu
         assert "case_sensitive" not in saved_pol
         assert saved_pol["expression"] == "invoice"
         assert saved_pol["target_path"] == "Finance/Invoices"
+
+
+def test_cached_conditions_mutation_safety_and_error_propagation(monkeypatch):
+    """Verify condition caching prevents redundant validation, stays safe under in-place mutations, and propagates ValueError."""
+    from typing import Any
+
+    import app.core.policy_engine as pe
+
+    pe._validate_policy_conditions_from_json.cache_clear()
+    call_count = 0
+    orig_validate = pe.validate_policy_conditions
+
+    def _counting_validate(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return orig_validate(*args, **kwargs)
+
+    monkeypatch.setattr(pe, "validate_policy_conditions", _counting_validate)
+
+    rule = {
+        "type": "action",
+        "match_mode": "all",
+        "conditions": [
+            {"field": "name", "operator": "contains", "value": "invoice"},
+            {"field": "extension", "operator": "equals", "value": "pdf"},
+        ],
+        "target_path": "Finance/Invoices",
+    }
+
+    assert PolicyEngine.match_policy(rule, "q1_invoice.pdf", "", None) is True
+    assert PolicyEngine.match_policy(rule, "q2_invoice.pdf", "", None) is True
+    assert PolicyEngine.match_policy(rule, "q2_receipt.pdf", "", None) is False
+    assert call_count == 1
+
+    # Cached normalized structures are immutable and cannot be poisoned
+    cached_tree = pe._get_validated_policy_conditions(rule["conditions"])
+    cached_node: Any = cached_tree[0]
+    with pytest.raises(TypeError):
+        cached_node["value"] = "poisoned"
+
+    # In-place mutation of rule dictionary produces a fresh cache key without stale hits
+    rule["conditions"][0]["value"] = "receipt"
+    assert PolicyEngine.match_policy(rule, "q2_invoice.pdf", "", None) is False
+    assert PolicyEngine.match_policy(rule, "q2_receipt.pdf", "", None) is True
+    assert call_count == 2
+
+    # Invalid in-place mutation still raises ValueError and is not cached
+    rule["conditions"][0]["operator"] = "invalid_op"
+    with pytest.raises(ValueError, match="Invalid policy condition operator"):
+        PolicyEngine.match_policy(rule, "q2_receipt.pdf", "", None)
+
+    # Non-JSON-serializable values fall back to validate_policy_conditions and raise ValueError
+    non_json_rule = {
+        "type": "action",
+        "match_mode": "all",
+        "conditions": [{"field": "name", "operator": "contains", "value": object()}],
+        "target_path": "Finance",
+    }
+    with pytest.raises(ValueError, match="non-empty string"):
+        PolicyEngine.match_policy(non_json_rule, "doc.pdf", "", None)
+
+    # Unsafe regex in compound condition still raises ValueError on repeated calls
+    unsafe_regex_rule = {
+        "type": "action",
+        "match_mode": "all",
+        "conditions": [{"field": "name", "operator": "regex", "value": "(a+)+$"}],
+        "target_path": "Finance",
+    }
+    with pytest.raises(ValueError, match="nested quantifiers"):
+        PolicyEngine.match_policy(unsafe_regex_rule, "aaaa.pdf", "", None)
+    with pytest.raises(ValueError, match="nested quantifiers"):
+        PolicyEngine.match_policy(unsafe_regex_rule, "aaaa.pdf", "", None)
+
+
+def test_lazy_doc_text_lowercasing_skips_filename_rules_and_shares_across_content_rules():
+    """Verify doc_text.lower() runs zero times on filename-only rules and at most once across content rules."""
+
+    class _CountingStr(str):
+        lower_calls: int
+
+        def __new__(cls, value: str) -> "_CountingStr":
+            obj = super().__new__(cls, value)
+            obj.lower_calls = 0
+            return obj
+
+        def lower(self) -> str:
+            self.lower_calls += 1
+            return super().lower()
+
+    filename_only_policies = [
+        {
+            "type": "pattern",
+            "expression": "*.docx",
+            "target_path": "Docs",
+            "priority": 90,
+        },
+        {
+            "type": "override",
+            "expression": "archived",
+            "target_path": "Archive",
+            "priority": 80,
+        },
+        {
+            "type": "action",
+            "match_mode": "all",
+            "conditions": [
+                {"field": "name", "operator": "contains", "value": "summary"},
+                {"field": "extension", "operator": "equals", "value": "pdf"},
+                {"field": "path", "operator": "contains", "value": "inbox"},
+            ],
+            "target_path": "Reports",
+            "priority": 70,
+        },
+    ]
+    doc_text_filename_only = _CountingStr("Large Mixed Case Document Body " * 200)
+    from app.core.policy_engine import PolicyEvaluationResult
+
+    res_fn = PolicyEngine.evaluate_policies(
+        "inbox/q4_summary.pdf",
+        doc_text_filename_only,
+        None,
+        filename_only_policies,
+    )
+    assert isinstance(res_fn, PolicyEvaluationResult)
+    assert res_fn.target_path == "Reports"
+    assert doc_text_filename_only.lower_calls == 0
+
+    content_policies = [
+        {
+            "type": "keyword",
+            "expression": "nonexistent_term_one",
+            "target_path": "T1",
+            "priority": 90,
+        },
+        {
+            "type": "action",
+            "match_mode": "all",
+            "conditions": [
+                {"field": "content", "operator": "contains", "value": "missing_clause"},
+                {"field": "any_text", "operator": "contains", "value": "also_missing"},
+            ],
+            "target_path": "T2",
+            "priority": 80,
+        },
+        {
+            "type": "action",
+            "match_mode": "all",
+            "conditions": [
+                {"field": "content", "operator": "contains", "value": "quarterly"},
+                {"field": "content", "operator": "contains", "value": "ledger"},
+            ],
+            "target_path": "Finance/Ledger",
+            "priority": 70,
+        },
+    ]
+    doc_text_content = _CountingStr("Quarterly Financial LEDGER Summary")
+    res_content = PolicyEngine.evaluate_policies(
+        "notes.txt",
+        doc_text_content,
+        None,
+        content_policies,
+    )
+    assert isinstance(res_content, PolicyEvaluationResult)
+    assert res_content.target_path == "Finance/Ledger"
+    assert doc_text_content.lower_calls == 1
