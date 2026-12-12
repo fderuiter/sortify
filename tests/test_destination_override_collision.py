@@ -477,3 +477,424 @@ def test_settings_is_select_blank_semantics():
     assert _is_select_blank(False) is False
     assert _is_select_blank(0) is False
     assert _is_select_blank("stage") is False
+
+
+def _build_batch_entries(
+    tmp_path, count: int, *, folder: str = "Invoices", create_on_disk: bool = True
+) -> tuple[list[dict[str, object]], dict[str, dict[str, object]]]:
+    """Create batch file entries and matching plan folder dictionary for RenameModal tests."""
+    folder_dir = tmp_path / folder
+    if create_on_disk:
+        folder_dir.mkdir(parents=True, exist_ok=True)
+    files: list[dict[str, object]] = []
+    folder_plan: dict[str, dict[str, object]] = {}
+    for idx in range(1, count + 1):
+        fname = f"doc_{idx:03d}.pdf"
+        fp = folder_dir / fname
+        if create_on_disk:
+            fp.write_text(f"payload {idx}", encoding="utf-8")
+        info: dict[str, object] = {
+            "__type__": "file",
+            "key": fname,
+            "source_path": str(fp),
+            "filepath": str(fp),
+            "target_filename": fname,
+            "folder": folder,
+            "file_date": "2026-03-15",
+        }
+        files.append(info)
+        folder_plan[fname] = info
+    return files, folder_plan
+
+
+def test_rename_modal_single_pass_metadata_extraction_and_cache_invalidation(
+    tmp_path, monkeypatch
+):
+    """Verify batch metadata is extracted once per modal session and invalidated if self.files changes."""
+    from textual.widgets import OptionList
+
+    files, folder_plan = _build_batch_entries(tmp_path, 12)
+    plan = {"Invoices": folder_plan}
+    extract_calls = 0
+    orig_extract = RenameModal._extract_file_metadata
+
+    def _counting_extract(self, f, seq):
+        nonlocal extract_calls
+        extract_calls += 1
+        return orig_extract(self, f, seq)
+
+    monkeypatch.setattr(RenameModal, "_extract_file_metadata", _counting_extract)
+
+    async def _run():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        app.plan = plan
+        async with app.run_test(size=(100, 34)) as pilot:
+            modal = RenameModal(
+                title="Batch Rename 12 Files",
+                current_name="Batch_{seq}",
+                files=files,
+                category="Invoices",
+                plan=plan,
+                base_dir=str(tmp_path),
+                seq=1,
+            )
+            dismissed: list[object] = []
+            app.push_screen(modal, callback=dismissed.append)
+            await pilot.pause()
+
+            assert extract_calls == 12
+            preview_list = modal.query_one("#batch-preview-list", OptionList)
+            assert preview_list.option_count == 12
+
+            name_inp = modal.query_one("#input-name", Input)
+            dest_inp = modal.query_one("#input-destination", Input)
+            for pat in ("Invoice_{seq}", "Report_{seq}", "Final_{seq}"):
+                name_inp.value = pat
+                await pilot.pause()
+            dest_inp.value = "Archive/2026"
+            await pilot.pause()
+
+            # Zero additional metadata extractions across keystrokes and destination edits
+            assert extract_calls == 12
+
+            modal.action_confirm()
+            await pilot.pause()
+            assert extract_calls == 12
+            assert len(dismissed) == 1
+            res = dismissed[0]
+            assert isinstance(res, RenameResult)
+            assert res.batch_items is not None
+            assert len(res.batch_items) == 12
+            assert res.batch_items[0]["new_name"] == "Final_01.pdf"
+
+    asyncio.run(_run())
+
+    # Standalone cache invalidation when self.files length or identity changes
+    extract_calls = 0
+    standalone = RenameModal(
+        title="Standalone",
+        current_name="Item_{seq}",
+        files=files[:3],
+        category="Invoices",
+        plan=plan,
+        base_dir=str(tmp_path),
+    )
+    assert len(standalone.get_batch_previews("Item_{seq}")) == 3
+    assert extract_calls == 3
+    assert len(standalone.get_batch_preview_entries("Item_{seq}")) == 3
+    assert extract_calls == 3
+
+    assert standalone.files is not None
+    standalone.files.append(files[3])
+    assert len(standalone.get_batch_previews("Item_{seq}")) == 4
+    assert extract_calls == 7
+
+
+def test_rename_modal_batch_preview_collision_parity_and_same_file_detection(
+    tmp_path, monkeypatch
+):
+    """Verify duplicate/plan/disk parity, same-file fast-path + symlink samefile, and confirm disk refresh."""
+    from textual.widgets import OptionList
+
+    files, folder_plan = _build_batch_entries(tmp_path, 3, folder="Invoices")
+    # Add a non-batch plan sibling
+    folder_plan["sibling.pdf"] = {
+        "__type__": "file",
+        "key": "sibling.pdf",
+        "filepath": str(tmp_path / "Invoices" / "sibling.pdf"),
+        "target_filename": "sibling.pdf",
+        "folder": "Invoices",
+    }
+    # Add an existing non-plan file on disk
+    disk_blocker = tmp_path / "Invoices" / "on_disk_01.pdf"
+    disk_blocker.write_text("existing", encoding="utf-8")
+
+    plan = {"Invoices": folder_plan}
+
+    # 1. Same normalized path skips os.path.samefile and reports no disk collision
+    samefile_calls = 0
+    real_samefile = os.path.samefile
+
+    def _spy_samefile(p1, p2):
+        nonlocal samefile_calls
+        samefile_calls += 1
+        return real_samefile(p1, p2)
+
+    monkeypatch.setattr(os.path, "samefile", _spy_samefile)
+
+    modal = RenameModal(
+        title="Batch Same-File",
+        current_name="{original}",
+        files=files,
+        category="Invoices",
+        plan=plan,
+        base_dir=str(tmp_path),
+        seq=1,
+    )
+    entries = modal.get_batch_preview_entries("{original}")
+    assert all(not e["has_collision"] for e in entries)
+    assert samefile_calls == 0
+
+    # 2. Hardlink/symlink at a different normalized path invokes os.path.samefile and avoids false collision
+    alt_dir = tmp_path / "AliasFolder"
+    alt_dir.mkdir()
+    src_file = tmp_path / "Invoices" / "doc_001.pdf"
+    alias_path = alt_dir / "doc_001.pdf"
+    os.link(src_file, alias_path)
+    entries_alias = modal.get_batch_preview_entries(
+        "{original}", dest_override="AliasFolder"
+    )
+    assert entries_alias[0]["has_collision"] is False
+    assert samefile_calls >= 1
+
+    # 3. Missing directory caches empty snapshot without error
+    entries_missing = modal.get_batch_preview_entries(
+        "clean_{seq}", dest_override="DoesNotExist"
+    )
+    assert all(not e["has_collision"] for e in entries_missing)
+
+    # 4. Parity across duplicate, plan, disk, and confirm-time disk cache invalidation
+    async def _run():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        app.plan = plan
+        async with app.run_test(size=(100, 34)) as pilot:
+            ui_modal = RenameModal(
+                title="Batch Parity",
+                current_name="unique_{seq}",
+                files=files,
+                category="Invoices",
+                plan=plan,
+                base_dir=str(tmp_path),
+                seq=1,
+            )
+            app.push_screen(ui_modal)
+            await pilot.pause()
+
+            name_inp = ui_modal.query_one("#input-name", Input)
+            warn_lbl = ui_modal.query_one("#warning-collision", Label)
+            preview_list = ui_modal.query_one("#batch-preview-list", OptionList)
+            assert str(warn_lbl.render()) == ""
+
+            # Intra-batch duplicate
+            name_inp.value = "same_target"
+            await pilot.pause()
+            assert "Multiple files resolve to duplicate name" in str(warn_lbl.render())
+            assert all(
+                "[COLLISION]" in str(preview_list.get_option_at_index(i).prompt)
+                for i in range(preview_list.option_count)
+            )
+
+            # Plan sibling collision (doc_001 -> sibling.pdf via constant name + unique? Use seq with sibling_01)
+            folder_plan["plan_01.pdf"] = {
+                "__type__": "file",
+                "key": "plan_01.pdf",
+                "filepath": str(tmp_path / "Invoices" / "plan_01.pdf"),
+                "target_filename": "plan_01.pdf",
+                "folder": "Invoices",
+            }
+            ui_modal._plan_sibling_cache.clear()
+            name_inp.value = "plan_{seq}"
+            await pilot.pause()
+            assert "already exists in 'Invoices'" in str(warn_lbl.render())
+            assert "[COLLISION]" in str(preview_list.get_option_at_index(0).prompt)
+            assert "[COLLISION]" not in str(preview_list.get_option_at_index(1).prompt)
+
+            # Disk collision
+            name_inp.value = "on_disk_{seq}"
+            await pilot.pause()
+            assert "exists on disk at destination" in str(warn_lbl.render())
+            assert "[COLLISION]" in str(preview_list.get_option_at_index(0).prompt)
+
+            # Newly created disk file detected after action_confirm clears disk snapshot cache
+            name_inp.value = "fresh_{seq}"
+            await pilot.pause()
+            assert str(warn_lbl.render()) == ""
+            (tmp_path / "Invoices" / "fresh_01.pdf").write_text(
+                "created later", encoding="utf-8"
+            )
+            # Cached snapshot still does not see fresh_01.pdf until cache is cleared
+            assert not ui_modal.get_batch_preview_entries("fresh_{seq}")[0][
+                "has_collision"
+            ]
+            # Confirm clears _disk_dir_cache and re-checks synchronously
+            ui_modal._disk_dir_cache.clear()
+            blocked, msg = ui_modal._check_collision_and_update_ui()
+            assert blocked is False
+            assert msg is not None and "exists on disk at destination" in msg
+
+            ui_modal.dismiss(None)
+            await pilot.pause()
+
+    asyncio.run(_run())
+
+
+def test_rename_modal_large_batch_debounce_and_confirm_flush(tmp_path):
+    """Verify batches > 50 files debounce keystrokes and flush validation synchronously on confirm."""
+    files, folder_plan = _build_batch_entries(
+        tmp_path, 60, folder="Bulk", create_on_disk=False
+    )
+    plan = {"Bulk": folder_plan}
+
+    async def _run():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        app.plan = plan
+        async with app.run_test(size=(100, 34)) as pilot:
+            modal = RenameModal(
+                title="Bulk Rename 60 Files",
+                current_name="Item_{seq}",
+                files=files,
+                category="Bulk",
+                plan=plan,
+                base_dir=str(tmp_path),
+                seq=1,
+            )
+            dismissed: list[object] = []
+            app.push_screen(modal, callback=dismissed.append)
+            await pilot.pause()
+
+            name_inp = modal.query_one("#input-name", Input)
+            warn_lbl = modal.query_one("#warning-collision", Label)
+
+            # Typing an invalid locked-extension change schedules debounce timer (> 50 files)
+            name_inp.value = "Changed_{seq}.txt"
+            await pilot.pause(0.02)
+            assert modal._batch_refresh_timer is not None
+
+            # Confirming before the 150ms timer fires cancels timer and synchronously blocks
+            modal.action_confirm()
+            await pilot.pause(0.02)
+            assert modal._batch_refresh_timer is None
+            assert app.screen is modal
+            assert not dismissed
+            assert warn_lbl.has_class("modal-error")
+            assert "locked" in str(warn_lbl.render()).lower()
+
+            # Typing a valid pattern and confirming immediately cancels timer and succeeds
+            name_inp.value = "Valid_{seq}"
+            await pilot.pause(0.02)
+            assert modal._batch_refresh_timer is not None
+
+            modal.action_confirm()
+            await pilot.pause(0.02)
+            assert modal._batch_refresh_timer is None
+            assert len(dismissed) == 1
+            res = dismissed[0]
+            assert isinstance(res, RenameResult)
+            assert res.batch_items is not None
+            assert len(res.batch_items) == 60
+            assert res.batch_items[0]["new_name"] == "Valid_01.pdf"
+            assert res.batch_items[59]["new_name"] == "Valid_60.pdf"
+
+    asyncio.run(_run())
+
+
+def test_rename_modal_500_files_500_siblings_keystroke_latency_under_50ms(
+    tmp_path, monkeypatch
+):
+    """Verify RenameModal keystrokes and unified refresh stay under 50ms with 500 files and 500 siblings."""
+    files, folder_plan = _build_batch_entries(
+        tmp_path, 500, folder="ScaleFolder", create_on_disk=False
+    )
+    scale_dir = tmp_path / "ScaleFolder"
+    scale_dir.mkdir(parents=True, exist_ok=True)
+    # Create a few real files on disk and 500 non-batch siblings in the plan
+    for idx in range(1, 501):
+        sib_name = f"sibling_{idx:03d}.pdf"
+        folder_plan[sib_name] = {
+            "__type__": "file",
+            "key": sib_name,
+            "filepath": str(scale_dir / sib_name),
+            "target_filename": sib_name,
+            "folder": "ScaleFolder",
+        }
+    plan = {"ScaleFolder": folder_plan}
+
+    extract_calls = 0
+    orig_extract = RenameModal._extract_file_metadata
+
+    def _counting_extract(self, f, seq):
+        nonlocal extract_calls
+        extract_calls += 1
+        return orig_extract(self, f, seq)
+
+    scandir_calls = 0
+    real_scandir = os.scandir
+
+    def _counting_scandir(path="."):
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(RenameModal, "_extract_file_metadata", _counting_extract)
+    monkeypatch.setattr(os, "scandir", _counting_scandir)
+
+    async def _run():
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        app.plan = plan
+        async with app.run_test(size=(100, 34)) as pilot:
+            modal = RenameModal(
+                title="Scale Batch 500 Files",
+                current_name="Batch_{seq}",
+                files=files,
+                category="ScaleFolder",
+                plan=plan,
+                base_dir=str(tmp_path),
+                seq=1,
+            )
+            app.push_screen(modal)
+            await pilot.pause()
+
+            assert extract_calls == 500
+            assert scandir_calls == 1
+
+            # Measure debounced keystroke handler latency (must be < 50ms)
+            name_inp = modal.query_one("#input-name", Input)
+            name_inp.value = "Invoice_{seq}"
+            t0 = time.perf_counter()
+            modal.on_input_changed(Input.Changed(name_inp, "Invoice_{seq}"))
+            keystroke_ms = (time.perf_counter() - t0) * 1000
+            assert keystroke_ms < 50, (
+                f"500-file keystroke handler took {keystroke_ms:.2f}ms (>= 50ms)"
+            )
+            assert modal._batch_refresh_timer is not None
+
+            # Measure single-pass preview + collision evaluation latency (must be < 50ms)
+            t1 = time.perf_counter()
+            entries = modal.get_batch_preview_entries("Invoice_{seq}")
+            blocked, msg = modal._check_collision_and_update_ui(batch_entries=entries)
+            eval_ms = (time.perf_counter() - t1) * 1000
+            assert len(entries) == 500
+            assert blocked is False
+            assert msg is None
+            assert eval_ms < 50, (
+                f"500-file/500-sibling preview+collision evaluation took {eval_ms:.2f}ms (>= 50ms)"
+            )
+
+            # Wait for debounce timer to fire and confirm OptionList updated in bulk
+            await pilot.pause(0.2)
+            assert modal._batch_refresh_timer is None
+            from textual.widgets import OptionList
+
+            preview_list = modal.query_one("#batch-preview-list", OptionList)
+            assert preview_list.option_count == 500
+            assert "Invoice_01.pdf" in str(preview_list.get_option_at_index(0).prompt)
+            assert "Invoice_500.pdf" in str(
+                preview_list.get_option_at_index(499).prompt
+            )
+
+            # Confirm cache prevented any repeated metadata extraction or directory rescans
+            assert extract_calls == 500
+            assert scandir_calls == 1
+
+            modal.action_cancel()
+            await pilot.pause()
+
+    asyncio.run(_run())
