@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from textual.widgets import (
     TabbedContent,
     Tree,
 )
+from textual.worker import WorkerState
 
 from app.config import AppSettings
 from app.plugins.clinical_compliance.tui_views import CROForensicModal
@@ -131,6 +133,41 @@ def _assert_datatable_min_rows(table: DataTable, min_rows: int = 3) -> None:
         f"DataTable #{table.id} only shows {avail_rows} rows "
         f"(expected >= {min_rows}, content_region={table.content_region})"
     )
+
+
+async def _wait_for_modal_settled(
+    host: App[Any],
+    modal: Any,
+    pilot: Any,
+    *,
+    timeout: float = 15.0,
+) -> None:
+    """Wait deterministically for modal workers, busy locks, and loading covers to settle."""
+    deadline = time.monotonic() + timeout
+    await pilot.pause()
+    while time.monotonic() < deadline:
+        active_workers = [w for w in host.workers if not w.is_finished]
+        running_workers = [w for w in active_workers if w.state != WorkerState.PENDING]
+        if running_workers:
+            await asyncio.gather(
+                *(w.wait() for w in running_workers),
+                return_exceptions=True,
+            )
+            await pilot.pause()
+            continue
+        if active_workers:
+            await asyncio.sleep(0.02)
+            await pilot.pause()
+            continue
+        is_busy = bool(getattr(modal, "is_busy", False))
+        has_loading = any(
+            getattr(w, "loading", False) for w in modal.query("*")
+        ) or bool(list(modal.query("LoadingIndicator")))
+        if not is_busy and not has_loading:
+            await pilot.pause()
+            return
+        await asyncio.sleep(0.02)
+        await pilot.pause()
 
 
 def test_responsive_compact_and_narrow_breakpoints(tmp_path: Path) -> None:
@@ -471,7 +508,7 @@ def test_rollback_and_audit_report_modals_geometry(
             # 1. Consolidated RollbackConfirmModal pre-flight view
             rb_modal = RollbackConfirmModal(session_info)
             await host.push_screen(rb_modal)
-            await pilot.pause()
+            await _wait_for_modal_settled(host, rb_modal, pilot)
 
             rb_box = _find_modal_box(rb_modal)
             for stat_id in (
@@ -697,7 +734,10 @@ def test_all_modals_button_labels_tables_and_sticky_footers(
                 modal = factory()
                 name = type(modal).__name__
                 await host.push_screen(modal)
-                await pilot.pause()
+                if name == "QuarantineVaultModal":
+                    await _wait_for_modal_settled(host, modal, pilot)
+                else:
+                    await pilot.pause()
 
                 if name in ("DropZoneModal", "CROForensicModal"):
                     help_btns = modal.query("#btn-help")

@@ -676,3 +676,212 @@ def test_quarantine_vault_load_error_panel_and_recovery(staged_quarantine_item):
             assert "Structured Audit Log Timeline" in recovered_content
 
     asyncio.run(_test())
+
+
+def test_quarantine_vault_modal_workspace_scope_badge_and_toggle(temp_db, tmp_path):
+    """Non-empty base_dir defaults to Current Workspace, displays scope badge, and toggles to All Workspaces."""
+    ws_a = tmp_path / "workspace_a"
+    ws_b = tmp_path / "workspace_b"
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    f_a = src_dir / "alpha_ws_a.pdf"
+    f_b = src_dir / "beta_ws_b.pdf"
+    f_a.write_text("alpha", encoding="utf-8")
+    f_b.write_text("beta", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=temp_db)
+    service.stage_incoming_file(
+        source_path=str(f_a),
+        base_dir=str(ws_a),
+        original_relative_path="docs/alpha_ws_a.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    service.stage_incoming_file(
+        source_path=str(f_b),
+        base_dir=str(ws_b),
+        original_relative_path="docs/beta_ws_b.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+        modal = QuarantineVaultModal(db=temp_db, base_dir=str(ws_a))
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            scope_sel = modal.query_one("#quarantine-scope-filter", Select)
+            badge = modal.query_one("#quarantine-scope-badge", Label)
+            table = modal.query_one("#quarantine-table", DataTable)
+
+            assert scope_sel.value == "CURRENT"
+            badge_text = str(badge.render())
+            assert "Current Workspace" in badge_text
+            assert str(ws_a) in badge_text
+            assert table.row_count == 1
+
+            # Toggle to All Workspaces -> reloads records from both workspaces
+            scope_sel.value = "ALL"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert "All Workspaces" in str(badge.render())
+            assert table.row_count == 2
+
+            # Toggle back to Current Workspace -> reloads only workspace_a
+            scope_sel.value = "CURRENT"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert str(ws_a) in str(badge.render())
+            assert table.row_count == 1
+
+            # Verify empty base_dir defaults to All Workspaces
+            modal_all = QuarantineVaultModal(db=temp_db, base_dir="")
+            await app.push_screen(modal_all)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert (
+                modal_all.query_one("#quarantine-scope-filter", Select).value == "ALL"
+            )
+            assert "All Workspaces" in str(
+                modal_all.query_one("#quarantine-scope-badge", Label).render()
+            )
+            assert modal_all.query_one("#quarantine-table", DataTable).row_count == 2
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_modal_scope_aware_empty_state(temp_db, tmp_path):
+    """Empty scoped workspace names the active directory and guides switching to All Workspaces."""
+    ws_empty = tmp_path / "empty_[red]ws"
+    ws_other = tmp_path / "other_ws"
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    f_other = src_dir / "other_hold.pdf"
+    f_other.write_text("other", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=temp_db)
+    staged_other = service.stage_incoming_file(
+        source_path=str(f_other),
+        base_dir=str(ws_other),
+        original_relative_path="docs/other_hold.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+        modal = QuarantineVaultModal(db=temp_db, base_dir=str(ws_empty))
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            table = modal.query_one("#quarantine-table", DataTable)
+            assert table.row_count == 0
+
+            detail_title = str(
+                modal.query_one("#quarantine-detail-title", Label).render()
+            )
+            detail_content = str(
+                modal.query_one("#quarantine-detail-content", Static).render()
+            )
+            assert "current workspace" in detail_title.lower()
+            assert str(ws_empty) in detail_content
+            assert "All Workspaces" in detail_content
+
+            # Switching to All Workspaces reveals the hold from ws_other
+            modal.query_one("#quarantine-scope-filter", Select).value = "ALL"
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert table.row_count == 1
+            assert str(staged_other["job_id"]) in str(
+                modal.query_one("#quarantine-detail-title", Label).render()
+            )
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_modal_uncaught_batch_exception_reports_visible_alert(
+    staged_quarantine_item,
+):
+    """Uncaught batch worker exceptions unlock busy state, update summary banner, notify error, and announce assertively."""
+    staged, db, base_dir = staged_quarantine_item
+    job_id = str(staged["job_id"])
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+        modal = QuarantineVaultModal(db=db, base_dir=base_dir)
+
+        with (
+            mock.patch.object(
+                QuarantineInterceptorService,
+                "process_quarantine_batch",
+                side_effect=RuntimeError("permission denied [red]EACCES[1]"),
+            ),
+            mock.patch("app.ui.notifications.notify") as mock_notify,
+        ):
+            async with app.run_test(size=(120, 35)) as pilot:
+                await app.push_screen(modal)
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                announce_calls: list[tuple[str, str]] = []
+                orig_announce = modal.announce
+
+                def _track_announce(message: str, priority: str = "polite") -> None:
+                    announce_calls.append((message, priority))
+                    orig_announce(message, priority=priority)
+
+                modal.selected_job_id = job_id
+                with mock.patch.object(modal, "announce", side_effect=_track_announce):
+                    modal.action_reinspect_selected()
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+
+                assert not modal.is_busy
+                for sel_id in (
+                    "#btn-quarantine-release",
+                    "#btn-quarantine-dismiss",
+                    "#btn-quarantine-reinspect",
+                    "#btn-quarantine-refresh",
+                    "#quarantine-scope-filter",
+                ):
+                    assert modal.query_one(sel_id).disabled is False
+
+                summary = modal.query_one("#quarantine-batch-summary", Static)
+                assert summary.has_class("has-errors")
+                assert summary.styles.display == "block"
+                summary_text = str(summary.render())
+                assert "Batch re-inspection failed:" in summary_text
+                assert "permission denied [red]EACCES[1]" in summary_text
+
+                mock_notify.assert_called_once()
+                notify_args, notify_kwargs = mock_notify.call_args
+                assert "Batch re-inspection failed:" in notify_args[0]
+                assert notify_kwargs.get("type") == "error"
+
+                assert any(
+                    priority == "assertive" and "Batch re-inspection failed:" in msg
+                    for msg, priority in announce_calls
+                )
+
+    asyncio.run(_test())

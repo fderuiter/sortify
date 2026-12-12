@@ -535,9 +535,22 @@ def pytest_runtest_logreport(report):
         except Exception:
             pass
 
-        # Write to uncaptured stdout to bypass pytest buffering
+        # Write to uncaptured stdout to bypass pytest buffering.
+        # GitHub Actions truncates annotation messages at ~4 KB; when a long
+        # traceback exceeds that budget, keep the tail so the failing line and
+        # AssertionError summary remain visible.
         try:
-            message_escaped = message.replace("\r", "").replace("\n", "%0A")
+            max_annotation_chars = 3600
+            header = f"Test Failed ({report.when}): {safe_nodeid}\n\n"
+            if len(header) + len(tb) > max_annotation_chars:
+                ellipsis_prefix = "...[truncated]...\n"
+                tail_budget = max(
+                    256, max_annotation_chars - len(header) - len(ellipsis_prefix)
+                )
+                annotation_message = f"{header}{ellipsis_prefix}{tb[-tail_budget:]}"
+            else:
+                annotation_message = message
+            message_escaped = annotation_message.replace("\r", "").replace("\n", "%0A")
             out_line = f"\n::error:: {message_escaped}\n"
             enc = getattr(sys.__stdout__, "encoding", None) or "utf-8"
             safe_line = out_line.encode(enc, errors="replace").decode(

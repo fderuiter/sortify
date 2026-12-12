@@ -3058,6 +3058,42 @@ def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
     assert (tmp_path / "pytest_failures.txt").is_file()
 
 
+def test_pytest_logreport_preserves_tail_for_long_tracebacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify long tracebacks keep the failing assertion tail within GitHub's annotation size limit."""
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from tests.conftest import pytest_runtest_logreport
+
+    monkeypatch.chdir(tmp_path)
+    raw_buf = io.BytesIO()
+    utf8_stdout = io.TextIOWrapper(raw_buf, encoding="utf-8", errors="strict")
+    monkeypatch.setattr(sys, "__stdout__", utf8_stdout)
+
+    long_prefix = "\n".join(f"    line_{i} = {i}" for i in range(400))
+    tail_error = "E   AssertionError: ModalBox overflowed with max_scroll_y=3"
+    fake_report = SimpleNamespace(
+        failed=True,
+        when="call",
+        nodeid="tests/test_tui_responsive_geometry.py::test_demo",
+        longrepr=f"{long_prefix}\n{tail_error}",
+    )
+    pytest_runtest_logreport(fake_report)
+    utf8_stdout.flush()
+
+    emitted = raw_buf.getvalue().decode("utf-8")
+    assert "...[truncated]..." in emitted
+    assert "ModalBox overflowed with max_scroll_y=3" in emitted
+    assert len(emitted) < 4096
+
+    full_log = (tmp_path / "pytest_failures.txt").read_text(encoding="utf-8")
+    assert "line_0 = 0" in full_log
+    assert "ModalBox overflowed with max_scroll_y=3" in full_log
+
+
 def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
     """Verify sharded build-and-test, coverage-gate, and parallel build-lite-executable contracts."""
     workflow = _load_ci_workflow()
