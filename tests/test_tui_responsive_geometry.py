@@ -734,7 +734,10 @@ def test_all_modals_button_labels_tables_and_sticky_footers(
                 modal = factory()
                 name = type(modal).__name__
                 await host.push_screen(modal)
-                await _wait_for_modal_settled(host, modal, pilot)
+                if name == "QuarantineVaultModal":
+                    await _wait_for_modal_settled(host, modal, pilot)
+                else:
+                    await pilot.pause()
 
                 if name in ("DropZoneModal", "CROForensicModal"):
                     help_btns = modal.query("#btn-help")
