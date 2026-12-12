@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "df017f071c33abd317915416807d6b6f0f82b7fa15b2b4de97fa918167b36071"
+    "checksum": "a9a26d1c8a6c4d306d7f2005d08f20841f9988a832383c637897eb20740d902f"
   },
   "classes": [
     {
@@ -139,6 +139,11 @@
           "annotation": null,
           "default": "None",
           "name": "settings"
+        },
+        {
+          "annotation": "dict[str, str] | None",
+          "default": "None",
+          "name": "precomputed_hashes"
         }
       ],
       "returns": null
@@ -274,6 +279,16 @@
           "annotation": null,
           "default": "None",
           "name": "settings"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "precomputed_hash"
+        },
+        {
+          "annotation": "bool | None",
+          "default": "None",
+          "name": "ocr_ready"
         }
       ],
       "returns": "tuple[str, str, str]"

@@ -146,7 +146,15 @@ def test_parallel_future_collection_timeout(caplog):
     mock_db.get_document.return_value = None
 
     # Side effect for worker: slow_file sleeps for 1.5s, fast_file returns immediately
-    def side_effect_worker(base_dir, item, progress_callback, db, settings=None):
+    def side_effect_worker(
+        base_dir,
+        item,
+        progress_callback,
+        db,
+        settings=None,
+        precomputed_hash=None,
+        ocr_ready=None,
+    ):
         if item == "slow_file.png":
             time.sleep(1.5)
             return item, "Slow text", "slow_hash"

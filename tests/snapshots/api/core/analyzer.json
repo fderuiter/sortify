@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a2b063fd2af7ac23ffbed9e3a0cbe862e8b01cdae56d6ace9f47f609e8b6b15f"
+    "checksum": "8f6d0fb2cf7cdfe40b1353459e6656ef8f7bb19e2707730770445173eb01d4a9"
   },
   "classes": [
     {
@@ -122,6 +122,11 @@
               "annotation": "Collection[str] | None",
               "default": "None",
               "name": "bypassed_items"
+            },
+            {
+              "annotation": "Mapping[str, str] | None",
+              "default": "None",
+              "name": "precomputed_raw_hashes"
             }
           ],
           "returns": "SortingPlan"

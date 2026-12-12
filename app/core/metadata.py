@@ -1097,6 +1097,7 @@ class MetadataPass:
         cancel_check=None,
         progress_callback=None,
         source_dirs=None,
+        computed_hashes: dict[str, str] | None = None,
     ) -> list:
         """Run an initial sequential metadata pass to bypass text extraction for matching files."""
         if not base_dir and not source_dirs:
@@ -1241,7 +1242,27 @@ class MetadataPass:
                 )
                 continue
 
-            file_hash = get_file_hash(item_path)
+            file_hash: str | None = None
+
+            def _ensure_file_hash(
+                _item_path: str = item_path,
+            ) -> str:
+                nonlocal file_hash
+                if file_hash is None:
+                    norm_abs = os.path.normpath(os.path.abspath(_item_path))
+                    existing_hash = (
+                        computed_hashes.get(norm_abs)
+                        if computed_hashes is not None
+                        else None
+                    )
+                    if existing_hash:
+                        file_hash = existing_hash
+                    else:
+                        file_hash = get_file_hash(_item_path)
+                        if computed_hashes is not None and file_hash:
+                            computed_hashes[norm_abs] = file_hash
+                return file_hash
+
             _, ext = os.path.splitext(rel_p)
             is_supported = registry.is_supported(ext)
             eval_status = "[STATUS:STATIC]" if is_supported else "[STATUS:UNSUPPORTED]"
@@ -1311,11 +1332,13 @@ class MetadataPass:
                 and not pre_halted
                 and not post_halted
                 and not unmatched_higher_content_policy
-                and file_hash in hash_to_target
+                and hash_to_target
             ):
-                cand_hist = hash_to_target[file_hash]
-                if not _is_in_rejected_set(cand_hist, rejected_set):
-                    matched_target = cand_hist
+                resolved_hash = _ensure_file_hash()
+                if resolved_hash in hash_to_target:
+                    cand_hist = hash_to_target[resolved_hash]
+                    if not _is_in_rejected_set(cand_hist, rejected_set):
+                        matched_target = cand_hist
 
             matched_static_rule = bool(
                 matched_target or matched_policy_action in ("unarchive", "trash")
@@ -1329,7 +1352,9 @@ class MetadataPass:
                 )
             ):
                 bypassed_files.append(item)
-                ephemeral_by_root.setdefault(owning_root, {})[norm_rel_p] = file_hash
+                ephemeral_by_root.setdefault(owning_root, {})[norm_rel_p] = (
+                    _ensure_file_hash()
+                )
                 emit_progress(
                     effective_callback,
                     progress_or_update=progress_ratio,
@@ -1341,7 +1366,7 @@ class MetadataPass:
                 # Unsupported extension format without matching rules: mark as UNSUPPORTED and bypass heavy text extraction
                 bypassed_files.append(item)
                 docs_to_upsert.append(
-                    (src_root, rel_p, file_hash, "[STATUS:UNSUPPORTED]")
+                    (src_root, rel_p, _ensure_file_hash(), "[STATUS:UNSUPPORTED]")
                 )
                 emit_progress(
                     effective_callback,

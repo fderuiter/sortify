@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a7c7922433bcb5db49316ac4391e77c5c6625d90af640e3b6623606648ee9dc2"
+    "checksum": "6d03d278fc6289d44fd3ba76cb9483f8662fd04ef975e6a1f6d53ff8a888b086"
   },
   "classes": [
     {
@@ -145,6 +145,11 @@
               "annotation": "Collection[str] | None",
               "default": "None",
               "name": "bypassed_items"
+            },
+            {
+              "annotation": "Mapping[str, str] | None",
+              "default": "None",
+              "name": "precomputed_raw_hashes"
             }
           ],
           "returns": null

@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -984,6 +984,10 @@ def same_file_content(path_a: str, path_b: str) -> bool:
         return False
 
 
+MEDIA_TAG_SKIP_EXTENSIONS: frozenset[str] = frozenset(
+    {".docx", ".xlsx", ".mp3", ".m4a"}
+)
+
 DETECT_ORIGINAL_BY_MODES: tuple[str, ...] = (
     "first_seen",
     "name",
@@ -1115,6 +1119,7 @@ def select_original_from_cluster(
 def group_byte_identical_files(
     file_paths: Sequence[str],
     detect_original_by: str = "first_seen",
+    precomputed_raw_hashes: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Group regular files with identical raw bytes using size pre-filtering and byte verification.
 
@@ -1125,6 +1130,11 @@ def group_byte_identical_files(
     detect_original_by : str, optional
         Selector mode for choosing the primary surviving file per cluster,
         by default ``"first_seen"``.
+    precomputed_raw_hashes : Mapping[str, str] | None, optional
+        Optional mapping of file paths to precomputed raw-byte SHA-256 digests.
+        Callers must only include full raw-byte digests (never tag-stripped
+        media/document digests). Byte-for-byte verification via
+        :func:`same_file_content` still runs for every hash-matched cluster.
 
     Returns
     -------
@@ -1138,6 +1148,14 @@ def group_byte_identical_files(
             f"Unsupported detect_original_by mode '{detect_original_by}'. "
             f"Expected one of: {', '.join(DETECT_ORIGINAL_BY_MODES)}."
         )
+
+    norm_precomputed: dict[str, str] = {}
+    if precomputed_raw_hashes:
+        for raw_key, raw_digest in precomputed_raw_hashes.items():
+            if raw_key and raw_digest:
+                norm_precomputed[
+                    os.path.normpath(os.path.abspath(os.fspath(raw_key)))
+                ] = str(raw_digest)
 
     size_buckets: dict[int, list[str]] = {}
     seen_inodes: set[tuple[int, int]] = set()
@@ -1173,10 +1191,16 @@ def group_byte_identical_files(
 
         digest_buckets: dict[str, list[str]] = {}
         for path in same_size_paths:
-            try:
-                digest = raw_file_hash(path)
-            except OSError:
-                continue
+            digest = (
+                norm_precomputed.get(os.path.normpath(path))
+                if norm_precomputed
+                else None
+            )
+            if not digest:
+                try:
+                    digest = raw_file_hash(path)
+                except OSError:
+                    continue
             digest_buckets.setdefault(digest, []).append(path)
 
         for digest, candidate_paths in digest_buckets.items():

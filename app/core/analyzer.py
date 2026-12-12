@@ -9,7 +9,7 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -1136,6 +1136,7 @@ class IncrementalAnalyzer:
         existing_folders: list[str] | None = None,
         dest_dir: str | None = None,
         bypassed_items: Collection[str] | None = None,
+        precomputed_raw_hashes: Mapping[str, str] | None = None,
     ) -> SortingPlan:
         """Generate a sorting plan mapping file paths to destination paths based on current model state.
 
@@ -1428,45 +1429,49 @@ class IncrementalAnalyzer:
                 group_byte_identical_files,
             )
 
+            configured_dup_action = (
+                str(getattr(runtime_settings, "DUPLICATE_ACTION", "off") or "off")
+                .strip()
+                .lower()
+                if runtime_settings
+                else "off"
+            )
+
             detect_original_by = (
                 getattr(runtime_settings, "DETECT_ORIGINAL_BY", "first_seen")
                 if runtime_settings
                 else "first_seen"
             )
-            if detect_original_by == "first_seen":
-                candidate_policy_lists: list[list[Any]] = [sorted_policies]
-                seen_roots: set[str] = {base_dir or ""}
-                for d_item in docs:
-                    item_root, _ = parse_item_identifier(str(d_item[0]), base_dir)
-                    eff_root = item_root or base_dir or ""
-                    if eff_root not in seen_roots:
-                        seen_roots.add(eff_root)
-                        candidate_policy_lists.append(
-                            _get_root_scope_rules(eff_root)[1]
-                        )
-                for pol_list in candidate_policy_lists:
-                    found_mode = False
-                    for pol in pol_list:
-                        p_type = (
-                            pol.type
-                            if hasattr(pol, "type")
-                            else pol.get("type")
-                            if isinstance(pol, dict)
-                            else None
-                        )
-                        p_sel = (
-                            getattr(pol, "detect_original_by", None)
-                            if hasattr(pol, "type")
-                            else pol.get("detect_original_by")
-                            if isinstance(pol, dict)
-                            else None
-                        )
-                        if p_type == "duplicate" and p_sel in DETECT_ORIGINAL_BY_MODES:
+            candidate_policy_lists: list[list[Any]] = [sorted_policies]
+            seen_roots: set[str] = {base_dir or ""}
+            for d_item in docs:
+                item_root, _ = parse_item_identifier(str(d_item[0]), base_dir)
+                eff_root = item_root or base_dir or ""
+                if eff_root not in seen_roots:
+                    seen_roots.add(eff_root)
+                    candidate_policy_lists.append(_get_root_scope_rules(eff_root)[1])
+
+            has_duplicate_policy = False
+            found_mode = detect_original_by != "first_seen"
+            for pol_list in candidate_policy_lists:
+                for pol in pol_list:
+                    if isinstance(pol, dict):
+                        p_enabled = pol.get("enabled", True)
+                        p_type = pol.get("type")
+                        p_sel = pol.get("detect_original_by")
+                    else:
+                        p_enabled = getattr(pol, "enabled", True)
+                        p_type = getattr(pol, "type", None)
+                        p_sel = getattr(pol, "detect_original_by", None)
+                    if p_enabled is False:
+                        continue
+                    if p_type == "duplicate":
+                        has_duplicate_policy = True
+                        if not found_mode and p_sel in DETECT_ORIGINAL_BY_MODES:
                             detect_original_by = str(p_sel)
                             found_mode = True
-                            break
-                    if found_mode:
-                        break
+                if has_duplicate_policy and found_mode:
+                    break
 
             doc_abs_map: dict[str, str] = {}
             abs_to_doc_key: dict[str, str] = {}
@@ -1479,8 +1484,17 @@ class IncrementalAnalyzer:
                 abs_to_doc_key.setdefault(abs_f, f_key)
                 ordered_abs_paths.append(abs_f)
 
-            byte_clusters = group_byte_identical_files(
-                ordered_abs_paths, detect_original_by=detect_original_by
+            need_duplicate_grouping = (
+                configured_dup_action != "off" or has_duplicate_policy
+            )
+            byte_clusters = (
+                group_byte_identical_files(
+                    ordered_abs_paths,
+                    detect_original_by=detect_original_by,
+                    precomputed_raw_hashes=precomputed_raw_hashes,
+                )
+                if need_duplicate_grouping
+                else []
             )
             primary_by_abs: dict[str, tuple[str, str]] = {}
             primary_group_map: dict[str, str] = {}
@@ -3568,14 +3582,6 @@ class IncrementalAnalyzer:
                         "user_confirmed": True,
                         "is_locked": True,
                     }
-
-            configured_dup_action = (
-                str(getattr(runtime_settings, "DUPLICATE_ACTION", "off") or "off")
-                .strip()
-                .lower()
-                if runtime_settings
-                else "off"
-            )
 
             # Post-process: ensure every file node in the plan has source_path and relative_source,
             # and prune no-op leaves where source already equals destination (unless slated for
