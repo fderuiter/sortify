@@ -698,6 +698,15 @@ def test_all_modals_button_labels_tables_and_sticky_footers(
                 name = type(modal).__name__
                 await host.push_screen(modal)
                 await pilot.pause()
+                for _ in range(10):
+                    active_workers = [w for w in host.workers if not w.is_finished]
+                    if not active_workers:
+                        break
+                    await asyncio.gather(
+                        *(w.wait() for w in active_workers),
+                        return_exceptions=True,
+                    )
+                    await pilot.pause()
 
                 if name in ("DropZoneModal", "CROForensicModal"):
                     help_btns = modal.query("#btn-help")
