@@ -198,3 +198,163 @@ def test_purge_migration_failure_rolls_back_and_preserves_prior_version(conn):
         == 1
     )
     assert conn.execute("SELECT COUNT(*) FROM document_vectors").fetchone()[0] == 1
+
+
+def _indexes(conn):
+    return {
+        r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+    }
+
+
+def test_quarantine_query_indexes_migration_upgrades_and_backfills(tmp_path):
+    """Upgrading MAIN_DB, STORE, and HISTORY_DB adds normalized columns, backfills rows, and creates indexes."""
+    import json
+
+    from app.core.history import HISTORY_DB_MIGRATIONS
+    from app.core.store import STORE_MIGRATIONS
+
+    # 1. MAIN_DB_MIGRATIONS v9 -> v10
+    with closing(sqlite3.connect(tmp_path / "main.db")) as main_conn:
+        assert migrate(main_conn, MAIN_DB_MIGRATIONS[:3], label="main-v9") == 9
+        assert "base_dir_norm" not in table_columns(main_conn, "quarantine_records")
+        assert "approved_file_hash" not in table_columns(
+            main_conn, "quarantine_records"
+        )
+        main_conn.execute(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "j_rel_audit",
+                "C:\\Users\\Alice\\Docs\\",
+                "secret.pdf",
+                ".quarantine/secret.pdf",
+                "orig_hash_1",
+                "RELEASED",
+                "release",
+                json.dumps(
+                    [{"status": "RELEASED", "approved_file_hash": "appr_hash_1"}]
+                ),
+                100.0,
+                101.0,
+            ),
+        )
+        main_conn.execute(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "j_rel_file",
+                "/Tmp/Workspace/",
+                "plain.pdf",
+                ".quarantine/plain.pdf",
+                "file_hash_2",
+                "RELEASED",
+                "release",
+                json.dumps([{"status": "RELEASED"}]),
+                102.0,
+                103.0,
+            ),
+        )
+        main_conn.execute(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "j_staged",
+                "/Tmp/Workspace",
+                "hold.pdf",
+                ".quarantine/hold.pdf",
+                "file_hash_3",
+                "STAGED",
+                "quarantine",
+                json.dumps([{"status": "STAGED"}]),
+                104.0,
+                104.0,
+            ),
+        )
+        main_conn.commit()
+
+        assert (
+            migrate(main_conn, MAIN_DB_MIGRATIONS, label="main-head")
+            == MAIN_DB_MIGRATIONS[-1].version
+        )
+        assert {"base_dir_norm", "approved_file_hash"} <= table_columns(
+            main_conn, "quarantine_records"
+        )
+        rows = {
+            row[0]: (row[1], row[2])
+            for row in main_conn.execute(
+                "SELECT job_id, base_dir_norm, approved_file_hash FROM quarantine_records"
+            ).fetchall()
+        }
+        assert rows["j_rel_audit"] == ("c:/users/alice/docs", "appr_hash_1")
+        assert rows["j_rel_file"] == ("/tmp/workspace", "file_hash_2")
+        assert rows["j_staged"] == ("/tmp/workspace", None)
+        assert {
+            "idx_quarantine_records_base_dir_status",
+            "idx_quarantine_records_base_dir_created",
+            "idx_quarantine_records_released_file_hash",
+            "idx_quarantine_records_released_approved_hash",
+        } <= _indexes(main_conn)
+
+    # 2. STORE_MIGRATIONS v8 -> v9
+    with closing(sqlite3.connect(tmp_path / "store.db")) as store_conn:
+        assert migrate(store_conn, STORE_MIGRATIONS[:8], label="store-v8") == 8
+        assert "idx_moves_completed_dst_lower" not in _indexes(store_conn)
+        store_conn.execute(
+            """
+            INSERT INTO quarantine_records (
+                job_id, base_dir, original_filepath, staged_filepath,
+                file_hash, status, policy_action, audit_log, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "s_rel",
+                "/Var/Sortify/Box/",
+                "doc.txt",
+                ".quarantine/doc.txt",
+                "shash",
+                "RELEASED",
+                "release",
+                json.dumps([{"approved_file_hash": "s_approved"}]),
+                200.0,
+                201.0,
+            ),
+        )
+        store_conn.commit()
+
+        assert (
+            migrate(store_conn, STORE_MIGRATIONS, label="store-head")
+            == STORE_MIGRATIONS[-1].version
+        )
+        assert {
+            "idx_quarantine_records_base_dir_status",
+            "idx_quarantine_records_base_dir_created",
+            "idx_quarantine_records_released_file_hash",
+            "idx_quarantine_records_released_approved_hash",
+            "idx_moves_completed_dst_lower",
+        } <= _indexes(store_conn)
+        row = store_conn.execute(
+            "SELECT base_dir_norm, approved_file_hash FROM quarantine_records WHERE job_id = 's_rel'"
+        ).fetchone()
+        assert row == ("/var/sortify/box", "s_approved")
+
+    # 3. HISTORY_DB_MIGRATIONS v5 -> v6
+    with closing(sqlite3.connect(tmp_path / "history.db")) as hist_conn:
+        assert migrate(hist_conn, HISTORY_DB_MIGRATIONS[:5], label="hist-v5") == 5
+        assert "idx_moves_completed_dst_lower" not in _indexes(hist_conn)
+        assert (
+            migrate(hist_conn, HISTORY_DB_MIGRATIONS, label="hist-head")
+            == HISTORY_DB_MIGRATIONS[-1].version
+        )
+        assert "idx_moves_completed_dst_lower" in _indexes(hist_conn)

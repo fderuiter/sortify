@@ -157,7 +157,7 @@ def test_startup_purging_legacy_audio_terms(tmp_path):
     db_worker.stop()
     clear_connection_cache(only_current_and_inactive=False)
 
-    # Re-initialize Database (simulates app launch / v8 -> v9 migration)
+    # Re-initialize Database (simulates app launch / v8 -> head migration)
     new_worker = DBWorker()
     new_db = Database(db_path=db_path, worker=new_worker)
     new_worker.stop()
@@ -165,7 +165,10 @@ def test_startup_purging_legacy_audio_terms(tmp_path):
     # Verify purge
     with closing(get_db_connection(str(db_path))) as conn, conn:
         cursor = conn.cursor()
-        assert cursor.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert (
+            cursor.execute("PRAGMA user_version").fetchone()[0]
+            == Database.CURRENT_VERSION
+        )
         # Audio terms in tfidf_doc_terms MUST be purged
         cursor.execute(
             "SELECT COUNT(*) FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ?",

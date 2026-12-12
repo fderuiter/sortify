@@ -10,12 +10,13 @@ import sys
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from app.core.analyzer_strategies import redact_sensitive_text
 from app.core.crypto import zero_vector_buffer
 from app.core.db import Database
+from app.core.db_conn import DB_ERRORS
 from app.core.domain_contracts import QuarantineRecordModel, validate_quarantine_record
 from app.core.exceptions import ArchiveSafetyError
 from app.core.extractor import extract_file_text
@@ -59,6 +60,13 @@ def _is_content_approved_for_release(
     if not target_hash:
         return False
 
+    if isinstance(db, Database):
+        try:
+            return db._has_approved_release_hash(target_hash)
+        except (*DB_ERRORS, OSError, ValueError, RuntimeError, AttributeError) as exc:
+            logger.debug("Could not query release-approval records: %s", exc)
+            return False
+
     records: list[dict[str, Any]] = []
     try:
         if hasattr(db, "get_all_quarantine_records"):
@@ -67,7 +75,7 @@ def _is_content_approved_for_release(
             records = (
                 db.get_quarantine_records_by_base_dir(base_dir, status="RELEASED") or []
             )
-    except (OSError, ValueError, RuntimeError, AttributeError) as exc:
+    except (*DB_ERRORS, OSError, ValueError, RuntimeError, AttributeError) as exc:
         logger.debug("Could not query release-approval records: %s", exc)
         return False
 
@@ -689,67 +697,118 @@ class QuarantineInterceptorService:
             )
             return False
 
-    def _sync_move_ledger_for_quarantine_action(
+    @staticmethod
+    def _dst_lookup_candidates(staged_path: str) -> list[str]:
+        """Return deduplicated lowercase path candidates for indexed ``LOWER(dst)`` lookup."""
+        raw = str(staged_path)
+        candidates: set[str] = set()
+        for path_variant in (
+            raw,
+            os.path.abspath(raw),
+            os.path.normpath(os.path.abspath(raw)),
+        ):
+            if not path_variant:
+                continue
+            stripped = path_variant.rstrip("\\/") or path_variant
+            for form in (
+                path_variant,
+                stripped,
+                path_variant.replace("\\", "/"),
+                stripped.replace("\\", "/"),
+                path_variant.replace("/", "\\"),
+                stripped.replace("/", "\\"),
+            ):
+                if form:
+                    candidates.add(form.lower())
+        return sorted(candidates)
+
+    def _sync_move_ledger_for_quarantine_actions(
         self,
-        staged_path: str | None,
-        *,
-        mode: str,
-        dest_file_path: str | None = None,
+        actions: Sequence[tuple[str | None, str, str | None]],
     ) -> None:
-        """Synchronize ``moves`` ledger rows when a quarantined file is released, restored, or trashed."""
-        if not staged_path:
+        """Synchronize ``moves`` ledger rows for a batch of quarantine actions in one transaction."""
+        normalized_actions: dict[str, tuple[str, str | None, str | None]] = {}
+        lookup_candidates_set: set[str] = set()
+        for staged_path, mode, dest_file_path in actions:
+            if not staged_path:
+                continue
+            norm_staged = os.path.normcase(os.path.abspath(staged_path))
+            norm_dest = (
+                os.path.normcase(os.path.abspath(dest_file_path))
+                if dest_file_path
+                else None
+            )
+            normalized_actions[norm_staged] = (mode, dest_file_path, norm_dest)
+            lookup_candidates_set.update(self._dst_lookup_candidates(staged_path))
+
+        if not normalized_actions or not lookup_candidates_set:
             return
+
         db_path = getattr(self.db, "db_path", None)
         worker = getattr(self.db, "worker", None)
         if not db_path or not isinstance(db_path, (str, os.PathLike)):
             return
 
-        norm_staged = os.path.normcase(os.path.abspath(staged_path))
-        norm_dest = (
-            os.path.normcase(os.path.abspath(dest_file_path))
-            if dest_file_path
-            else None
-        )
+        lookup_candidates = sorted(lookup_candidates_set)
 
         def _write() -> int:
-            from app.core.db_conn import DB_ERRORS, get_db_connection
+            from app.core.db_conn import get_db_connection
 
             conn = get_db_connection(str(db_path))
             updated = 0
             now = time.time()
+            seen_keys: set[tuple[Any, Any]] = set()
+            chunk_size = 450
             try:
                 with conn:
-                    rows = conn.execute(
-                        "SELECT session_id, seq, src, dst, state FROM moves WHERE state IN ('done', 'verified')"
-                    ).fetchall()
-                    for session_id, seq, src, dst, _state in rows:
-                        if not dst:
-                            continue
-                        if os.path.normcase(os.path.abspath(str(dst))) != norm_staged:
-                            continue
-                        if mode == "trash":
-                            conn.execute(
-                                "UPDATE moves SET state = 'exported_to_trash', updated_at = ? WHERE session_id = ? AND seq = ?",
-                                (now, session_id, seq),
+                    for idx in range(0, len(lookup_candidates), chunk_size):
+                        chunk = lookup_candidates[idx : idx + chunk_size]
+                        placeholders = ",".join("?" for _ in chunk)
+                        rows = conn.execute(
+                            f"""
+                            SELECT session_id, seq, src, dst, state
+                            FROM moves
+                            WHERE LOWER(dst) IN ({placeholders})
+                              AND state IN ('done', 'verified')
+                            """,
+                            chunk,
+                        ).fetchall()
+                        for session_id, seq, src, dst, _state in rows:
+                            key = (session_id, seq)
+                            if key in seen_keys or not dst:
+                                continue
+                            seen_keys.add(key)
+                            action = normalized_actions.get(
+                                os.path.normcase(os.path.abspath(str(dst)))
                             )
-                            updated += 1
-                        elif mode == "relocated" and dest_file_path:
-                            norm_src = (
-                                os.path.normcase(os.path.abspath(str(src)))
-                                if src
-                                else None
-                            )
-                            if norm_src and norm_dest == norm_src:
+                            if action is None:
+                                continue
+                            mode, dest_file_path, norm_dest = action
+                            if mode == "trash":
                                 conn.execute(
-                                    "DELETE FROM moves WHERE session_id = ? AND seq = ?",
-                                    (session_id, seq),
+                                    "UPDATE moves SET state = 'exported_to_trash', updated_at = ? "
+                                    "WHERE session_id = ? AND seq = ?",
+                                    (now, session_id, seq),
                                 )
-                            else:
-                                conn.execute(
-                                    "UPDATE moves SET dst = ?, updated_at = ? WHERE session_id = ? AND seq = ?",
-                                    (dest_file_path, now, session_id, seq),
+                                updated += 1
+                            elif mode == "relocated" and dest_file_path:
+                                norm_src = (
+                                    os.path.normcase(os.path.abspath(str(src)))
+                                    if src
+                                    else None
                                 )
-                            updated += 1
+                                if norm_src and norm_dest == norm_src:
+                                    conn.execute(
+                                        "DELETE FROM moves WHERE session_id = ? AND seq = ?",
+                                        (session_id, seq),
+                                    )
+                                else:
+                                    conn.execute(
+                                        "UPDATE moves SET dst = ?, updated_at = ? "
+                                        "WHERE session_id = ? AND seq = ?",
+                                        (dest_file_path, now, session_id, seq),
+                                    )
+                                updated += 1
             except DB_ERRORS:
                 return 0
             return updated
@@ -766,10 +825,24 @@ class QuarantineInterceptorService:
                         self.db.invalidate_cache()
         except Exception:
             logger.debug(
-                "Could not synchronize MoveLedger for quarantine action on '%s'",
-                staged_path,
+                "Could not synchronize MoveLedger for %d quarantine action(s)",
+                len(normalized_actions),
                 exc_info=True,
             )
+
+    def _sync_move_ledger_for_quarantine_action(
+        self,
+        staged_path: str | None,
+        *,
+        mode: str,
+        dest_file_path: str | None = None,
+    ) -> None:
+        """Synchronize ``moves`` ledger rows when a quarantined file is released, restored, or trashed."""
+        if not staged_path:
+            return
+        self._sync_move_ledger_for_quarantine_actions(
+            [(staged_path, mode, dest_file_path)]
+        )
 
     @staticmethod
     def _is_same_content(staged_path: str, dest_path: str) -> bool:
@@ -1880,6 +1953,7 @@ class QuarantineInterceptorService:
                 )
 
         results = []
+        pending_ledger_actions: list[tuple[str | None, str, str | None]] = []
         unique_ids = list(dict.fromkeys(job_ids))
         for job_id in unique_ids:
             try:
@@ -2026,11 +2100,7 @@ class QuarantineInterceptorService:
                 )
 
                 _restore_released_posix_mode(actual_dest, record)
-                self._sync_move_ledger_for_quarantine_action(
-                    staged_path,
-                    mode="relocated",
-                    dest_file_path=actual_dest,
-                )
+                pending_ledger_actions.append((staged_path, "relocated", actual_dest))
 
                 results.append(
                     {
@@ -2061,6 +2131,8 @@ class QuarantineInterceptorService:
                         "error": str(e),
                     }
                 )
+        if pending_ledger_actions:
+            self._sync_move_ledger_for_quarantine_actions(pending_ledger_actions)
         return results
 
     def dismiss_quarantine_batch(
@@ -2079,6 +2151,7 @@ class QuarantineInterceptorService:
             )
 
         results = []
+        pending_ledger_actions: list[tuple[str | None, str, str | None]] = []
         unique_ids = list(dict.fromkeys(job_ids))
         for job_id in unique_ids:
             try:
@@ -2151,9 +2224,7 @@ class QuarantineInterceptorService:
                             ),
                         },
                     )
-                    self._sync_move_ledger_for_quarantine_action(
-                        staged_path, mode="trash"
-                    )
+                    pending_ledger_actions.append((staged_path, "trash", None))
                     item_res: dict[str, Any] = {
                         "job_id": job_id,
                         "status": "DISMISSED",
@@ -2240,11 +2311,7 @@ class QuarantineInterceptorService:
                     )
                     actual_dest = candidate_dest
 
-                self._sync_move_ledger_for_quarantine_action(
-                    staged_path,
-                    mode="relocated",
-                    dest_file_path=actual_dest,
-                )
+                pending_ledger_actions.append((staged_path, "relocated", actual_dest))
                 restore_res: dict[str, Any] = {
                     "job_id": job_id,
                     "status": "DISMISSED",
@@ -2264,4 +2331,6 @@ class QuarantineInterceptorService:
                         "error": str(e),
                     }
                 )
+        if pending_ledger_actions:
+            self._sync_move_ledger_for_quarantine_actions(pending_ledger_actions)
         return results

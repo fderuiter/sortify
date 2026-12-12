@@ -658,6 +658,169 @@ def _normalize_verified_target_name(target_name: Any) -> str | None:
     return cleaned
 
 
+def _normalize_quarantine_base_dir(base_dir: str | None) -> str:
+    """Normalize a quarantine ``base_dir`` for cross-platform indexed lookups."""
+    if not base_dir:
+        return ""
+    raw = str(base_dir).strip()
+    if not raw:
+        return ""
+    is_win_drive = len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()
+    is_win_unc = raw.startswith(("\\\\", "//"))
+    if is_win_drive or is_win_unc:
+        norm = raw.replace("\\", "/")
+        prefix = "//" if is_win_unc else ""
+        rest = norm[2:] if is_win_unc else norm
+        parts: list[str] = []
+        for part in rest.split("/"):
+            if not part or part == ".":
+                continue
+            if part == ".." and parts and not (is_win_drive and len(parts) == 1):
+                parts.pop()
+            else:
+                parts.append(part)
+        norm = (prefix + "/".join(parts)).rstrip("/")
+        if is_win_drive and len(norm) == 2 and norm[1] == ":":
+            norm += "/"
+        return norm.lower()
+
+    slash_raw = raw.replace("\\", "/")
+    try:
+        resolved = os.path.abspath(slash_raw)
+    except (OSError, ValueError):
+        resolved = os.path.normpath(slash_raw)
+    norm = os.path.normpath(resolved).replace("\\", "/")
+    if norm != "/":
+        norm = norm.rstrip("/")
+    return norm.lower()
+
+
+def _extract_approved_file_hash(audit_log: Any) -> str | None:
+    """Extract the most recent ``approved_file_hash`` from a quarantine audit log."""
+    entries: Any = audit_log
+    if isinstance(audit_log, str):
+        if not audit_log:
+            return None
+        try:
+            entries = json.loads(audit_log)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(entries, list):
+        return None
+    for entry in reversed(entries):
+        if isinstance(entry, dict):
+            raw_hash = entry.get("approved_file_hash")
+            if isinstance(raw_hash, str) and raw_hash.strip():
+                return raw_hash.strip()
+    return None
+
+
+def _resolve_approved_file_hash(
+    status: str | None,
+    policy_action: str | None,
+    file_hash: str | None,
+    audit_log: Any,
+    existing_approved_hash: str | None = None,
+) -> str | None:
+    """Resolve the indexed ``approved_file_hash`` value for a quarantine record."""
+    extracted = _extract_approved_file_hash(audit_log)
+    if extracted:
+        return extracted
+    if existing_approved_hash:
+        return existing_approved_hash
+    if (
+        (status or "").upper() == "RELEASED"
+        and (policy_action or "").lower() == "release"
+        and file_hash
+    ):
+        return file_hash
+    return None
+
+
+def _backfill_quarantine_query_columns(conn) -> None:
+    """Backfill ``base_dir_norm`` and ``approved_file_hash`` for unbackfilled rows."""
+    cols = table_columns(conn, "quarantine_records")
+    if not cols or "base_dir_norm" not in cols or "approved_file_hash" not in cols:
+        return
+    rows = conn.execute(
+        """
+        SELECT job_id, base_dir, file_hash, status, policy_action, audit_log,
+               base_dir_norm, approved_file_hash
+        FROM quarantine_records
+        WHERE base_dir_norm IS NULL OR approved_file_hash IS NULL
+        """
+    ).fetchall()
+    if not rows:
+        return
+    updates: list[tuple[str, str | None, str]] = []
+    for (
+        job_id,
+        base_dir,
+        file_hash,
+        status,
+        policy_action,
+        audit_log,
+        existing_base_norm,
+        existing_approved_hash,
+    ) in rows:
+        norm_base = (
+            existing_base_norm
+            if existing_base_norm is not None
+            else _normalize_quarantine_base_dir(base_dir)
+        )
+        approved_hash = (
+            existing_approved_hash
+            if existing_approved_hash is not None
+            else _resolve_approved_file_hash(
+                status, policy_action, file_hash, audit_log
+            )
+        )
+        if existing_base_norm is None or approved_hash != existing_approved_hash:
+            updates.append((norm_base, approved_hash, job_id))
+    if updates:
+        conn.executemany(
+            """
+            UPDATE quarantine_records
+            SET base_dir_norm = ?, approved_file_hash = ?
+            WHERE job_id = ?
+            """,
+            updates,
+        )
+
+
+def _migrate_quarantine_query_indexes(conn) -> None:
+    """Add normalized quarantine lookup columns, backfill rows, and create targeted indexes."""
+    if not table_columns(conn, "quarantine_records"):
+        return
+    add_missing_columns(
+        conn,
+        "quarantine_records",
+        {
+            "base_dir_norm": "TEXT",
+            "approved_file_hash": "TEXT",
+        },
+    )
+    _backfill_quarantine_query_columns(conn)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_quarantine_records_base_dir_status "
+        "ON quarantine_records (base_dir_norm, status COLLATE NOCASE, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_quarantine_records_base_dir_created "
+        "ON quarantine_records (base_dir_norm, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_quarantine_records_released_file_hash "
+        "ON quarantine_records (file_hash) "
+        "WHERE UPPER(status) = 'RELEASED' AND LOWER(policy_action) = 'release'"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_quarantine_records_released_approved_hash "
+        "ON quarantine_records (approved_file_hash) "
+        "WHERE UPPER(status) = 'RELEASED' AND LOWER(policy_action) = 'release'"
+    )
+
+
 # Ordered schema migrations for the main database. Never edit one after release;
 # add a new entry instead. Numbering starts at 7 because the old upgrade code
 # already used user_version 1 to 6.
@@ -668,6 +831,11 @@ MAIN_DB_MIGRATIONS = (
         9,
         "purge_legacy_index_and_plaintext_vectors",
         _migrate_purge_legacy_index_and_plaintext_vectors,
+    ),
+    Migration(
+        10,
+        "quarantine_query_indexes",
+        _migrate_quarantine_query_indexes,
     ),
 )
 
@@ -3694,19 +3862,23 @@ class Database:
             initial_entry["original_mode"] = int(original_mode)
         audit_log = json.dumps([initial_entry])
 
+        base_dir_norm = _normalize_quarantine_base_dir(base_dir)
+
         def _write():
             conn = get_db_connection(self.db_path)
             with conn:
                 conn.execute(
                     """
                     INSERT INTO quarantine_records (
-                        job_id, base_dir, original_filepath, staged_filepath,
-                        file_hash, status, policy_action, audit_log, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 'STAGED', ?, ?, ?, ?)
+                        job_id, base_dir, base_dir_norm, original_filepath, staged_filepath,
+                        file_hash, approved_file_hash, status, policy_action, audit_log,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'STAGED', ?, ?, ?, ?)
                     """,
                     (
                         job_id,
                         base_dir,
+                        base_dir_norm,
                         original_filepath.replace("\\", "/"),
                         staged_filepath.replace("\\", "/"),
                         file_hash,
@@ -3740,7 +3912,12 @@ class Database:
             conn = get_db_connection(self.db_path)
             with conn:
                 cursor = conn.execute(
-                    "SELECT status, audit_log, policy_action FROM quarantine_records WHERE job_id = ?",
+                    """
+                    SELECT status, audit_log, policy_action, file_hash,
+                           base_dir, base_dir_norm, approved_file_hash
+                    FROM quarantine_records
+                    WHERE job_id = ?
+                    """,
                     (job_id,),
                 )
                 row = cursor.fetchone()
@@ -3760,6 +3937,10 @@ class Database:
                         current_log = []
 
                 existing_action = row[2]
+                existing_file_hash = row[3]
+                existing_base_dir = row[4]
+                existing_base_dir_norm = row[5]
+                existing_approved_hash = row[6]
                 act_to_save = (
                     policy_action if policy_action is not None else existing_action
                 )
@@ -3793,10 +3974,24 @@ class Database:
                         }
                     )
 
+                next_base_dir_norm = (
+                    existing_base_dir_norm
+                    if existing_base_dir_norm is not None
+                    else _normalize_quarantine_base_dir(existing_base_dir)
+                )
+                next_approved_hash = _resolve_approved_file_hash(
+                    status,
+                    act_to_save,
+                    existing_file_hash,
+                    current_log,
+                    existing_approved_hash,
+                )
+
                 conn.execute(
                     """
                     UPDATE quarantine_records
-                    SET status = ?, policy_action = ?, audit_log = ?, updated_at = ?, error_message = ?
+                    SET status = ?, policy_action = ?, audit_log = ?, updated_at = ?,
+                        error_message = ?, base_dir_norm = ?, approved_file_hash = ?
                     WHERE job_id = ?
                     """,
                     (
@@ -3805,11 +4000,74 @@ class Database:
                         json.dumps(current_log),
                         now,
                         error_message,
+                        next_base_dir_norm,
+                        next_approved_hash,
                         job_id,
                     ),
                 )
 
         return self.worker.execute_write(_write)
+
+    def _has_approved_release_hash(self, file_hash: str) -> bool:
+        """Return True if any released quarantine record approves ``file_hash``."""
+        if not file_hash:
+            return False
+
+        conn = get_db_connection(self.db_path)
+        with conn:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM quarantine_records
+                WHERE file_hash = ?
+                  AND UPPER(status) = 'RELEASED'
+                  AND LOWER(policy_action) = 'release'
+                LIMIT 1
+                """,
+                (file_hash,),
+            ).fetchone()
+            if row is not None:
+                return True
+
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM quarantine_records
+                WHERE approved_file_hash = ?
+                  AND UPPER(status) = 'RELEASED'
+                  AND LOWER(policy_action) = 'release'
+                LIMIT 1
+                """,
+                (file_hash,),
+            ).fetchone()
+            if row is not None:
+                return True
+
+            # Narrow fallback for legacy or direct SQL rows where approved_file_hash is NULL.
+            legacy_rows = conn.execute(
+                """
+                SELECT audit_log
+                FROM quarantine_records
+                WHERE approved_file_hash IS NULL
+                  AND UPPER(status) = 'RELEASED'
+                  AND LOWER(policy_action) = 'release'
+                """
+            ).fetchall()
+            for (audit_raw,) in legacy_rows:
+                if not audit_raw:
+                    continue
+                try:
+                    audit_log = json.loads(audit_raw)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(audit_log, list):
+                    for entry in audit_log:
+                        if (
+                            isinstance(entry, dict)
+                            and entry.get("approved_file_hash") == file_hash
+                        ):
+                            return True
+        return False
 
     def get_quarantine_record(self, job_id: str) -> dict | None:
         """Retrieve a quarantine staging record by job_id."""
@@ -3849,12 +4107,34 @@ class Database:
                 "error_message": row[10],
             }
 
+    @staticmethod
+    def _row_to_quarantine_record(row: tuple[Any, ...]) -> dict[str, Any]:
+        audit: list[Any] = []
+        if row[7]:
+            try:
+                parsed = json.loads(row[7])
+                if isinstance(parsed, list):
+                    audit = parsed
+            except (ValueError, TypeError):
+                audit = []
+        return {
+            "job_id": row[0],
+            "base_dir": row[1],
+            "original_filepath": row[2],
+            "staged_filepath": row[3],
+            "file_hash": row[4],
+            "status": row[5],
+            "policy_action": row[6],
+            "audit_log": audit,
+            "created_at": row[8],
+            "updated_at": row[9],
+            "error_message": row[10],
+        }
+
     def get_quarantine_records_by_base_dir(
         self, base_dir: str, status: str | None = None
     ) -> list[dict]:
         """Retrieve quarantine staging records for a base directory."""
-        import json
-
         if not base_dir:
             all_recs = self.get_all_quarantine_records()
             return (
@@ -3867,114 +4147,72 @@ class Database:
                 else all_recs
             )
 
+        norm_base = _normalize_quarantine_base_dir(base_dir)
         conn = get_db_connection(self.db_path)
         with conn:
-            b_norm = os.path.normpath(base_dir)
-            b_slash = base_dir.replace("\\", "/")
-            b_backslash = base_dir.replace("/", "\\")
-            try:
-                b_abs = os.path.normpath(os.path.abspath(base_dir))
-                b_abs_slash = b_abs.replace("\\", "/")
-                b_abs_backslash = b_abs.replace("/", "\\")
-            except Exception:
-                b_abs = b_norm
-                b_abs_slash = b_slash
-                b_abs_backslash = b_backslash
-
-            candidates = [
-                base_dir,
-                b_norm,
-                b_slash,
-                b_backslash,
-                b_abs,
-                b_abs_slash,
-                b_abs_backslash,
-            ]
-
             if status:
                 cursor = conn.execute(
                     """
                     SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
                            status, policy_action, audit_log, created_at, updated_at, error_message
                     FROM quarantine_records
-                    WHERE (
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?)
-                    ) AND (status = ? OR UPPER(status) = UPPER(?))
+                    WHERE base_dir_norm = ?
+                      AND status COLLATE NOCASE = ?
                     ORDER BY created_at ASC
                     """,
-                    (*candidates, status, status),
+                    (norm_base, status),
                 )
-
             else:
                 cursor = conn.execute(
                     """
                     SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
                            status, policy_action, audit_log, created_at, updated_at, error_message
                     FROM quarantine_records
-                    WHERE (
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?) OR
-                        LOWER(base_dir) = LOWER(?)
-                    )
+                    WHERE base_dir_norm = ?
                     ORDER BY created_at ASC
                     """,
-                    candidates,
+                    (norm_base,),
                 )
             rows = cursor.fetchall()
-            results = []
-            for row in rows:
-                audit = []
-                if row[7]:
-                    try:
-                        audit = json.loads(row[7])
-                    except Exception:
-                        audit = []
-                results.append(
-                    {
-                        "job_id": row[0],
-                        "base_dir": row[1],
-                        "original_filepath": row[2],
-                        "staged_filepath": row[3],
-                        "file_hash": row[4],
-                        "status": row[5],
-                        "policy_action": row[6],
-                        "audit_log": audit,
-                        "created_at": row[8],
-                        "updated_at": row[9],
-                        "error_message": row[10],
-                    }
-                )
+            results = [self._row_to_quarantine_record(row) for row in rows]
 
-            if not results:
-                # Fallback matching for unusual or relative path representations
-                try:
-                    target_norm = os.path.normcase(os.path.abspath(base_dir)).rstrip(
-                        "\\/"
-                    )
-                    for r in self.get_all_quarantine_records():
-                        rec_base = r.get("base_dir")
-                        if rec_base:
-                            try:
-                                rec_norm = os.path.normcase(
-                                    os.path.abspath(rec_base)
-                                ).rstrip("\\/")
-                                if rec_norm == target_norm:
-                                    if status is None or r["status"] == status:
-                                        results.append(r)
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
+            # Narrow indexed fallback for legacy/direct SQL rows where base_dir_norm IS NULL.
+            null_rows = conn.execute(
+                """
+                SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
+                       status, policy_action, audit_log, created_at, updated_at, error_message
+                FROM quarantine_records
+                WHERE base_dir_norm IS NULL
+                ORDER BY created_at ASC
+                """
+            ).fetchall()
+            if null_rows:
+                status_upper = status.upper() if status else None
+                fallback_matches: list[dict[str, Any]] = []
+                for row in null_rows:
+                    row_base = row[1]
+                    if not row_base:
+                        continue
+                    if _normalize_quarantine_base_dir(row_base) != norm_base:
+                        continue
+                    if status_upper is not None and (
+                        (row[5] or "").upper() != status_upper
+                    ):
+                        continue
+                    fallback_matches.append(self._row_to_quarantine_record(row))
+                if fallback_matches:
+                    if results:
+                        results.extend(fallback_matches)
+                        results.sort(
+                            key=lambda rec: (
+                                rec["created_at"] is None,
+                                rec["created_at"]
+                                if rec["created_at"] is not None
+                                else 0.0,
+                            )
+                        )
+                    else:
+                        results = fallback_matches
 
             return results
 

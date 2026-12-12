@@ -569,6 +569,22 @@ def _migrate_session_summary_meta(conn) -> None:
             )
 
 
+def _migrate_moves_dst_index(conn) -> None:
+    """Add partial expression index on ``moves(LOWER(dst))`` for completed moves."""
+    has_moves = bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves'"
+        ).fetchone()
+    )
+    if not has_moves:
+        return
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_moves_completed_dst_lower "
+        "ON moves (LOWER(dst)) "
+        "WHERE state IN ('done', 'verified')"
+    )
+
+
 class SessionSummaryRow(NamedTuple):
     """Named summary tuple for one session's reversible and trashed move counts."""
 

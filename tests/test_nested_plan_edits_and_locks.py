@@ -171,6 +171,9 @@ def test_migrations_add_user_verified_target_name_and_preserve_folder_only_seman
         migrate(raw_main, MAIN_DB_MIGRATIONS, label="main-head")
         == MAIN_DB_MIGRATIONS[-1].version
     )
+    assert {"base_dir_norm", "approved_file_hash"} <= table_columns(
+        raw_main, "quarantine_records"
+    )
     raw_main.close()
 
     # 2. Verify legacy v4 store upgrades cleanly to v5 and head version
@@ -184,6 +187,17 @@ def test_migrations_add_user_verified_target_name_and_preserve_folder_only_seman
         migrate(raw_store, STORE_MIGRATIONS, label="store-head")
         == STORE_MIGRATIONS[-1].version
     )
+    assert {"base_dir_norm", "approved_file_hash"} <= table_columns(
+        raw_store, "quarantine_records"
+    )
+    store_indexes = {
+        row[0]
+        for row in raw_store.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'"
+        ).fetchall()
+    }
+    assert "idx_moves_completed_dst_lower" in store_indexes
+    assert "idx_quarantine_records_base_dir_status" in store_indexes
     raw_store.close()
 
     # 3. Verify Database methods keep user_verified_target_path strictly folder-only

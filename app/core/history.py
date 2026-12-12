@@ -25,6 +25,7 @@ from app.core.moves import (
     Move,
     MoveLedger,
     _flush_db_batch_updates,
+    _migrate_moves_dst_index,
     _migrate_session_summary_meta,
     _read_legacy_moves_for_session,
     migrate_add_moves,
@@ -593,6 +594,7 @@ HISTORY_DB_MIGRATIONS = (
     Migration(3, "legacy_moves", migrate_import_legacy_moves),
     Migration(4, "moves_exported_to_trash", migrate_moves_exported_to_trash),
     Migration(5, "session_summary_meta", _migrate_session_summary_meta),
+    Migration(6, "moves_dst_index", _migrate_moves_dst_index),
 )
 
 
