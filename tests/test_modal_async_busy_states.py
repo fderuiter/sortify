@@ -600,3 +600,174 @@ def test_quarantine_vault_modal_shows_loading_until_fetch_completes(
     finally:
         worker.stop()
         clear_connection_cache(only_current_and_inactive=False)
+
+
+def test_quarantine_vault_modal_batch_busy_lock_and_refresh_handoff(
+    tmp_path: Path,
+) -> None:
+    """Batch triage locks modal controls, ignores duplicate invocations, and hands off busy lock to refresh."""
+    from textual.widgets import Select
+
+    from app.core.quarantine_interceptor import QuarantineInterceptorService
+
+    db_path = tmp_path / "quarantine_batch_busy.db"
+    worker = DBWorker()
+    db = Database(db_path=db_path, worker=worker)
+    base_dir = tmp_path / "workspace"
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    sample = src_dir / "held_doc.pdf"
+    sample.write_text("held content", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=db)
+    staged = service.stage_incoming_file(
+        source_path=str(sample),
+        base_dir=str(base_dir),
+        original_relative_path="docs/held_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    job_id = str(staged["job_id"])
+
+    batch_started = threading.Event()
+    batch_release = threading.Event()
+    refresh_started = threading.Event()
+    refresh_release = threading.Event()
+    batch_calls = 0
+    refresh_calls = 0
+    orig_get_by_base = db.get_quarantine_records_by_base_dir
+
+    def _slow_batch(_self: object, ids: list[str]) -> list[dict[str, object]]:
+        nonlocal batch_calls
+        batch_calls += 1
+        batch_started.set()
+        batch_release.wait(timeout=5.0)
+        return [
+            {"job_id": jid, "status": "QUARANTINED", "details": "ok"} for jid in ids
+        ]
+
+    def _gated_get_by_base(target_base_dir: str) -> list[dict[str, object]]:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        if refresh_calls >= 2:
+            refresh_started.set()
+            refresh_release.wait(timeout=5.0)
+        return orig_get_by_base(target_base_dir)
+
+    async def _test() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, skip_wizard=True)
+        modal = QuarantineVaultModal(db=db, base_dir=str(base_dir))
+
+        with (
+            patch.object(
+                QuarantineInterceptorService,
+                "process_quarantine_batch",
+                new=_slow_batch,
+            ),
+            patch.object(
+                db,
+                "get_quarantine_records_by_base_dir",
+                side_effect=_gated_get_by_base,
+            ),
+        ):
+            async with app.run_test(size=(120, 35)) as pilot:
+                await app.push_screen(modal)
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                assert not modal.is_busy
+                modal.selected_job_id = job_id
+
+                # Trigger batch re-inspect
+                modal.action_reinspect_selected()
+                for _ in range(50):
+                    if batch_started.is_set():
+                        break
+                    await pilot.pause(0.02)
+
+                assert batch_started.is_set()
+                assert modal.is_busy is True
+                assert modal.query_one("#quarantine-table", DataTable).loading is True
+                assert (
+                    modal.query_one("#quarantine-detail-content", Static).loading
+                    is True
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-release", Button).disabled is True
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-dismiss", Button).disabled is True
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-reinspect", Button).disabled
+                    is True
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-refresh", Button).disabled is True
+                )
+                assert (
+                    modal.query_one("#quarantine-scope-filter", Select).disabled is True
+                )
+
+                # Duplicate batch and refresh invocations while busy must be ignored
+                modal.action_reinspect_selected()
+                modal.action_dismiss_selected()
+                modal.action_release_selected()
+                modal.action_refresh_records()
+                await pilot.pause(0.05)
+                assert batch_calls == 1
+                assert app.screen is modal
+
+                # Release batch worker -> clean handoff to action_refresh_records()
+                batch_release.set()
+                for _ in range(50):
+                    if refresh_started.is_set():
+                        break
+                    await pilot.pause(0.02)
+
+                assert refresh_started.is_set()
+                assert modal.is_busy is True
+                assert modal.query_one("#quarantine-table", DataTable).loading is True
+                assert (
+                    modal.query_one("#btn-quarantine-refresh", Button).disabled is True
+                )
+                assert (
+                    modal.query_one("#quarantine-scope-filter", Select).disabled is True
+                )
+
+                # Release post-mutation refresh -> modal unlocks cleanly
+                refresh_release.set()
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+
+                assert not modal.is_busy
+                assert modal.query_one("#quarantine-table", DataTable).loading is False
+                assert (
+                    modal.query_one("#quarantine-detail-content", Static).loading
+                    is False
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-release", Button).disabled is False
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-dismiss", Button).disabled is False
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-reinspect", Button).disabled
+                    is False
+                )
+                assert (
+                    modal.query_one("#btn-quarantine-refresh", Button).disabled is False
+                )
+                assert (
+                    modal.query_one("#quarantine-scope-filter", Select).disabled
+                    is False
+                )
+
+    try:
+        asyncio.run(_test())
+    finally:
+        worker.stop()
+        clear_connection_cache(only_current_and_inactive=False)

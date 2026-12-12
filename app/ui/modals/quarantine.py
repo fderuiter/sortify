@@ -338,10 +338,17 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     }
     #quarantine-search-input {
         width: 1fr;
+        min-width: 14;
+        margin-right: 1;
+    }
+    #quarantine-scope-filter {
+        width: 26;
+        min-width: 16;
         margin-right: 1;
     }
     #quarantine-status-filter {
-        width: 1fr;
+        width: 20;
+        min-width: 14;
         margin-right: 1;
     }
     #chk-select-all {
@@ -403,7 +410,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         color: $text;
     }
     .quarantine-batch-summary.has-errors {
-        border: solid $warning;
+        border: solid $error;
     }
     .quarantine-button-row {
         dock: bottom;
@@ -444,6 +451,20 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         &.compact .quarantine-filter-row {
             margin-bottom: 0;
         }
+        &.compact #quarantine-search-input, &.narrow #quarantine-search-input {
+            width: 1fr;
+        }
+        &.compact #quarantine-scope-filter, &.narrow #quarantine-scope-filter {
+            width: 1fr;
+            min-width: 16;
+        }
+        &.compact #quarantine-status-filter, &.narrow #quarantine-status-filter {
+            width: 1fr;
+            min-width: 14;
+        }
+        &.compact #chk-select-all, &.narrow #chk-select-all {
+            min-width: 14;
+        }
         &.narrow .quarantine-content-split {
             layout: vertical;
             min-height: 0;
@@ -479,6 +500,13 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         "#quarantine-table",
         "#quarantine-detail-content",
     )
+    _BATCH_DISABLE_SELECTORS: tuple[str, ...] = (
+        "#btn-quarantine-release",
+        "#btn-quarantine-dismiss",
+        "#btn-quarantine-reinspect",
+        "#btn-quarantine-refresh",
+        "#quarantine-scope-filter",
+    )
 
     def __init__(
         self,
@@ -498,8 +526,28 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         self.selected_job_id: str | None = None
         self._updating_select_all: bool = False
         self.has_mutations: bool = False
+        self._scope_mode: str = "CURRENT" if self.base_dir else "ALL"
         self._refresh_busy_token: dict[str, Any] | None = None
+        self._batch_busy_token: dict[str, Any] | None = None
         self._load_error: str | None = None
+
+    def _is_scoped_to_current_workspace(self) -> bool:
+        """Return True when the modal is scoped to a non-empty current workspace."""
+        return self._scope_mode == "CURRENT" and bool(self.base_dir)
+
+    def _format_scope_badge_text(self) -> str:
+        """Return the plain-text label describing the active workspace scope."""
+        if self._is_scoped_to_current_workspace():
+            return f"Active Scope: Current Workspace ({self.base_dir})"
+        return "Active Scope: All Workspaces"
+
+    def _update_scope_badge(self) -> None:
+        """Update the active workspace scope badge label."""
+        matches = self.query("#quarantine-scope-badge")
+        if matches:
+            matches.first(Label).update(
+                literal_content(self._format_scope_badge_text())
+            )
 
     def compose(self) -> ComposeResult:
         """Compose quarantine vault modal widgets."""
@@ -511,8 +559,9 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 id="modal-title",
             )
             yield Label(
-                "Inspect staged files, view structured audit logs, release, or re-inspect compliance items:",
+                literal_content(self._format_scope_badge_text()),
                 classes="quarantine-subtitle",
+                id="quarantine-scope-badge",
             )
 
             with Vertical(classes="modal-body"):
@@ -523,6 +572,20 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                     )
                     inp.tooltip = "Filter quarantine records by job ID, filename, or policy reason (press / to focus)"
                     yield inp
+
+                    scope_sel = Select(
+                        [
+                            ("Current Workspace", "CURRENT"),
+                            ("All Workspaces", "ALL"),
+                        ],
+                        value=self._scope_mode,
+                        id="quarantine-scope-filter",
+                        allow_blank=False,
+                    )
+                    scope_sel.tooltip = (
+                        "Switch between Current Workspace and All Workspaces"
+                    )
+                    yield scope_sel
 
                     sel = Select(
                         [
@@ -657,7 +720,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             return
         self._refresh_busy_token = self.set_busy(
             True,
-            disable_selectors=("#btn-quarantine-refresh",),
+            disable_selectors=self._BATCH_DISABLE_SELECTORS,
             loading_selectors=self._LOADING_TARGET_SELECTORS,
             announce_message="",
         )
@@ -667,8 +730,9 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     def fetch_records_async(self) -> None:
         """Fetch quarantine records asynchronously on background worker thread."""
         try:
+            scoped = self._is_scoped_to_current_workspace()
             with self._open_db() as db_inst:
-                if self.base_dir:
+                if scoped:
                     recs = db_inst.get_quarantine_records_by_base_dir(self.base_dir)
                 else:
                     recs = db_inst.get_all_quarantine_records()
@@ -684,12 +748,13 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     ) -> None:
         token = self._refresh_busy_token
         self._refresh_busy_token = None
-        self.set_busy(
-            False,
-            disable_selectors=("#btn-quarantine-refresh",),
-            loading_selectors=self._LOADING_TARGET_SELECTORS,
-            token=token,
-        )
+        if token is not None:
+            self.set_busy(
+                False,
+                disable_selectors=self._BATCH_DISABLE_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                token=token,
+            )
         self._load_error = error_message
         self.records = records
         self._apply_filters()
@@ -697,6 +762,17 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             self.announce(f"Error loading quarantine records: {error_message}")
         else:
             self.announce(f"Loaded {len(records)} quarantine record(s).")
+
+    @on(Select.Changed, "#quarantine-scope-filter")
+    def _on_scope_changed(self, event: Select.Changed) -> None:
+        new_scope = str(event.value or "ALL")
+        if new_scope == self._scope_mode:
+            return
+        if self.is_busy:
+            return
+        self._scope_mode = new_scope
+        self._update_scope_badge()
+        self.action_refresh_records()
 
     @on(Input.Changed, "#quarantine-search-input")
     @on(Select.Changed, "#quarantine-status-filter")
@@ -911,6 +987,20 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                 ]
                 content_st.update("\n".join(error_lines))
                 return
+            if not self.filtered_records and self._is_scoped_to_current_workspace():
+                title_lbl.update(
+                    literal_content("No quarantine records in current workspace")
+                )
+                empty_lines = [
+                    format_labeled_markup_line(
+                        "Active Workspace Filter", self.base_dir
+                    ),
+                    "",
+                    "No matching quarantine records were found for this workspace directory.",
+                    "Switch the workspace scope selector to All Workspaces to inspect holds in other directories.",
+                ]
+                content_st.update("\n".join(empty_lines))
+                return
             title_lbl.update("No item selected")
             content_st.update(
                 "Select a row in the quarantine table to view its detailed structured audit log."
@@ -967,9 +1057,35 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
 
         content_st.update("\n".join(lines))
 
+    def _begin_batch_busy(self) -> bool:
+        """Acquire the batch busy lock on the UI thread; return False if already busy."""
+        if self.is_busy:
+            return False
+        self._batch_busy_token = self.set_busy(
+            True,
+            disable_selectors=self._BATCH_DISABLE_SELECTORS,
+            loading_selectors=self._LOADING_TARGET_SELECTORS,
+            announce_message="",
+        )
+        return True
+
+    def _release_batch_busy(self) -> None:
+        """Release the active batch busy lock if held."""
+        token = self._batch_busy_token
+        self._batch_busy_token = None
+        if token is not None:
+            self.set_busy(
+                False,
+                disable_selectors=self._BATCH_DISABLE_SELECTORS,
+                loading_selectors=self._LOADING_TARGET_SELECTORS,
+                token=token,
+            )
+
     @on(Button.Pressed, "#btn-quarantine-release")
     def action_release_selected(self) -> None:
         """Prompt target directory and trigger batch release for selected quarantine items."""
+        if self.is_busy:
+            return
         job_ids = self._get_target_job_ids()
         if not job_ids:
             self.announce("No quarantine item selected for release.")
@@ -978,6 +1094,8 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         base_dir = self.base_dir or "."
 
         def _dir_selected_callback(target_dir: str | list[str] | None) -> None:
+            if self.is_busy:
+                return
             if isinstance(target_dir, list):
                 target_dir = target_dir[0] if target_dir else None
             if not target_dir:
@@ -1004,6 +1122,21 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             for j in raw_list
             if j and (not isinstance(j, dict) or j.get("job_id"))
         ]
+
+    def _on_batch_error(self, error_announce_label: str, error_detail: str) -> None:
+        """Surface an uncaught batch worker exception on the UI thread and release busy lock."""
+        self._release_batch_busy()
+        msg = f"{error_announce_label} failed: {error_detail}"
+        summary_matches = self.query("#quarantine-batch-summary")
+        if summary_matches:
+            summary_widget = summary_matches.first(Static)
+            summary_widget.update(literal_content(msg))
+            summary_widget.set_class(True, "has-errors")
+            summary_widget.styles.display = "block"
+        self.announce(msg, priority="assertive")
+        from app.ui.notifications import notify
+
+        notify(msg, type="error")
 
     def _run_batch_operation(
         self,
@@ -1036,10 +1169,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
                         runtime_settings=runtime_settings,
                     )
                 results = action_fn(service, clean_job_ids)
-                self._call_ui(on_complete, results)
+                self.dispatch_to_ui(on_complete, results)
         except Exception as e:
             logger.error(f"Failed {error_log_label}: {e}", exc_info=True)
-            self._call_ui(self.announce, f"{error_announce_label} failed: {e}")
+            self.dispatch_to_ui(self._on_batch_error, error_announce_label, str(e))
 
     @staticmethod
     def _format_batch_item_details(
@@ -1109,13 +1242,23 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         except Exception:
             pass
         self.selected_job_ids.clear()
-        self.fetch_records_async()
+        self._release_batch_busy()
+        self.action_refresh_records()
 
-    @work(thread=True)
     def execute_batch_release_async(
         self, job_ids: Any, target_dir: str, allow_external: bool = True
-    ) -> None:
+    ) -> Any:
         """Asynchronously release batch of quarantine items on background worker thread."""
+        if not self._begin_batch_busy():
+            return None
+        return self._run_batch_release_worker(
+            job_ids, target_dir, allow_external=allow_external
+        )
+
+    @work(thread=True)
+    def _run_batch_release_worker(
+        self, job_ids: Any, target_dir: str, allow_external: bool = True
+    ) -> None:
         self._run_batch_operation(
             job_ids,
             action_fn=lambda service, ids: service.release_quarantine_batch(
@@ -1145,6 +1288,8 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     @on(Button.Pressed, "#btn-quarantine-dismiss")
     def action_dismiss_selected(self) -> None:
         """Prompt user to confirm permanent dismissal and choose file disposition."""
+        if self.is_busy:
+            return
         job_ids = self._get_target_job_ids()
         if not job_ids:
             self.announce("No quarantine item selected for dismissal.")
@@ -1159,6 +1304,8 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             target_records = [{"job_id": jid} for jid in job_ids]
 
         def _dismiss_confirmed_callback(choice: str | None) -> None:
+            if self.is_busy:
+                return
             if choice not in ("restore", "trash"):
                 self.announce("Dismiss operation cancelled.")
                 return
@@ -1170,11 +1317,18 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             _dismiss_confirmed_callback,
         )
 
-    @work(thread=True)
     def execute_batch_dismiss_async(
         self, job_ids: Any, disposition: str = "restore"
-    ) -> None:
+    ) -> Any:
         """Asynchronously dismiss quarantine items with explicit file disposition on background worker thread."""
+        if not self._begin_batch_busy():
+            return None
+        return self._run_batch_dismiss_worker(job_ids, disposition=disposition)
+
+    @work(thread=True)
+    def _run_batch_dismiss_worker(
+        self, job_ids: Any, disposition: str = "restore"
+    ) -> None:
         self._run_batch_operation(
             job_ids,
             action_fn=lambda service, ids: service.dismiss_quarantine_batch(
@@ -1201,6 +1355,8 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
     @on(Button.Pressed, "#btn-quarantine-reinspect")
     def action_reinspect_selected(self) -> None:
         """Trigger background forensic re-inspection scan for selected items."""
+        if self.is_busy:
+            return
         job_ids = self._get_target_job_ids()
         if not job_ids:
             self.announce("No quarantine item selected for re-inspection.")
@@ -1211,9 +1367,14 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         )
         self.execute_batch_reinspect_async(job_ids)
 
-    @work(thread=True)
-    def execute_batch_reinspect_async(self, job_ids: Any) -> None:
+    def execute_batch_reinspect_async(self, job_ids: Any) -> Any:
         """Asynchronously re-inspect batch of quarantine items on worker thread."""
+        if not self._begin_batch_busy():
+            return None
+        return self._run_batch_reinspect_worker(job_ids)
+
+    @work(thread=True)
+    def _run_batch_reinspect_worker(self, job_ids: Any) -> None:
         self._run_batch_operation(
             job_ids,
             action_fn=lambda service, ids: service.process_quarantine_batch(ids),
