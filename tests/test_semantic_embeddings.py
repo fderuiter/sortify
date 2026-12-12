@@ -527,7 +527,8 @@ def test_vector_unencrypted_purge_on_startup(temp_dir, db_worker):
 
     conn2 = get_db_connection(str(db_file))
     with conn2:
-        assert schema_version(conn2) == MAIN_DB_MIGRATIONS[-1].version == 9
+        assert schema_version(conn2) == MAIN_DB_MIGRATIONS[-1].version
+        assert schema_version(conn2) >= 9
         cursor = conn2.execute("SELECT filepath FROM document_vectors")
         assert [row[0] for row in cursor.fetchall()] == ["doc_encrypted.txt"]
     clear_connection_cache()
@@ -558,7 +559,8 @@ def test_vector_unencrypted_purge_on_startup(temp_dir, db_worker):
 
     store_conn2 = get_db_connection(str(store_reopened.path))
     with store_conn2:
-        assert schema_version(store_conn2) == STORE_MIGRATIONS[-1].version == 8
+        assert schema_version(store_conn2) == STORE_MIGRATIONS[-1].version
+        assert schema_version(store_conn2) >= 8
         rows = store_conn2.execute("SELECT filepath FROM document_vectors").fetchall()
         assert [row[0] for row in rows] == ["store_encrypted.txt"]
     clear_connection_cache()

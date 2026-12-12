@@ -16,8 +16,11 @@ from pathlib import Path
 from app.core.cache import CacheManager, _cache_db_baseline
 from app.core.db import (
     Database,
+    _backfill_quarantine_query_columns,
     _main_db_baseline,
     _migrate_purge_legacy_index_and_plaintext_vectors,
+    _migrate_quarantine_query_indexes,
+    _normalize_quarantine_base_dir,
     migrate_add_user_verified_target_name,
 )
 from app.core.db_conn import DB_ERRORS, get_db_connection
@@ -26,6 +29,7 @@ from app.core.history import HistoryManager, _history_db_baseline
 from app.core.ledger import _create_key_audit_ledger_schema, _flush_buffered_key_audits
 from app.core.migrations import Migration, migrate
 from app.core.moves import (
+    _migrate_moves_dst_index,
     _migrate_session_summary_meta,
     import_sidecar_ledger,
     import_step_ledger,
@@ -79,6 +83,12 @@ def _migrate_key_audit_ledger(conn) -> None:
         )
 
 
+def _migrate_quarantine_and_moves_query_indexes(conn) -> None:
+    """Add quarantine normalized columns/indexes and moves completed dst index."""
+    for step in (_migrate_quarantine_query_indexes, _migrate_moves_dst_index):
+        step(conn)
+
+
 # Ordered schema migrations for the app store. Never edit one after release.
 STORE_MIGRATIONS = (
     Migration(1, "initial", _store_initial),
@@ -92,6 +102,11 @@ STORE_MIGRATIONS = (
         8,
         "purge_legacy_index_and_plaintext_vectors",
         _migrate_purge_legacy_index_and_plaintext_vectors,
+    ),
+    Migration(
+        9,
+        "quarantine_and_moves_query_indexes",
+        _migrate_quarantine_and_moves_query_indexes,
     ),
 )
 
@@ -299,17 +314,19 @@ def _insert_decryption_quarantine_record(dst, record: dict, column: str) -> None
             }
         ]
     )
+    base_dir_norm = _normalize_quarantine_base_dir(base_dir)
     dst.execute(
         """
         INSERT INTO quarantine_records (
-            job_id, base_dir, original_filepath, staged_filepath,
-            file_hash, status, policy_action, audit_log,
+            job_id, base_dir, base_dir_norm, original_filepath, staged_filepath,
+            file_hash, approved_file_hash, status, policy_action, audit_log,
             created_at, updated_at, error_message
-        ) VALUES (?, ?, ?, ?, ?, 'DECRYPTION_FAILED', 'legacy_migration_reencryption', ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'DECRYPTION_FAILED', 'legacy_migration_reencryption', ?, ?, ?, ?)
         """,
         (
             job_id,
             base_dir,
+            base_dir_norm,
             orig_path,
             orig_path,
             file_hash,
@@ -436,6 +453,7 @@ def _copy_main(src, dst, old_crypto, new_crypto) -> int:
     count += _copy_table(src, dst, "transaction_ledger", skip=("id",))
     count += import_transaction_ledger(dst)
     count += _copy_table(src, dst, "quarantine_records")
+    _backfill_quarantine_query_columns(dst)
     # Vectors, TF-IDF tables, model metadata and classification caches are
     # derived from the documents and rebuilt on the next analysis.
     return count

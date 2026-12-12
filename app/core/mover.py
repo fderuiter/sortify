@@ -1212,7 +1212,12 @@ def _record_policy_quarantine_audit(
         try:
             job_id = f"qjob_mover_{uuid.uuid4().hex[:12]}"
             resolved_base = os.path.abspath(base_dir) if base_dir else base_dir
-            from app.core.db import Database, get_db_connection
+            from app.core.db import (
+                Database,
+                _normalize_quarantine_base_dir,
+                _resolve_approved_file_hash,
+                get_db_connection,
+            )
             from app.core.domain_contracts import validate_quarantine_transition
 
             db_path = getattr(db, "db_path", None)
@@ -1266,6 +1271,10 @@ def _record_policy_quarantine_audit(
 
                 norm_orig = original_filepath.replace("\\", "/")
                 norm_staged = staged_filepath.replace("\\", "/")
+                base_dir_norm = _normalize_quarantine_base_dir(resolved_base)
+                approved_hash = _resolve_approved_file_hash(
+                    curr_status, policy_action, file_hash, audit_entries
+                )
                 audit_json = json.dumps(audit_entries)
 
                 def _write_coalesced_audit() -> None:
@@ -1274,17 +1283,19 @@ def _record_policy_quarantine_audit(
                         conn.execute(
                             """
                             INSERT INTO quarantine_records (
-                                job_id, base_dir, original_filepath, staged_filepath,
-                                file_hash, status, policy_action, audit_log,
+                                job_id, base_dir, base_dir_norm, original_filepath, staged_filepath,
+                                file_hash, approved_file_hash, status, policy_action, audit_log,
                                 created_at, updated_at, error_message
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 job_id,
                                 resolved_base,
+                                base_dir_norm,
                                 norm_orig,
                                 norm_staged,
                                 file_hash,
+                                approved_hash,
                                 curr_status,
                                 policy_action,
                                 audit_json,
