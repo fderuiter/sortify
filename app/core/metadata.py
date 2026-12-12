@@ -432,8 +432,10 @@ def _evaluate_metadata_policy_tier(
     eval_status: str,
     *,
     is_supported: bool,
+    _attrs: _LazyFileAttributes | None = None,
 ) -> tuple[bool, str | None, str, bool, bool]:
     """Evaluate one pre-pass policy tier and return match, target, action, halt, and defer flags."""
+    attrs = _attrs if _attrs is not None else _LazyFileAttributes(item_path)
     for pol_cand in policies:
         if not _policy_field(pol_cand, "enabled", True):
             continue
@@ -443,6 +445,7 @@ def _evaluate_metadata_policy_tier(
             "",
             eval_status,
             abs_file_path=item_path,
+            _attrs=attrs,
         ):
             raw_t = _policy_field(pol_cand, "target_path", "")
             matched_target = str(raw_t) if raw_t else None
@@ -1270,6 +1273,7 @@ class MetadataPass:
             fn_only_low = os.path.basename(rel_p).lower()
             norm_rel_p = rel_p.replace("\\", "/")
             rejected_set = rejected_by_doc.get(norm_rel_p, set())
+            file_attrs = _LazyFileAttributes(item_path)
             (
                 matched_from_policy,
                 matched_target,
@@ -1281,6 +1285,7 @@ class MetadataPass:
                 item_path,
                 eval_status,
                 is_supported=is_supported,
+                _attrs=file_attrs,
             )
             matched_from_pre_policy = matched_from_policy
             post_halted = False
@@ -1310,6 +1315,7 @@ class MetadataPass:
                                     item_path,
                                     eval_status,
                                     is_supported=is_supported,
+                                    _attrs=file_attrs,
                                 )
                             )
                             if post_pols

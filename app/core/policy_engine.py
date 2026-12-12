@@ -3,12 +3,15 @@
 import calendar
 import fnmatch
 import functools
+import json
 import os
 import re
+import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -169,6 +172,7 @@ def _parse_size_quantity(token: str) -> int:
     return int(round(scaled))
 
 
+@functools.lru_cache(maxsize=512)
 def _parse_size_expression(expression: str) -> tuple[str, int, int | None]:
     """Parse a size rule expression into (operator, primary_bytes, secondary_bytes)."""
     op, primary, secondary, _ = _parse_expression_parts(
@@ -190,6 +194,7 @@ def _parse_duration_quantity(token: str) -> tuple[float, float]:
     )
 
 
+@functools.lru_cache(maxsize=512)
 def _parse_age_expression(expression: str) -> tuple[str, float, float]:
     """Parse an age rule expression into (operator, primary_seconds, secondary_or_unit_seconds)."""
     op, primary, secondary, _ = _parse_expression_parts(
@@ -250,6 +255,7 @@ def _parse_date_bounds(token: str) -> tuple[datetime, datetime]:
     return iso_dt, iso_dt
 
 
+@functools.lru_cache(maxsize=512)
 def _parse_date_expression(
     expression: str,
 ) -> tuple[str, Any, Any]:
@@ -771,6 +777,50 @@ def validate_policy_conditions(
     return _walk(conditions, 1)
 
 
+def _freeze_condition_tree(
+    nodes: list[dict[str, Any]],
+) -> tuple[Mapping[str, Any], ...]:
+    """Freeze a normalized condition tree so cached structures cannot be mutated."""
+    frozen: list[Mapping[str, Any]] = []
+    for node in nodes:
+        sub = node.get("conditions")
+        if isinstance(sub, list):
+            frozen_node: dict[str, Any] = {
+                k: (_freeze_condition_tree(v) if k == "conditions" else v)
+                for k, v in node.items()
+            }
+            frozen.append(MappingProxyType(frozen_node))
+        else:
+            frozen.append(MappingProxyType(dict(node)))
+    return tuple(frozen)
+
+
+@functools.lru_cache(maxsize=512)
+def _validate_policy_conditions_from_json(
+    canonical_json: str,
+) -> tuple[Mapping[str, Any], ...]:
+    """Validate and freeze a condition tree from its canonical JSON representation."""
+    return _freeze_condition_tree(
+        validate_policy_conditions(json.loads(canonical_json))
+    )
+
+
+def _get_validated_policy_conditions(
+    raw_conditions: Any,
+) -> tuple[Mapping[str, Any], ...]:
+    """Return a cached, immutable normalized condition tree keyed by canonical JSON."""
+    try:
+        canonical_json = json.dumps(
+            raw_conditions,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError):
+        return _freeze_condition_tree(validate_policy_conditions(raw_conditions))
+    return _validate_policy_conditions_from_json(canonical_json)
+
+
 def summarize_policy_conditions(
     conditions: list[dict[str, Any]],
     match_mode: str = "all",
@@ -954,7 +1004,7 @@ def _rule_attr(rule: Any, key: str, default: Any = None) -> Any:
 
 
 class _LazyFileAttributes:
-    """Per-evaluation lazy cache for os.stat and embedded header metadata."""
+    """Per-evaluation lazy cache for os.stat, embedded header metadata, and lowercased text."""
 
     def __init__(self, disk_path: str | None) -> None:
         self.disk_path = disk_path
@@ -962,15 +1012,26 @@ class _LazyFileAttributes:
         self._stat: os.stat_result | None = None
         self._embedded_loaded = False
         self._embedded_dt: datetime | None = None
+        self._doc_text_source: str | None = None
+        self._doc_text_lower: str | None = None
+
+    def get_doc_text_lower(self, doc_text: str) -> str:
+        """Lazily lowercase and cache ``doc_text`` keyed by object identity."""
+        if self._doc_text_lower is None or self._doc_text_source is not doc_text:
+            self._doc_text_source = doc_text
+            self._doc_text_lower = doc_text.lower()
+        return self._doc_text_lower
 
     def get_stat(self) -> os.stat_result | None:
         if not self._stat_loaded:
             self._stat_loaded = True
-            if self.disk_path and os.path.isfile(self.disk_path):
+            if self.disk_path:
                 try:
-                    self._stat = os.stat(self.disk_path)
-                except OSError:
-                    self._stat = None
+                    st = os.stat(self.disk_path)
+                except (OSError, ValueError):
+                    st = None
+                if st is not None and stat.S_ISREG(st.st_mode):
+                    self._stat = st
         return self._stat
 
     def get_mtime(self) -> datetime | None:
@@ -1000,7 +1061,7 @@ class _LazyFileAttributes:
     def get_embedded_date(self) -> datetime | None:
         if not self._embedded_loaded:
             self._embedded_loaded = True
-            if self.disk_path:
+            if self.disk_path and self.get_stat() is not None:
                 from app.core.extractor_strategies import extract_embedded_date
 
                 self._embedded_dt = extract_embedded_date(self.disk_path)
@@ -1189,13 +1250,13 @@ class PolicyEngine:
         require_static_defer: bool = False,
     ) -> bool:
         """Check whether a condition tree inspects document text content."""
-        if not isinstance(conditions, list):
+        if not isinstance(conditions, (list, tuple)):
             return False
         for node in conditions:
-            if not isinstance(node, dict):
+            if not isinstance(node, Mapping):
                 continue
             sub = node.get("conditions")
-            if isinstance(sub, list):
+            if isinstance(sub, (list, tuple)):
                 grp_mode = str(node.get("match_mode", "all")).strip().lower()
                 grp_neg = (
                     under_negation
@@ -1302,6 +1363,7 @@ class PolicyEngine:
         case_sensitive: bool = False,
         is_filename: bool = False,
         is_extension: bool = False,
+        candidate_lower: Callable[[], str] | None = None,
     ) -> bool:
         """Evaluate a single string comparison operator against ``candidate``."""
         if operator == "regex":
@@ -1343,14 +1405,30 @@ class PolicyEngine:
                 return match_pattern_expression(
                     value, candidate, regex=False, case_sensitive=case_sensitive
                 )
-            lhs = candidate if case_sensitive else candidate.lower()
             rhs = value.strip() if case_sensitive else value.strip().lower()
-            return bool(rhs) and fnmatch.fnmatchcase(lhs, rhs)
+            if not rhs:
+                return False
+            lhs = (
+                candidate
+                if case_sensitive
+                else (
+                    candidate_lower()
+                    if candidate_lower is not None
+                    else candidate.lower()
+                )
+            )
+            return fnmatch.fnmatchcase(lhs, rhs)
 
-        lhs = candidate if case_sensitive else candidate.lower()
         rhs = value if case_sensitive else value.lower()
         if not rhs:
             return False
+        lhs = (
+            candidate
+            if case_sensitive
+            else (
+                candidate_lower() if candidate_lower is not None else candidate.lower()
+            )
+        )
         if operator == "equals":
             return lhs == rhs
         if operator == "starts_with":
@@ -1362,7 +1440,7 @@ class PolicyEngine:
     @classmethod
     def _evaluate_condition_node(
         cls,
-        node: dict[str, Any],
+        node: Mapping[str, Any],
         *,
         basename_raw: str,
         ext_bare: str,
@@ -1371,10 +1449,11 @@ class PolicyEngine:
         doc_text_str: str,
         has_extracted_text: bool,
         default_case_sensitive: bool,
+        get_doc_text_lower: Callable[[], str] | None = None,
     ) -> bool:
         """Evaluate a leaf ``PolicyCondition`` or nested ``PolicyConditionGroup``."""
         sub = node.get("conditions")
-        if isinstance(sub, list):
+        if isinstance(sub, (list, tuple)):
             grp_mode = str(node.get("match_mode", "all") or "all").strip().lower()
             grp_negate = bool(node.get("negate", False))
             res = cls._evaluate_condition_list(
@@ -1387,6 +1466,7 @@ class PolicyEngine:
                 doc_text_str=doc_text_str,
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
+                get_doc_text_lower=get_doc_text_lower,
             )
             return (not res) if grp_negate else res
 
@@ -1425,6 +1505,7 @@ class PolicyEngine:
                     val,
                     doc_text_str,
                     case_sensitive=eff_case,
+                    candidate_lower=get_doc_text_lower,
                 )
         elif fld == "path":
             matched = cls._match_text_operator(
@@ -1463,6 +1544,7 @@ class PolicyEngine:
                         val,
                         doc_text_str,
                         case_sensitive=eff_case,
+                        candidate_lower=get_doc_text_lower,
                     )
                 )
             )
@@ -1474,7 +1556,7 @@ class PolicyEngine:
     @classmethod
     def _evaluate_condition_list(
         cls,
-        conditions: list[dict[str, Any]],
+        conditions: Sequence[Mapping[str, Any]],
         *,
         match_mode: str,
         basename_raw: str,
@@ -1484,6 +1566,7 @@ class PolicyEngine:
         doc_text_str: str,
         has_extracted_text: bool,
         default_case_sensitive: bool,
+        get_doc_text_lower: Any = None,
     ) -> bool:
         """Combine child condition results using ``all``, ``any``, or ``none``."""
         mode = match_mode if match_mode in VALID_MATCH_MODES else "all"
@@ -1497,6 +1580,7 @@ class PolicyEngine:
                 doc_text_str=doc_text_str,
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
+                get_doc_text_lower=get_doc_text_lower,
             )
             for item in conditions
         )
@@ -1554,7 +1638,7 @@ class PolicyEngine:
         basename_raw: str,
         fn_only: str,
         doc_text_str: str,
-        dl_lower: str,
+        dl_lower: str | Callable[[], str],
         *,
         compiled_regex: re.Pattern[str] | None,
         case_sensitive: bool,
@@ -1573,16 +1657,15 @@ class PolicyEngine:
             case_sensitive=case_sensitive,
         ):
             return True
-        haystack = (
-            (
-                f"{basename_raw} {doc_text_str}"
-                if case_sensitive
-                else f"{fn_only} {dl_lower}"
-            )
-            if has_extracted_text
-            else (basename_raw if case_sensitive else fn_only)
-        )
-        return (raw_expression if case_sensitive else expr_lower) in haystack
+        needle = raw_expression if case_sensitive else expr_lower
+        if not has_extracted_text:
+            return needle in (basename_raw if case_sensitive else fn_only)
+        if case_sensitive:
+            return needle in f"{basename_raw} {doc_text_str}"
+        if needle in fn_only:
+            return True
+        lowered_doc = dl_lower() if callable(dl_lower) else dl_lower
+        return needle in f"{fn_only} {lowered_doc}"
 
     @staticmethod
     def match_policy(
@@ -1613,10 +1696,11 @@ class PolicyEngine:
         if rule_type in METADATA_POLICY_TYPES and not (
             isinstance(raw_conditions, list) and raw_conditions
         ):
-            disk_path = abs_file_path or (
-                file_path if file_path and os.path.isfile(file_path) else None
-            )
-            attrs = _attrs or _LazyFileAttributes(disk_path)
+            if _attrs is not None:
+                attrs = _attrs
+            else:
+                disk_path = abs_file_path or (file_path or None)
+                attrs = _LazyFileAttributes(disk_path)
             meta_matched = PolicyEngine._match_metadata_rule(
                 rule_type, raw_expression, attrs, now=now
             )
@@ -1631,8 +1715,21 @@ class PolicyEngine:
         path_norm = clean_fp.replace("\\", "/")
         full_path_norm = fp_str.replace("\\", "/")
 
-        doc_text_str = str(doc_text) if doc_text else ""
-        dl_lower = doc_text_str.lower()
+        doc_text_str = (
+            doc_text
+            if isinstance(doc_text, str)
+            else (str(doc_text) if doc_text else "")
+        )
+        local_dl_lower: str | None = None
+
+        def _get_doc_text_lower() -> str:
+            if _attrs is not None:
+                return _attrs.get_doc_text_lower(doc_text_str)
+            nonlocal local_dl_lower
+            if local_dl_lower is None:
+                local_dl_lower = doc_text_str.lower()
+            return local_dl_lower
+
         is_static = PolicyEngine.is_static_status(status_match)
         has_extracted_text = not bool(status_match)
 
@@ -1641,7 +1738,7 @@ class PolicyEngine:
 
         # Compound condition tree evaluation
         if isinstance(raw_conditions, list) and raw_conditions:
-            normalized_conditions = validate_policy_conditions(raw_conditions)
+            normalized_conditions = _get_validated_policy_conditions(raw_conditions)
             top_neg = negate or match_mode == "none"
             if not has_extracted_text and PolicyEngine._conditions_inspect_content(
                 normalized_conditions,
@@ -1660,6 +1757,7 @@ class PolicyEngine:
                 doc_text_str=doc_text_str,
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=case_sensitive,
+                get_doc_text_lower=_get_doc_text_lower,
             )
             return (not tree_matched) if negate else tree_matched
 
@@ -1708,7 +1806,7 @@ class PolicyEngine:
                     basename_raw,
                     fn_only,
                     doc_text_str,
-                    dl_lower,
+                    _get_doc_text_lower,
                     compiled_regex=compiled_regex,
                     case_sensitive=case_sensitive,
                     has_extracted_text=has_extracted_text,
@@ -1723,7 +1821,7 @@ class PolicyEngine:
                     basename_raw,
                     fn_only,
                     doc_text_str,
-                    dl_lower,
+                    _get_doc_text_lower,
                     compiled_regex=compiled_regex,
                     case_sensitive=case_sensitive,
                     has_extracted_text=has_extracted_text,
@@ -2374,9 +2472,7 @@ class PolicyEngine:
         else:
             sorted_policies = cls.sort_policies(policies)
 
-        disk_path = abs_file_path or (
-            file_path if file_path and os.path.isfile(file_path) else None
-        )
+        disk_path = abs_file_path or (file_path or None)
         attrs = _LazyFileAttributes(disk_path)
 
         matched_policy = None
