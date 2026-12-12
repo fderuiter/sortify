@@ -1202,15 +1202,79 @@ def test_precommit_hooks_full_repo_readonly_parity():
     )
     assert per_rule_ignores == {"DEP002": ["openai-whisper"]}
 
+    from scripts.validate_architecture import (
+        DIAGRAM_ASSETS_PREFIX,
+        DIAGRAM_SCHEMA_PATH,
+        FULL_SCAN_TRIGGER_PATHS,
+        classify_cli_paths,
+    )
+
+    arch_hook = hooks["validate-architecture"]
+    arch_files = arch_hook["files"]
+    arch_exclude = arch_hook.get("exclude")
+    assert arch_hook.get("pass_filenames") is True
+    assert isinstance(arch_files, str)
+    assert isinstance(arch_exclude, str)
+
     for path in (
         "app/config.py",
+        "app/core/analyzer.py",
         "scripts/validate_architecture.py",
         "scripts/diagram_schema.py",
+        "tests/test_ci_workflow.py",
+        "tests/subdir/test_sample.py",
         "docs/assets/diagrams/core_architecture.svg",
         "pyproject.toml",
         "uv.lock",
     ):
-        assert re.search(hooks["validate-architecture"]["files"], path)
+        assert re.search(arch_files, path), (
+            f"validate-architecture files filter must match {path!r}"
+        )
+        assert not re.search(arch_exclude, path), (
+            f"validate-architecture exclude filter must not exclude {path!r}"
+        )
+
+    assert re.search(arch_exclude, "tests/conftest.py"), (
+        "validate-architecture exclude filter must skip tests/conftest.py"
+    )
+    for non_matching_test_path in (
+        "tests/ty_baseline.json",
+        "tests/README.md",
+        "tests/snapshots/api/core/orphan.json",
+    ):
+        assert not re.search(arch_files, non_matching_test_path), (
+            f"validate-architecture files filter must ignore non-Python test file {non_matching_test_path!r}"
+        )
+
+    representative_validator_paths = (
+        *sorted(FULL_SCAN_TRIGGER_PATHS),
+        DIAGRAM_SCHEMA_PATH,
+        f"{DIAGRAM_ASSETS_PREFIX}core_architecture.svg",
+        "app/core/analyzer.py",
+        "scripts/check_dependencies.py",
+        "tests/test_ci_workflow.py",
+        "tests/test_validate_architecture.py",
+    )
+    for path in representative_validator_paths:
+        run_ast, _targets, run_diagrams, _specs, _check_core = classify_cli_paths(
+            [path]
+        )
+        assert run_ast or run_diagrams, (
+            f"classify_cli_paths() must accept representative path {path!r}"
+        )
+        assert re.search(arch_files, path), (
+            f"validate-architecture files filter must cover classify_cli_paths() input {path!r}"
+        )
+        assert not re.search(arch_exclude, path), (
+            f"validate-architecture exclude filter must not exclude classify_cli_paths() input {path!r}"
+        )
+
+    conftest_ast, _conftest_targets, conftest_diagrams, _conftest_specs, _ = (
+        classify_cli_paths(["tests/conftest.py"])
+    )
+    assert not conftest_ast and not conftest_diagrams, (
+        "classify_cli_paths() must skip tests/conftest.py to match pre-commit exclude"
+    )
 
     workflow = _load_ci_workflow()
     static_steps = workflow["jobs"]["static-checks"]["steps"]
