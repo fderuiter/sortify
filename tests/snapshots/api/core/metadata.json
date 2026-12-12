@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4ba0c078aa8dbf02aee47967096eb84dbf71d65676440cacdf63db2197d3dcfc"
+    "checksum": "db347711b6737bedee7f75f7f2f5153433243a557b292a8ce41e9484fedf49e4"
   },
   "classes": [
     {
@@ -74,6 +74,11 @@
               "annotation": null,
               "default": "None",
               "name": "source_dirs"
+            },
+            {
+              "annotation": "dict[str, str] | None",
+              "default": "None",
+              "name": "computed_hashes"
             }
           ],
           "returns": "list"

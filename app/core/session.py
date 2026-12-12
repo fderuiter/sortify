@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from app.config import get_app_dir
@@ -289,6 +289,7 @@ class AppSession:
         existing_folders: list[str] | None = None,
         dest_dir: str | None = None,
         bypassed_items: Collection[str] | None = None,
+        precomputed_raw_hashes: Mapping[str, str] | None = None,
     ):
         """Generate sorting plan from analyzer."""
         from app.core.pipeline import (
@@ -332,6 +333,9 @@ class AppSession:
                 locked.update(lk)
             if isinstance(mf, (set, list)):
                 manual_folders.update(str(item) for item in mf if item)
+        analyzer_extra: dict[str, Any] = {}
+        if precomputed_raw_hashes is not None:
+            analyzer_extra["precomputed_raw_hashes"] = precomputed_raw_hashes
         plan = self.analyzer.generate_sorting_plan(
             effective_base_dir,
             self.settings,
@@ -343,6 +347,7 @@ class AppSession:
             existing_folders=existing_folders,
             dest_dir=dest_dir,
             bypassed_items=bypassed_items,
+            **analyzer_extra,
         )
         if manual_folders:
             from app.core.path_utils import (

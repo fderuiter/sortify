@@ -942,6 +942,7 @@ class SortPipeline(LifecycleTelemetryMixin):
                 else self.settings
             )
 
+            shared_hashes: dict[str, str] = {}
             metadata_bypassed: list[Any] = []
             if (
                 run_metadata_pass
@@ -950,15 +951,28 @@ class SortPipeline(LifecycleTelemetryMixin):
             ):
                 from app.core.metadata import MetadataPass
 
+                meta_kwargs: dict[str, Any] = {
+                    "progress_callback": progress_callback,
+                    "cancel_check": cancel_check,
+                    "source_dirs": resolved_source_dirs or None,
+                }
+                try:
+                    meta_sig = inspect.signature(MetadataPass.run)
+                    if "computed_hashes" in meta_sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in meta_sig.parameters.values()
+                    ):
+                        meta_kwargs["computed_hashes"] = shared_hashes
+                except (ValueError, TypeError):
+                    meta_kwargs["computed_hashes"] = shared_hashes
+
                 metadata_bypassed = (
                     MetadataPass.run(
                         self.base_dir,
                         items,
                         plan_settings,
                         self.session.db,
-                        progress_callback=progress_callback,
-                        cancel_check=cancel_check,
-                        source_dirs=resolved_source_dirs or None,
+                        **meta_kwargs,
                     )
                     or []
                 )
@@ -1011,16 +1025,27 @@ class SortPipeline(LifecycleTelemetryMixin):
                     )
                     total_extract = len(items_to_extract)
                     done_extract = 0
-                    generator = build_corpus_generator(
-                        base_dir=self.base_dir,
-                        items_to_sort=items_to_extract,
-                        progress_callback=progress_callback or _no_progress,
-                        max_workers=max_workers,
-                        db=self.session.db,
-                        chunk_size=chunk_size,
-                        cancel_check=cancel_check,
-                        settings=self.settings,
-                    )
+                    corpus_kwargs: dict[str, Any] = {
+                        "base_dir": self.base_dir,
+                        "items_to_sort": items_to_extract,
+                        "progress_callback": progress_callback or _no_progress,
+                        "max_workers": max_workers,
+                        "db": self.session.db,
+                        "chunk_size": chunk_size,
+                        "cancel_check": cancel_check,
+                        "settings": self.settings,
+                    }
+                    try:
+                        corpus_sig = inspect.signature(build_corpus_generator)
+                        if "precomputed_hashes" in corpus_sig.parameters or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD
+                            for p in corpus_sig.parameters.values()
+                        ):
+                            corpus_kwargs["precomputed_hashes"] = shared_hashes
+                    except (ValueError, TypeError):
+                        corpus_kwargs["precomputed_hashes"] = shared_hashes
+
+                    generator = build_corpus_generator(**corpus_kwargs)
                     for chunk in generator:
                         if cancel_check and cancel_check():
                             self.transition_to(PipelineLifecycleState.CANCELLED)
@@ -1062,6 +1087,15 @@ class SortPipeline(LifecycleTelemetryMixin):
                 if (target_paths is None and explicit_items)
                 else target_paths
             )
+            from app.core.resilient_file_ops import MEDIA_TAG_SKIP_EXTENSIONS
+
+            safe_raw_hashes = {
+                abs_p: digest
+                for abs_p, digest in shared_hashes.items()
+                if digest
+                and os.path.splitext(abs_p)[1].lower() not in MEDIA_TAG_SKIP_EXTENSIONS
+            }
+
             ordered_bypassed = (
                 sorted(bypassed_by_canon.values()) if bypassed_by_canon else None
             )
@@ -1087,6 +1121,10 @@ class SortPipeline(LifecycleTelemetryMixin):
                     has_var_kw or "bypassed_items" in gen_sig.parameters
                 ):
                     plan_kwargs["bypassed_items"] = ordered_bypassed
+                if safe_raw_hashes and (
+                    has_var_kw or "precomputed_raw_hashes" in gen_sig.parameters
+                ):
+                    plan_kwargs["precomputed_raw_hashes"] = safe_raw_hashes
             except (ValueError, TypeError):
                 if target_paths is None and effective_target_paths is not None:
                     plan_kwargs["target_paths"] = effective_target_paths
@@ -1096,6 +1134,8 @@ class SortPipeline(LifecycleTelemetryMixin):
                     plan_kwargs["dest_dir"] = dest_dir
                 if ordered_bypassed:
                     plan_kwargs["bypassed_items"] = ordered_bypassed
+                if safe_raw_hashes:
+                    plan_kwargs["precomputed_raw_hashes"] = safe_raw_hashes
 
             plan = self.session.generate_sorting_plan(**plan_kwargs)
             if plan is not None and not isinstance(plan, dict):

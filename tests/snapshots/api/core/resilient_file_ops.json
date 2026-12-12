@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "4e8d85b214c0e55a39da5500a9d2eacbc4164f8cd292db09316ca65c56985d45"
+    "checksum": "aef11a49c3f5be9d464c1d32d15e0843f09c7636f1bdad552855eb1ab3e66efa"
   },
   "classes": [],
   "functions": [
@@ -79,6 +79,11 @@
           "annotation": "str",
           "default": "'first_seen'",
           "name": "detect_original_by"
+        },
+        {
+          "annotation": "Mapping[str, str] | None",
+          "default": "None",
+          "name": "precomputed_raw_hashes"
         }
       ],
       "returns": "list[dict[str, Any]]"

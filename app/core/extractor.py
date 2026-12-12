@@ -604,7 +604,13 @@ def _read_preview_text_offline(
 
 
 def process_item_worker(
-    base_dir: str, item: str, progress_callback: Callable, db, settings=None
+    base_dir: str,
+    item: str,
+    progress_callback: Callable,
+    db,
+    settings=None,
+    precomputed_hash: str | None = None,
+    ocr_ready: bool | None = None,
 ) -> tuple[str, str, str]:
     """Process a single item, checking hash first, and extract its text content."""
     try:
@@ -614,10 +620,12 @@ def process_item_worker(
         item_path = os.path.join(src_root, rel_p) if src_root else item
         if os.path.isfile(item_path):
             _, ext = os.path.splitext(item_path)
-            raw_hash = get_file_hash(item_path)
+            raw_hash = precomputed_hash or get_file_hash(item_path)
             if not registry.is_supported(ext):
                 return item, "[STATUS:UNSUPPORTED]", raw_hash
-            cache_key = compute_extraction_cache_key(raw_hash, ext, settings=settings)
+            cache_key = compute_extraction_cache_key(
+                raw_hash, ext, settings=settings, ocr_ready=ocr_ready
+            )
             doc = db.get_document(src_root, rel_p) if db else None
             if doc and doc["file_hash"] == cache_key:
                 cached_text = doc.get("extracted_text")
@@ -759,6 +767,7 @@ def build_corpus_generator(
     sequential: bool = False,
     cancel_check: Callable | None = None,
     settings=None,
+    precomputed_hashes: dict[str, str] | None = None,
 ):
     """Map every item to its text payload asynchronously in fixed batches and yield chunks.
 
@@ -782,6 +791,10 @@ def build_corpus_generator(
         A callback to check if the process should be cancelled.
     settings : Any | None
         Optional settings object.
+    precomputed_hashes : dict[str, str] | None
+        Optional shared mapping of normalized absolute paths to precomputed file
+        digests. Reused to avoid duplicate hashing and updated on the coordinator
+        thread with newly computed raw digests.
 
     Yields
     ------
@@ -796,6 +809,41 @@ def build_corpus_generator(
     )
 
     items_to_sort = sorted(items_to_sort)
+
+    ocr_ready: bool | None = None
+    needs_ocr_probe = any(
+        (ext := os.path.splitext(str(item))[1].lower()) == ".pdf"
+        or ext in _IMAGE_OCR_EXTENSIONS
+        for item in items_to_sort
+    )
+    if needs_ocr_probe:
+        from app.core.model_registry import inspect_easyocr_runtime_state
+
+        ocr_ready = bool(inspect_easyocr_runtime_state(settings).get("ready", False))
+
+    from app.core.scanner import parse_item_identifier
+
+    def _resolve_item_abs(item_id: Any) -> str:
+        src_root, rel_p = parse_item_identifier(item_id, default_base_dir=base_dir)
+        item_path = os.path.join(src_root, rel_p) if src_root else str(item_id)
+        return os.path.normpath(os.path.abspath(item_path))
+
+    def _worker_extra_kwargs(item_abs: str | None) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if precomputed_hashes is not None and item_abs:
+            pre_hash = precomputed_hashes.get(item_abs)
+            if pre_hash:
+                extra["precomputed_hash"] = pre_hash
+        if ocr_ready is not None:
+            extra["ocr_ready"] = ocr_ready
+        return extra
+
+    def _record_raw_hash(item_abs: str | None, returned_hash: str) -> None:
+        if precomputed_hashes is not None and item_abs and returned_hash:
+            raw_digest = returned_hash.split(":ext:", 1)[0]
+            if raw_digest:
+                precomputed_hashes[item_abs] = raw_digest
+
     try:
         for i in range(0, len(items_to_sort), chunk_size):
             if cancel_check and cancel_check():
@@ -813,18 +861,31 @@ def build_corpus_generator(
                     for item in batch:
                         if cancel_check and cancel_check():
                             break
+                        item_abs = (
+                            _resolve_item_abs(item)
+                            if precomputed_hashes is not None
+                            else None
+                        )
+                        extra_kwargs = _worker_extra_kwargs(item_abs)
                         item_name, item_text, file_hash = process_item_worker(
                             base_dir,
                             item,
                             progress_callback,
                             effective_db,
                             settings=settings,
+                            **extra_kwargs,
                         )
+                        _record_raw_hash(item_abs, file_hash)
                         _add_chunk_item(chunk, item_name, item_text, file_hash)
                 else:
                     from app.core.shared_registry import SharedWorkerPool
 
                     pool = SharedWorkerPool.get_instance(max_workers=max_workers)
+                    item_abs_map = (
+                        {item: _resolve_item_abs(item) for item in batch}
+                        if precomputed_hashes is not None
+                        else {}
+                    )
                     item_to_future = {
                         item: pool.submit(
                             process_item_worker,
@@ -833,6 +894,7 @@ def build_corpus_generator(
                             progress_callback,
                             effective_db,
                             settings,
+                            **_worker_extra_kwargs(item_abs_map.get(item)),
                         )
                         for item in batch
                     }
@@ -859,6 +921,7 @@ def build_corpus_generator(
                             file_hash = ""
                             future.cancel()
 
+                        _record_raw_hash(item_abs_map.get(item), file_hash)
                         _add_chunk_item(chunk, item_name, item_text, file_hash)
 
                     item_to_future.clear()
