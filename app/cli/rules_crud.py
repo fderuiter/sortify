@@ -8,7 +8,7 @@ import fnmatch
 import json
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from app.cli.confirmation import add_confirmation_args, require_confirmation
@@ -46,18 +46,66 @@ _POLICY_TYPE_ALIASES = {
     "extension": "pattern",
     "duplicate": "duplicate",
 }
-_VALID_POLICY_ACTIONS = (
-    "move",
-    "copy",
-    "rename",
-    "quarantine",
-    "archive",
-    "unarchive",
-    "retain",
-    "redact",
-    "trash",
-    "duplicate",
-)
+
+
+class _SupportedPolicyActions:
+    """Lazy container deriving CLI ``--action`` choices from ``PolicyEngine.SUPPORTED_ACTIONS``."""
+
+    @staticmethod
+    def _actions() -> tuple[str, ...]:
+        from app.core.policy_engine import PolicyEngine
+
+        return tuple(sorted(PolicyEngine.SUPPORTED_ACTIONS))
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._actions())
+
+    def __contains__(self, item: object) -> bool:
+        return isinstance(item, str) and item in self._actions()
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __len__(self) -> int:
+        return len(self._actions())
+
+    def __repr__(self) -> str:
+        return repr(self._actions())
+
+
+_VALID_POLICY_ACTIONS = _SupportedPolicyActions()
+
+
+def _normalize_policy_extension(raw_expr: str) -> str:
+    """Normalize a ``--type extension`` policy expression to a leading-dot mask."""
+    cleaned = raw_expr.strip()
+    if "/" in cleaned or "\\" in cleaned:
+        raise ValueError(
+            f"Invalid extension expression '{raw_expr}': path separators are not allowed."
+        )
+    bare = cleaned.lstrip(".")
+    if not bare:
+        raise ValueError(
+            "Extension expression must contain a non-empty file extension (e.g. 'pdf' or '.pdf')."
+        )
+    return f".{bare.lower()}"
+
+
+def _format_validation_error(exc: ValueError) -> str:
+    """Format a Pydantic ValidationError or ValueError into a concise message."""
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):
+        messages: list[str] = []
+        for err in exc.errors():
+            raw_msg = str(err.get("msg", "")).strip()
+            if raw_msg.startswith("Value error, "):
+                raw_msg = raw_msg[len("Value error, ") :].strip()
+            if raw_msg and raw_msg not in messages:
+                messages.append(raw_msg)
+        if messages:
+            return "; ".join(messages)
+    return str(exc).strip() or type(exc).__name__
 
 
 def register_crud_subparsers(
@@ -143,9 +191,14 @@ def register_crud_subparsers(
         "--action",
         dest="policy_action",
         type=str,
-        choices=list(_VALID_POLICY_ACTIONS),
+        choices=_VALID_POLICY_ACTIONS,
         default=None,
-        help="Action when --kind=policy (e.g. move, copy, trash, quarantine)",
+        metavar="ACTION",
+        help=(
+            "Lifecycle action when --kind=policy "
+            "(archive, quarantine, redact, retain, trash, unarchive; "
+            "omit to route files to the destination folder)"
+        ),
     )
     p_add.add_argument(
         "--priority",
@@ -753,13 +806,13 @@ def handle_rules_crud_subcommand(
                 raw_pol_type = str(
                     getattr(args, "policy_type", "keyword") or "keyword"
                 ).strip()
+                raw_pol_type_lower = raw_pol_type.lower()
                 pol_type = _POLICY_TYPE_ALIASES.get(
-                    raw_pol_type.lower(), raw_pol_type.lower()
+                    raw_pol_type_lower, raw_pol_type_lower
                 )
                 pol_action = getattr(args, "policy_action", None)
                 allows_empty = (
-                    str(pol_action or "").lower()
-                    in ("trash", "duplicate", "unarchive", "redact")
+                    str(pol_action or "").lower() == "trash"
                     or pol_type.lower() == "duplicate"
                 )
                 if not target_str and not allows_empty:
@@ -768,14 +821,42 @@ def handle_rules_crud_subcommand(
                         json_mode=is_json,
                         exit_code=2,
                     )
+
+                is_regex_policy = raw_pol_type_lower == "regex"
+                policy_expression = pattern
+                if is_regex_policy:
+                    from app.core.policy_engine import validate_safe_regex
+
+                    try:
+                        validate_safe_regex(policy_expression)
+                    except ValueError as exc:
+                        emit_cli_error(
+                            str(exc),
+                            json_mode=is_json,
+                            exit_code=2,
+                        )
+                elif raw_pol_type_lower == "extension":
+                    try:
+                        policy_expression = _normalize_policy_extension(
+                            policy_expression
+                        )
+                    except ValueError as exc:
+                        emit_cli_error(
+                            str(exc),
+                            json_mode=is_json,
+                            exit_code=2,
+                        )
+
                 pol_dict: dict[str, Any] = {
                     "type": pol_type,
-                    "expression": pattern,
+                    "expression": policy_expression,
                     "target_path": target_str,
                     "priority": int(getattr(args, "priority", 75)),
                     "halting": bool(getattr(args, "halting", False)),
                     "enabled": not as_disabled,
                 }
+                if is_regex_policy:
+                    pol_dict["regex"] = True
                 if pol_action:
                     pol_dict["action"] = str(pol_action)
                 ren_pat = getattr(args, "rename_pattern", None)
@@ -792,7 +873,7 @@ def handle_rules_crud_subcommand(
                         and str(ex_p.get("type", "")).strip().lower()
                         == pol_type.lower()
                         and str(ex_p.get("expression", "")).strip().lower()
-                        == pattern.lower()
+                        == policy_expression.lower()
                     ):
                         policies[idx] = pol_dict
                         replaced = True
@@ -803,7 +884,7 @@ def handle_rules_crud_subcommand(
                 created_entry = {
                     "kind": "policy",
                     "policy_type": pol_type,
-                    "pattern": pattern,
+                    "pattern": policy_expression,
                     "target": target_str,
                     "action": str(pol_action or "move"),
                     "priority": pol_dict["priority"],
@@ -811,10 +892,16 @@ def handle_rules_crud_subcommand(
                     "status": "disabled" if as_disabled else "active",
                     "scope": scope_label,
                 }
+                if is_regex_policy:
+                    created_entry["regex"] = True
 
             root_settings.flush()
         except ValueError as exc:
-            emit_cli_error(f"Error: {exc}", json_mode=is_json, exit_code=1)
+            emit_cli_error(
+                _format_validation_error(exc),
+                json_mode=is_json,
+                exit_code=1,
+            )
 
         payload = {
             "status": "added",

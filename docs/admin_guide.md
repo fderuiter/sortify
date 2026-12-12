@@ -2551,8 +2551,7 @@ usage: smart-autosorter rules add [-h]
                                   [--target TARGET_OPT]
                                   [--kind {keyword,learned,extension,policy}]
                                   [--type {keyword,pattern,override,action,compliance,unarchive,duplicate,age,modified_date,created_date,exif_date,size,glob,regex,extension}]
-                                  [--action {move,copy,rename,quarantine,archive,unarchive,retain,redact,trash,duplicate}]
-                                  [--priority PRIORITY]
+                                  [--action ACTION] [--priority PRIORITY]
                                   [--halting | --no-halting]
                                   [--rename-pattern RENAME_PATTERN]
                                   [--disabled]
@@ -2599,9 +2598,9 @@ options:
                         Rule table kind (default: keyword)
   --type {keyword,pattern,override,action,compliance,unarchive,duplicate,age,modified_date,created_date,exif_date,size,glob,regex,extension}
                         Condition type when --kind=policy (default: keyword)
-  --action {move,copy,rename,quarantine,archive,unarchive,retain,redact,trash,duplicate}
-                        Action when --kind=policy (e.g. move, copy, trash,
-                        quarantine)
+  --action ACTION       Lifecycle action when --kind=policy (archive,
+                        quarantine, redact, retain, trash, unarchive; omit to
+                        route files to the destination folder)
   --priority PRIORITY   Evaluation priority (0-100) when --kind=policy
                         (default: 75)
   --halting             Stop evaluating lower-priority rules if this policy

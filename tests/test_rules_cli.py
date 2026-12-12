@@ -1238,3 +1238,330 @@ rules:
     saved = AppSettings(filepath=str(settings_path))
     assert saved.DISABLED_KEYWORD_RULES.get("invoice") == "Finance/Invoices"
     assert "invoice" not in saved.KEYWORD_RULES
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_policy_supported_and_rejected_actions(tmp_path: Path) -> None:
+    """Verify all PolicyEngine.SUPPORTED_ACTIONS succeed, unsupported actions fail with exit 2, and help text matches."""
+    from app.core.policy_engine import PolicyEngine
+
+    settings_path = tmp_path / "policy_actions.json"
+
+    for action in sorted(PolicyEngine.SUPPORTED_ACTIONS):
+        args = [
+            "rules",
+            "add",
+            f"expr_{action}",
+            "Lifecycle/Target",
+            "--kind",
+            "policy",
+            "--action",
+            action,
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+        code, stdout, stderr = run_cli(args)
+        assert code == 0, f"action={action!r} failed: {stderr or stdout}"
+        payload = json.loads(stdout)
+        assert payload["status"] == "added"
+        assert payload["rule"]["action"] == action
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    saved_actions = {p["action"] for p in reloaded.POLICIES}
+    assert saved_actions == PolicyEngine.SUPPORTED_ACTIONS
+
+    for rejected in ("move", "copy", "rename", "duplicate"):
+        code_rej, _, err_rej = run_cli(
+            [
+                "rules",
+                "add",
+                "invoice",
+                "Finance/Invoices",
+                "--kind",
+                "policy",
+                "--action",
+                rejected,
+                "--settings-file",
+                str(settings_path),
+            ]
+        )
+        assert code_rej == 2, (
+            f"Expected exit code 2 for unsupported action {rejected!r}"
+        )
+        assert "invalid choice" in err_rej.lower()
+
+    # Help text lists only supported lifecycle actions and explains omitting --action
+    code_help, out_help, err_help = run_cli(["rules", "add", "--help"])
+    assert code_help == 0, err_help
+    normalized_help = " ".join(out_help.split())
+    for action in sorted(PolicyEngine.SUPPORTED_ACTIONS):
+        assert action in normalized_help
+    assert "omit to route files to the destination folder" in normalized_help.lower()
+    assert "e.g. move, copy" not in normalized_help
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_policy_empty_target_alignment(tmp_path: Path) -> None:
+    """Verify only trash action and duplicate policy type allow an empty target path."""
+    settings_path = tmp_path / "empty_target.json"
+
+    # 1. trash action without target succeeds
+    code_trash, out_trash, err_trash = run_cli(
+        [
+            "rules",
+            "add",
+            "*.tmp",
+            "--kind",
+            "policy",
+            "--action",
+            "trash",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_trash == 0, err_trash
+    assert json.loads(out_trash)["status"] == "added"
+
+    # 2. duplicate policy type without target succeeds
+    code_dup, out_dup, err_dup = run_cli(
+        [
+            "rules",
+            "add",
+            "*",
+            "--kind",
+            "policy",
+            "--type",
+            "duplicate",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_dup == 0, err_dup
+    assert json.loads(out_dup)["status"] == "added"
+
+    # 3. unarchive and redact without target fail cleanly with exit code 2
+    for action in ("unarchive", "redact"):
+        code_fail, out_fail, _ = run_cli(
+            [
+                "rules",
+                "add",
+                f"no_target_{action}",
+                "--kind",
+                "policy",
+                "--action",
+                action,
+                "--settings-file",
+                str(settings_path),
+                "--json",
+            ]
+        )
+        assert code_fail == 2
+        payload = json.loads(out_fail)
+        assert payload["status"] == "error"
+        assert "destination target folder" in payload["message"].lower()
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_policy_regex_persists_matches_and_rejects_unsafe(
+    tmp_path: Path,
+) -> None:
+    """Verify --type regex persists regex=True, matches via PolicyEngine, and rejects unsafe/malformed regexes cleanly."""
+    from app.core.policy_engine import PolicyEngine
+
+    settings_path = tmp_path / "regex_policy.json"
+
+    # 1. Valid regex rule persists type='pattern' and regex=True
+    code, stdout, stderr = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--type",
+            "regex",
+            r"^inv_\d+\.pdf$",
+            "Finance/Invoices",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert payload["status"] == "added"
+    assert payload["rule"]["policy_type"] == "pattern"
+    assert payload["rule"]["regex"] is True
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    assert len(reloaded.POLICIES) == 1
+    pol = reloaded.POLICIES[0]
+    assert pol["type"] == "pattern"
+    assert pol["regex"] is True
+    assert pol["expression"] == r"^inv_\d+\.pdf$"
+
+    assert PolicyEngine.match_policy(pol, "inv_123.pdf", "", None) is True
+    assert PolicyEngine.match_policy(pol, "inv_abc.pdf", "", None) is False
+
+    snapshot_before = settings_path.read_text(encoding="utf-8")
+
+    # 2. Unsafe ReDoS regex fails cleanly via emit_cli_error without mutating settings.json
+    code_redos, out_redos, _ = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--type",
+            "regex",
+            "(a+)+$",
+            "Finance/Invoices",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_redos != 0
+    redos_payload = json.loads(out_redos)
+    assert redos_payload["status"] == "error"
+    assert "nested quantifiers" in redos_payload["message"].lower()
+    assert settings_path.read_text(encoding="utf-8") == snapshot_before
+
+    # 3. Malformed regex fails cleanly in plain text mode without mutating settings.json
+    code_bad, out_bad, err_bad = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--type",
+            "regex",
+            "[unclosed",
+            "Finance/Invoices",
+            "--settings-file",
+            str(settings_path),
+        ]
+    )
+    assert code_bad != 0
+    assert out_bad.strip() == ""
+    assert "error:" in err_bad.lower()
+    assert settings_path.read_text(encoding="utf-8") == snapshot_before
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_policy_extension_normalizes_matches_and_rejects_invalid(
+    tmp_path: Path,
+) -> None:
+    """Verify --type extension normalizes leading dot, matches via PolicyEngine, and rejects empty/separator tokens."""
+    from app.core.policy_engine import PolicyEngine
+
+    settings_path = tmp_path / "ext_policy.json"
+
+    # 1. Bare extension 'pdf' normalizes to '.pdf'
+    code, stdout, stderr = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--type",
+            "extension",
+            "pdf",
+            "Finance/PDFs",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert payload["status"] == "added"
+    assert payload["rule"]["policy_type"] == "pattern"
+    assert payload["rule"]["pattern"] == ".pdf"
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    assert len(reloaded.POLICIES) == 1
+    pol = reloaded.POLICIES[0]
+    assert pol["type"] == "pattern"
+    assert pol["expression"] == ".pdf"
+
+    assert PolicyEngine.match_policy(pol, "report.pdf", "", None) is True
+    assert PolicyEngine.match_policy(pol, "pdf_notes.txt", "", None) is False
+
+    snapshot_before = settings_path.read_text(encoding="utf-8")
+
+    # 2. Reject empty/dot-only tokens and path separators without mutating settings.json
+    for bad_ext in (".", "..", "sub/pdf", r"sub\pdf"):
+        code_bad, out_bad, _ = run_cli(
+            [
+                "rules",
+                "add",
+                "--kind",
+                "policy",
+                "--type",
+                "extension",
+                bad_ext,
+                "Finance/PDFs",
+                "--settings-file",
+                str(settings_path),
+                "--json",
+            ]
+        )
+        assert code_bad == 2, f"Expected exit code 2 for invalid extension {bad_ext!r}"
+        err_payload = json.loads(out_bad)
+        assert err_payload["status"] == "error"
+        assert settings_path.read_text(encoding="utf-8") == snapshot_before
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_policy_validation_error_formatting(tmp_path: Path) -> None:
+    """Verify Settings.validate_policies ValidationError renders concisely in plain text and --json modes."""
+    settings_path = tmp_path / "validation_err.json"
+
+    # 1. Plain text mode: concise stderr message without raw Pydantic traceback noise
+    code_txt, out_txt, err_txt = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "invoice",
+            "../outside",
+            "--settings-file",
+            str(settings_path),
+        ]
+    )
+    assert code_txt == 1
+    assert out_txt.strip() == ""
+    assert err_txt.startswith("Error: ")
+    assert "validation error for settings" not in err_txt.lower()
+    assert "errors.pydantic.dev" not in err_txt.lower()
+    assert "input_value=" not in err_txt
+
+    # 2. JSON mode: concise structured error payload without raw Pydantic traceback noise
+    code_json, out_json, err_json = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--type",
+            "size",
+            "not-a-valid-size",
+            "Large/Files",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_json == 1
+    assert err_json.strip() == ""
+    data = json.loads(out_json)
+    assert data["status"] == "error"
+    assert data["message"]
+    assert "validation error for settings" not in data["message"].lower()
+    assert "errors.pydantic.dev" not in data["message"].lower()
+    assert "input_value=" not in data["message"]
+    assert AppSettings(filepath=str(settings_path)).POLICIES == []
