@@ -2360,7 +2360,11 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     try:
         if len(target_paths) == 1:
             client = DaemonIPCClient(str(target_paths[0]))
-            res = asyncio.run(client.send_command(rpc_method, params=rpc_params))
+            res = asyncio.run(
+                client.send_command(rpc_method, params=rpc_params)
+                if rpc_params is not None
+                else client.send_command(rpc_method)
+            )
             if json_output:
                 sys.stdout.write(
                     json.dumps(_serialize_json_payload(res), indent=2) + "\n"
@@ -2373,7 +2377,11 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             for tp in target_paths:
                 client = DaemonIPCClient(str(tp))
                 results.append(
-                    asyncio.run(client.send_command(rpc_method, params=rpc_params))
+                    asyncio.run(
+                        client.send_command(rpc_method, params=rpc_params)
+                        if rpc_params is not None
+                        else client.send_command(rpc_method)
+                    )
                 )
             if json_output:
                 sys.stdout.write(
