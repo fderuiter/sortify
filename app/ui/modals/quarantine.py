@@ -451,19 +451,35 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         &.compact .quarantine-filter-row {
             margin-bottom: 0;
         }
-        &.compact #quarantine-search-input, &.narrow #quarantine-search-input {
+        &.compact #quarantine-search-input {
             width: 1fr;
+            min-width: 11;
         }
-        &.compact #quarantine-scope-filter, &.narrow #quarantine-scope-filter {
-            width: 1fr;
+        &.compact #quarantine-scope-filter {
+            width: 23;
             min-width: 16;
         }
-        &.compact #quarantine-status-filter, &.narrow #quarantine-status-filter {
-            width: 1fr;
+        &.compact #quarantine-status-filter {
+            width: 18;
             min-width: 14;
         }
-        &.compact #chk-select-all, &.narrow #chk-select-all {
+        &.compact #chk-select-all {
             min-width: 14;
+        }
+        &.narrow .quarantine-filter-row {
+            layout: grid;
+            grid-size: 2;
+            grid-columns: 1fr 1fr;
+            grid-gutter: 0 1;
+            margin-bottom: 0;
+        }
+        &.narrow #quarantine-search-input,
+        &.narrow #quarantine-scope-filter,
+        &.narrow #quarantine-status-filter,
+        &.narrow #chk-select-all {
+            width: 100%;
+            min-width: 0;
+            margin-right: 0;
         }
         &.narrow .quarantine-content-split {
             layout: vertical;
