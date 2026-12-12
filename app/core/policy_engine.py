@@ -3040,14 +3040,20 @@ def _build_rule_table_mask_entries(
     ]
 
 
-def compute_active_rule_masking(view: Any) -> dict[tuple[str, Any], str]:
-    """Compute ``masked_by`` labels across active policies, learned rules, and keyword rules.
+def compute_active_rule_masking_details(
+    view: Any,
+) -> tuple[dict[tuple[str, Any], str], dict[tuple[str, Any], list[tuple[str, Any]]]]:
+    """Compute ``masked_by`` labels and ``shadows`` rule IDs in one pairwise pass.
 
     Evaluates rules in exact runtime precedence order:
     1. Pre-learned policies (compliance / safety or ``priority >= 90``), sorted by priority desc
     2. Active ``LEARNED_RULES`` (priority ``90``)
     3. Post-learned policies (``priority < 90`` non-compliance), sorted by priority desc
     4. Active ``KEYWORD_RULES`` (priority ``80``)
+
+    Returns a ``(masked_by, shadows)`` tuple where ``masked_by`` maps each shadowed
+    rule ID to its masking rule label and ``shadows`` maps each masking rule ID to
+    the shadowed rule IDs in runtime evaluation order.
     """
     policies = getattr(view, "POLICIES", []) or []
     learned_rules = getattr(view, "LEARNED_RULES", {}) or {}
@@ -3066,9 +3072,24 @@ def compute_active_rule_masking(view: Any) -> dict[tuple[str, Any], str]:
     ]
 
     masked: dict[tuple[str, Any], str] = {}
+    shadows: dict[tuple[str, Any], list[tuple[str, Any]]] = {}
     for pos, (low_id, low_rule, _low_label, _low_halt) in enumerate(ordered_active):
-        for _high_id, high_rule, high_label, high_halt in ordered_active[:pos]:
+        for high_id, high_rule, high_label, high_halt in ordered_active[:pos]:
             if high_halt or is_masked_by(high_rule, low_rule):
                 masked[low_id] = high_label
+                shadows.setdefault(high_id, []).append(low_id)
                 break
+    return masked, shadows
+
+
+def compute_active_rule_masking(view: Any) -> dict[tuple[str, Any], str]:
+    """Compute ``masked_by`` labels across active policies, learned rules, and keyword rules.
+
+    Evaluates rules in exact runtime precedence order:
+    1. Pre-learned policies (compliance / safety or ``priority >= 90``), sorted by priority desc
+    2. Active ``LEARNED_RULES`` (priority ``90``)
+    3. Post-learned policies (``priority < 90`` non-compliance), sorted by priority desc
+    4. Active ``KEYWORD_RULES`` (priority ``80``)
+    """
+    masked, _shadows = compute_active_rule_masking_details(view)
     return masked

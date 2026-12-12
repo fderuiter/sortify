@@ -546,3 +546,87 @@ async def test_active_rule_manager_deduplicates_keyword_on_add_edit_and_toggle(
         await pilot.pause()
         assert settings.KEYWORD_RULES["guide"] == "Docs/Guides"
         assert "guide" not in settings.DISABLED_KEYWORD_RULES
+
+
+def test_compute_active_rule_masking_details_single_pass_and_shadows_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-pass masking matches compute_active_rule_masking, preserves shadows order, and avoids a second sweep."""
+    import app.core.policy_engine as pe
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AI_CONSENT_GRANTED = False
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "Screenshot*",
+            "target_path": "Media/Screenshots",
+            "priority": 95,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "Screenshot_2026*",
+            "target_path": "Screenshots/2026",
+            "priority": 92,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "Screenshot_2026_Q1*",
+            "target_path": "Screenshots/Q1",
+            "priority": 75,
+            "enabled": True,
+        },
+        {
+            "type": "keyword",
+            "expression": "invoice",
+            "target_path": "Policies/Invoices",
+            "priority": 10,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "*.pdf",
+            "target_path": "Docs/PDF",
+            "priority": 50,
+            "enabled": True,
+        },
+    ]
+    settings.LEARNED_RULES = {"screenshot_2026_learned": "Learned/Screens"}
+    settings.KEYWORD_RULES = {"invoice": "Keywords/Invoices", "receipt": "Receipts"}
+
+    real_is_masked_by = pe.is_masked_by
+    calls = 0
+
+    def _counting_is_masked_by(high: dict, low: dict) -> bool:
+        nonlocal calls
+        calls += 1
+        return real_is_masked_by(high, low)
+
+    monkeypatch.setattr(pe, "is_masked_by", _counting_is_masked_by)
+
+    masked_details, shadows_map = pe.compute_active_rule_masking_details(settings)
+    single_pass_calls = calls
+    assert single_pass_calls > 0
+
+    masked_compat = pe.compute_active_rule_masking(settings)
+    assert masked_details == masked_compat
+
+    # Broad pre-policy Screenshot* shadows Screenshot_2026* (pre-policy),
+    # then Screenshot_2026_Q1* (post-policy) in exact runtime evaluation order.
+    assert shadows_map[("policy", 0)] == [("policy", 1), ("policy", 2)]
+    assert shadows_map[("policy", 3)] == [("keyword", "invoice")]
+
+    # _load_rules_data must execute exactly one pairwise sweep (same count as compute_active_rule_masking_details)
+    calls = 0
+    modal = ActiveRuleManagerModal(settings)
+    rows = modal._load_rules_data()
+    assert calls == single_pass_calls
+
+    screenshot_row = next(r for r in rows if r["pattern"] == "Screenshot*")
+    assert [s["pattern"] for s in screenshot_row["shadows"]] == [
+        "Screenshot_2026*",
+        "Screenshot_2026_Q1*",
+    ]
+    assert "_mask_rule" not in screenshot_row

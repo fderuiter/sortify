@@ -1070,3 +1070,149 @@ async def test_rule_edit_modal_validation_error_toast_and_announce_parity(
             "assertive",
         )
         assert len(notifications) == notify_count
+
+
+@pytest.mark.anyio
+async def test_active_rule_manager_caches_rules_on_filter_and_reloads_on_mutation_and_scope(
+    tmp_path, monkeypatch
+):
+    """Modal loads once on open, zero times on filter/tab/test-file updates, and reloads on mutation or scope switch."""
+    from types import SimpleNamespace
+
+    import app.core.policy_engine as pe
+
+    scope_dir = tmp_path / "scoped_folder"
+    scope_dir.mkdir()
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.AI_CONSENT_GRANTED = False
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "Screenshot*",
+            "target_path": "Media/Screenshots",
+            "priority": 82,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "Screenshot_2026*",
+            "target_path": "Screenshots/2026",
+            "priority": 75,
+            "enabled": True,
+        },
+    ]
+    settings.KEYWORD_RULES = {"invoice": "Invoices", "receipt": "Receipts"}
+    settings.DISABLED_KEYWORD_RULES = {"draft": "Drafts"}
+    settings.FOLDER_RULE_SCOPES = {
+        str(scope_dir): {"KEYWORD_RULES": {"scoped_kw": "Scoped/Target"}}
+    }
+
+    load_calls = 0
+    orig_load = ActiveRuleManagerModal._load_rules_data
+
+    def _spy_load(self: ActiveRuleManagerModal) -> list[dict]:
+        nonlocal load_calls
+        load_calls += 1
+        return orig_load(self)
+
+    mask_calls = 0
+    orig_is_masked_by = pe.is_masked_by
+
+    def _spy_is_masked_by(high: dict, low: dict) -> bool:
+        nonlocal mask_calls
+        mask_calls += 1
+        return orig_is_masked_by(high, low)
+
+    monkeypatch.setattr(ActiveRuleManagerModal, "_load_rules_data", _spy_load)
+    monkeypatch.setattr(pe, "is_masked_by", _spy_is_masked_by)
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path))
+    modal = ActiveRuleManagerModal(settings)
+
+    async with app.run_test(size=(110, 34)) as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+
+        # 1. Exactly one reload on modal open (not two)
+        assert load_calls == 1
+        open_mask_calls = mask_calls
+        assert open_mask_calls > 0
+        table = modal.query_one("#rules-table", DataTable)
+        assert table.row_count == 5
+
+        # 2. Search input keystrokes must not reload or re-run masking
+        inp = modal.query_one("#inp-rule-filter", Input)
+        inp.value = "invoice"
+        await pilot.pause()
+        assert table.row_count == 1
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        inp.value = ""
+        await pilot.pause()
+        assert table.row_count == 5
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        # 3. Status filter tab switches must not reload or re-run masking
+        modal._set_status_filter("masked")
+        await pilot.pause()
+        assert table.row_count == 1
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        modal._set_status_filter("disabled")
+        await pilot.pause()
+        assert table.row_count == 1
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        modal._set_status_filter("all")
+        await pilot.pause()
+        assert table.row_count == 5
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        # 4. File test highlighting and clear must not reload or re-run masking
+        modal._selected_test_item = "invoice.pdf"
+        fake_exp = SimpleNamespace(
+            matched=True,
+            halted=False,
+            halted_by=None,
+            clauses=[],
+            shadowed_matches=[],
+            winning_rule=SimpleNamespace(
+                tier="Keyword",
+                rule_kind="keyword",
+                rule_key="invoice",
+                rule_label="invoice",
+                policy_index=None,
+                target_path="Invoices",
+                action="move",
+            ),
+        )
+        modal._apply_file_test_result("invoice.pdf", fake_exp)
+        await pilot.pause()
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        test_sel = modal.query_one("#select-test-file", Select)
+        modal.on_test_file_changed(Select.Changed(test_sel, Select.NULL))
+        await pilot.pause()
+        assert load_calls == 1
+        assert mask_calls == open_mask_calls
+
+        # 5. Mutations must trigger a full reload
+        table.move_cursor(row=0)
+        await pilot.pause()
+        modal.action_toggle_rule()
+        await pilot.pause()
+        assert load_calls == 2
+
+        # 6. Scope switch must trigger a full reload
+        modal._apply_scope_selection(str(scope_dir))
+        await pilot.pause()
+        assert load_calls == 3
+        assert any(r["pattern"] == "scoped_kw" for r in modal._rules_data)

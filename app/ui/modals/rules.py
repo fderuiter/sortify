@@ -5022,10 +5022,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         except NoMatches:
             pass
 
-    def _populate_rules_table(self, table: DataTable, prev_cursor: int = 0) -> None:
-        """Populate rules table rows from current settings in runtime evaluation order using active filters."""
+    def _populate_rules_table(
+        self, table: DataTable, prev_cursor: int = 0, reload: bool = True
+    ) -> None:
+        """Populate rules table rows in runtime evaluation order using active filters."""
         self._ensure_rules_table_columns(table)
-        self._rules_data = self._load_rules_data()
+        if reload:
+            self._rules_data = self._load_rules_data()
         self._filtered_rules_data = self._filter_rules_data(self._rules_data)
         table.clear()
         for idx, r in enumerate(self._filtered_rules_data):
@@ -5158,7 +5161,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     )
                     yield test_sel
                 table = DataTable(id="rules-table")
-                self._populate_rules_table(table)
+                self._populate_rules_table(table, reload=False)
                 yield table
                 initial_rule = (
                     self._filtered_rules_data[0] if self._filtered_rules_data else None
@@ -5380,7 +5383,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 trace_w = self.query_one("#rule-detail-trace", Static)
                 trace_w.update("")
                 trace_w.display = False
-            self._refresh_table(preserve_focus=False)
+            self._refresh_table(preserve_focus=False, reload=False)
             return
 
         item_id = str(event.value)
@@ -5458,7 +5461,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         # Refresh table to show winner star and move cursor to winning row
         try:
             table = self.query_one("#rules-table", DataTable)
-            self._populate_rules_table(table)
+            self._populate_rules_table(table, reload=False)
             winner_row_idx: int | None = None
             for idx, r in enumerate(self._filtered_rules_data):
                 if self._row_matches_winner(r):
@@ -5482,12 +5485,11 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     def _load_rules_data(self) -> list[dict]:
         """Aggregate active and disabled rules in exact runtime evaluation order with masking details."""
         from app.core.policy_engine import (
-            compute_active_rule_masking,
-            is_masked_by,
+            compute_active_rule_masking_details,
             is_pre_learned_policy,
         )
 
-        masked_map = compute_active_rule_masking(self.settings)
+        masked_map, shadows_map = compute_active_rule_masking_details(self.settings)
 
         active_pre_policies: list[tuple[int, int, dict[str, Any]]] = []
         active_learned: list[dict[str, Any]] = []
@@ -5543,8 +5545,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 "halting": bool(pol.get("halting", False)),
                 "action": display_action,
                 "policy_idx": idx,
-                "original": copy.deepcopy(pol),
-                "_mask_rule": pol,
+                "original": pol,
             }
             if not is_enabled:
                 disabled_rules.append(entry)
@@ -5573,11 +5574,6 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     "precedence_stage": "Learned",
                     "precedence_label": "Learned",
                     "original_key": kw,
-                    "_mask_rule": {
-                        "type": "learned",
-                        "expression": str(kw),
-                        "priority": 90,
-                    },
                 }
             )
 
@@ -5601,11 +5597,6 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     "precedence_stage": "Keyword",
                     "precedence_label": "Keyword",
                     "original_key": kw,
-                    "_mask_rule": {
-                        "type": "keyword",
-                        "expression": str(kw),
-                        "priority": 80,
-                    },
                 }
             )
 
@@ -5686,7 +5677,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                         "precedence_stage": stage_label,
                         "precedence_label": stage_label,
                         "original_key": ext_key,
-                        "original_value": copy.deepcopy(ext_val),
+                        "original_value": ext_val,
                         "ext_shape": ext_shape,
                     }
                 )
@@ -5711,46 +5702,49 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             *active_extension,
         ]
 
+        active_rows_by_id: dict[tuple[str, Any], dict[str, Any]] = {}
         active_total = len(ordered_active)
         for pos, row in enumerate(ordered_active):
             row["execution_order"] = pos + 1
             row["active_count"] = active_total
-            if row.get("masked_by") is not None:
-                low_rule = row.get("_mask_rule")
-                for high_row in ordered_active[:pos]:
-                    high_rule = high_row.get("_mask_rule")
-                    if high_row.get("halting") or (
-                        high_rule is not None
-                        and low_rule is not None
-                        and is_masked_by(high_rule, low_rule)
-                    ):
-                        high_row["shadows"].append(
-                            {
-                                "kind": row["kind"],
-                                "precedence_stage": row["precedence_stage"],
-                                "pattern": row["pattern"],
-                                "target_folder": row["target_folder"],
-                            }
-                        )
-                        break
+            kind = row["kind"]
+            if kind == "policy":
+                active_rows_by_id[("policy", row["policy_idx"])] = row
+            elif kind in ("learned", "keyword"):
+                active_rows_by_id[(kind, row["original_key"])] = row
 
-        for row in ordered_active:
-            row.pop("_mask_rule", None)
+        for high_id, shadowed_ids in shadows_map.items():
+            high_row = active_rows_by_id.get(high_id)
+            if high_row is None:
+                continue
+            high_shadows = high_row["shadows"]
+            for low_id in shadowed_ids:
+                low_row = active_rows_by_id.get(low_id)
+                if low_row is None:
+                    continue
+                high_shadows.append(
+                    {
+                        "kind": low_row["kind"],
+                        "precedence_stage": low_row["precedence_stage"],
+                        "pattern": low_row["pattern"],
+                        "target_folder": low_row["target_folder"],
+                    }
+                )
+
         for row in disabled_rules:
-            row.pop("_mask_rule", None)
             row["execution_order"] = None
             row["active_count"] = active_total
 
         return [*ordered_active, *disabled_rules]
 
-    def _refresh_table(self, preserve_focus: bool = True) -> None:
-        """Re-populate rules table from settings while preserving cursor and focus."""
+    def _refresh_table(self, preserve_focus: bool = True, reload: bool = True) -> None:
+        """Re-populate rules table while preserving cursor and focus."""
         table = self.query_one("#rules-table", DataTable)
         focused = self.focused
         had_table_focus = focused is table
         prev_cursor = table.cursor_row if table.row_count > 0 else 0
 
-        self._populate_rules_table(table, prev_cursor=prev_cursor)
+        self._populate_rules_table(table, prev_cursor=prev_cursor, reload=reload)
         self._update_toolbar_state()
 
         if preserve_focus:
@@ -5775,7 +5769,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     def _set_status_filter(self, status_filter: str) -> None:
         """Switch active status filter tab and refresh displayed rows."""
         self._status_filter = status_filter
-        self._refresh_table(preserve_focus=False)
+        self._refresh_table(preserve_focus=False, reload=False)
         self.announce(
             f"Filtered rules by {status_filter}: showing {len(self._filtered_rules_data)} rule(s)."
         )
@@ -5849,7 +5843,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
     def on_rule_filter_changed(self, event: Input.Changed) -> None:
         """Filter displayed rules as the user types in the search box."""
         self._search_query = str(event.value or "")
-        self._refresh_table(preserve_focus=True)
+        self._refresh_table(preserve_focus=True, reload=False)
 
     @on(Button.Pressed, "#btn-enable-all-disabled")
     def action_enable_all_disabled(self) -> None:

@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "438b0691ad48600cf0af92a9e5945076e9024de44318f44a7201e752d02c093d"
+    "checksum": "a2c1e43668567b43194f20c7dd085c8b3453c8e570c69947d01604223c3eed9d"
   },
   "classes": [
     {
@@ -440,6 +440,19 @@
         }
       ],
       "returns": "dict[tuple[str, Any], str]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "compute_active_rule_masking_details",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "view"
+        }
+      ],
+      "returns": "tuple[dict[tuple[str, Any], str], dict[tuple[str, Any], list[tuple[str, Any]]]]"
     },
     {
       "async": false,
