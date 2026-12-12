@@ -5,10 +5,13 @@ import json
 import os
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from tests.cli_harness import run_cli as _harness_run_cli
 
 
 def mock_non_interactive_stdin():
@@ -20,39 +23,12 @@ def mock_non_interactive_stdin():
     return patch("sys.stdin", mock_stdin)
 
 
-def run_cli(args, env=None, prog="main.py"):
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = [prog] + args
-
-    code = 0
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+run_cli = partial(
+    _harness_run_cli,
+    prog="main.py",
+    catch_exceptions=True,
+    patch_stdin=False,
+)
 
 
 def create_sample_corpus(base_dir):

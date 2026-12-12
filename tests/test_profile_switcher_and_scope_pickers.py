@@ -667,9 +667,9 @@ def test_cli_missing_profile_exits_2_suggests_close_match_and_config_list_profil
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Requirements 5, 6 & AC 5: Missing --profile exits 2 with suggestions and zero phantom files; config --list-profiles lists profiles."""
-    import io
     import json
-    from unittest.mock import MagicMock, patch
+
+    from tests.cli_harness import run_cli as _run_cli
 
     app_dir = tmp_path / "cli_profile_home"
     app_dir.mkdir(parents=True)
@@ -678,31 +678,6 @@ def test_cli_missing_profile_exits_2_suggests_close_match_and_config_list_profil
     work_fp = resolve_profile_settings_path("work", app_dir=app_dir)
     work_fp.parent.mkdir(parents=True, exist_ok=True)
     work_fp.write_text("{}", encoding="utf-8")
-
-    def _run_cli(argv: list[str]) -> tuple[int, str, str]:
-        stdout_cap = io.StringIO()
-        stderr_cap = io.StringIO()
-        mock_stdin = MagicMock()
-        mock_stdin.isatty.return_value = False
-        mock_stdin.encoding = "utf-8"
-        code = 0
-        with (
-            patch("sys.argv", ["smart-autosorter", *argv]),
-            patch("sys.stdout", stdout_cap),
-            patch("sys.stderr", stderr_cap),
-            patch("sys.stdin", mock_stdin),
-        ):
-            try:
-                from app.main import main
-
-                main()
-            except SystemExit as exc:
-                code = (
-                    exc.code
-                    if isinstance(exc.code, int)
-                    else (0 if exc.code is None else 1)
-                )
-        return code, stdout_cap.getvalue(), stderr_cap.getvalue()
 
     # Typo --profile wrk exits 2, suggests 'work', writes zero phantom file
     code_typo, _, err_typo = _run_cli(["--profile", "wrk", "config", "--show"])

@@ -14,59 +14,14 @@ import pytest
 
 from app.cli.undo_cli import register_subparser as register_undo_subparser
 from app.config import AppSettings
-from app.core.db_conn import clear_connection_cache
 from app.core.sample_corpus import SAMPLE_CORPUS_ITEMS
 from app.demo import ensure_demo_workspace
 from app.main import (
-    SortifyArgumentParser,
     _prompt_workspace_selection,
     build_parser,
     handle_config_command,
-    main,
 )
-
-
-def _invoke_cli(
-    argv: list[str],
-    *,
-    cwd: Path,
-    app_dir: Path,
-    keys_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process with isolated environment, cwd, and stdio."""
-    monkeypatch.chdir(cwd)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setenv("SMOKE_TEST", "0")
-    monkeypatch.setattr("sys.argv", ["smart-autosorter", *argv])
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    SortifyArgumentParser._active_cli_args = None
-    setattr(AppSettings, "_instance", None)
-
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
-    exit_code = 0
-    try:
-        with (
-            contextlib.redirect_stdout(stdout_buf),
-            contextlib.redirect_stderr(stderr_buf),
-        ):
-            main()
-    except SystemExit as exc:
-        if exc.code is None:
-            exit_code = 0
-        elif isinstance(exc.code, int):
-            exit_code = exc.code
-        else:
-            exit_code = 1
-    finally:
-        clear_connection_cache(only_current_and_inactive=False)
-        setattr(AppSettings, "_instance", None)
-        SortifyArgumentParser._active_cli_args = None
-
-    return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
+from tests.cli_harness import invoke_cli as _invoke_cli
 
 
 def test_root_parser_retains_deterministic_defaults() -> None:

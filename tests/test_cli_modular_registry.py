@@ -1,48 +1,20 @@
 """Tests for modular CLI subcommand registry and domain handlers."""
 
-import io
 import json
-import os
 import tempfile
+from functools import partial
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
+from tests.cli_harness import run_cli as _harness_run_cli
 
-def run_cli(args, env=None):
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = ["main.py"] + args
-
-    code = 0
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+run_cli = partial(
+    _harness_run_cli,
+    prog="main.py",
+    catch_exceptions=True,
+    patch_stdin=False,
+)
 
 
 @pytest.mark.xdist_group(name="cli_registry")
