@@ -828,13 +828,26 @@ def build_corpus_generator(
         item_path = os.path.join(src_root, rel_p) if src_root else str(item_id)
         return os.path.normpath(os.path.abspath(item_path))
 
+    worker_params = inspect.signature(process_item_worker).parameters
+    worker_has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in worker_params.values()
+    )
+    worker_accepts_precomputed_hash = (
+        worker_has_var_kw or "precomputed_hash" in worker_params
+    )
+    worker_accepts_ocr_ready = worker_has_var_kw or "ocr_ready" in worker_params
+
     def _worker_extra_kwargs(item_abs: str | None) -> dict[str, Any]:
         extra: dict[str, Any] = {}
-        if precomputed_hashes is not None and item_abs:
+        if (
+            worker_accepts_precomputed_hash
+            and precomputed_hashes is not None
+            and item_abs
+        ):
             pre_hash = precomputed_hashes.get(item_abs)
             if pre_hash:
                 extra["precomputed_hash"] = pre_hash
-        if ocr_ready is not None:
+        if worker_accepts_ocr_ready and ocr_ready is not None:
             extra["ocr_ready"] = ocr_ready
         return extra
 
