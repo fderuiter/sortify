@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "9532b183c521f916aa94fd7ea63f05238cc027181c30d1297901573e4fd117e0"
+    "checksum": "6bce4fdd3bab293197e02eca6cbc99a4d9b9dcd8374d4ffe27f2f57318774fda"
   },
   "cli": [
     {
@@ -388,7 +388,7 @@
       "caller": "parser_daemon",
       "keywords": {
         "default": null,
-        "help": "Action (start, stop, status, pause, resume, health, metrics, list, run-all, autostart, schedule)",
+        "help": "Action (start, stop, status, pause, resume, health, metrics, events, list, watch, run-all, autostart, schedule)",
         "nargs": "?"
       },
       "method": "add_argument"
@@ -400,7 +400,7 @@
       "caller": "parser_daemon",
       "keywords": {
         "default": null,
-        "help": "Directory to watch/control, or subaction for autostart (enable|disable|status) / schedule (set|clear|status)",
+        "help": "Directory to watch/control, or subaction for watch (list|add|remove) / autostart (enable|disable|status) / schedule (set|clear|status)",
         "nargs": "?"
       },
       "method": "add_argument"
@@ -412,7 +412,7 @@
       "caller": "parser_daemon",
       "keywords": {
         "default": null,
-        "help": "Optional subcommand value (e.g., schedule interval: every-30m, hourly, daily, weekly)",
+        "help": "Optional subcommand value (e.g., target directory for watch add/remove, or schedule interval: every-30m, hourly, daily, weekly)",
         "nargs": "?"
       },
       "method": "add_argument"
@@ -448,6 +448,30 @@
       "keywords": {
         "action": "store_true",
         "help": "Run daemon in the foreground instead of detaching into the background"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--no-save"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "action": "store_true",
+        "default": false,
+        "help": "Do not save the started directory to WATCH_DIRECTORIES during 'daemon start'"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--limit"
+      ],
+      "caller": "parser_daemon",
+      "keywords": {
+        "default": null,
+        "help": "Maximum number of recent daemon activity events to return for 'daemon events'",
+        "type": "int"
       },
       "method": "add_argument"
     },
