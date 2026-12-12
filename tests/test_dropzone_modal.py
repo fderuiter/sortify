@@ -264,7 +264,7 @@ async def test_dropzone_staging_table_population_and_filtering(tmp_path):
                 )
             )
         )
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not active_modal._staging_active)
 
         table = active_modal.query_one("#dropzone-staging-table", DataTable)
         assert len(active_modal.staged_items) == 6
@@ -327,7 +327,7 @@ async def test_dropzone_remove_and_clear_queue(tmp_path):
         assert isinstance(active_modal, DropZoneModal)
 
         active_modal.stage_paths(f"{file1}\n{file2}\n{file3}")
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not active_modal._staging_active)
 
         table = active_modal.query_one("#dropzone-staging-table", DataTable)
         assert table.row_count == 3
@@ -410,7 +410,7 @@ async def test_dropzone_search_filter_and_metadata_preview(tmp_path):
 
         # Stage all 3 files
         active_modal.stage_paths(f"{file_alpha}\n{file_beta}\n{file_gamma}")
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not active_modal._staging_active)
 
         table = active_modal.query_one("#dropzone-staging-table", DataTable)
         filter_inp = active_modal.query_one("#input-queue-filter", Input)
@@ -666,7 +666,7 @@ async def test_dropzone_multipath_quotes_uris_and_unquoted_spaces(tmp_path):
 
         payload = f"{spaced_doc}\n\"{deck_file}\" '{audio_file}'\n{uri_str} {rule_file}"
         modal.stage_paths(payload)
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not modal._staging_active)
 
         assert [item["filename"] for item in modal.staged_items] == [
             "annual report.pdf",
@@ -815,7 +815,7 @@ async def test_dropzone_blocks_protected_destination_path(tmp_path):
 
         modal.stage_paths(str(doc))
         modal.query_one("#input-dest-dir", Input).value = str(protected_dest)
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not modal._staging_active)
 
         modal.trigger_drop_triage()
         await pilot.pause()
@@ -908,7 +908,7 @@ async def test_dropzone_blocks_app_bundle_and_quarantine_and_routes_sketch_fig_t
         modal.stage_paths(
             "\n".join(str(p) for p in (calc_app, quarantine, sketch_file, fig_file))
         )
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not modal._staging_active)
 
         by_name = {it["filename"]: it["status"] for it in modal.staged_items}
         assert by_name == {
@@ -987,7 +987,7 @@ async def test_dropzone_queue_priority_preview_overrides_workspace_sync_and_ctrl
         dropzone.stage_paths(
             "\n".join(str(p) for p in (col_1, col_2, override_doc, exclude_doc))
         )
-        await pilot.pause()
+        await _wait_for(tui, pilot, lambda: not dropzone._staging_active)
 
         # Move col_2 (row index 1) up above col_1 (row index 0)
         staging_table = dropzone.query_one("#dropzone-staging-table", DataTable)
@@ -1071,7 +1071,7 @@ async def test_dropzone_queue_priority_preview_overrides_workspace_sync_and_ctrl
         assert isinstance(dz2, DropZoneModal)
         assert dz2.query_one("#input-dest-dir", Input).value == ""
         dz2.stage_paths(f"{f_a}\n{f_b}")
-        await pilot.pause()
+        await _wait_for(tui, pilot, lambda: not dz2._staging_active)
         dz2.trigger_drop_triage()
         await _wait_for(
             tui, pilot, lambda: isinstance(tui.screen, DropPlanConfirmModal)
