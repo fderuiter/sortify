@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "3155d5efb4d34696dd668f11e8d710aaea5b500c6ccf657b638ad13f62ca4bf4"
+    "checksum": "951451a3680438f425bbdbf1068b3f3faebd34d2e89456ad247849eaef7d87bf"
   },
   "classes": [],
   "cli": [
@@ -141,10 +141,11 @@
       ],
       "caller": "p_add",
       "keywords": {
-        "choices": "list(_VALID_POLICY_ACTIONS)",
+        "choices": "_VALID_POLICY_ACTIONS",
         "default": null,
         "dest": "policy_action",
-        "help": "Action when --kind=policy (e.g. move, copy, trash, quarantine)",
+        "help": "Lifecycle action when --kind=policy (archive, quarantine, redact, retain, trash, unarchive; omit to route files to the destination folder)",
+        "metavar": "ACTION",
         "type": "str"
       },
       "method": "add_argument"
