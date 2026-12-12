@@ -301,8 +301,16 @@ def reset_shared_registry():
                 if isinstance(flt, LogScrubbingFilter):
                     handler.removeFilter(flt)
 
+    def _reset_cli_parser_state() -> None:
+        main_mod = sys.modules.get("app.main")
+        if main_mod is not None:
+            parser_cls = getattr(main_mod, "SortifyArgumentParser", None)
+            if parser_cls is not None:
+                parser_cls._active_cli_args = None
+
     _cleanup_test_app_dir(clear_cache=False)
     _cleanup_root_log_filters()
+    _reset_cli_parser_state()
     reset_app_settings_observers()
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None
@@ -317,6 +325,7 @@ def reset_shared_registry():
     yield
     _cleanup_test_app_dir(clear_cache=True)
     _cleanup_root_log_filters()
+    _reset_cli_parser_state()
     reset_app_settings_observers()
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None

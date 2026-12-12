@@ -1,15 +1,14 @@
 """Tests for interactive CLI onboarding workspace selection prompt."""
 
-import io
 import json
-import os
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from app.core.native_dialog import NativeDialogError
+from tests.cli_harness import run_interactive_cli
 from tests.test_cli_subcommands import create_sample_corpus
 
 
@@ -20,57 +19,6 @@ def extract_json(output):
     if start != -1 and end != -1:
         return json.loads(output[start : end + 1])
     raise ValueError(f"No JSON object found in output: {output}")
-
-
-def run_interactive_cli(args, inputs=None, env=None, is_tty=True):
-    """Run CLI with simulated interactive terminal and simulated user inputs."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = ["main.py"] + args
-
-    mock_stdin = MagicMock()
-    mock_stdin.isatty.return_value = is_tty
-    mock_stdin.encoding = "utf-8"
-
-    code = 0
-    input_iter = iter(inputs or [])
-
-    def mock_input(prompt=""):
-        # Write prompt to stdout just like real interactive terminal input does
-        stdout_cap.write(prompt)
-        try:
-            return next(input_iter)
-        except StopIteration:
-            raise EOFError("Simulated EOF") from None
-
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-        patch("sys.stdin", mock_stdin),
-        patch("builtins.input", side_effect=mock_input),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
 
 
 @pytest.mark.xdist_group(name="interactive_onboarding")

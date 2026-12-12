@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -25,52 +23,8 @@ from app.cli.batch_outcome import (
 )
 from app.cli.quarantine_cli import handle_quarantine_command
 from app.config import AppSettings
-from app.core.db_conn import clear_connection_cache
 from app.core.pipeline import DropBatchCoordinator, DropBatchResult, SortResult
-from app.main import SortifyArgumentParser, main
-
-
-def _invoke_cli(
-    argv: list[str],
-    *,
-    cwd: Path,
-    app_dir: Path,
-    keys_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[int, str, str]:
-    """Run ``app.main.main()`` in-process with isolated environment, cwd, and stdio."""
-    monkeypatch.chdir(cwd)
-    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
-    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
-    monkeypatch.setenv("SMOKE_TEST", "0")
-    monkeypatch.setattr("sys.argv", ["smart-autosorter", *argv])
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    SortifyArgumentParser._active_cli_args = None
-    setattr(AppSettings, "_instance", None)
-
-    stdout_buf = io.StringIO()
-    stderr_buf = io.StringIO()
-    exit_code = 0
-    try:
-        with (
-            contextlib.redirect_stdout(stdout_buf),
-            contextlib.redirect_stderr(stderr_buf),
-        ):
-            main()
-    except SystemExit as exc:
-        if exc.code is None:
-            exit_code = 0
-        elif isinstance(exc.code, int):
-            exit_code = exc.code
-        else:
-            exit_code = 1
-    finally:
-        clear_connection_cache(only_current_and_inactive=False)
-        setattr(AppSettings, "_instance", None)
-        SortifyArgumentParser._active_cli_args = None
-
-    return exit_code, stdout_buf.getvalue(), stderr_buf.getvalue()
+from tests.cli_harness import invoke_cli as _invoke_cli
 
 
 def test_batch_outcome_constants_and_resolver() -> None:

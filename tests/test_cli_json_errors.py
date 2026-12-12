@@ -2,55 +2,22 @@
 
 import io
 import json
-import os
 import tempfile
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.cli.error_emitter import emit_cli_error
+from tests.cli_harness import run_cli as _harness_run_cli
 
-
-def run_cli(args, env=None, prog="main.py"):
-    """Run app/main.py in-process and return (returncode, stdout, stderr)."""
-    old_env = os.environ.copy()
-    repo_root = str(Path(__file__).parent.parent.resolve())
-    os.environ["PYTHONPATH"] = repo_root + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    if env:
-        os.environ.update(env)
-
-    stdout_cap = io.StringIO()
-    stderr_cap = io.StringIO()
-    test_args = [prog] + args
-
-    code = 0
-    with (
-        patch("sys.argv", test_args),
-        patch("sys.stdout", stdout_cap),
-        patch("sys.stderr", stderr_cap),
-    ):
-        try:
-            from app.main import main
-
-            main()
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
-        except Exception as e:
-            stderr_cap.write(str(e))
-            code = 1
-        finally:
-            try:
-                from app.core.db_conn import clear_connection_cache
-
-                clear_connection_cache(only_current_and_inactive=False)
-            except Exception:
-                pass
-            os.environ.clear()
-            os.environ.update(old_env)
-
-    return code, stdout_cap.getvalue(), stderr_cap.getvalue()
+run_cli = partial(
+    _harness_run_cli,
+    prog="main.py",
+    catch_exceptions=True,
+    patch_stdin=False,
+)
 
 
 class TestCliJsonErrors:
