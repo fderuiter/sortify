@@ -841,3 +841,246 @@ def test_start_and_control_all_empty_watch_dirs(isolated_app_dir: Path) -> None:
     stop_res = control_all_daemons("stop", settings)
     assert stop_res["status"] == "empty"
     assert stop_res["total"] == 0
+
+
+def test_os_scheduler_registered_flag_reflects_warnings(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """enable_autostart and set_schedule set registered=True when warnings is empty and False when non-empty."""
+    _ = isolated_app_dir
+    home = tmp_path / "sched_home"
+    xdg_cfg = home / ".config"
+    home.mkdir()
+
+    def _ok(_cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(_cmd, 0, stdout="", stderr="")
+
+    def _fail(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="Failed to connect to bus"
+        )
+
+    for plat in ("darwin", "win32", "linux"):
+        ok_auto = enable_autostart(
+            platform=plat,
+            backend="systemd" if plat == "linux" else "auto",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_ok,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+        assert ok_auto["enabled"] is True
+        assert ok_auto["warnings"] == []
+        assert ok_auto["registered"] is True
+
+        fail_auto = enable_autostart(
+            platform=plat,
+            backend="systemd" if plat == "linux" else "auto",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_fail,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+        assert fail_auto["enabled"] is True
+        assert fail_auto["warnings"]
+        assert fail_auto["registered"] is False
+
+        ok_sched = set_schedule(
+            "daily",
+            platform=plat,
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_ok,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+        assert ok_sched["enabled"] is True
+        assert ok_sched["warnings"] == []
+        assert ok_sched["registered"] is True
+
+        fail_sched = set_schedule(
+            "daily",
+            platform=plat,
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_fail,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+        assert fail_sched["enabled"] is True
+        assert fail_sched["warnings"]
+        assert fail_sched["registered"] is False
+
+    # Linux XDG backend has no external registration command -> registered=True
+    xdg_res = enable_autostart(
+        platform="linux",
+        backend="xdg",
+        home_dir=home,
+        xdg_config_home=xdg_cfg,
+        runner=_fail,
+        packaged=True,
+        executable="/usr/local/bin/smart-autosorter",
+    )
+    assert xdg_res["backend"] == "xdg"
+    assert xdg_res["warnings"] == []
+    assert xdg_res["registered"] is True
+
+
+def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """DaemonWatchManagerModal shows amber #lbl-daemon-warning (never green status) on scheduler warnings or empty watch list."""
+    _ = isolated_app_dir
+    d1 = tmp_path / "watched_one"
+    d1.mkdir()
+
+    def _fake_get_auto(**_kw: Any) -> dict[str, Any]:
+        return {"enabled": False, "backend": "systemd"}
+
+    def _fake_get_sched(**_kw: Any) -> dict[str, Any]:
+        return {"enabled": False, "interval": None, "backend": "systemd"}
+
+    def _warn_enable_auto(_settings: Any = None, **_kw: Any) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "registered": False,
+            "backend": "systemd",
+            "warnings": ["systemctl notice: Failed to connect to bus"],
+        }
+
+    def _warn_set_sched(
+        interval: str, _settings: Any = None, **_kw: Any
+    ) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "registered": False,
+            "interval": interval,
+            "backend": "systemd",
+            "warnings": ["systemctl notice: Failed to connect to bus"],
+        }
+
+    def _ok_enable_auto(_settings: Any = None, **_kw: Any) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "registered": True,
+            "backend": "systemd",
+            "warnings": [],
+        }
+
+    def _ok_set_sched(
+        interval: str, _settings: Any = None, **_kw: Any
+    ) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "registered": True,
+            "interval": interval,
+            "backend": "systemd",
+            "warnings": [],
+        }
+
+    async def _run_warnings_with_folders() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = False
+        settings._settings_model.WATCH_DIRECTORIES = [str(d1)]
+
+        with (
+            patch(
+                "app.core.os_scheduler.enable_autostart", side_effect=_warn_enable_auto
+            ),
+            patch("app.core.os_scheduler.set_schedule", side_effect=_warn_set_sched),
+            patch(
+                "app.core.os_scheduler.get_autostart_status", side_effect=_fake_get_auto
+            ),
+            patch(
+                "app.core.os_scheduler.get_schedule_status", side_effect=_fake_get_sched
+            ),
+        ):
+            app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
+            async with app.run_test(size=(80, 24)) as pilot:
+                modal = DaemonWatchManagerModal(settings=settings, current_dir=str(d1))
+                app.push_screen(modal)
+                await pilot.pause()
+                await _wait_idle(pilot, modal)
+
+                # Toggle autostart -> amber warning banner visible, green status hidden
+                modal.query_one("#chk-daemon-autostart", Checkbox).value = True
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+
+                warn_lbl = modal.query_one("#lbl-daemon-warning", Static)
+                status_lbl = modal.query_one("#lbl-daemon-status", Static)
+                assert not warn_lbl.has_class("hidden")
+                assert status_lbl.has_class("hidden")
+                assert "Failed to connect to bus" in str(warn_lbl.render())
+
+                # Select schedule -> amber warning banner visible, green status hidden
+                modal.query_one("#select-daemon-schedule", Select).value = "daily"
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+
+                assert not warn_lbl.has_class("hidden")
+                assert status_lbl.has_class("hidden")
+                assert "Failed to connect to bus" in str(warn_lbl.render())
+                assert modal.has_class("compact")
+                assert modal.region.width <= 80
+
+                # Resize to narrow 58x24 viewport -> warning banner stays visible and modal fits
+                await pilot.resize_terminal(58, 24)
+                await pilot.pause()
+                assert modal.has_class("narrow")
+                assert modal.region.width <= 58
+                assert not warn_lbl.has_class("hidden")
+
+    async def _run_empty_watch_list() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = False
+        settings._settings_model.WATCH_DIRECTORIES = []
+
+        with (
+            patch(
+                "app.core.os_scheduler.enable_autostart", side_effect=_ok_enable_auto
+            ),
+            patch("app.core.os_scheduler.set_schedule", side_effect=_ok_set_sched),
+            patch(
+                "app.core.os_scheduler.get_autostart_status", side_effect=_fake_get_auto
+            ),
+            patch(
+                "app.core.os_scheduler.get_schedule_status", side_effect=_fake_get_sched
+            ),
+        ):
+            app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
+            async with app.run_test(size=(80, 24)) as pilot:
+                modal = DaemonWatchManagerModal(settings=settings, current_dir=str(d1))
+                app.push_screen(modal)
+                await pilot.pause()
+                await _wait_idle(pilot, modal)
+                assert modal._watch_dirs == []
+
+                # Enabling autostart with empty watch list surfaces inline warning
+                modal.query_one("#chk-daemon-autostart", Checkbox).value = True
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+
+                warn_lbl = modal.query_one("#lbl-daemon-warning", Static)
+                status_lbl = modal.query_one("#lbl-daemon-status", Static)
+                assert not warn_lbl.has_class("hidden")
+                assert status_lbl.has_class("hidden")
+                warn_text = str(warn_lbl.render())
+                assert "daemon start --all" in warn_text
+                assert "daemon run-all" in warn_text
+
+                # Selecting schedule with empty watch list also surfaces inline warning
+                modal.query_one("#select-daemon-schedule", Select).value = "hourly"
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+
+                assert not warn_lbl.has_class("hidden")
+                assert status_lbl.has_class("hidden")
+                sched_warn_text = str(warn_lbl.render())
+                assert "daemon start --all" in sched_warn_text
+                assert "daemon run-all" in sched_warn_text
+
+    asyncio.run(_run_warnings_with_folders())
+    asyncio.run(_run_empty_watch_list())

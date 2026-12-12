@@ -177,6 +177,14 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         margin-top: 0;
         width: 100%;
     }
+    .daemon-warning {
+        color: $warning;
+        border: solid $warning;
+        padding: 0 1;
+        margin-top: 0;
+        width: 100%;
+        height: auto;
+    }
     .daemon-status {
         color: $success;
         margin-top: 0;
@@ -362,6 +370,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Display or hide inline validation/IPC error text."""
         if message:
             self._set_status("")
+            self._set_warning("")
         with contextlib.suppress(NoMatches, LookupError, AttributeError):
             lbl = self.query_one("#lbl-daemon-error", Static)
             lbl.update(message)
@@ -372,8 +381,25 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if message:
             self.announce(message, priority="assertive")
 
+    def _set_warning(self, message: str) -> None:
+        """Display or hide the inline amber warning banner."""
+        if message:
+            self._set_status("")
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            lbl = self.query_one("#lbl-daemon-warning", Static)
+            lbl.update(message)
+            if message:
+                lbl.remove_class("hidden")
+                lbl.scroll_visible(animate=False)
+            else:
+                lbl.add_class("hidden")
+        if message:
+            self.announce(message, priority="assertive")
+
     def _set_status(self, message: str) -> None:
         """Display or hide inline success/status confirmation text."""
+        if message:
+            self._set_warning("")
         with contextlib.suppress(NoMatches, LookupError, AttributeError):
             lbl = self.query_one("#lbl-daemon-status", Static)
             lbl.update(message)
@@ -554,6 +580,12 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "",
                     id="lbl-daemon-error",
                     classes="daemon-error hidden",
+                    markup=False,
+                )
+                yield Static(
+                    "",
+                    id="lbl-daemon-warning",
+                    classes="daemon-warning hidden",
                     markup=False,
                 )
                 yield Static(
@@ -1469,6 +1501,15 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Stop all running background watchers."""
         await self._run_batch_control("stop", "Stop All")
 
+    @staticmethod
+    def _empty_watch_list_notice() -> str:
+        """Return inline warning text explaining that empty WATCH_DIRECTORIES has no automation targets."""
+        return (
+            "No watched folders are configured in WATCH_DIRECTORIES; "
+            "daemon start --all and daemon run-all will have no target folders "
+            "until a directory is added."
+        )
+
     @on(Checkbox.Changed, "#chk-daemon-autostart")
     async def on_autostart_toggled(self, event: Checkbox.Changed) -> None:
         """Enable or disable user-level OS login autostart when checkbox changes."""
@@ -1478,7 +1519,9 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if desired == self._applied_autostart:
             return
         self._set_error("")
+        self._set_warning("")
         self._set_status("")
+        empty_watch_list = desired and not self._watch_dirs
         busy_msg = (
             "Enabling OS login autostart..."
             if desired
@@ -1507,11 +1550,36 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if self.is_mounted:
                 self._sync_lifecycle_buttons()
 
+        warnings = [
+            str(w).strip() for w in (res.get("warnings") or []) if str(w).strip()
+        ]
+        registered = res.get("registered", not warnings)
+        if warnings or registered is False:
+            detail = (
+                "; ".join(warnings) if warnings else "OS registration did not complete"
+            )
+            if desired:
+                warn_msg = (
+                    f"Warning: OS login autostart file written, but OS registration failed ({detail}). "
+                    "Automation will not run until OS registration succeeds."
+                )
+            else:
+                warn_msg = (
+                    f"Warning: OS login autostart disabled with notices ({detail})."
+                )
+            if empty_watch_list:
+                warn_msg = f"{warn_msg} {self._empty_watch_list_notice()}"
+            self._set_warning(warn_msg)
+            return
+
         msg = (
             f"Enabled OS login autostart ({res.get('backend', 'os')})."
             if self._applied_autostart
             else "Disabled OS login autostart."
         )
+        if empty_watch_list:
+            self._set_warning(f"Warning: {msg} {self._empty_watch_list_notice()}")
+            return
         self._set_status(msg)
         self.announce(msg, priority="assertive")
 
@@ -1524,7 +1592,9 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if val == self._applied_schedule:
             return
         self._set_error("")
+        self._set_warning("")
         self._set_status("")
+        empty_watch_list = val != "off" and not self._watch_dirs
         busy_msg = (
             "Clearing scheduled sweep..."
             if val == "off"
@@ -1538,7 +1608,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 banner_selector="#lbl-daemon-busy",
             ):
                 if val == "off":
-                    await asyncio.to_thread(clear_schedule)
+                    res = await asyncio.to_thread(clear_schedule)
                     self._applied_schedule = "off"
                     msg = "Cleared OS scheduled sweep."
                 else:
@@ -1556,6 +1626,31 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if self.is_mounted:
                 self._sync_lifecycle_buttons()
 
+        warnings = [
+            str(w).strip() for w in (res.get("warnings") or []) if str(w).strip()
+        ]
+        registered = res.get("registered", not warnings)
+        if warnings or registered is False:
+            detail = (
+                "; ".join(warnings) if warnings else "OS registration did not complete"
+            )
+            if val != "off":
+                warn_msg = (
+                    f"Warning: Scheduled sweep file written, but OS registration failed ({detail}). "
+                    "Automation will not run until OS registration succeeds."
+                )
+            else:
+                warn_msg = (
+                    f"Warning: OS scheduled sweep cleared with notices ({detail})."
+                )
+            if empty_watch_list:
+                warn_msg = f"{warn_msg} {self._empty_watch_list_notice()}"
+            self._set_warning(warn_msg)
+            return
+
+        if empty_watch_list:
+            self._set_warning(f"Warning: {msg} {self._empty_watch_list_notice()}")
+            return
         self._set_status(msg)
         self.announce(msg, priority="assertive")
 

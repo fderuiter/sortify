@@ -1649,6 +1649,9 @@ def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
         print(f"  Queue Depth: {res.get('queue_depth')}")
         print(f"  Queue Full: {res.get('queue_full')}")
         print(f"  Uptime: {res.get('uptime_seconds')}s")
+        last_error = res.get("last_error")
+        if last_error:
+            print(f"  Last Error: {last_error}")
     elif action == "metrics":
         print("Daemon Metrics:")
         print(f"  Events Enqueued: {res.get('events_enqueued')}")
@@ -1656,6 +1659,26 @@ def _print_daemon_control_result(action: str, res: dict[str, Any]) -> None:
         print(f"  Queue Depth: {res.get('queue_depth')}")
         print(f"  Active Workers: {res.get('active_workers')}")
         print(f"  Uptime: {res.get('uptime_seconds')}s")
+    elif action == "events":
+        events = res.get("events") or []
+        if not events:
+            print("No recent daemon events.")
+            return
+        total_buffered = res.get("total_buffered", len(events))
+        print(f"Recent Daemon Events ({len(events)} of {total_buffered} buffered):")
+        for entry in events:
+            if not isinstance(entry, dict):
+                continue
+            ts = str(entry.get("timestamp", "") or "")
+            outcome = str(entry.get("outcome", "unknown") or "unknown").upper()
+            fp = str(entry.get("file_path", "") or "")
+            reason = str(entry.get("reason", "") or "")
+            parts = [f"[{ts}] {outcome}" if ts else outcome]
+            if fp:
+                parts.append(fp)
+            if reason:
+                parts.append(reason)
+            print(f"  {' | '.join(parts)}")
     elif action == "pause":
         print(f"Daemon paused successfully ({res.get('message')}).")
     elif action == "resume":
@@ -1755,6 +1778,26 @@ def _print_schedule_result(subaction: str, res: dict[str, Any]) -> None:
         print(f"  Warning: {warn}", file=sys.stderr)
 
 
+def _persist_watch_directory_entry(
+    validated_dir: str,
+    settings: AppSettings,
+) -> tuple[bool, list[str]]:
+    """Add validated_dir to settings.WATCH_DIRECTORIES deduplicated and flush if changed."""
+    from app.core.daemon import resolve_watch_directories
+    from app.core.ipc import normalize_watch_path
+
+    norm_dir = normalize_watch_path(validated_dir)
+    norm_key = os.path.normcase(norm_dir)
+    current = resolve_watch_directories(settings)
+    if any(os.path.normcase(p) == norm_key for p in current):
+        return False, current
+    updated = [*current, norm_dir]
+    settings.WATCH_DIRECTORIES = updated
+    if hasattr(settings, "flush") and callable(settings.flush):
+        settings.flush()
+    return True, updated
+
+
 def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     """Launch or send control commands to persistent directory-watching daemon."""
     import asyncio
@@ -1764,13 +1807,18 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 
     from app.core.daemon import (
         control_all_daemons,
+        resolve_watch_directories,
         run_all_watch_directories,
         spawn_detached_daemon,
         start_all_daemons,
         start_daemon,
         validate_watch_directory,
     )
-    from app.core.ipc import DaemonIPCClient, list_active_daemons
+    from app.core.ipc import (
+        DaemonIPCClient,
+        list_active_daemons,
+        normalize_watch_path,
+    )
     from app.core.os_scheduler import (
         clear_schedule,
         disable_autostart,
@@ -1791,7 +1839,9 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         "resume",
         "health",
         "metrics",
+        "events",
         "list",
+        "watch",
         "run-all",
         "autostart",
         "schedule",
@@ -1821,6 +1871,123 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         return
 
     action = str(first_arg)
+
+    if action == "watch":
+        subaction = str(positional_dir or "").strip().lower()
+        if subaction not in {"list", "add", "remove"}:
+            emit_cli_error(
+                "Error: 'daemon watch' requires one of: list, add, remove.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+        if subaction == "list":
+            watch_dirs = resolve_watch_directories(settings)
+            if json_output:
+                sys.stdout.write(
+                    json.dumps(
+                        _serialize_json_payload(
+                            {
+                                "action": "watch",
+                                "subaction": "list",
+                                "watch_directories": watch_dirs,
+                                "count": len(watch_dirs),
+                            }
+                        ),
+                        indent=2,
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
+                return
+            if not watch_dirs:
+                print("No watched directories configured in WATCH_DIRECTORIES.")
+                return
+            print(f"Configured Watched Directories ({len(watch_dirs)}):")
+            for entry in watch_dirs:
+                print(f"  {entry}")
+            return
+
+        raw_dir = str(extra_value or target_flag or "").strip()
+        if not raw_dir:
+            emit_cli_error(
+                f"Error: 'daemon watch {subaction}' requires a target directory.",
+                json_mode=json_output,
+                exit_code=1,
+            )
+            return
+
+        if subaction == "add":
+            try:
+                validated_dir = validate_watch_directory(raw_dir, settings)
+                added, updated = _persist_watch_directory_entry(validated_dir, settings)
+            except (ValueError, OSError, RuntimeError) as err:
+                emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
+                return
+            norm_dir = normalize_watch_path(validated_dir)
+            if json_output:
+                sys.stdout.write(
+                    json.dumps(
+                        _serialize_json_payload(
+                            {
+                                "action": "watch",
+                                "subaction": "add",
+                                "directory": norm_dir,
+                                "added": added,
+                                "watch_directories": updated,
+                                "count": len(updated),
+                            }
+                        ),
+                        indent=2,
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
+                return
+            if added:
+                print(f"Added watched directory: {norm_dir}")
+            else:
+                print(f"Watched directory already configured: {norm_dir}")
+            return
+
+        # subaction == "remove"
+        norm_dir = normalize_watch_path(raw_dir)
+        norm_key = os.path.normcase(norm_dir)
+        current = resolve_watch_directories(settings)
+        updated = [p for p in current if os.path.normcase(p) != norm_key]
+        removed = len(updated) != len(current)
+        if removed:
+            try:
+                settings.WATCH_DIRECTORIES = updated
+                if hasattr(settings, "flush") and callable(settings.flush):
+                    settings.flush()
+            except (ValueError, OSError, RuntimeError) as err:
+                emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
+                return
+        if json_output:
+            sys.stdout.write(
+                json.dumps(
+                    _serialize_json_payload(
+                        {
+                            "action": "watch",
+                            "subaction": "remove",
+                            "directory": norm_dir,
+                            "removed": removed,
+                            "watch_directories": updated,
+                            "count": len(updated),
+                        }
+                    ),
+                    indent=2,
+                )
+                + "\n"
+            )
+            sys.stdout.flush()
+            return
+        if removed:
+            print(f"Removed watched directory: {norm_dir}")
+        else:
+            print(f"Watched directory not configured: {norm_dir}")
+        return
 
     if action == "autostart":
         subaction = str(positional_dir or "").strip().lower()
@@ -2027,6 +2194,17 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             )
             return
 
+        if not bool(getattr(args, "no_save", False)):
+            try:
+                _persist_watch_directory_entry(validated_dir, settings)
+            except (ValueError, OSError, RuntimeError) as err:
+                emit_cli_error(
+                    f"Error: Failed to persist watched directory: {err}",
+                    json_mode=json_output,
+                    exit_code=1,
+                )
+                return
+
         ignored_flags = collect_non_daemon_override_flags(args)
         if ignored_flags:
             joined = ", ".join(ignored_flags)
@@ -2070,6 +2248,8 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 
         try:
             forwarded = _collect_daemon_forward_args(args)
+            if "--no-save" not in forwarded:
+                forwarded = [*forwarded, "--no-save"]
             started_info = spawn_detached_daemon(
                 validated_dir, settings, extra_args=forwarded
             )
@@ -2094,6 +2274,23 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 
     is_watch = bool(getattr(args, "watch", False))
 
+    events_limit: int | None = None
+    if action == "events":
+        raw_limit = getattr(args, "limit", None)
+        if raw_limit is not None:
+            if (
+                isinstance(raw_limit, bool)
+                or not isinstance(raw_limit, int)
+                or raw_limit < 0
+            ):
+                emit_cli_error(
+                    "Error: '--limit' must be a non-negative integer.",
+                    json_mode=json_output,
+                    exit_code=1,
+                )
+                return
+            events_limit = raw_limit
+
     if explicit_dir:
         target_paths = [Path(os.path.expanduser(explicit_dir)).resolve()]
     else:
@@ -2107,7 +2304,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             return
         if len(active) == 1:
             target_paths = [Path(str(active[0]["base_dir"]))]
-        elif action in {"status", "health", "metrics"} and not is_watch:
+        elif action in {"status", "health", "metrics", "events"} and not is_watch:
             target_paths = [Path(str(entry["base_dir"])) for entry in active]
         else:
             active_dirs = ", ".join(str(entry["base_dir"]) for entry in active)
@@ -2153,10 +2350,17 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 print("\nStopped watch monitoring.")
             sys.exit(0)
 
+    rpc_method = "recent_events" if action == "events" else action
+    rpc_params: dict[str, Any] | None = (
+        {"limit": events_limit}
+        if action == "events" and events_limit is not None
+        else None
+    )
+
     try:
         if len(target_paths) == 1:
             client = DaemonIPCClient(str(target_paths[0]))
-            res = asyncio.run(client.send_command(action))
+            res = asyncio.run(client.send_command(rpc_method, params=rpc_params))
             if json_output:
                 sys.stdout.write(
                     json.dumps(_serialize_json_payload(res), indent=2) + "\n"
@@ -2168,7 +2372,9 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             results: list[dict[str, Any]] = []
             for tp in target_paths:
                 client = DaemonIPCClient(str(tp))
-                results.append(asyncio.run(client.send_command(action)))
+                results.append(
+                    asyncio.run(client.send_command(rpc_method, params=rpc_params))
+                )
             if json_output:
                 sys.stdout.write(
                     json.dumps(
@@ -2806,19 +3012,19 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         "action",
         nargs="?",
         default=None,
-        help="Action (start, stop, status, pause, resume, health, metrics, list, run-all, autostart, schedule)",
+        help="Action (start, stop, status, pause, resume, health, metrics, events, list, watch, run-all, autostart, schedule)",
     )
     parser_daemon.add_argument(
         "directory",
         nargs="?",
         default=None,
-        help="Directory to watch/control, or subaction for autostart (enable|disable|status) / schedule (set|clear|status)",
+        help="Directory to watch/control, or subaction for watch (list|add|remove) / autostart (enable|disable|status) / schedule (set|clear|status)",
     )
     parser_daemon.add_argument(
         "value",
         nargs="?",
         default=None,
-        help="Optional subcommand value (e.g., schedule interval: every-30m, hourly, daily, weekly)",
+        help="Optional subcommand value (e.g., target directory for watch add/remove, or schedule interval: every-30m, hourly, daily, weekly)",
     )
     parser_daemon.add_argument(
         "--target",
@@ -2835,6 +3041,18 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         "--foreground",
         action="store_true",
         help="Run daemon in the foreground instead of detaching into the background",
+    )
+    parser_daemon.add_argument(
+        "--no-save",
+        action="store_true",
+        default=False,
+        help="Do not save the started directory to WATCH_DIRECTORIES during 'daemon start'",
+    )
+    parser_daemon.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Maximum number of recent daemon activity events to return for 'daemon events'",
     )
     parser_daemon.add_argument(
         "--watch",

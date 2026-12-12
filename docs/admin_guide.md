@@ -937,18 +937,22 @@ usage: smart-autosorter daemon [-h]
                                [--no-contextual-renaming]
                                [--export-report EXPORT_REPORT]
                                [--report-format {html,json}] [--target TARGET]
-                               [--all] [--foreground] [--watch] [--dry-run]
+                               [--all] [--foreground] [--no-save]
+                               [--limit LIMIT] [--watch] [--dry-run]
                                [--flush-trash] [--time TIME] [--day DAY]
                                [--backend {auto,systemd,xdg}]
                                [action] [directory] [value]
 
 positional arguments:
   action                Action (start, stop, status, pause, resume, health,
-                        metrics, list, run-all, autostart, schedule)
-  directory             Directory to watch/control, or subaction for autostart
-                        (enable|disable|status) / schedule (set|clear|status)
-  value                 Optional subcommand value (e.g., schedule interval:
-                        every-30m, hourly, daily, weekly)
+                        metrics, events, list, watch, run-all, autostart,
+                        schedule)
+  directory             Directory to watch/control, or subaction for watch
+                        (list|add|remove) / autostart (enable|disable|status)
+                        / schedule (set|clear|status)
+  value                 Optional subcommand value (e.g., target directory for
+                        watch add/remove, or schedule interval: every-30m,
+                        hourly, daily, weekly)
 
 options:
   -h, --help            show this help message and exit
@@ -1014,6 +1018,10 @@ options:
                         WATCH_DIRECTORIES / active daemons
   --foreground          Run daemon in the foreground instead of detaching into
                         the background
+  --no-save             Do not save the started directory to WATCH_DIRECTORIES
+                        during 'daemon start'
+  --limit LIMIT         Maximum number of recent daemon activity events to
+                        return for 'daemon events'
   --watch               Continuously monitor status telemetry in real time
   --dry-run             Preview daemon run-all sweep without executing file
                         moves

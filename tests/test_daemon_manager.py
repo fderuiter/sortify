@@ -1910,8 +1910,12 @@ def test_handle_daemon_command_forwards_hierarchy_and_renaming_without_mutating_
     for flag in expected_absent:
         assert flag not in extra
 
-    # Persisted settings.json on disk must remain unmodified.
-    assert json.loads(settings_path.read_text(encoding="utf-8")) == initial_disk
+    # Transient CLI overrides must not mutate persisted override keys on disk,
+    # while WATCH_DIRECTORIES persists the started directory by default.
+    on_disk = json.loads(settings_path.read_text(encoding="utf-8"))
+    for key, val in initial_disk.items():
+        assert on_disk[key] == val
+    assert on_disk["WATCH_DIRECTORIES"] == [str(watch_dir.resolve())]
 
 
 @pytest.mark.parametrize(
@@ -2116,3 +2120,255 @@ def test_daemon_start_warns_on_non_daemon_report_flags(
     assert "--export-report" not in captured_extra_args[0]
     assert "--report-format" not in captured_extra_args[0]
     assert "--preserve-hierarchy" in captured_extra_args[0]
+
+
+def test_cli_daemon_watch_add_list_remove_and_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI daemon watch supports list, add (validated & deduplicated), remove, --json, and emit_cli_error."""
+    from app.main import build_parser, handle_daemon_command
+
+    d1 = tmp_path / "folder_a"
+    d2 = tmp_path / "folder_b"
+    d1.mkdir()
+    d2.mkdir()
+    missing_dir = tmp_path / "does_not_exist"
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text("{}", encoding="utf-8")
+    settings = AppSettings(str(settings_path))
+    parser = build_parser()
+
+    # Empty list (plain text)
+    handle_daemon_command(parser.parse_args(["daemon", "watch", "list"]), settings)
+    assert "No watched directories" in capsys.readouterr().out
+
+    # Add d1 (JSON)
+    handle_daemon_command(
+        parser.parse_args(["daemon", "watch", "add", str(d1), "--json"]), settings
+    )
+    add1 = json.loads(capsys.readouterr().out)
+    assert add1["added"] is True
+    assert add1["watch_directories"] == [str(d1.resolve())]
+    assert add1["count"] == 1
+
+    # Duplicate add of d1 is idempotent
+    handle_daemon_command(
+        parser.parse_args(["daemon", "watch", "add", str(d1), "--json"]), settings
+    )
+    add1_dup = json.loads(capsys.readouterr().out)
+    assert add1_dup["added"] is False
+    assert add1_dup["watch_directories"] == [str(d1.resolve())]
+
+    # Add d2 (plain text)
+    handle_daemon_command(
+        parser.parse_args(["daemon", "watch", "add", str(d2)]), settings
+    )
+    assert f"Added watched directory: {d2.resolve()}" in capsys.readouterr().out
+
+    # List returns both persisted entries
+    reloaded = AppSettings(str(settings_path))
+    handle_daemon_command(
+        parser.parse_args(["daemon", "watch", "list", "--json"]), reloaded
+    )
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["watch_directories"] == [str(d1.resolve()), str(d2.resolve())]
+    assert listed["count"] == 2
+
+    # Remove d1 (JSON)
+    handle_daemon_command(
+        parser.parse_args(["daemon", "watch", "remove", str(d1), "--json"]), reloaded
+    )
+    removed = json.loads(capsys.readouterr().out)
+    assert removed["removed"] is True
+    assert removed["watch_directories"] == [str(d2.resolve())]
+
+    # Invalid directory fails via emit_cli_error
+    with pytest.raises(SystemExit) as exc_info:
+        handle_daemon_command(
+            parser.parse_args(["daemon", "watch", "add", str(missing_dir), "--json"]),
+            reloaded,
+        )
+    assert exc_info.value.code == 1
+    err_payload = json.loads(capsys.readouterr().out)
+    assert err_payload["status"] == "error"
+
+
+def test_cli_daemon_start_persists_watch_dir_and_respects_no_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """daemon start <dir> persists WATCH_DIRECTORIES by default and skips persistence with --no-save."""
+    from app.main import build_parser, handle_daemon_command
+
+    d1 = tmp_path / "save_default"
+    d2 = tmp_path / "skip_save"
+    d1.mkdir()
+    d2.mkdir()
+    settings_path = tmp_path / "settings.json"
+    initial = {"PRESERVE_HIERARCHY": False}
+    settings_path.write_text(json.dumps(initial), encoding="utf-8")
+
+    def _fake_spawn(
+        target_dir: str,
+        _settings: object = None,
+        *,
+        extra_args: list[str] | None = None,
+        startup_timeout: float = 10.0,
+    ) -> dict[str, object]:
+        _ = (extra_args, startup_timeout)
+        return {
+            "status": "started",
+            "pid": 61234,
+            "base_dir": target_dir,
+            "socket_path": "/tmp/fake.sock",
+        }
+
+    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+    parser = build_parser()
+
+    # --no-save leaves settings.json untouched
+    s_nosave = AppSettings(str(settings_path))
+    handle_daemon_command(
+        parser.parse_args(["daemon", "start", str(d2), "--no-save"]), s_nosave
+    )
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == initial
+
+    # Default daemon start persists d1 to WATCH_DIRECTORIES
+    s_default = AppSettings(str(settings_path))
+    handle_daemon_command(parser.parse_args(["daemon", "start", str(d1)]), s_default)
+    persisted = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert persisted["WATCH_DIRECTORIES"] == [str(d1.resolve())]
+
+
+def test_cli_daemon_health_prints_last_error_and_preserves_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """daemon health prints Last Error when degraded and preserves last_error in --json mode."""
+    from app.main import build_parser, handle_daemon_command
+
+    watch_dir = tmp_path / "degraded_dir"
+    watch_dir.mkdir()
+    settings = AppSettings(str(tmp_path / "settings.json"))
+    parser = build_parser()
+
+    degraded_payload: dict[str, object] = {
+        "status": "degraded",
+        "uptime_seconds": 42.5,
+        "queue_full": False,
+        "queue_depth": 2,
+        "pid": 4821,
+        "last_error": "Permission denied sorting archive.zip",
+    }
+
+    async def _fake_send(
+        self: DaemonIPCClient,
+        method: str,
+        params: dict | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, object]:
+        _ = (self, params, timeout)
+        assert method == "health"
+        return degraded_payload
+
+    monkeypatch.setattr(DaemonIPCClient, "send_command", _fake_send)
+
+    # Plain text includes Last Error line
+    handle_daemon_command(
+        parser.parse_args(["daemon", "health", str(watch_dir)]), settings
+    )
+    plain_out = capsys.readouterr().out
+    assert "Health Status: DEGRADED" in plain_out
+    assert "Last Error: Permission denied sorting archive.zip" in plain_out
+
+    # --json preserves last_error and all existing keys
+    handle_daemon_command(
+        parser.parse_args(["daemon", "health", str(watch_dir), "--json"]), settings
+    )
+    json_out = json.loads(capsys.readouterr().out)
+    assert json_out == degraded_payload
+
+
+def test_cli_daemon_events_limit_plain_and_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """daemon events --limit calls recent_events RPC and formats plain text and --json output."""
+    from app.main import build_parser, handle_daemon_command
+
+    watch_dir = tmp_path / "events_dir"
+    watch_dir.mkdir()
+    settings = AppSettings(str(tmp_path / "settings.json"))
+    parser = build_parser()
+
+    recorded_calls: list[tuple[str, dict | None]] = []
+    sample_payload: dict[str, object] = {
+        "events": [
+            {
+                "timestamp": "2026-12-11T14:22:09+00:00",
+                "outcome": "failed",
+                "file_path": "/tmp/archive.zip",
+                "reason": "watchdog: Permission denied",
+            },
+            {
+                "timestamp": "2026-12-11T14:22:08+00:00",
+                "outcome": "triaged",
+                "file_path": "/tmp/invoice.pdf",
+                "reason": "watchdog: Moved 1 file",
+            },
+        ],
+        "count": 2,
+        "total_buffered": 12,
+        "capacity": 50,
+    }
+
+    async def _fake_send(
+        self: DaemonIPCClient,
+        method: str,
+        params: dict | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, object]:
+        _ = (self, timeout)
+        recorded_calls.append((method, params))
+        return sample_payload
+
+    monkeypatch.setattr(DaemonIPCClient, "send_command", _fake_send)
+
+    # Plain text with --limit 10
+    handle_daemon_command(
+        parser.parse_args(["daemon", "events", str(watch_dir), "--limit", "10"]),
+        settings,
+    )
+    plain_out = capsys.readouterr().out
+    assert recorded_calls[-1] == ("recent_events", {"limit": 10})
+    assert "2026-12-11T14:22:09+00:00" in plain_out
+    assert "FAILED" in plain_out
+    assert "/tmp/archive.zip" in plain_out
+    assert "watchdog: Permission denied" in plain_out
+
+    # JSON with --limit 2
+    handle_daemon_command(
+        parser.parse_args(
+            ["daemon", "events", str(watch_dir), "--limit", "2", "--json"]
+        ),
+        settings,
+    )
+    json_out = json.loads(capsys.readouterr().out)
+    assert recorded_calls[-1] == ("recent_events", {"limit": 2})
+    assert json_out == sample_payload
+
+    # Negative --limit exits with CLI error
+    with pytest.raises(SystemExit) as exc_info:
+        handle_daemon_command(
+            parser.parse_args(
+                ["daemon", "events", str(watch_dir), "--limit", "-1", "--json"]
+            ),
+            settings,
+        )
+    assert exc_info.value.code == 1
+    err_out = json.loads(capsys.readouterr().out)
+    assert err_out["status"] == "error"

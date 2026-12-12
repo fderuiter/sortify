@@ -568,6 +568,7 @@ def enable_autostart(
         return {
             "status": "enabled",
             "enabled": True,
+            "registered": not warnings,
             "platform": plat,
             "backend": "launchd",
             "path": str(plist_path),
@@ -597,6 +598,7 @@ def enable_autostart(
         return {
             "status": "enabled",
             "enabled": True,
+            "registered": not warnings,
             "platform": plat,
             "backend": "task_scheduler",
             "task_name": WINDOWS_AUTOSTART_TASK,
@@ -625,6 +627,7 @@ def enable_autostart(
         return {
             "status": "enabled",
             "enabled": True,
+            "registered": not warnings,
             "platform": plat,
             "backend": "systemd",
             "path": str(unit_path),
@@ -638,6 +641,7 @@ def enable_autostart(
     return {
         "status": "enabled",
         "enabled": True,
+        "registered": not warnings,
         "platform": plat,
         "backend": "xdg",
         "path": str(desktop_path),
@@ -884,6 +888,7 @@ def set_schedule(
         return {
             "status": "scheduled",
             "enabled": True,
+            "registered": not warnings,
             "interval": norm_interval,
             "time": norm_time,
             "day": norm_day,
@@ -923,6 +928,7 @@ def set_schedule(
         return {
             "status": "scheduled",
             "enabled": True,
+            "registered": not warnings,
             "interval": norm_interval,
             "time": norm_time,
             "day": norm_day,
@@ -960,6 +966,7 @@ def set_schedule(
     return {
         "status": "scheduled",
         "enabled": True,
+        "registered": not warnings,
         "interval": norm_interval,
         "time": norm_time,
         "day": norm_day,
