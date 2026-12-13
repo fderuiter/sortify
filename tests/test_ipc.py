@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from unittest import mock
@@ -696,7 +697,8 @@ async def test_ipc_client_missing_unix_socket_raises_without_os_path_exists(tmp_
         ),
     ):
         with pytest.raises(
-            RuntimeError, match=f"Socket file '{missing_sock}' does not exist."
+            RuntimeError,
+            match=re.escape(f"Socket file '{missing_sock}' does not exist."),
         ):
             await client.send_command("status")
     assert client._prefetched_pid_info is None

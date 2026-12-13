@@ -105,6 +105,18 @@ def test_validate_url_success_head(mock_urlopen):
     assert is_critical is False
 
 
+def test_validate_url_bypasses_corp_internal_placeholder():
+    from scripts.validate_links import DEFAULT_BYPASS_DOMAINS
+
+    success, msg, is_critical = validate_url(
+        "https://models.corp.internal/.../onnx/model.onnx",
+        DEFAULT_BYPASS_DOMAINS,
+    )
+    assert success is True
+    assert "Bypassed" in msg
+    assert is_critical is False
+
+
 @patch("urllib.request.urlopen")
 def test_validate_url_success_get_fallback(mock_urlopen):
     # First HEAD request fails with 403

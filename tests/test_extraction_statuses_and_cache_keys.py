@@ -251,6 +251,20 @@ def test_audio_extractor_missing_whisper_reports_missing_cli_not_127(tmp_path):
     assert "not found" in res_127
     assert "code 127" not in res_127
 
+    # macOS darwin branch must also raise FileNotFoundError before sandbox-exec exits 71
+    from app.core import env_helper
+
+    with (
+        patch.object(env_helper.sys, "platform", "darwin"),
+        patch.object(env_helper, "SANDBOX_SUPPORTED", True),
+        pytest.raises(FileNotFoundError),
+    ):
+        env_helper._prepare_background_process(
+            ["definitely_nonexistent_whisper_bin_xyz", "-f", str(wav_file)],
+            sandbox=True,
+            kwargs={},
+        )
+
 
 # ---------------------------------------------------------------------------
 # Requirement 4: EasyOCR and Whisper readiness in registry, CLI, and modal

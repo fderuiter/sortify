@@ -27,8 +27,10 @@ async def _wait_for_playground_mounted(
     """Wait until SamplePlaygroundModal is active and its DOM widgets are mounted."""
     for _ in range(max_steps):
         await pilot.pause(0.05)
-        if isinstance(app.screen, SamplePlaygroundModal) and app.screen.query(
-            "#chk-playground-stage-disabled"
+        if (
+            isinstance(app.screen, SamplePlaygroundModal)
+            and app.screen.query("#chk-playground-stage-disabled")
+            and app.screen.query("#btn-commit-playground")
         ):
             return app.screen
     assert isinstance(app.screen, SamplePlaygroundModal)
@@ -212,10 +214,7 @@ def test_sample_playground_syncs_packs_and_folder_with_wizard_without_stale_over
             # Set target folder in wizard and launch playground
             wizard.query_one("#input-dir", Input).value = chosen_ws
             wizard.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
-
-            assert isinstance(app.screen, SamplePlaygroundModal)
-            pg = app.screen
+            pg = await _wait_for_playground_mounted(app, pilot)
             pg.query_one("#chk-playground-pack-legal_contracts", Checkbox).value = True
             pg.query_one("#chk-playground-pack-office_hr", Checkbox).value = True
             await pilot.pause(0.05)
@@ -503,10 +502,7 @@ def test_sample_playground_commit_isolates_non_empty_folder_and_reuses_existing(
 
             wizard.query_one("#input-dir", Input).value = str(user_dir)
             wizard.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
-
-            assert isinstance(app.screen, SamplePlaygroundModal)
-            pg = app.screen
+            pg = await _wait_for_playground_mounted(app, pilot)
             pg.query_one("#btn-commit-playground", Button).press()
             await pilot.pause(0.1)
 
@@ -525,9 +521,8 @@ def test_sample_playground_commit_isolates_non_empty_folder_and_reuses_existing(
             # Re-committing against the same non-empty folder reuses existing sample folder safely
             wizard.query_one("#input-dir", Input).value = str(user_dir)
             wizard.query_one("#btn-open-playground", Button).press()
-            await pilot.pause(0.1)
-            assert isinstance(app.screen, SamplePlaygroundModal)
-            app.screen.query_one("#btn-commit-playground", Button).press()
+            pg = await _wait_for_playground_mounted(app, pilot)
+            pg.query_one("#btn-commit-playground", Button).press()
             await pilot.pause(0.1)
             assert app.base_dir == expected_sample_dir
             assert not (user_dir / "demo_finance.txt").exists()

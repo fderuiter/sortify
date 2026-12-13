@@ -20,6 +20,7 @@ DEFAULT_BYPASS_DOMAINS = {
     "example.org",
     "example.net",
     "proxy.example.com",
+    "corp.internal",
     "test-proxy",
     "initial-proxy",
     "bypassed.com",

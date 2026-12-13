@@ -252,10 +252,14 @@ def test_raw_hex_open_latency_and_zero_c_stderr(tmp_path):
 
     assert stderr_capture.read_bytes() == b""
     median_ms = statistics.median(timings_ms)
-    # Raw hex skips 256,000 PBKDF2 iterations (~430ms); allow small headroom if branch coverage tracing is active.
-    limit_ms = (
-        15.0 if os.environ.get("COV_CORE_SOURCE") or sys.gettrace() is not None else 2.0
-    )
+    # Raw hex skips 256,000 PBKDF2 iterations (~430ms); allow small headroom for
+    # branch coverage tracing and Windows NTFS file-open overhead.
+    if os.environ.get("COV_CORE_SOURCE") or sys.gettrace() is not None:
+        limit_ms = 15.0
+    elif sys.platform == "win32":
+        limit_ms = 10.0
+    else:
+        limit_ms = 2.0
     assert median_ms < limit_ms, (
         f"Median raw-hex open took {median_ms:.2f}ms (timings={timings_ms})"
     )

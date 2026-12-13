@@ -581,10 +581,10 @@ def get_subprocess_startupinfo():
 
 
 def _ensure_sandbox_executable(cmd: Any, env: dict[str, str] | None = None) -> None:
-    """Verify the target command exists before wrapping in Linux ``unshare`` + ``sh``.
+    """Verify the target command exists before wrapping in Linux ``unshare`` + ``sh`` or macOS ``sandbox-exec``.
 
     Raises ``FileNotFoundError`` matching un-sandboxed ``subprocess.Popen``
-    semantics so missing binaries do not silently exit with shell code 127.
+    semantics so missing binaries do not silently exit with shell code 127 or sandbox-exec code 71.
     """
     if not cmd:
         return
@@ -626,6 +626,7 @@ def _prepare_background_process(
                 "--",
             ] + list(cmd)
         elif sys.platform == "darwin":
+            _ensure_sandbox_executable(cmd, prepared_kwargs["env"])
             cmd = ["sandbox-exec", "-p", MACOS_SANDBOX_PROFILE] + list(cmd)
         elif sys.platform == "win32":
             use_restricted_popen = True

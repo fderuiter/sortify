@@ -592,7 +592,11 @@ def test_required_ci_gate_depends_on_all_upstream_jobs_and_fails_closed():
     assert job.get("runs-on") == "ubuntu-latest"
     assert job.get("if") == "${{ always() }}"
 
-    expected_upstream = set(PARALLEL_CI_JOBS) | {"changes", "coverage-gate"}
+    expected_upstream = set(PARALLEL_CI_JOBS) | {
+        "changes",
+        "coverage-gate",
+        "cross-os-smoke",
+    }
     assert _needs_set(job) == expected_upstream
     assert _ubuntu_latest_allocations(jobs) == 11
     assert [
@@ -2207,6 +2211,7 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
     expected_job_suffixes = {
         ("ci.yml", "static-checks"): {"dev", "dev-docs"},
         ("ci.yml", "build-and-test"): {"dev"},
+        ("ci.yml", "cross-os-smoke"): {"dev"},
         ("ci.yml", "coverage-gate"): {"dev"},
         ("ci.yml", "build-lite-executable"): {"build"},
         ("ci.yml", "heavy-tests"): {"ml"},
@@ -3539,6 +3544,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
             "changes": {"result": "success"},
             "static-checks": {"result": "success"},
             "build-and-test": {"result": "skipped"},
+            "cross-os-smoke": {"result": "skipped"},
             "coverage-gate": {"result": "skipped"},
             "build-lite-executable": {"result": "skipped"},
             "heavy-tests": {"result": "skipped"},
@@ -3559,6 +3565,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
             "changes": {"result": "success"},
             "static-checks": {"result": "success"},
             "build-and-test": {"result": "skipped"},
+            "cross-os-smoke": {"result": "skipped"},
             "coverage-gate": {"result": "skipped"},
             "build-lite-executable": {"result": "success"},
             "heavy-tests": {"result": "skipped"},
@@ -3573,6 +3580,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
     )
     assert rc != 0
     assert "build-and-test: skipped" in out
+    assert "cross-os-smoke: skipped" in out
 
     # 3. Any failure or skipped static-checks fails closed
     rc, out = _run_gate(
@@ -3580,6 +3588,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
             "changes": {"result": "success"},
             "static-checks": {"result": "skipped"},
             "build-and-test": {"result": "success"},
+            "cross-os-smoke": {"result": "success"},
             "coverage-gate": {"result": "success"},
             "build-lite-executable": {"result": "success"},
             "heavy-tests": {"result": "success"},
@@ -3600,6 +3609,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
         {
             "changes": {"result": "success"},
             "static-checks": {"result": "success"},
+            "cross-os-smoke": {"result": "success"},
             "coverage-gate": {"result": "success"},
             "build-lite-executable": {"result": "success"},
             "heavy-tests": {"result": "success"},
@@ -3626,6 +3636,7 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
             "changes": {"result": "failure"},
             "static-checks": {"result": "success"},
             "build-and-test": {"result": "skipped"},
+            "cross-os-smoke": {"result": "skipped"},
             "coverage-gate": {"result": "skipped"},
             "build-lite-executable": {"result": "skipped"},
             "heavy-tests": {"result": "skipped"},
@@ -3641,3 +3652,179 @@ def test_required_ci_gate_script_allows_intentional_skips_and_fails_closed() -> 
     assert rc != 0
     assert "changes: failure" in out
     assert "build-and-test: skipped" in out
+
+
+def test_ci_cross_os_smoke_job_gates_prs_on_windows_and_macos() -> None:
+    """Verify ci.yml defines cross-os-smoke on windows-latest and macos-latest and wires it into required-ci."""
+    workflow = _load_ci_workflow()
+    jobs = workflow.get("jobs") or {}
+    assert "cross-os-smoke" in jobs, "Missing 'cross-os-smoke' job in ci.yml"
+
+    job = jobs["cross-os-smoke"]
+    assert _needs_set(job) == {"changes"}
+    assert job.get("if") == "needs.changes.outputs.run_tests == 'true'"
+    assert job.get("runs-on") == "${{ matrix.os }}"
+    assert job.get("permissions") == {"contents": "read"}
+    assert job.get("timeout-minutes") is not None
+
+    strategy = job.get("strategy") or {}
+    assert strategy.get("fail-fast") is False
+    assert (strategy.get("matrix") or {}).get("os") == [
+        "windows-latest",
+        "macos-latest",
+    ]
+
+    steps = job.get("steps") or []
+    test_step = next(
+        (s for s in steps if s.get("name") == "Cross-Platform Smoke Tests"), None
+    )
+    assert test_step is not None
+    run_cmd = test_step.get("run", "")
+    assert 'pytest_with_failure_dump.py -m "cross_platform and not slow"' in run_cmd
+    assert "-n auto tests/" in run_cmd
+
+    fail_upload = next(
+        (s for s in steps if "actions/upload-artifact@" in s.get("uses", "")), None
+    )
+    assert fail_upload is not None
+    assert fail_upload.get("if") == "failure()"
+    fail_with = fail_upload.get("with") or {}
+    assert fail_with.get("path") == "pytest_failures.txt"
+    assert fail_with.get("retention-days") == 7
+
+    req_job = jobs["required-ci"]
+    assert "cross-os-smoke" in _needs_set(req_job)
+
+
+def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) -> None:
+    """Verify maintenance.yml captures link-audit logs and manages deduplicated nightly triage issues."""
+    import json
+
+    path = Path(".github/workflows/maintenance.yml")
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    jobs = workflow.get("jobs") or {}
+
+    link_job = jobs["link-audit"]
+    assert link_job.get("permissions") == {"contents": "read"}
+    link_steps = link_job.get("steps") or []
+    link_run_step = next(
+        (s for s in link_steps if "scripts/validate_links.py" in s.get("run", "")),
+        None,
+    )
+    assert link_run_step is not None
+    assert "set -o pipefail" in link_run_step.get("run", "")
+    assert "tee link_audit.log" in link_run_step.get("run", "")
+
+    link_upload = next(
+        (s for s in link_steps if "actions/upload-artifact@" in s.get("uses", "")),
+        None,
+    )
+    assert link_upload is not None
+    assert link_upload.get("if") == "failure()"
+    assert (link_upload.get("with") or {}).get("name") == "link-audit-failure-log"
+    assert (link_upload.get("with") or {}).get("path") == "link_audit.log"
+    assert (link_upload.get("with") or {}).get("retention-days") == 7
+
+    assert "report-nightly-failures" in jobs
+    rep_job = jobs["report-nightly-failures"]
+    assert rep_job.get("runs-on") == "ubuntu-latest"
+    assert rep_job.get("timeout-minutes") is not None
+    assert rep_job.get("permissions") == {"issues": "write"}
+    assert _needs_set(rep_job) == {"cross-os-tests", "link-audit"}
+    rep_if = str(rep_job.get("if") or "")
+    assert "always()" in rep_if
+    assert "needs.cross-os-tests.result != 'skipped'" in rep_if
+    assert "needs.link-audit.result != 'skipped'" in rep_if
+
+    rep_steps = rep_job.get("steps") or []
+    assert not any("actions/checkout@" in s.get("uses", "") for s in rep_steps)
+    assert not any("setup-python-uv" in s.get("uses", "") for s in rep_steps)
+    script_step = next(
+        (s for s in rep_steps if "actions/github-script@" in s.get("uses", "")), None
+    )
+    assert script_step is not None
+    script = (script_step.get("with") or {}).get("script", "")
+    assert "${{" not in script
+    assert "<!-- nightly-cross-os-triage -->" in script
+    assert "<!-- nightly-link-audit-triage -->" in script
+
+    node = shutil.which("node")
+    if node is None:
+        return
+
+    log_dir = tmp_path / "nightly-artifacts" / "link-audit"
+    log_dir.mkdir(parents=True)
+    (log_dir / "link_audit.log").write_text(
+        "[FAIL] https://broken.test\n", encoding="utf-8"
+    )
+
+    def _run_reporter(
+        env_overrides: dict[str, str], initial_issues: list[dict]
+    ) -> dict:
+        harness = (
+            "const state = { issues: "
+            + json.dumps(initial_issues)
+            + ", actions: [] };\n"
+            "const core = { info: () => {}, setFailed: (m) => { state.actions.push({op:'fail', m}); } };\n"
+            "const context = { serverUrl: 'https://github.com', repo: { owner: 'fderuiter', repo: 'sortify' }, runId: 999 };\n"
+            "const github = {\n"
+            "  paginate: async () => state.issues,\n"
+            "  rest: { issues: {\n"
+            "    listForRepo: async () => ({ data: state.issues }),\n"
+            "    create: async (p) => { const n = 100 + state.issues.length; state.actions.push({op:'create', ...p}); return { data: { number: n } }; },\n"
+            "    update: async (p) => { state.actions.push({op:'update', ...p}); return { data: p }; },\n"
+            "    createComment: async (p) => { state.actions.push({op:'comment', ...p}); return { data: p }; },\n"
+            "  } },\n"
+            "};\n"
+            "(async () => {\n"
+            f"{script}\n"
+            "  console.log(JSON.stringify(state.actions));\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        proc = subprocess.run(
+            [node, "-e", harness],
+            cwd=tmp_path,
+            env={**os.environ, **env_overrides},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    # 1. Failure opens deduplicated triage issue with marker and log excerpt
+    actions = _run_reporter(
+        {
+            "CROSS_OS_RESULT": "skipped",
+            "LINK_AUDIT_RESULT": "failure",
+            "WORKFLOW_REF": "refs/heads/main",
+            "WORKFLOW_EVENT": "schedule",
+            "WORKFLOW_SHA": "abcdef1234567890",
+        },
+        [],
+    )
+    assert len(actions) == 1
+    assert actions[0]["op"] == "create"
+    assert "<!-- nightly-link-audit-triage -->" in actions[0]["body"]
+    assert "[FAIL] https://broken.test" in actions[0]["body"]
+
+    # 2. Subsequent passing run on main posts recovery comment and closes issue
+    actions_recover = _run_reporter(
+        {
+            "CROSS_OS_RESULT": "skipped",
+            "LINK_AUDIT_RESULT": "success",
+            "WORKFLOW_REF": "refs/heads/main",
+            "WORKFLOW_EVENT": "schedule",
+            "WORKFLOW_SHA": "1234567890abcdef",
+        },
+        [
+            {
+                "number": 42,
+                "title": "[Nightly] Live external link audit failed",
+                "body": "<!-- nightly-link-audit-triage -->\nfailed",
+            }
+        ],
+    )
+    assert [a["op"] for a in actions_recover] == ["comment", "update"]
+    assert actions_recover[1]["issue_number"] == 42
+    assert actions_recover[1]["state"] == "closed"

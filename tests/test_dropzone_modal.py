@@ -716,7 +716,7 @@ async def test_dropzone_nested_folder_routes_to_selected_destination(
         dropzone.query_one("#input-drop-paths", Input).focus()
         await pilot.pause()
         dropzone.on_paste(Paste(text=str(incoming)))
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not dropzone._staging_active)
 
         assert len(dropzone.staged_items) == 2
         assert all(
