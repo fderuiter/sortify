@@ -486,6 +486,103 @@ def test_preset_nonexistent_directory_error(tmp_path, monkeypatch):
 
 
 @pytest.mark.xdist_group(name="cli_subcommands")
+def test_preset_demo_sort_tui_passes_resolved_directory(tmp_path, monkeypatch):
+    """Test sort --preset demo --tui resolves the demo workspace before launching TUI."""
+    demo_dir = tmp_path / "sandbox" / "demo_workspace"
+    create_sample_corpus(demo_dir)
+    monkeypatch.chdir(tmp_path)
+
+    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+        code, stdout, stderr = run_cli(
+            ["sort", "--preset", "demo", "--tui", "--duplicates", "review"]
+        )
+    assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
+    mock_run_tui.assert_called_once()
+    assert Path(mock_run_tui.call_args.args[1]).resolve() == demo_dir.resolve()
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_preset_downloads_scan_interactive_passes_resolved_directory(
+    tmp_path, monkeypatch
+):
+    """Test scan --preset downloads --interactive passes resolved ~/Downloads to run_tui."""
+    fake_home = tmp_path / "user_home"
+    downloads_dir = fake_home / "Downloads"
+    create_sample_corpus(downloads_dir)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+        code, stdout, stderr = run_cli(
+            ["scan", "--preset", "downloads", "--interactive"]
+        )
+    assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
+    mock_run_tui.assert_called_once()
+    assert Path(mock_run_tui.call_args.args[1]).resolve() == downloads_dir.resolve()
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+@pytest.mark.parametrize("subcommand", ["sort", "scan"])
+def test_bare_subcommand_tui_passes_none_without_prompting(subcommand):
+    """Bare sort --tui and scan --tui launch TUI with initial_dir=None in non-TTY mode."""
+    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+        code, stdout, stderr = run_cli([subcommand, "--tui"])
+    assert code == 0, f"Expected exit code 0, got {code}. Stderr: {stderr}"
+    mock_run_tui.assert_called_once()
+    assert mock_run_tui.call_args.args[1] is None
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_preset_nonexistent_directory_with_tui_exits_before_launch(
+    tmp_path, monkeypatch
+):
+    """Missing preset directory with --tui exits with code 1 and does not launch TUI."""
+    fake_home = tmp_path / "missing_home"
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+        code, stdout, stderr = run_cli(["scan", "--preset", "downloads", "--tui"])
+    assert code == 1
+    assert "does not exist" in stderr
+    mock_run_tui.assert_not_called()
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_preset_and_directory_conflict_rejected(tmp_path, monkeypatch):
+    """Combining positional directory and --preset fails with exit code 1 in text, JSON, and TUI modes."""
+    explicit_dir = tmp_path / "explicit_workspace"
+    explicit_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    # Text mode (headless)
+    code_txt, _out_txt, err_txt = run_cli(
+        ["sort", str(explicit_dir), "--preset", "demo"]
+    )
+    assert code_txt == 1
+    assert "--preset demo" in err_txt
+    assert not (tmp_path / "sandbox" / "demo_workspace").exists()
+
+    # JSON mode (headless)
+    code_json, out_json, _err_json = run_cli(
+        ["scan", str(explicit_dir), "--preset", "demo", "--json"]
+    )
+    assert code_json == 1
+    payload = json.loads(out_json)
+    assert payload["status"] == "error"
+    assert "--preset demo" in payload["message"]
+    assert not (tmp_path / "sandbox" / "demo_workspace").exists()
+
+    # TUI mode
+    with mock_non_interactive_stdin(), patch("app.ui.tui.run_tui") as mock_run_tui:
+        code_tui, _out_tui, err_tui = run_cli(
+            ["sort", str(explicit_dir), "--preset", "demo", "--tui"]
+        )
+    assert code_tui == 1
+    assert "--preset demo" in err_tui
+    mock_run_tui.assert_not_called()
+    assert not (tmp_path / "sandbox" / "demo_workspace").exists()
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
 def test_undo_subcommand_list_and_rollback(tmp_path, monkeypatch):
     """Test undo --list and undo --latest / --session-id commands."""
     app_dir = tmp_path / "app_dir"

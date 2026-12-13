@@ -1050,13 +1050,13 @@ def test_tui_jev_partial_metadata(temp_workspace):
     asyncio.run(_test())
 
 
-def test_main_cli_interactive_subcommand_flags():
+def test_main_cli_interactive_subcommand_flags(tmp_path):
     """Verify smart-autosorter sort <dir> --interactive and --tui launch run_tui."""
     from app.main import main
 
     for flag in ["--tui", "--interactive"]:
         with (
-            patch("sys.argv", ["smart-autosorter", "sort", "/tmp/testdir", flag]),
+            patch("sys.argv", ["smart-autosorter", "sort", str(tmp_path), flag]),
             patch("app.ui.tui.run_tui") as mock_run_tui,
         ):
             try:

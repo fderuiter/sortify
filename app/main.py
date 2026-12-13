@@ -719,6 +719,11 @@ def resolve_preset_and_directory(
     preset = getattr(args, "preset", None)
     directory = getattr(args, "directory", None)
 
+    if preset and directory:
+        raise ValueError(
+            f"Cannot specify both target directory '{directory}' and '--preset {preset}'."
+        )
+
     if preset:
         preset_str = str(preset).lower()
         if preset_str == "demo":
@@ -1030,25 +1035,37 @@ def _prepare_cli_target_directory(
                     file=sys.stderr,
                 )
 
-    _maybe_launch_tui(args, settings, getattr(args, "directory", None))
+    is_json = bool(getattr(args, "json", False))
+
+    def _resolve_and_validate_target() -> Path:
+        try:
+            resolved = resolve_preset_and_directory(args, settings)
+        except ValueError as err:
+            emit_cli_error(
+                f"Error: {err}",
+                json_mode=is_json,
+                exit_code=1,
+            )
+
+        if not resolved.exists() or not resolved.is_dir():
+            emit_cli_error(
+                f"Error: Target directory '{resolved}' does not exist or is not a directory.",
+                json_mode=is_json,
+                exit_code=1,
+            )
+        return resolved
+
+    if getattr(args, "tui", False) or getattr(args, "interactive", False):
+        has_explicit_target = bool(
+            getattr(args, "preset", None) or getattr(args, "directory", None)
+        )
+        tui_initial_dir = (
+            str(_resolve_and_validate_target()) if has_explicit_target else None
+        )
+        _maybe_launch_tui(args, settings, tui_initial_dir)
+
     _validate_headless_duplicate_mode(args, settings)
-
-    is_json = getattr(args, "json", False)
-    try:
-        target_path = resolve_preset_and_directory(args, settings)
-    except ValueError as err:
-        emit_cli_error(
-            f"Error: {err}",
-            json_mode=is_json,
-            exit_code=1,
-        )
-
-    if not target_path.exists() or not target_path.is_dir():
-        emit_cli_error(
-            f"Error: Target directory '{target_path}' does not exist or is not a directory.",
-            json_mode=is_json,
-            exit_code=1,
-        )
+    target_path = _resolve_and_validate_target()
 
     if block_project_root:
         from app.core.scanner import ScanFilter
