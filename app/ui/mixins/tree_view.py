@@ -5,6 +5,7 @@ import os
 import posixpath
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -157,12 +158,16 @@ def _file_matches_tree_query(query: str, file_ctx: Mapping[str, Any]) -> bool:
     return any(_clause_matches_file(clause, file_ctx) for clause in clauses)
 
 
-def _collect_visual_selected_file_ids(host: TUIHostProtocol) -> set[int]:
+def _collect_visual_selected_file_ids(
+    host: TUIHostProtocol,
+    matching_ids: set[int] | None = None,
+    query: str | None = None,
+) -> set[int]:
     """Collect ``id(file_info)`` for files spanned by ``host.visual_selected_nodes``."""
     ids: set[int] = set()
     if not getattr(host, "visual_select_active", False):
         return ids
-    query = host._get_current_search_query()
+    eff_query = host._get_current_search_query() if query is None else query
     for node in getattr(host, "visual_selected_nodes", ()) or ():
         data = getattr(node, "data", None)
         if not isinstance(data, dict):
@@ -177,7 +182,8 @@ def _collect_visual_selected_file_ids(host: TUIHostProtocol) -> set[int]:
                 for fi in host._collect_visible_file_nodes_from_dict(
                     info_dict,
                     current_folder=str(data.get("folder") or ""),
-                    query=query,
+                    query=eff_query,
+                    matching_ids=matching_ids,
                 ):
                     ids.add(id(fi))
     return ids
@@ -239,6 +245,24 @@ class PathLookupIndex(NamedTuple):
             or self._matches_path(target_path)
             or self._matches_node(filepath, key)
         )
+
+
+@dataclass(slots=True)
+class _TreeRenderContext:
+    """Stateless per-render invariants and precomputed folder/file metadata."""
+
+    crit_lookup: PathLookupIndex
+    warn_lookup: PathLookupIndex
+    col_lookup: PathLookupIndex
+    invalid_locks: dict[str, Any]
+    visual_file_ids: set[int]
+    expansion_memory: dict[str, bool]
+    matching_ids: set[int] | None
+    folder_counts: dict[int, tuple[int, int, int]]
+    file_selection_ids: dict[int, str]
+    root_counts: tuple[int, int, int]
+    visible_counts: tuple[int, int]
+    all_files: list[dict[str, Any]]
 
 
 class TreeViewMixin:
@@ -816,6 +840,7 @@ class TreeViewMixin:
         invalid_locks: Mapping[str, Any],
         selected_set: set[str],
         excluded_set: set[str],
+        file_selection_ids: dict[int, str] | None = None,
     ) -> dict[str, Any]:
         """Build lowercased status, routing, extension, and badge tokens for search filtering."""
         filepath = TreeViewMixin._resolve_file_source_path(
@@ -840,7 +865,18 @@ class TreeViewMixin:
             or (self._ratings_cache.get(src_rel_lookup) if src_rel_lookup else None)
             or file_info.get("rating")
         )
-        path_id = resolve_file_selection_id(self, file_info, file_key, folder)
+        file_obj_id = id(file_info)
+        cached_pid = (
+            file_selection_ids.get(file_obj_id)
+            if file_selection_ids is not None
+            else None
+        )
+        if cached_pid is not None:
+            path_id = cached_pid
+        else:
+            path_id = resolve_file_selection_id(self, file_info, file_key, folder)
+            if file_selection_ids is not None:
+                file_selection_ids[file_obj_id] = path_id
         is_excluded = (
             bool(file_info.get("is_excluded", False))
             or file_info.get("is_checked") is False
@@ -957,6 +993,12 @@ class TreeViewMixin:
         plan_dict: dict[str, Any],
         query: str,
         current_folder: str = "",
+        *,
+        crit_lookup: PathLookupIndex | None = None,
+        warn_lookup: PathLookupIndex | None = None,
+        col_lookup: PathLookupIndex | None = None,
+        invalid_locks: Mapping[str, Any] | None = None,
+        file_selection_ids: dict[int, str] | None = None,
     ) -> set[int]:
         """Perform a single O(N) bottom-up pass returning a set of dictionary object IDs matching the query."""
         matching_ids: set[int] = set()
@@ -964,16 +1006,26 @@ class TreeViewMixin:
         if not clean_query or not isinstance(plan_dict, dict):
             return matching_ids
 
-        crit_lookup = self._build_path_lookup_index(
-            getattr(self, "critical_error_paths", set())
+        eff_crit = (
+            self._build_path_lookup_index(getattr(self, "critical_error_paths", set()))
+            if crit_lookup is None
+            else crit_lookup
         )
-        warn_lookup = self._build_path_lookup_index(
-            getattr(self, "warning_paths", set())
+        eff_warn = (
+            self._build_path_lookup_index(getattr(self, "warning_paths", set()))
+            if warn_lookup is None
+            else warn_lookup
         )
-        col_lookup = self._build_path_lookup_index(
-            getattr(self, "collision_paths", set())
+        eff_col = (
+            self._build_path_lookup_index(getattr(self, "collision_paths", set()))
+            if col_lookup is None
+            else col_lookup
         )
-        invalid_locks = TreeViewMixin._get_plan_invalid_locks(self)
+        eff_invalid_locks = (
+            TreeViewMixin._get_plan_invalid_locks(self)
+            if invalid_locks is None
+            else invalid_locks
+        )
         selected_set: set[str] = set(getattr(self, "selected_paths", None) or set())
         excluded_set: set[str] = set(getattr(self, "excluded_paths", None) or set())
         is_structured = _is_structured_tree_query(clean_query)
@@ -988,12 +1040,13 @@ class TreeViewMixin:
                             str(k),
                             v,
                             folder,
-                            crit_lookup=crit_lookup,
-                            warn_lookup=warn_lookup,
-                            col_lookup=col_lookup,
-                            invalid_locks=invalid_locks,
+                            crit_lookup=eff_crit,
+                            warn_lookup=eff_warn,
+                            col_lookup=eff_col,
+                            invalid_locks=eff_invalid_locks,
                             selected_set=selected_set,
                             excluded_set=excluded_set,
+                            file_selection_ids=file_selection_ids,
                         )
                         if _file_matches_tree_query(clean_query, file_ctx):
                             matching_ids.add(id(v))
@@ -1013,6 +1066,208 @@ class TreeViewMixin:
         _walk(plan_dict, current_folder)
         return matching_ids
 
+    def _precompute_tree_render_stats(
+        self: TUIHostProtocol,
+        plan_dict: dict[str, Any],
+        *,
+        current_folder: str = "",
+        query: str = "",
+        parent_folder_matches: bool = False,
+        matching_ids: set[int] | None = None,
+        visual_file_ids: set[int],
+        file_selection_ids: dict[int, str],
+    ) -> tuple[
+        dict[int, tuple[int, int, int]],
+        tuple[int, int, int],
+        tuple[int, int],
+        list[dict[str, Any]],
+    ]:
+        """Compute per-folder badge counts, root/visible totals, and enriched file metadata in one O(N + D) pass."""
+        folder_counts: dict[int, tuple[int, int, int]] = {}
+        all_files: list[dict[str, Any]] = []
+        selected_paths: set[str] = getattr(self, "selected_paths", None) or set()
+        excluded_paths: set[str] = getattr(self, "excluded_paths", None) or set()
+        ratings_cache = getattr(self, "_ratings_cache", None) or {}
+        is_structured = _is_structured_tree_query(query)
+        visible_total = 0
+        visible_included = 0
+
+        def _walk(
+            d: dict[str, Any],
+            folder: str,
+            parent_matches: bool,
+            branch_visible: bool,
+        ) -> tuple[int, int, int]:
+            nonlocal visible_total, visible_included
+            if not isinstance(d, dict):
+                return (0, 0, 0)
+            total = 0
+            selected = 0
+            included = 0
+            for k, v in d.items():
+                if not isinstance(v, dict):
+                    continue
+                if v.get("__type__") == "file":
+                    TreeViewMixin._enrich_file_info_in_place(self, v, str(k), folder)
+                    all_files.append(v)
+                    v_id = id(v)
+                    pid = file_selection_ids.get(v_id)
+                    if pid is None:
+                        pid = resolve_file_selection_id(
+                            self,
+                            v,
+                            str(v.get("key") or k),
+                            str(v.get("folder") or folder),
+                        )
+                        file_selection_ids[v_id] = pid
+                    raw_sp = v.get("source_path")
+                    src_rel_lookup = (
+                        str(raw_sp).split("::", 1)[-1].replace("\\", "/")
+                        if raw_sp
+                        else ""
+                    )
+                    filepath = str(v.get("filepath") or "")
+                    rating = (
+                        ratings_cache.get(filepath)
+                        or (
+                            ratings_cache.get(src_rel_lookup)
+                            if src_rel_lookup
+                            else None
+                        )
+                        or v.get("rating")
+                    )
+                    is_excl = (
+                        bool(v.get("is_excluded", False))
+                        or v.get("is_checked") is False
+                        or (pid in excluded_paths and "is_excluded" not in v)
+                        or str(rating or "").lower() == "negative"
+                    )
+                    total += 1
+                    if not is_excl:
+                        included += 1
+                    if pid in selected_paths or v_id in visual_file_ids:
+                        selected += 1
+                    if query and branch_visible:
+                        if parent_matches or (
+                            matching_ids is not None and v_id in matching_ids
+                        ):
+                            visible_total += 1
+                            if not is_excl:
+                                visible_included += 1
+                else:
+                    sub_folder = (Path(folder) / k).as_posix() if folder else k
+                    if query:
+                        folder_matches = not is_structured and (
+                            query in k.lower() or query in sub_folder.lower()
+                        )
+                        child_parent_matches = parent_matches or folder_matches
+                        child_branch_visible = branch_visible and (
+                            child_parent_matches
+                            or (matching_ids is not None and id(v) in matching_ids)
+                        )
+                    else:
+                        child_parent_matches = False
+                        child_branch_visible = True
+                    sub_total, sub_sel, sub_inc = _walk(
+                        v, sub_folder, child_parent_matches, child_branch_visible
+                    )
+                    folder_counts[id(v)] = (sub_total, sub_sel, sub_inc)
+                    total += sub_total
+                    selected += sub_sel
+                    included += sub_inc
+            return (total, selected, included)
+
+        root_counts = _walk(plan_dict, current_folder, parent_folder_matches, True)
+        if not query:
+            visible_total = root_counts[0]
+            visible_included = root_counts[2]
+        return (
+            folder_counts,
+            root_counts,
+            (visible_total, visible_included),
+            all_files,
+        )
+
+    def _create_render_context(
+        self: TUIHostProtocol,
+        node_dict: dict[str, Any],
+        *,
+        current_folder: str = "",
+        query: str = "",
+        parent_folder_matches: bool = False,
+        matching_ids: set[int] | None = None,
+        crit_index: tuple[set[str], set[str]] | None = None,
+        warn_index: tuple[set[str], set[str]] | None = None,
+        collision_index: tuple[set[str], set[str]] | None = None,
+    ) -> _TreeRenderContext:
+        """Build a stateless render-scoped context with precomputed invariants and counts."""
+        if not hasattr(self, "selected_paths") or self.selected_paths is None:
+            self.selected_paths = set()
+        if not hasattr(self, "excluded_paths") or self.excluded_paths is None:
+            self.excluded_paths = set()
+
+        crit_lookup = (
+            self._build_path_lookup_index(getattr(self, "critical_error_paths", set()))
+            if crit_index is None
+            else PathLookupIndex._coerce(crit_index)
+        )
+        warn_lookup = (
+            self._build_path_lookup_index(getattr(self, "warning_paths", set()))
+            if warn_index is None
+            else PathLookupIndex._coerce(warn_index)
+        )
+        col_lookup = (
+            self._build_path_lookup_index(getattr(self, "collision_paths", set()))
+            if collision_index is None
+            else PathLookupIndex._coerce(collision_index)
+        )
+        invalid_locks = TreeViewMixin._get_plan_invalid_locks(self)
+        file_selection_ids: dict[int, str] = {}
+
+        if query and matching_ids is None:
+            matching_ids = TreeViewMixin._build_matching_node_ids(
+                self,
+                node_dict,
+                query,
+                current_folder=current_folder,
+                crit_lookup=crit_lookup,
+                warn_lookup=warn_lookup,
+                col_lookup=col_lookup,
+                invalid_locks=invalid_locks,
+                file_selection_ids=file_selection_ids,
+            )
+
+        visual_file_ids = _collect_visual_selected_file_ids(
+            self, matching_ids=matching_ids, query=query
+        )
+        expansion_memory = getattr(self, "_tree_expansion_memory", {}) or {}
+        folder_counts, root_counts, visible_counts, all_files = (
+            TreeViewMixin._precompute_tree_render_stats(
+                self,
+                node_dict,
+                current_folder=current_folder,
+                query=query,
+                parent_folder_matches=parent_folder_matches,
+                matching_ids=matching_ids,
+                visual_file_ids=visual_file_ids,
+                file_selection_ids=file_selection_ids,
+            )
+        )
+        return _TreeRenderContext(
+            crit_lookup=crit_lookup,
+            warn_lookup=warn_lookup,
+            col_lookup=col_lookup,
+            invalid_locks=invalid_locks,
+            visual_file_ids=visual_file_ids,
+            expansion_memory=expansion_memory,
+            matching_ids=matching_ids,
+            folder_counts=folder_counts,
+            file_selection_ids=file_selection_ids,
+            root_counts=root_counts,
+            visible_counts=visible_counts,
+            all_files=all_files,
+        )
+
     def render_tree(self: TUIHostProtocol, search_query: str | None = None) -> None:
         """Render Textual Tree widget from in-memory plan structure without running validation worker."""
         try:
@@ -1030,6 +1285,7 @@ class TreeViewMixin:
 
             tree.reset("Proposed Organization Plan")
 
+            render_ctx: _TreeRenderContext | None = None
             if not self._has_file_nodes(self.plan) and not self._has_folder_nodes(
                 self.plan
             ):
@@ -1134,27 +1390,20 @@ class TreeViewMixin:
                         },
                     )
             else:
-                matching_ids = (
-                    self._build_matching_node_ids(self.plan, query) if query else None
+                render_ctx = TreeViewMixin._create_render_context(
+                    self, self.plan, current_folder="", query=query
                 )
-                crit_index = self._build_path_lookup_index(
-                    getattr(self, "critical_error_paths", set())
-                )
-                warn_index = self._build_path_lookup_index(
-                    getattr(self, "warning_paths", set())
-                )
-                collision_index = self._build_path_lookup_index(
-                    getattr(self, "collision_paths", set())
-                )
-                nodes_added = self._build_tree_nodes(
+                nodes_added = TreeViewMixin._build_tree_nodes(
+                    self,
                     self.plan,
                     tree.root,
                     current_folder="",
                     query=query,
-                    matching_ids=matching_ids,
-                    crit_index=crit_index,
-                    warn_index=warn_index,
-                    collision_index=collision_index,
+                    matching_ids=render_ctx.matching_ids,
+                    crit_index=render_ctx.crit_lookup,
+                    warn_index=render_ctx.warn_lookup,
+                    collision_index=render_ctx.col_lookup,
+                    render_ctx=render_ctx,
                 )
                 if query and nodes_added == 0:
                     tree.root.add_leaf(
@@ -1184,14 +1433,36 @@ class TreeViewMixin:
 
                 _record_snap(tree.root)
                 setattr(self, "_last_rendered_expansion_snapshot", snap)
-            self._update_tree_summary_strip()
+            if render_ctx is not None:
+                TreeViewMixin._update_tree_summary_strip(
+                    self,
+                    root_counts=render_ctx.root_counts,
+                    visual_file_ids=render_ctx.visual_file_ids,
+                    visible_counts=render_ctx.visible_counts,
+                    query=query,
+                )
+            else:
+                TreeViewMixin._update_tree_summary_strip(
+                    self,
+                    root_counts=(0, 0, 0),
+                    visual_file_ids=set(),
+                    visible_counts=(0, 0),
+                    query=query,
+                )
             active_node = getattr(self, "active_tree_node", None)
             if tree.cursor_node and tree.cursor_node.data:
                 self._update_inspector(tree.cursor_node, announce=False)
             elif active_node is not None and active_node.data:
                 self._update_inspector(active_node, announce=False)
             else:
-                self._update_inspector(None, announce=False)
+                TreeViewMixin._update_inspector(
+                    self,
+                    None,
+                    announce=False,
+                    _precollected_files=(
+                        render_ctx.all_files if render_ctx is not None else []
+                    ),
+                )
         except Exception as e:
             logger.error(f"Error rendering tree: {e}")
 
@@ -1318,36 +1589,32 @@ class TreeViewMixin:
         crit_index: tuple[set[str], set[str]] | None = None,
         warn_index: tuple[set[str], set[str]] | None = None,
         collision_index: tuple[set[str], set[str]] | None = None,
+        render_ctx: _TreeRenderContext | None = None,
     ) -> int:
         """Recursively build tree nodes, filtering by search query if specified. Returns count of nodes added."""
         added_count = 0
-        if query and matching_ids is None:
-            matching_ids = self._build_matching_node_ids(
-                node_dict, query, current_folder=current_folder
+        if render_ctx is None:
+            render_ctx = TreeViewMixin._create_render_context(
+                self,
+                node_dict,
+                current_folder=current_folder,
+                query=query,
+                parent_folder_matches=parent_folder_matches,
+                matching_ids=matching_ids,
+                crit_index=crit_index,
+                warn_index=warn_index,
+                collision_index=collision_index,
             )
 
-        crit_lookup = (
-            self._build_path_lookup_index(getattr(self, "critical_error_paths", set()))
-            if crit_index is None
-            else PathLookupIndex._coerce(crit_index)
-        )
-        warn_lookup = (
-            self._build_path_lookup_index(getattr(self, "warning_paths", set()))
-            if warn_index is None
-            else PathLookupIndex._coerce(warn_index)
-        )
-        col_lookup = (
-            self._build_path_lookup_index(getattr(self, "collision_paths", set()))
-            if collision_index is None
-            else PathLookupIndex._coerce(collision_index)
-        )
-        invalid_locks = TreeViewMixin._get_plan_invalid_locks(self)
-        if not hasattr(self, "selected_paths") or self.selected_paths is None:
-            self.selected_paths = set()
-        if not hasattr(self, "excluded_paths") or self.excluded_paths is None:
-            self.excluded_paths = set()
-        visual_file_ids = _collect_visual_selected_file_ids(self)
-        expansion_memory = getattr(self, "_tree_expansion_memory", {}) or {}
+        matching_ids = render_ctx.matching_ids
+        crit_lookup = render_ctx.crit_lookup
+        warn_lookup = render_ctx.warn_lookup
+        col_lookup = render_ctx.col_lookup
+        invalid_locks = render_ctx.invalid_locks
+        visual_file_ids = render_ctx.visual_file_ids
+        expansion_memory = render_ctx.expansion_memory
+        folder_counts = render_ctx.folder_counts
+        file_selection_ids = render_ctx.file_selection_ids
         is_structured = _is_structured_tree_query(query)
 
         for k, v in sorted(
@@ -1396,9 +1663,12 @@ class TreeViewMixin:
                     self, filepath, file_key, invalid_locks
                 )
 
-                path_id = resolve_file_selection_id(
-                    self, file_info, file_key, current_folder
-                )
+                path_id = file_selection_ids.get(id(file_info))
+                if path_id is None:
+                    path_id = resolve_file_selection_id(
+                        self, file_info, file_key, current_folder
+                    )
+                    file_selection_ids[id(file_info)] = path_id
                 explicit_excluded = file_info.get("is_excluded")
                 if explicit_excluded is True:
                     is_excluded = True
@@ -1544,38 +1814,15 @@ class TreeViewMixin:
                     "folder": sub_folder,
                     "info": v,
                 }
-                child_files = TreeViewMixin._collect_file_nodes_from_dict(
-                    self, v, current_folder=sub_folder
-                )
-                if child_files:
-                    sel_count = 0
-                    inc_count = 0
-                    for cf in child_files:
-                        cf_id = resolve_file_selection_id(
-                            self,
-                            cf,
-                            str(cf.get("key") or ""),
-                            str(cf.get("folder") or sub_folder),
-                        )
-                        cf_excl = (
-                            bool(cf.get("is_excluded", False))
-                            or cf.get("is_checked") is False
-                            or (
-                                cf_id in self.excluded_paths and "is_excluded" not in cf
-                            )
-                            or str(cf.get("rating") or "").lower() == "negative"
-                        )
-                        if not cf_excl:
-                            inc_count += 1
-                        if cf_id in self.selected_paths or id(cf) in visual_file_ids:
-                            sel_count += 1
-                    if sel_count == len(child_files):
+                total_files, sel_count, inc_count = folder_counts.get(id(v), (0, 0, 0))
+                if total_files > 0:
+                    if sel_count == total_files:
                         folder_sel = "[●]"
                     elif sel_count > 0:
                         folder_sel = "[◐]"
                     else:
                         folder_sel = "[ ]"
-                    if inc_count == len(child_files):
+                    if inc_count == total_files:
                         folder_inc = "[✓]"
                     elif inc_count > 0:
                         folder_inc = "[~]"
@@ -1599,7 +1846,8 @@ class TreeViewMixin:
                     data=node_data,
                     expand=expand_folder,
                 )
-                child_added = self._build_tree_nodes(
+                child_added = TreeViewMixin._build_tree_nodes(
+                    self,
                     v,
                     child_tree_node,
                     current_folder=sub_folder,
@@ -1609,13 +1857,18 @@ class TreeViewMixin:
                     crit_index=crit_lookup,
                     warn_index=warn_lookup,
                     collision_index=col_lookup,
+                    render_ctx=render_ctx,
                 )
                 added_count += 1 + child_added
 
         return added_count
 
     def _update_inspector(
-        self: TUIHostProtocol, node_or_data: Any = None, announce: bool = True
+        self: TUIHostProtocol,
+        node_or_data: Any = None,
+        announce: bool = True,
+        *,
+        _precollected_files: list[dict[str, Any]] | None = None,
     ) -> str:
         """Update and return formatted metadata text for the inspector panel and path comparison pane."""
         update_cta = getattr(self, "_update_onboarding_cta_visibility", None)
@@ -1652,14 +1905,17 @@ class TreeViewMixin:
             except Exception:
                 pass
             if path_comp_widget:
-                plan_dict = getattr(self, "plan", None)
-                all_files = (
-                    TreeViewMixin._collect_file_nodes_from_dict(
-                        self, plan_dict, current_folder=""
+                if _precollected_files is not None:
+                    all_files = _precollected_files
+                else:
+                    plan_dict = getattr(self, "plan", None)
+                    all_files = (
+                        TreeViewMixin._collect_file_nodes_from_dict(
+                            self, plan_dict, current_folder=""
+                        )
+                        if isinstance(plan_dict, dict) and plan_dict
+                        else []
                     )
-                    if isinstance(plan_dict, dict) and plan_dict
-                    else []
-                )
                 if all_files:
                     path_comp_widget.update(
                         format_folder_path_comparison(all_files, self.base_dir)
@@ -1845,65 +2101,41 @@ class TreeViewMixin:
                 return pl_diag
         return {}
 
-    def _update_tree_summary_strip(self: TUIHostProtocol) -> None:
+    def _update_tree_summary_strip(
+        self: TUIHostProtocol,
+        *,
+        root_counts: tuple[int, int, int] | None = None,
+        visual_file_ids: set[int] | None = None,
+        visible_counts: tuple[int, int] | None = None,
+        query: str | None = None,
+    ) -> None:
         """Update compact selection and plan inclusion summary strip above ``#plan-tree``."""
         summary_matches = self.query("#tree-summary-label")
         if not summary_matches:
             return
         lbl = summary_matches.first(Static)
         plan_dict = getattr(self, "plan", None)
-        all_files = (
-            TreeViewMixin._collect_file_nodes_from_dict(self, plan_dict)
-            if isinstance(plan_dict, dict) and plan_dict
-            else []
-        )
-        selected_set: set[str] = set(getattr(self, "selected_paths", None) or set())
         excluded_set: set[str] = set(getattr(self, "excluded_paths", None) or set())
-        visual_ids = _collect_visual_selected_file_ids(self)
 
-        total_count = len(all_files)
-        included_count = 0
-        selected_count = 0
-        for fi in all_files:
-            pid = resolve_file_selection_id(
-                self,
-                fi,
-                str(fi.get("key") or ""),
-                str(fi.get("folder") or ""),
-            )
-            is_excl = (
-                bool(fi.get("is_excluded", False))
-                or fi.get("is_checked") is False
-                or (pid in excluded_set and "is_excluded" not in fi)
-                or str(fi.get("rating") or "").lower() == "negative"
-            )
-            if not is_excl:
-                included_count += 1
-            if pid in selected_set or id(fi) in visual_ids:
-                selected_count += 1
-
-        md_skipped = 0
-        depth_note = ""
-        if total_count > 0:
-            scan_diag = self._get_active_scan_diagnostics()
-            md_skipped = int((scan_diag or {}).get("max_depth") or 0)
-            if md_skipped > 0:
-                md_word = "subfolder" if md_skipped == 1 else "subfolders"
-                depth_note = f" · {md_skipped} {md_word} skipped [D]"
-
-        avail_width = getattr(getattr(lbl, "region", None), "width", 0) or 0
-        query = self._get_current_search_query()
-        if query:
-            visible_files = (
-                TreeViewMixin._collect_visible_file_nodes_from_dict(
-                    self, plan_dict, query=query
-                )
+        if root_counts is not None:
+            total_count, selected_count, included_count = root_counts
+        else:
+            all_files = (
+                TreeViewMixin._collect_file_nodes_from_dict(self, plan_dict)
                 if isinstance(plan_dict, dict) and plan_dict
                 else []
             )
-            visible_count = len(visible_files)
-            visible_included_count = 0
-            for fi in visible_files:
+            selected_set: set[str] = set(getattr(self, "selected_paths", None) or set())
+            visual_ids = (
+                _collect_visual_selected_file_ids(self)
+                if visual_file_ids is None
+                else visual_file_ids
+            )
+
+            total_count = len(all_files)
+            included_count = 0
+            selected_count = 0
+            for fi in all_files:
                 pid = resolve_file_selection_id(
                     self,
                     fi,
@@ -1917,7 +2149,49 @@ class TreeViewMixin:
                     or str(fi.get("rating") or "").lower() == "negative"
                 )
                 if not is_excl:
-                    visible_included_count += 1
+                    included_count += 1
+                if pid in selected_set or id(fi) in visual_ids:
+                    selected_count += 1
+
+        md_skipped = 0
+        depth_note = ""
+        if total_count > 0:
+            scan_diag = self._get_active_scan_diagnostics()
+            md_skipped = int((scan_diag or {}).get("max_depth") or 0)
+            if md_skipped > 0:
+                md_word = "subfolder" if md_skipped == 1 else "subfolders"
+                depth_note = f" · {md_skipped} {md_word} skipped [D]"
+
+        avail_width = getattr(getattr(lbl, "region", None), "width", 0) or 0
+        eff_query = self._get_current_search_query() if query is None else query
+        if eff_query:
+            if visible_counts is not None:
+                visible_count, visible_included_count = visible_counts
+            else:
+                visible_files = (
+                    TreeViewMixin._collect_visible_file_nodes_from_dict(
+                        self, plan_dict, query=eff_query
+                    )
+                    if isinstance(plan_dict, dict) and plan_dict
+                    else []
+                )
+                visible_count = len(visible_files)
+                visible_included_count = 0
+                for fi in visible_files:
+                    pid = resolve_file_selection_id(
+                        self,
+                        fi,
+                        str(fi.get("key") or ""),
+                        str(fi.get("folder") or ""),
+                    )
+                    is_excl = (
+                        bool(fi.get("is_excluded", False))
+                        or fi.get("is_checked") is False
+                        or (pid in excluded_set and "is_excluded" not in fi)
+                        or str(fi.get("rating") or "").lower() == "negative"
+                    )
+                    if not is_excl:
+                        visible_included_count += 1
             summary_text = (
                 f"Sel: {selected_count} · "
                 f"Visible: {visible_count}/{total_count} ({visible_included_count} inc) · "

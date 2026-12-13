@@ -1449,3 +1449,321 @@ def test_status_bar_and_meta_details_preserve_literal_brackets_and_rich_labels(
             assert "[COLLISION: RENAME]" in svg_text
 
     asyncio.run(_test())
+
+
+def test_render_tree_precomputed_folder_badge_parity_nested_visual_and_search(
+    temp_workspace,
+):
+    """Verify folder badges, leaf state side effects, and summary strip stay exact across nested plans, visual folder selection, and search filters."""
+    from textual.widgets import Static
+
+    from app.ui.mixins.tree_view import resolve_file_selection_id
+
+    settings = AppSettings()
+    app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
+
+    fp_a1 = os.path.join(temp_workspace, "a1_match.pdf")
+    fp_a2 = os.path.join(temp_workspace, "a2_hidden.pdf")
+    fp_b1 = os.path.join(temp_workspace, "b1_match.pdf")
+    fp_b2 = os.path.join(temp_workspace, "b2_neg.pdf")
+    fp_c1 = os.path.join(temp_workspace, "c1_excl.pdf")
+    fp_c2 = os.path.join(temp_workspace, "c2_unchecked.pdf")
+
+    plan = {
+        "AllSelectedIncluded": {
+            "SubA": {
+                "a1_match.pdf": {"__type__": "file", "filepath": fp_a1},
+                "a2_hidden.pdf": {"__type__": "file", "filepath": fp_a2},
+            }
+        },
+        "MixedGroup": {
+            "SubB": {
+                "b1_match.pdf": {"__type__": "file", "filepath": fp_b1},
+                "b2_neg.pdf": {
+                    "__type__": "file",
+                    "filepath": fp_b2,
+                    "rating": "negative",
+                },
+            }
+        },
+        "AllExcluded": {
+            "SubC": {
+                "c1_excl.pdf": {
+                    "__type__": "file",
+                    "filepath": fp_c1,
+                    "is_excluded": True,
+                },
+                "c2_unchecked.pdf": {
+                    "__type__": "file",
+                    "filepath": fp_c2,
+                    "is_checked": False,
+                },
+            }
+        },
+        "EmptyFolder": {},
+    }
+
+    def _folder_labels(tree: Tree) -> dict[str, str]:
+        labels: dict[str, str] = {}
+
+        def _walk(node):
+            data = getattr(node, "data", None)
+            if isinstance(data, dict) and not data.get("is_file"):
+                labels[str(data.get("folder") or data.get("key"))] = str(node.label)
+            for child in node.children:
+                _walk(child)
+
+        _walk(tree.root)
+        return labels
+
+    async def _test():
+        async with app.run_test() as pilot:
+            app.plan = plan
+            pid_a1 = resolve_file_selection_id(app, {"filepath": fp_a1})
+            pid_a2 = resolve_file_selection_id(app, {"filepath": fp_a2})
+            pid_b1 = resolve_file_selection_id(app, {"filepath": fp_b1})
+            pid_b2 = resolve_file_selection_id(app, {"filepath": fp_b2})
+            app.selected_paths = {pid_a1, pid_a2, pid_b1}
+
+            # 1. Baseline nested render
+            app.render_tree(search_query="")
+            await pilot.pause(0.05)
+
+            tree = app.query_one("#plan-tree", Tree)
+            labels = _folder_labels(tree)
+            assert labels["AllSelectedIncluded"].startswith("[●] [✓] 📁 ")
+            assert labels["AllSelectedIncluded/SubA"].startswith("[●] [✓] 📁 ")
+            assert labels["MixedGroup"].startswith("[◐] [~] 📁 ")
+            assert labels["MixedGroup/SubB"].startswith("[◐] [~] 📁 ")
+            assert labels["AllExcluded"].startswith("[ ] [EXCLUDED] 📁 ")
+            assert labels["AllExcluded/SubC"].startswith("[ ] [EXCLUDED] 📁 ")
+            assert labels["EmptyFolder"] == "📁 EmptyFolder"
+
+            # Verify leaf state side effects for negative rating and excluded_paths
+            assert pid_b2 in app.excluded_paths
+            assert plan["MixedGroup"]["SubB"]["b2_neg.pdf"]["is_excluded"] is True
+            assert plan["MixedGroup"]["SubB"]["b2_neg.pdf"]["is_checked"] is False
+
+            summary_lbl = app.query_one("#tree-summary-label", Static)
+            assert "3 selected" in str(summary_lbl.render())
+            assert "3 of 6 included" in str(summary_lbl.render())
+
+            # 2. Active search hiding descendants must preserve full-subtree folder badges
+            app.render_tree(search_query="match")
+            await pilot.pause(0.05)
+
+            search_labels = _folder_labels(tree)
+            assert search_labels["AllSelectedIncluded"].startswith("[●] [✓] 📁 ")
+            assert search_labels["AllSelectedIncluded/SubA"].startswith("[●] [✓] 📁 ")
+            # b2_neg.pdf is hidden by "match", yet MixedGroup still counts both descendants -> [◐] [~]
+            assert search_labels["MixedGroup"].startswith("[◐] [~] 📁 ")
+            assert search_labels["MixedGroup/SubB"].startswith("[◐] [~] 📁 ")
+            assert "AllExcluded" not in search_labels
+            search_summary = str(summary_lbl.render())
+            assert "Visible: 2/6 (2 inc)" in search_summary
+            assert "Plan: 3/6 inc" in search_summary
+
+            # 3. Visual folder selection combined with active search
+            app.selected_paths = set()
+            app.render_tree(search_query="")
+            await pilot.pause(0.05)
+            mixed_node = next(
+                ch
+                for ch in tree.root.children
+                if isinstance(ch.data, dict) and ch.data.get("key") == "MixedGroup"
+            )
+            app.visual_select_active = True
+            app.visual_selected_nodes = [mixed_node]
+
+            app.render_tree(search_query="match")
+            await pilot.pause(0.05)
+            vis_labels = _folder_labels(tree)
+            # Only b1_match.pdf is visible under MixedGroup when searching "match", so 1 of 2 descendants is visually selected
+            assert vis_labels["MixedGroup"].startswith("[◐] [~] 📁 ")
+            assert vis_labels["MixedGroup/SubB"].startswith("[◐] [~] 📁 ")
+            assert vis_labels["AllSelectedIncluded"].startswith("[ ] [✓] 📁 ")
+            vis_summary = str(summary_lbl.render())
+            assert "Sel: 1" in vis_summary
+            assert "Visible: 2/6 (2 inc)" in vis_summary
+            assert "Plan: 3/6 inc" in vis_summary
+
+    asyncio.run(_test())
+
+
+def test_render_tree_bounded_helper_call_counts(temp_workspace):
+    """Assert render_tree bounds helper call counts in baseline and visual-folder+search modes."""
+    from unittest.mock import patch
+
+    from app.ui.mixins import tree_view as tv_mod
+    from app.ui.mixins.tree_view import TreeViewMixin
+
+    settings = AppSettings()
+    app = AutoSorterTUI(settings=settings, base_dir=temp_workspace)
+
+    plan: dict = {}
+    num_files = 0
+    for i in range(3):
+        lvl1 = plan.setdefault(f"Top_{i}", {})
+        for j in range(2):
+            lvl2 = lvl1.setdefault(f"Mid_{j}", {})
+            for k in range(2):
+                lvl3 = lvl2.setdefault(f"Leaf_{k}", {})
+                for f_idx in range(2):
+                    fname = f"{'match' if f_idx == 0 else 'other'}_{num_files}.pdf"
+                    lvl3[fname] = {
+                        "__type__": "file",
+                        "filepath": os.path.join(
+                            temp_workspace, f"Top_{i}", f"Mid_{j}", f"Leaf_{k}", fname
+                        ),
+                    }
+                    num_files += 1
+
+    orig_vis = tv_mod._collect_visual_selected_file_ids
+    orig_locks = TreeViewMixin._get_plan_invalid_locks
+    orig_match = TreeViewMixin._build_matching_node_ids
+    orig_collect = TreeViewMixin._collect_file_nodes_from_dict
+    orig_enrich = TreeViewMixin._enrich_file_info_in_place
+    orig_resolve = tv_mod.resolve_file_selection_id
+    orig_build = TreeViewMixin._build_tree_nodes
+
+    async def _test():
+        async with app.run_test() as pilot:
+            app.plan = plan
+            app.render_tree(search_query="")
+            await pilot.pause(0.05)
+
+            counts: dict[str, int] = {}
+            in_build_depth = 0
+            collect_during_build = 0
+
+            def _reset():
+                nonlocal collect_during_build
+                collect_during_build = 0
+                counts.clear()
+                for name in (
+                    "_collect_visual_selected_file_ids",
+                    "_get_plan_invalid_locks",
+                    "_build_matching_node_ids",
+                    "_collect_file_nodes_from_dict",
+                    "_enrich_file_info_in_place",
+                    "resolve_file_selection_id",
+                ):
+                    counts[name] = 0
+
+            def _wrap(name, fn):
+                def _inner(*args, **kwargs):
+                    nonlocal collect_during_build
+                    counts[name] += 1
+                    if name == "_collect_file_nodes_from_dict" and in_build_depth > 0:
+                        collect_during_build += 1
+                    return fn(*args, **kwargs)
+
+                return _inner
+
+            def _wrap_build(*args, **kwargs):
+                nonlocal in_build_depth
+                in_build_depth += 1
+                try:
+                    return orig_build(*args, **kwargs)
+                finally:
+                    in_build_depth -= 1
+
+            # 1. Baseline render_tree
+            _reset()
+            with (
+                patch.object(
+                    tv_mod,
+                    "_collect_visual_selected_file_ids",
+                    _wrap("_collect_visual_selected_file_ids", orig_vis),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_get_plan_invalid_locks",
+                    _wrap("_get_plan_invalid_locks", orig_locks),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_build_matching_node_ids",
+                    _wrap("_build_matching_node_ids", orig_match),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_collect_file_nodes_from_dict",
+                    _wrap("_collect_file_nodes_from_dict", orig_collect),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_enrich_file_info_in_place",
+                    _wrap("_enrich_file_info_in_place", orig_enrich),
+                ),
+                patch.object(
+                    tv_mod,
+                    "resolve_file_selection_id",
+                    _wrap("resolve_file_selection_id", orig_resolve),
+                ),
+                patch.object(TreeViewMixin, "_build_tree_nodes", _wrap_build),
+            ):
+                app.render_tree(search_query="")
+
+            assert counts["_collect_visual_selected_file_ids"] <= 1
+            assert counts["_get_plan_invalid_locks"] <= 1
+            assert counts["_build_matching_node_ids"] == 0
+            assert collect_during_build == 0
+            assert counts["_collect_file_nodes_from_dict"] == 0
+            assert counts["_enrich_file_info_in_place"] <= num_files
+            assert counts["resolve_file_selection_id"] <= num_files
+
+            # 2. Visual folder selection + active search
+            tree = app.query_one("#plan-tree", Tree)
+            top_folders = [
+                ch
+                for ch in tree.root.children
+                if isinstance(ch.data, dict) and not ch.data.get("is_file")
+            ]
+            assert len(top_folders) == 3
+            app.visual_select_active = True
+            app.visual_selected_nodes = top_folders
+
+            _reset()
+            with (
+                patch.object(
+                    tv_mod,
+                    "_collect_visual_selected_file_ids",
+                    _wrap("_collect_visual_selected_file_ids", orig_vis),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_get_plan_invalid_locks",
+                    _wrap("_get_plan_invalid_locks", orig_locks),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_build_matching_node_ids",
+                    _wrap("_build_matching_node_ids", orig_match),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_collect_file_nodes_from_dict",
+                    _wrap("_collect_file_nodes_from_dict", orig_collect),
+                ),
+                patch.object(
+                    TreeViewMixin,
+                    "_enrich_file_info_in_place",
+                    _wrap("_enrich_file_info_in_place", orig_enrich),
+                ),
+                patch.object(
+                    tv_mod,
+                    "resolve_file_selection_id",
+                    _wrap("resolve_file_selection_id", orig_resolve),
+                ),
+                patch.object(TreeViewMixin, "_build_tree_nodes", _wrap_build),
+            ):
+                app.render_tree(search_query="match")
+
+            assert counts["_collect_visual_selected_file_ids"] <= 1
+            assert counts["_get_plan_invalid_locks"] <= 1
+            assert counts["_build_matching_node_ids"] <= 1
+            assert collect_during_build == 0
+            assert counts["resolve_file_selection_id"] <= num_files
+
+    asyncio.run(_test())
