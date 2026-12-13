@@ -11,7 +11,13 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from app.core.db_conn import DB_ERRORS, get_db_connection
+from app.core.db_conn import (
+    DB_ERRORS,
+    get_db_connection,
+)
+from app.core.db_conn import (
+    filepath_where_clause as _filepath_where_clause,
+)
 from app.core.db_worker import DBWorker
 from app.core.migrations import Migration, add_missing_columns, migrate, table_columns
 
@@ -387,16 +393,6 @@ def _normalize_verified_target_folder(folder: str | None) -> str | None:
     if not stripped or stripped == ".":
         return None
     return norm
-
-
-def _filepath_where_clause(filepath: str) -> tuple[str, tuple[str, ...]]:
-    """Build a primary-key indexed SQLite WHERE clause for a normalized filepath."""
-    if "/" in filepath:
-        return (
-            "base_dir = ? AND filepath IN (?, ?)",
-            (filepath, filepath.replace("/", "\\")),
-        )
-    return "base_dir = ? AND filepath = ?", (filepath,)
 
 
 def _main_db_baseline(conn) -> None:
@@ -1880,17 +1876,13 @@ class Database:
         )
         if cursor.fetchone() is None:
             return
+        where_clause, fp_params = _filepath_where_clause(old_filepath)
         cursor = conn.execute(
-            "SELECT 1 FROM documents WHERE base_dir = ? AND filepath = ? LIMIT 1",
-            (base_dir, old_filepath),
+            f"SELECT 1 FROM documents WHERE {where_clause} LIMIT 1",
+            (base_dir, *fp_params),
         )
         if cursor.fetchone() is None:
-            cursor = conn.execute(
-                "SELECT 1 FROM documents WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ? LIMIT 1",
-                (base_dir, old_filepath),
-            )
-            if cursor.fetchone() is None:
-                return
+            return
         cursor = conn.execute(
             "SELECT 1 FROM tfidf_doc_terms WHERE base_dir = ? AND filepath = ? LIMIT 1",
             (base_dir, new_filepath),
@@ -2017,7 +2009,7 @@ class Database:
                     """,
                     (new_filepath, new_dir, base_dir, old_filepath),
                 )
-                if upd_cur.rowcount == 0:
+                if upd_cur.rowcount == 0 and "/" in old_filepath:
                     conn.execute(
                         """
                         UPDATE documents
@@ -2027,9 +2019,14 @@ class Database:
                                 ELSE ?
                             END,
                             user_verified_target_name = NULL
-                        WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
+                        WHERE base_dir = ? AND filepath = ?
                         """,
-                        (new_filepath, new_dir, base_dir, old_filepath),
+                        (
+                            new_filepath,
+                            new_dir,
+                            base_dir,
+                            old_filepath.replace("/", "\\"),
+                        ),
                     )
                 vt_row = conn.execute(
                     "SELECT user_verified_target_path FROM documents WHERE base_dir = ? AND filepath = ?",
@@ -2723,11 +2720,12 @@ class Database:
                         if f_hash is not None:
                             fps_by_hash[base_dir][f_hash].add(norm_fp)
 
-            remaining_paths = [
-                fp
-                for fp in all_paths_by_base.get(base_dir, ())
-                if fp not in doc_vt[base_dir]
-            ]
+            remaining_paths: list[str] = []
+            for fp in all_paths_by_base.get(base_dir, ()):
+                if fp not in doc_vt[base_dir]:
+                    remaining_paths.append(fp)
+                    if "/" in fp:
+                        remaining_paths.append(fp.replace("/", "\\"))
             if remaining_paths:
                 for chunk in _iter_chunks(remaining_paths, _SQLITE_IN_CHUNK_SIZE):
                     placeholders = ",".join(["?"] * len(chunk))
@@ -2737,6 +2735,12 @@ class Database:
                     )
                     for raw_fp, f_hash, vt in cursor.fetchall():
                         norm_fp = raw_fp.replace("\\", "/")
+                        if (
+                            norm_fp in raw_fp_in_db[base_dir]
+                            and raw_fp_in_db[base_dir][norm_fp] == norm_fp
+                            and raw_fp != norm_fp
+                        ):
+                            continue
                         doc_vt[base_dir][norm_fp] = vt
                         doc_hash[base_dir][norm_fp] = f_hash
                         raw_fp_in_db[base_dir][norm_fp] = raw_fp
@@ -2830,9 +2834,10 @@ class Database:
                 base_remove = db_tfidf_to_remove[base_dir]
 
                 if old_filepath not in base_vt:
+                    where_clause, fp_params = _filepath_where_clause(old_filepath)
                     bs_row = conn.execute(
-                        "SELECT filepath, file_hash, user_verified_target_path FROM documents WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ? LIMIT 1",
-                        (base_dir, old_filepath),
+                        f"SELECT filepath, file_hash, user_verified_target_path FROM documents WHERE {where_clause} LIMIT 1",
+                        (base_dir, *fp_params),
                     ).fetchone()
                     if bs_row is not None:
                         bs_raw_fp, bs_hash, bs_vt = bs_row
@@ -2890,7 +2895,7 @@ class Database:
                             (new_filepath, new_dir, base_dir, old_filepath),
                         )
                         updated_rows = upd_cur.rowcount
-                    if updated_rows == 0:
+                    if updated_rows == 0 and "/" in old_filepath:
                         upd_cur2 = conn.execute(
                             """
                             UPDATE documents
@@ -2900,9 +2905,14 @@ class Database:
                                     ELSE ?
                                 END,
                                 user_verified_target_name = NULL
-                            WHERE base_dir = ? AND REPLACE(filepath, '\\', '/') = ?
+                            WHERE base_dir = ? AND filepath = ?
                             """,
-                            (new_filepath, new_dir, base_dir, old_filepath),
+                            (
+                                new_filepath,
+                                new_dir,
+                                base_dir,
+                                old_filepath.replace("/", "\\"),
+                            ),
                         )
                         updated_rows = upd_cur2.rowcount
 

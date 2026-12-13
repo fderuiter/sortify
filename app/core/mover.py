@@ -19,6 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.core.db_conn import filepath_where_clause
 from app.core.domain_contracts import _get_val
 from app.core.exceptions import SortifyBaseError
 from app.core.lifecycle import LifecycleTelemetryMixin
@@ -2517,11 +2518,14 @@ def _execute_special_policy_move(
                     if db_path:
 
                         def _delete_archive_doc() -> None:
+                            where_clause, fp_params = filepath_where_clause(
+                                source_rel_path
+                            )
                             conn = get_db_connection(db_path)
                             with conn:
                                 conn.execute(
-                                    "DELETE FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                                    (base_dir, source_rel_path, source_rel_path),
+                                    f"DELETE FROM documents WHERE {where_clause}",
+                                    (base_dir, *fp_params),
                                 )
 
                         db.worker.execute_write(_delete_archive_doc)
@@ -2798,9 +2802,12 @@ def _execute_special_policy_move(
                                         (base_dir, p_fp),
                                     )
                                 if norm_dst_rel != norm_src_rel:
+                                    where_clause, fp_params = filepath_where_clause(
+                                        norm_src_rel
+                                    )
                                     conn.execute(
-                                        "DELETE FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                                        (base_dir, source_rel_path, norm_src_rel),
+                                        f"DELETE FROM documents WHERE {where_clause}",
+                                        (base_dir, *fp_params),
                                     )
                                 conn.execute(
                                     """
@@ -2845,11 +2852,14 @@ def _execute_special_policy_move(
                         ):
 
                             def _delete_orig_doc() -> None:
+                                where_clause, fp_params = filepath_where_clause(
+                                    source_rel_path
+                                )
                                 conn = get_db_connection(db_p)
                                 with conn:
                                     conn.execute(
-                                        "DELETE FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                                        (base_dir, source_rel_path, source_rel_path),
+                                        f"DELETE FROM documents WHERE {where_clause}",
+                                        (base_dir, *fp_params),
                                     )
 
                             worker_obj.execute_write(_delete_orig_doc)

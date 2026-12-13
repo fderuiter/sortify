@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "7b818d441b50013d40ef0c97e5a9f89240953ab8b7c4c116a257df46201a43f4"
+    "checksum": "65d92191b905da2e8a5073fe04298a342296044e67ad85a209b1dfa4928fc3a4"
   },
   "classes": [],
   "functions": [
@@ -36,6 +36,19 @@
         }
       ],
       "returns": "str"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "filepath_where_clause",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "filepath"
+        }
+      ],
+      "returns": "tuple[str, tuple[str, ...]]"
     },
     {
       "async": false,

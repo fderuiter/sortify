@@ -22,6 +22,17 @@ def escape_pragma_key(key_str: str) -> str:
     return str(key_str).replace("'", "''")
 
 
+def filepath_where_clause(filepath: str) -> tuple[str, tuple[str, ...]]:
+    """Build a primary-key indexed SQLite WHERE clause for a filepath and its slash variant."""
+    norm_fp = filepath.replace("\\", "/")
+    if "/" in norm_fp:
+        return (
+            "base_dir = ? AND filepath IN (?, ?)",
+            (norm_fp, norm_fp.replace("/", "\\")),
+        )
+    return "base_dir = ? AND filepath = ?", (norm_fp,)
+
+
 def _fernet_key_to_raw_hex(key_str: str) -> str | None:
     """Decode a canonical 32-byte URL-safe base64 Fernet key to 64 lowercase hex chars."""
     if not isinstance(key_str, str) or len(key_str) != 44:
