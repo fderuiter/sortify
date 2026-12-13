@@ -138,11 +138,14 @@ def test_warm_worker_cancellation_kills_active_worker_and_recovers():
             return checks["count"] >= 2
 
         t0 = time.monotonic()
+        # Route the 400-doc job through the persistent worker (bypassing the inline
+        # NumPy fast path whose default threshold is 2,000 lexical documents).
         cancelled_plan, cancelled_err = strategy.generate_plan(
             filenames=large_filenames,
             documents=large_docs,
             max_folders=4,
             stop_words={"the"},
+            pre_fetched_vectors=[None] * len(large_docs),
             cancel_check=cancel_after_dispatch,
         )
         elapsed = time.monotonic() - t0
