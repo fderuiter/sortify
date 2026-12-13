@@ -25,7 +25,11 @@ from app.ui.markup_utils import (
     format_policy_action_label,
     format_routing_source_label,
 )
-from app.ui.notifications import TROUBLESHOOTING_URL
+from app.ui.notifications import (
+    TROUBLESHOOTING_URL,
+    notify,
+    sanitize_notification_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +83,21 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         margin-bottom: 0;
     }
     #drop-plan-warnings.hidden {
+        display: none;
+    }
+    #drop-plan-error-banner {
+        width: 100%;
+        height: auto;
+        max-height: 4;
+        overflow-y: auto;
+        border: solid $error;
+        background: $error 15%;
+        color: $error;
+        text-style: bold;
+        padding: 0 1;
+        margin-bottom: 0;
+    }
+    #drop-plan-error-banner.hidden {
         display: none;
     }
     #drop-plan-tree {
@@ -262,6 +281,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         self.hidden_staged_count = max(0, int(hidden_staged_count))
         self._selected_item_ids: set[str] = set()
         self._policy_scope: str = "selected"
+        self._validation_error: str = ""
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Gate keyboard triage actions when batch_plan is absent or an input/select has focus."""
@@ -405,6 +425,12 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                     self._format_warnings_text(),
                     id="drop-plan-warnings",
                     classes=warn_classes,
+                    markup=False,
+                )
+                yield Static(
+                    "",
+                    id="drop-plan-error-banner",
+                    classes="hidden",
                     markup=False,
                 )
                 yield Static(
@@ -792,6 +818,24 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self._sync_folder_picker_options()
             self._sync_highlighted_item_details()
 
+    def _show_validation_error(self, message: str) -> None:
+        """Display a sanitized inline validation error banner and announce it."""
+        clean_msg = sanitize_notification_text(message)
+        self._validation_error = clean_msg
+        with suppress(NoMatches):
+            banner = self.query_one("#drop-plan-error-banner", Static)
+            banner.update(clean_msg)
+            banner.remove_class("hidden")
+        self.announce(clean_msg, priority="assertive")
+
+    def _clear_validation_error(self) -> None:
+        """Clear and hide the inline validation error banner."""
+        self._validation_error = ""
+        with suppress(NoMatches):
+            banner = self.query_one("#drop-plan-error-banner", Static)
+            banner.update("")
+            banner.add_class("hidden")
+
     def toggle_row_selection(self) -> None:
         """Toggle multi-row selection state for the currently highlighted plan item."""
         if self.batch_plan is None:
@@ -805,6 +849,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         else:
             self._selected_item_ids.add(sel.item_id)
             verb = "Selected"
+        self._clear_validation_error()
         self._refresh_plan_view()
         self.announce(
             f"{verb} '{os.path.basename(sel.source_path)}' "
@@ -816,6 +861,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         if self.batch_plan is None or not getattr(self.batch_plan, "items", None):
             return
         self._selected_item_ids = {it.item_id for it in self.batch_plan.items}
+        self._clear_validation_error()
         self._refresh_plan_view()
         self.announce(f"Selected all {len(self._selected_item_ids)} item(s).")
 
@@ -824,6 +870,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         if self.batch_plan is None:
             return
         self._selected_item_ids.clear()
+        self._clear_validation_error()
         self._refresh_plan_view()
         self.announce("Cleared row selection.")
 
@@ -833,6 +880,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
         if norm not in ("selected", "all"):
             return
         self._policy_scope = norm
+        self._clear_validation_error()
         self._sync_scope_buttons()
         label = "Selected" if norm == "selected" else "All"
         self.announce(f"Conflict policy scope set to {label}.")
@@ -851,6 +899,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                     it.item_id: {"conflict_policy": policy} for it in targets
                 },
             )
+            self._clear_validation_error()
             self._refresh_plan_view()
             self.announce(
                 f"Set conflict policy to '{policy}' for {len(targets)} item(s)."
@@ -859,6 +908,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self.coordinator.apply_user_overrides(
                 self.batch_plan, conflict_policy=policy
             )
+            self._clear_validation_error()
             self._refresh_plan_view()
             self.announce(f"Set drop conflict policy to '{policy}'.")
 
@@ -874,6 +924,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
             self.batch_plan,
             item_overrides={it.item_id: {"is_excluded": new_excl} for it in targets},
         )
+        self._clear_validation_error()
         self._refresh_plan_view()
         verb = "Excluded" if new_excl else "Included"
         if len(targets) == 1:
@@ -927,6 +978,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                 self.query_one("#input-plan-folder-override", Input).value = ""
             except Exception:
                 pass
+            self._clear_validation_error()
             self._refresh_plan_view()
             if len(targets) == 1:
                 self.announce(
@@ -937,7 +989,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                     f"Overrode folder for {len(targets)} item(s) to '{raw_folder}'."
                 )
         except (ValueError, PermissionError) as exc:
-            self.announce(f"Invalid folder override: {exc}")
+            self._show_validation_error(f"Invalid folder override: {exc}")
 
     def apply_filename_override(self, filename: str | None = None) -> None:
         """Override the target filename of the currently highlighted plan item."""
@@ -953,19 +1005,22 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                     "#input-plan-filename-override", Input
                 ).value.strip()
         if not raw_fn:
-            self.announce("Invalid filename override: filename cannot be empty.")
+            self._show_validation_error(
+                "Invalid filename override: filename cannot be empty."
+            )
             return
         try:
             self.coordinator.apply_user_overrides(
                 self.batch_plan,
                 item_overrides={sel.item_id: {"target_filename": raw_fn}},
             )
+            self._clear_validation_error()
             self._refresh_plan_view()
             self.announce(
                 f"Renamed target filename for '{os.path.basename(sel.source_path)}' to '{raw_fn}'."
             )
         except (ValueError, PermissionError) as exc:
-            self.announce(f"Invalid filename override: {exc}")
+            self._show_validation_error(f"Invalid filename override: {exc}")
 
     @on(DataTable.RowHighlighted, "#drop-plan-items-table")
     def _on_plan_row_highlighted(self, _event: DataTable.RowHighlighted) -> None:
@@ -1080,7 +1135,7 @@ class DropPlanConfirmModal(ResponsiveModalScreen[bool]):
                 if not getattr(it, "is_excluded", False)
             ]
             if not active_items:
-                self.announce(
+                self._show_validation_error(
                     "All items are excluded; cancel or include at least one item."
                 )
                 return
@@ -1487,6 +1542,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             or query in item["path"].lower()
             or query in item["extension"].lower()
             or query in item["status"].lower()
+            or query in str(item.get("error") or "").lower()
         ]
 
     @staticmethod
@@ -1532,8 +1588,17 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         table.add_columns("Status", "Filename", "Extension", "Size", "Full Path")
         filtered = self.get_filtered_items()
         for item in filtered:
+            status_val = str(item.get("status") or "")
+            err_detail = sanitize_notification_text(item.get("error") or "")
+            if status_val == "Failed":
+                status_cell: str | Text = Text(
+                    f"Failed: {err_detail}" if err_detail else "Failed",
+                    style="bold red",
+                )
+            else:
+                status_cell = status_val
             table.add_row(
-                item["status"],
+                status_cell,
                 item["filename"],
                 item["extension"],
                 item["size_str"],
@@ -1552,7 +1617,10 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
         else:
             path_str = item.get("path", "N/A")
             size_str = item.get("size_str", "N/A")
-            status_str = item.get("status", "N/A")
+            status_str = str(item.get("status", "N/A"))
+            err_detail = sanitize_notification_text(item.get("error") or "")
+            if err_detail:
+                status_str = f"{status_str} - {err_detail}"
             if path_str and path_str != "N/A" and os.path.exists(path_str):
                 try:
                     mtime = os.path.getmtime(path_str)
@@ -1565,10 +1633,14 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 mtime_str = "N/A"
 
         try:
-            self.query_one("#preview-path", Label).update(f"Path: {path_str}")
+            self.query_one("#preview-path", Label).update(
+                f"Path: {escape_textual_markup(str(path_str))}"
+            )
             self.query_one("#preview-size", Label).update(f"Size: {size_str}")
             self.query_one("#preview-mtime", Label).update(f"Modified: {mtime_str}")
-            self.query_one("#preview-status", Label).update(f"Status: {status_str}")
+            self.query_one("#preview-status", Label).update(
+                f"Status: {escape_textual_markup(status_str)}"
+            )
         except Exception:
             pass
 
@@ -2557,7 +2629,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 return
 
         filtered = self.get_filtered_items()
-        ready_paths = [item["path"] for item in filtered if item["status"] == "Ready"]
+        ready_paths = [
+            item["path"] for item in filtered if item["status"] in ("Ready", "Failed")
+        ]
         self._submitted_paths = {self._norm_path(p) for p in ready_paths}
 
         if not ready_paths:
@@ -2926,40 +3000,215 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
             _on_answer,
         )
 
+    @staticmethod
+    def _format_failure_summary(
+        failed_items: list[dict[str, Any]], max_items: int = 3
+    ) -> str:
+        """Format a concise, sanitized summary of per-file failure reasons."""
+        parts: list[str] = []
+        for entry in failed_items[:max_items]:
+            src = str(entry.get("source") or entry.get("path") or "item")
+            name = os.path.basename(src) or src
+            reason = sanitize_notification_text(
+                entry.get("reason") or entry.get("error") or "Move failed"
+            )
+            parts.append(f"{name}: {reason}")
+        if len(failed_items) > max_items:
+            parts.append(f"+{len(failed_items) - max_items} more")
+        return "; ".join(parts)
+
+    @classmethod
+    def _resolve_failed_source_path(cls, raw_source: str, batch_plan: Any) -> str:
+        """Resolve a failure source entry to an absolute planned source path when possible."""
+        src = str(raw_source or "").strip()
+        if not src:
+            return ""
+        plan_items = list(getattr(batch_plan, "items", None) or [])
+        if os.path.isabs(src):
+            norm_src = cls._norm_path(src)
+            for it in plan_items:
+                it_src = str(getattr(it, "source_path", "") or "")
+                if it_src and cls._norm_path(it_src) == norm_src:
+                    return it_src
+            return os.path.abspath(src)
+
+        norm_rel = src.replace("\\", "/").lstrip("./")
+        for it in plan_items:
+            it_src = str(getattr(it, "source_path", "") or "")
+            it_root = str(getattr(it, "source_root", "") or "")
+            if not it_src:
+                continue
+            if it_root:
+                with suppress(ValueError):
+                    rel_candidate = os.path.relpath(it_src, it_root).replace("\\", "/")
+                    if os.path.normcase(rel_candidate) == os.path.normcase(norm_rel):
+                        return it_src
+            if os.path.normcase(os.path.basename(it_src)) == os.path.normcase(
+                os.path.basename(norm_rel)
+            ):
+                return it_src
+
+        resolved_dest = getattr(batch_plan, "resolved_dest", None)
+        if resolved_dest:
+            return os.path.abspath(os.path.join(str(resolved_dest), src))
+        groups = list(getattr(batch_plan, "groups", None) or [])
+        if groups and getattr(groups[0], "source_root", None):
+            return os.path.abspath(os.path.join(str(groups[0].source_root), src))
+        return src
+
     def _finalize_drop_execution(
         self,
         result_dict: dict[str, Any],
         final_msg: str,
         warn_note: str | None = None,
+        *,
+        excluded_paths: list[str] | None = None,
+        active_paths: list[str] | None = None,
     ) -> None:
-        """Prune executed paths from staged_items and keep modal open if hidden items remain."""
+        """Prune succeeded paths, retain failed/excluded/hidden items, and notify or dismiss."""
+        from app.core.mover import is_subpath_or_equal
+
         submitted = set(self._submitted_paths)
         self._submitted_paths.clear()
-        if submitted and self.staged_items:
-            self.staged_items = [
-                item
-                for item in self.staged_items
-                if self._norm_path(item["path"]) not in submitted
-            ]
+
+        status = str(result_dict.get("status") or "success").lower()
+        processed_count = int(result_dict.get("processed_count", 0) or 0)
+        raw_failed = list(result_dict.get("failed_items") or [])
+
+        failed_entries: list[tuple[str, str, str]] = []
+        for entry in raw_failed:
+            if not isinstance(entry, dict):
+                continue
+            src = str(entry.get("source") or entry.get("path") or "").strip()
+            reason = sanitize_notification_text(
+                entry.get("reason") or entry.get("error") or "Move failed"
+            )
+            if src:
+                failed_entries.append((src, self._norm_path(src), reason))
+
+        excluded_entries: list[tuple[str, str]] = [
+            (p, self._norm_path(p)) for p in (excluded_paths or []) if p
+        ]
+        active_entries: list[tuple[str, str]] = [
+            (p, self._norm_path(p)) for p in (active_paths or []) if p
+        ]
+        fallback_reason = sanitize_notification_text(
+            failed_entries[0][2] if failed_entries else "Move failed"
+        )
+
+        if self.staged_items and (
+            submitted or failed_entries or excluded_entries or active_entries
+        ):
+            retained: list[dict[str, Any]] = []
+            for item in self.staged_items:
+                staged_path = str(item.get("path") or "")
+                norm_staged = self._norm_path(staged_path) if staged_path else ""
+
+                if submitted and norm_staged not in submitted:
+                    retained.append(item)
+                    continue
+
+                matched_failures: list[tuple[str, str]] = []
+                for f_path, f_norm, f_reason in failed_entries:
+                    if norm_staged and (
+                        f_norm == norm_staged
+                        or is_subpath_or_equal(f_path, staged_path)
+                    ):
+                        matched_failures.append((f_path, f_reason))
+
+                if matched_failures:
+                    item["status"] = "Failed"
+                    if len(matched_failures) == 1 and (
+                        self._norm_path(matched_failures[0][0]) == norm_staged
+                    ):
+                        item["error"] = matched_failures[0][1]
+                    else:
+                        summary_parts = [
+                            f"{os.path.basename(fp) or fp}: {fr}"
+                            for fp, fr in matched_failures[:3]
+                        ]
+                        if len(matched_failures) > 3:
+                            summary_parts.append(f"+{len(matched_failures) - 3} more")
+                        item["error"] = sanitize_notification_text(
+                            "; ".join(summary_parts)
+                        )
+                    retained.append(item)
+                    continue
+
+                matched_excluded = any(
+                    norm_staged
+                    and (
+                        e_norm == norm_staged
+                        or is_subpath_or_equal(e_path, staged_path)
+                    )
+                    for e_path, e_norm in excluded_entries
+                )
+                if matched_excluded:
+                    item.pop("error", None)
+                    retained.append(item)
+                    continue
+
+                matched_active = any(
+                    norm_staged
+                    and (
+                        a_norm == norm_staged
+                        or is_subpath_or_equal(a_path, staged_path)
+                    )
+                    for a_path, a_norm in active_entries
+                )
+                if (
+                    status == "failed"
+                    and processed_count == 0
+                    and (matched_active or norm_staged in submitted)
+                ):
+                    item["status"] = "Failed"
+                    item["error"] = fallback_reason
+                    retained.append(item)
+                    continue
+
+                if not submitted and not matched_active:
+                    retained.append(item)
+
+            self.staged_items = retained
 
         self.processed_result = result_dict
         self._last_completed_result = result_dict
 
-        if warn_note:
-            from app.ui.notifications import notify
+        clean_final_msg = sanitize_notification_text(final_msg)
 
+        if warn_note:
             notify(warn_note, type="warning")
 
-        if self.staged_items:
-            self._refresh_table()
-            remaining = len(self.staged_items)
-            self.update_status_msg(
-                f"{final_msg} {remaining} staged item(s) remain in queue."
+        if status == "partial":
+            self._show_help_button(self.HELP_URL)
+            notify(
+                clean_final_msg,
+                type="warning",
+                caption="DropZone Partial Failure",
+                help_url=self.HELP_URL,
             )
+        elif status == "failed":
+            self._show_help_button(self.HELP_URL)
+            notify(
+                clean_final_msg,
+                type="error",
+                caption="DropZone Failed",
+                help_url=self.HELP_URL,
+            )
+
+        if status == "success" and not self.staged_items:
+            self.update_status_msg(clean_final_msg)
+            self.dismiss(result_dict)
             return
 
-        self.update_status_msg(final_msg)
-        self.dismiss(result_dict)
+        self._refresh_table()
+        if self.staged_items:
+            remaining = len(self.staged_items)
+            self.update_status_msg(
+                f"{clean_final_msg} {remaining} staged item(s) remain in queue."
+            )
+        else:
+            self.update_status_msg(clean_final_msg)
 
     @work(exclusive=True, thread=True)
     def run_drop_execute_worker(self) -> None:
@@ -2985,6 +3234,17 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     for it in batch_plan.items
                     if not getattr(it, "is_excluded", False)
                 ]
+                excluded_paths = [
+                    str(it.source_path)
+                    for it in batch_plan.items
+                    if getattr(it, "is_excluded", False)
+                    and getattr(it, "source_path", None)
+                ]
+                active_paths = [
+                    str(it.source_path)
+                    for it in active_items
+                    if getattr(it, "source_path", None)
+                ]
                 handled_total = (
                     batch_result.moved_count
                     + batch_result.staged_count
@@ -2996,7 +3256,32 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     and batch_result.skipped_count == 0
                     else 0
                 )
-                failed_files = batch_result.failed_count
+                failed_items: list[dict[str, Any]] = []
+                for raw_fail in getattr(batch_result, "failed", None) or []:
+                    if not isinstance(raw_fail, dict):
+                        continue
+                    raw_src = str(
+                        raw_fail.get("source")
+                        or raw_fail.get("source_path")
+                        or raw_fail.get("path")
+                        or ""
+                    )
+                    resolved_src = self._resolve_failed_source_path(raw_src, batch_plan)
+                    clean_reason = sanitize_notification_text(
+                        raw_fail.get("reason") or raw_fail.get("error") or "Move failed"
+                    )
+                    failed_items.append(
+                        {
+                            "source": resolved_src,
+                            "path": resolved_src,
+                            "reason": clean_reason,
+                            "error": clean_reason,
+                            "status": "failed",
+                        }
+                    )
+                failed_files = max(
+                    int(batch_result.failed_count or 0), len(failed_items)
+                )
                 processed_items = [
                     {
                         "path": tr.get("base_dir"),
@@ -3016,6 +3301,7 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
                 warn_note = format_trash_handoff_warning(batch_result.trash_handoff)
                 err_note = f" {warn_note}" if warn_note else ""
+                fail_summary = self._format_failure_summary(failed_items)
                 if failed_files == 0:
                     status = "success"
                     final_msg = (
@@ -3024,13 +3310,18 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     )
                 elif succeeded_files > 0:
                     status = "partial"
+                    err_detail = f" Errors: {fail_summary}" if fail_summary else ""
                     final_msg = (
                         f"Completed triage of {succeeded_files} item(s) "
-                        f"({counts_detail}, {failed_files} failed).{err_note}"
+                        f"({counts_detail}, {failed_files} failed).{err_note}{err_detail}"
                     )
                 else:
                     status = "failed"
-                    final_msg = f"Dropzone triage failed for {failed_files} item(s)."
+                    final_msg = (
+                        f"Dropzone triage failed for {failed_files} item(s): {fail_summary}"
+                        if fail_summary
+                        else f"Dropzone triage failed for {failed_files} item(s)."
+                    )
 
                 result_dict = {
                     "status": status,
@@ -3043,9 +3334,9 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     "trash_handoff": batch_result.trash_handoff,
                     "failed_files": failed_files,
                     "items": processed_items,
-                    "failed_items": [],
+                    "failed_items": failed_items,
                     "succeeded_count": len(processed_items),
-                    "failed_count": 1 if failed_files > 0 else 0,
+                    "failed_count": int(batch_result.failed_count or failed_files),
                     "total_count": len(batch_plan.groups),
                 }
                 self.processed_result = result_dict
@@ -3056,9 +3347,17 @@ class DropZoneModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             result_dict,
                             final_msg,
                             warn_note,
+                            excluded_paths=excluded_paths,
+                            active_paths=active_paths,
                         )
                     else:
-                        self._finalize_drop_execution(result_dict, final_msg, warn_note)
+                        self._finalize_drop_execution(
+                            result_dict,
+                            final_msg,
+                            warn_note,
+                            excluded_paths=excluded_paths,
+                            active_paths=active_paths,
+                        )
                 except Exception:
                     pass
             except Exception as e:

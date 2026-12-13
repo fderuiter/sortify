@@ -3123,16 +3123,52 @@ class AutoSorterTUI(
             return
 
         def on_drop_done(res: dict[str, Any] | None) -> None:
-            if res:
-                if res.get("session_id"):
-                    self._last_drop_session_id = str(res["session_id"])
-                cnt = res.get("processed_count", 0)
-                dest_used = res.get("destination_dir")
-                if dest_used and not self.base_dir and os.path.isdir(dest_used):
-                    self.base_dir = dest_used
-                    if not self.source_dirs:
-                        self.source_dirs = [dest_used]
+            if not res:
+                return
+            if res.get("session_id"):
+                self._last_drop_session_id = str(res["session_id"])
+            cnt = int(res.get("processed_count", 0) or 0)
+            failed_items = list(res.get("failed_items") or [])
+            failed_files = int(
+                res.get("failed_files", res.get("failed_count", len(failed_items))) or 0
+            )
+            if failed_files == 0 and failed_items:
+                failed_files = len(failed_items)
+            raw_status = res.get("status")
+            if raw_status:
+                status = str(raw_status).lower()
+            elif failed_files > 0 and cnt == 0:
+                status = "failed"
+            elif failed_files > 0:
+                status = "partial"
+            else:
+                status = "success"
+
+            dest_used = res.get("destination_dir")
+            if dest_used and not self.base_dir and os.path.isdir(dest_used):
+                self.base_dir = dest_used
+                if not self.source_dirs:
+                    self.source_dirs = [dest_used]
+
+            from app.ui.notifications import notify, sanitize_notification_text
+
+            if status == "failed" or (failed_files > 0 and cnt == 0):
+                msg = sanitize_notification_text(
+                    f"DropZone triage failed: {failed_files} item(s) could not be moved."
+                )
+                notify(msg, type="error", caption="DropZone Failed")
+                self.announce(msg, priority="assertive")
+            elif status == "partial" or failed_files > 0:
+                msg = sanitize_notification_text(
+                    f"DropZone triage partially completed: {cnt} item(s) organized, "
+                    f"{failed_files} item(s) failed."
+                )
+                notify(msg, type="warning", caption="DropZone Partial Failure")
+                self.announce(msg, priority="assertive")
+            else:
                 self.announce(f"DropZone triage finished: {cnt} item(s) organized.")
+
+            if cnt > 0:
                 scan_dir = dest_used or self.base_dir
                 if scan_dir and os.path.exists(scan_dir) and self.base_dir:
                     if os.path.normcase(os.path.abspath(scan_dir)) == os.path.normcase(

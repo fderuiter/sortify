@@ -1032,6 +1032,22 @@ async def test_dropzone_queue_priority_preview_overrides_workspace_sync_and_ctrl
             tui,
             pilot,
             lambda: (
+                isinstance(tui.screen, DropZoneModal)
+                and dropzone.processed_result is not None
+            ),
+        )
+        await pilot.pause()
+
+        # Excluded draft.fig is retained in DropZoneModal until dismissed
+        assert isinstance(tui.screen, DropZoneModal)
+        assert [item["path"] for item in dropzone.staged_items] == [
+            str(exclude_doc.resolve())
+        ]
+        await pilot.press("escape")
+        await _wait_for(
+            tui,
+            pilot,
+            lambda: (
                 not isinstance(tui.screen, DropZoneModal)
                 and not isinstance(tui.screen, DropPlanConfirmModal)
             ),
@@ -1846,3 +1862,575 @@ async def test_drop_plan_confirm_modal_batch_selection_scope_picker_rename_ratio
         assert "invoice_feb_clean.pdf" in str(
             modal.query_one("#drop-plan-tree", Static).render()
         )
+
+
+@pytest.mark.anyio
+async def test_dropzone_primary_coordinator_partial_failure_retains_failed_and_excluded(
+    tmp_path, monkeypatch
+):
+    """Primary DropBatchCoordinator partial failure propagates failed_items, keeps modal open, and surfaces reasons."""
+    from typing import Any, cast
+
+    from textual.coordinate import Coordinate
+    from textual.widgets import DataTable, Label
+
+    from app.core.pipeline import (
+        DropBatchGroupPlan,
+        DropBatchPlan,
+        DropBatchPlanItem,
+        DropBatchResult,
+    )
+    from app.ui.notifications import NotificationManager
+
+    settings = DummySettings(tmp_path)
+    src_dir = tmp_path / "src"
+    dest_dir = tmp_path / "dest"
+    src_dir.mkdir()
+    dest_dir.mkdir()
+
+    ok_file = src_dir / "ok.pdf"
+    fail_file = src_dir / "locked.pdf"
+    excl_file = src_dir / "keep_me.pdf"
+    ok_file.write_text("ok")
+    fail_file.write_text("locked")
+    excl_file.write_text("excluded")
+
+    home_dir = os.path.expanduser("~")
+    raw_reason = f"[Errno 13] Permission denied: {home_dir}/secret.pdf"
+
+    batch_plan = DropBatchPlan(
+        validated_paths=[str(ok_file), str(fail_file), str(excl_file)],
+        issues=[],
+        resolved_dest=str(dest_dir),
+        groups=[
+            DropBatchGroupPlan(
+                source_root=str(src_dir),
+                rel_files=["ok.pdf", "locked.pdf", "keep_me.pdf"],
+                target_paths=[str(ok_file), str(fail_file), str(excl_file)],
+                session=None,
+                pipeline=cast(Any, None),
+                plan={},
+            )
+        ],
+        items=[
+            DropBatchPlanItem(
+                item_id="i1",
+                queue_priority=0,
+                source_root=str(src_dir),
+                source_path=str(ok_file.resolve()),
+                dest_base_dir=str(dest_dir),
+                target_folder="Documents",
+                target_filename="ok.pdf",
+                dest_path=str(dest_dir / "Documents" / "ok.pdf"),
+            ),
+            DropBatchPlanItem(
+                item_id="i2",
+                queue_priority=1,
+                source_root=str(src_dir),
+                source_path=str(fail_file.resolve()),
+                dest_base_dir=str(dest_dir),
+                target_folder="Documents",
+                target_filename="locked.pdf",
+                dest_path=str(dest_dir / "Documents" / "locked.pdf"),
+            ),
+            DropBatchPlanItem(
+                item_id="i3",
+                queue_priority=2,
+                source_root=str(src_dir),
+                source_path=str(excl_file.resolve()),
+                dest_base_dir=str(dest_dir),
+                target_folder="Documents",
+                target_filename="keep_me.pdf",
+                dest_path=str(dest_dir / "Documents" / "keep_me.pdf"),
+                is_excluded=True,
+            ),
+        ],
+    )
+
+    class _StubPartialCoordinator:
+        def execute_batch(self, plan, **_kwargs):
+            return DropBatchResult(
+                session_id="sess-partial-1",
+                resolved_dest=str(dest_dir),
+                moved_count=1,
+                failed_count=1,
+                failed=[{"source": str(fail_file.resolve()), "reason": raw_reason}],
+                target_results=[{"base_dir": str(src_dir), "summary": {"moved": 1}}],
+            )
+
+        def close_batch(self, plan):
+            pass
+
+    events_captured: list[dict] = []
+    nm = NotificationManager.get_instance()
+    monkeypatch.setattr(nm, "_custom_handlers", [events_captured.append])
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test(size=(120, 44)) as pilot:
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+
+        modal.stage_paths(f"{ok_file}\n{fail_file}\n{excl_file}")
+        await _wait_for(app, pilot, lambda: not modal._staging_active)
+
+        modal._submitted_paths = {
+            modal._norm_path(str(ok_file.resolve())),
+            modal._norm_path(str(fail_file.resolve())),
+            modal._norm_path(str(excl_file.resolve())),
+        }
+        modal._coordinator = _StubPartialCoordinator()
+        modal._pending_batch_plan = batch_plan
+
+        modal.run_drop_execute_worker()
+        await _wait_for(app, pilot, lambda: modal.processed_result is not None)
+        await pilot.pause()
+
+        # Modal stays open with failed + excluded items retained and succeeded item pruned
+        assert app.screen is modal
+        res = modal.processed_result
+        assert res is not None
+        assert res["status"] == "partial"
+        assert res["processed_count"] == 1
+        assert res["failed_count"] == 1
+        assert res["failed_files"] == 1
+        assert len(res["failed_items"]) == 1
+        assert res["failed_items"][0]["source"] == str(fail_file.resolve())
+        assert "Permission denied" in res["failed_items"][0]["reason"]
+        assert home_dir not in res["failed_items"][0]["reason"]
+
+        retained_by_name = {item["filename"]: item for item in modal.staged_items}
+        assert set(retained_by_name.keys()) == {"locked.pdf", "keep_me.pdf"}
+        assert retained_by_name["locked.pdf"]["status"] == "Failed"
+        assert "Permission denied" in retained_by_name["locked.pdf"]["error"]
+        assert home_dir not in retained_by_name["locked.pdf"]["error"]
+        assert retained_by_name["keep_me.pdf"]["status"] == "Ready"
+
+        # Table and metadata preview surface failure reason cleanly
+        table = modal.query_one("#dropzone-staging-table", DataTable)
+        status_cell = str(table.get_cell_at(Coordinate(0, 0)))
+        assert "Failed" in status_cell
+        assert "Permission denied" in status_cell
+        preview_status = str(modal.query_one("#preview-status", Label).render())
+        assert "Failed" in preview_status
+        assert "Permission denied" in preview_status
+
+        # Warning toast emitted and status updated
+        assert any(
+            ev.get("type") == "warning" and "locked.pdf" in ev.get("message", "")
+            for ev in events_captured
+        )
+        status_text = str(modal.query_one("#dropzone-status", Label).render())
+        assert "locked.pdf" in status_text
+        assert "2 staged item(s) remain" in status_text
+
+
+@pytest.mark.anyio
+async def test_dropzone_primary_coordinator_total_failure_stays_open_and_emits_error_toast(
+    tmp_path, monkeypatch
+):
+    """Primary DropBatchCoordinator total failure emits error toast, retains all failed items, and stays open."""
+    from typing import Any, cast
+
+    from app.core.pipeline import (
+        DropBatchGroupPlan,
+        DropBatchPlan,
+        DropBatchPlanItem,
+        DropBatchResult,
+    )
+    from app.ui.notifications import NotificationManager
+
+    settings = DummySettings(tmp_path)
+    src_dir = tmp_path / "src"
+    dest_dir = tmp_path / "dest"
+    src_dir.mkdir()
+    dest_dir.mkdir()
+
+    f1 = src_dir / "a.pdf"
+    f2 = src_dir / "b.pdf"
+    f1.write_text("a")
+    f2.write_text("b")
+
+    batch_plan = DropBatchPlan(
+        validated_paths=[str(f1), str(f2)],
+        issues=[],
+        resolved_dest=str(dest_dir),
+        groups=[
+            DropBatchGroupPlan(
+                source_root=str(src_dir),
+                rel_files=["a.pdf", "b.pdf"],
+                target_paths=[str(f1), str(f2)],
+                session=None,
+                pipeline=cast(Any, None),
+                plan={},
+            )
+        ],
+        items=[
+            DropBatchPlanItem(
+                item_id="i1",
+                queue_priority=0,
+                source_root=str(src_dir),
+                source_path=str(f1.resolve()),
+                dest_base_dir=str(dest_dir),
+                target_folder="Documents",
+                target_filename="a.pdf",
+                dest_path=str(dest_dir / "Documents" / "a.pdf"),
+            ),
+            DropBatchPlanItem(
+                item_id="i2",
+                queue_priority=1,
+                source_root=str(src_dir),
+                source_path=str(f2.resolve()),
+                dest_base_dir=str(dest_dir),
+                target_folder="Documents",
+                target_filename="b.pdf",
+                dest_path=str(dest_dir / "Documents" / "b.pdf"),
+            ),
+        ],
+    )
+
+    class _StubFailCoordinator:
+        def execute_batch(self, plan, **_kwargs):
+            return DropBatchResult(
+                session_id=None,
+                resolved_dest=str(dest_dir),
+                moved_count=0,
+                failed_count=2,
+                failed=[
+                    {"source": "a.pdf", "reason": "Disk full"},
+                    {"source": str(f2.resolve()), "reason": "Access denied"},
+                ],
+                target_results=[{"base_dir": str(src_dir), "summary": {"moved": 0}}],
+            )
+
+        def close_batch(self, plan):
+            pass
+
+    events_captured: list[dict] = []
+    nm = NotificationManager.get_instance()
+    monkeypatch.setattr(nm, "_custom_handlers", [events_captured.append])
+
+    app = ModalTestApp(settings=settings, base_dir=str(tmp_path))
+    async with app.run_test(size=(120, 44)) as pilot:
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, DropZoneModal)
+
+        modal.stage_paths(f"{f1}\n{f2}")
+        await _wait_for(app, pilot, lambda: not modal._staging_active)
+
+        modal._submitted_paths = {
+            modal._norm_path(str(f1.resolve())),
+            modal._norm_path(str(f2.resolve())),
+        }
+        modal._coordinator = _StubFailCoordinator()
+        modal._pending_batch_plan = batch_plan
+
+        modal.run_drop_execute_worker()
+        await _wait_for(app, pilot, lambda: modal.processed_result is not None)
+        await pilot.pause()
+
+        assert app.screen is modal
+        res = modal.processed_result
+        assert res is not None
+        assert res["status"] == "failed"
+        assert res["processed_count"] == 0
+        assert res["failed_count"] == 2
+        assert res["failed_files"] == 2
+        assert len(res["failed_items"]) == 2
+        assert res["failed_items"][0]["source"] == str(f1.resolve())
+        assert all(item["status"] == "Failed" for item in modal.staged_items)
+        assert len(modal.staged_items) == 2
+
+        assert any(
+            ev.get("type") == "error" and "Disk full" in ev.get("message", "")
+            for ev in events_captured
+        )
+
+
+def test_dropzone_finalize_matches_dropped_directories_for_failed_excluded_and_succeeded(
+    tmp_path, mocker
+):
+    """_finalize_drop_execution retains dropped directory entries when any child fails or is excluded, and prunes succeeded ones."""
+    settings = DummySettings(tmp_path)
+    modal = DropZoneModal(settings=settings, base_dir=str(tmp_path))
+
+    dir_ok = tmp_path / "dir_ok"
+    dir_fail = tmp_path / "dir_fail"
+    dir_excl = tmp_path / "dir_excl"
+    for d in (dir_ok, dir_fail, dir_excl):
+        d.mkdir()
+    ok_child = dir_ok / "ok.pdf"
+    fail_child = dir_fail / "bad.pdf"
+    excl_child = dir_excl / "skip.pdf"
+    ok_child.write_text("ok")
+    fail_child.write_text("bad")
+    excl_child.write_text("skip")
+
+    modal.staged_items = [
+        {
+            "path": str(dir_ok),
+            "filename": "dir_ok",
+            "extension": "",
+            "size": 0,
+            "size_str": "0 B",
+            "status": "Ready",
+        },
+        {
+            "path": str(dir_fail),
+            "filename": "dir_fail",
+            "extension": "",
+            "size": 0,
+            "size_str": "0 B",
+            "status": "Ready",
+        },
+        {
+            "path": str(dir_excl),
+            "filename": "dir_excl",
+            "extension": "",
+            "size": 0,
+            "size_str": "0 B",
+            "status": "Ready",
+        },
+    ]
+    modal._submitted_paths = {
+        modal._norm_path(str(dir_ok)),
+        modal._norm_path(str(dir_fail)),
+        modal._norm_path(str(dir_excl)),
+    }
+
+    dismiss_mock = mocker.patch.object(modal, "dismiss")
+    mocker.patch.object(modal, "_refresh_table")
+    mocker.patch.object(modal, "update_status_msg")
+    mocker.patch("app.ui.modals.drop_zone.notify")
+
+    modal._finalize_drop_execution(
+        {
+            "status": "partial",
+            "processed_count": 1,
+            "failed_files": 1,
+            "failed_count": 1,
+            "failed_items": [
+                {"source": str(fail_child), "reason": "Permission denied"}
+            ],
+        },
+        "Partial failure",
+        excluded_paths=[str(excl_child)],
+        active_paths=[str(ok_child), str(fail_child)],
+    )
+
+    dismiss_mock.assert_not_called()
+    by_name = {item["filename"]: item for item in modal.staged_items}
+    assert set(by_name.keys()) == {"dir_fail", "dir_excl"}
+    assert by_name["dir_fail"]["status"] == "Failed"
+    assert "bad.pdf: Permission denied" in by_name["dir_fail"]["error"]
+    assert by_name["dir_excl"]["status"] == "Ready"
+
+
+@pytest.mark.anyio
+async def test_tui_on_drop_done_handles_partial_and_failed_status_and_rescan(
+    tmp_path, monkeypatch
+):
+    """AutoSorterTUI.action_open_dropzone on_drop_done reports failure counts accurately and skips rescan when processed_count == 0."""
+    from app.ui.notifications import NotificationManager
+
+    settings = DummySettings(tmp_path)
+    tui = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+    scan_calls: list[str] = []
+    monkeypatch.setattr(tui, "action_scan_directory", lambda: scan_calls.append("scan"))
+
+    events_captured: list[dict] = []
+    nm = NotificationManager.get_instance()
+    monkeypatch.setattr(nm, "_custom_handlers", [events_captured.append])
+
+    async with tui.run_test(size=(120, 44)) as pilot:
+        await pilot.pause()
+
+        # Total failure: error toast, assertive announcement with failure count, NO rescan
+        tui.action_open_dropzone()
+        await _wait_for(tui, pilot, lambda: isinstance(tui.screen, DropZoneModal))
+        dz1 = tui.screen
+        assert isinstance(dz1, DropZoneModal)
+        dz1._last_completed_result = {
+            "status": "failed",
+            "processed_count": 0,
+            "failed_files": 2,
+            "failed_count": 2,
+            "failed_items": [
+                {"source": str(tmp_path / "a.pdf"), "reason": "Disk full"},
+                {"source": str(tmp_path / "b.pdf"), "reason": "Permission denied"},
+            ],
+            "destination_dir": str(tmp_path),
+        }
+        await pilot.press("escape")
+        await _wait_for(tui, pilot, lambda: not isinstance(tui.screen, DropZoneModal))
+        await pilot.pause()
+
+        assert scan_calls == []
+        assert tui.last_announcement is not None
+        assert "failed" in tui.last_announcement.lower()
+        assert "2" in tui.last_announcement
+        assert "organized" not in tui.last_announcement.lower()
+        assert any(ev.get("type") == "error" for ev in events_captured)
+
+        # Partial failure: warning toast, announcement with both counts, DOES rescan
+        events_captured.clear()
+        tui.action_open_dropzone()
+        await _wait_for(tui, pilot, lambda: isinstance(tui.screen, DropZoneModal))
+        dz2 = tui.screen
+        assert isinstance(dz2, DropZoneModal)
+        dz2._last_completed_result = {
+            "status": "partial",
+            "processed_count": 1,
+            "failed_files": 1,
+            "failed_count": 1,
+            "failed_items": [
+                {"source": str(tmp_path / "b.pdf"), "reason": "Permission denied"}
+            ],
+            "destination_dir": str(tmp_path),
+        }
+        await pilot.press("escape")
+        await _wait_for(tui, pilot, lambda: not isinstance(tui.screen, DropZoneModal))
+        await pilot.pause()
+
+        assert len(scan_calls) == 1
+        assert tui.last_announcement is not None
+        assert "1 item(s) organized" in tui.last_announcement
+        assert "1 item(s) failed" in tui.last_announcement
+        assert any(ev.get("type") == "warning" for ev in events_captured)
+
+
+@pytest.mark.anyio
+async def test_drop_plan_confirm_modal_inline_error_banner_and_clearing(tmp_path):
+    """DropPlanConfirmModal renders visible inline error banner for invalid overrides and all-excluded confirm, and clears on valid edits."""
+    from textual.app import App
+    from textual.widgets import Button, Static
+
+    from app.core.pipeline import DropBatchPlan, DropBatchPlanItem
+
+    src_dir = tmp_path / "src"
+    dest_dir = tmp_path / "dest"
+    src_dir.mkdir()
+    dest_dir.mkdir()
+
+    f1 = src_dir / "report.pdf"
+    f1.write_text("report")
+
+    batch_plan = DropBatchPlan(
+        validated_paths=[str(f1)],
+        issues=[],
+        resolved_dest=str(dest_dir),
+        groups=[],
+        items=[
+            DropBatchPlanItem(
+                item_id="item-1",
+                queue_priority=0,
+                source_root=str(src_dir),
+                source_path=str(f1),
+                dest_base_dir=str(dest_dir),
+                target_folder="Documents",
+                target_filename="report.pdf",
+                dest_path=str(dest_dir / "Documents" / "report.pdf"),
+            )
+        ],
+        plan_lines=["report.pdf -> Documents/report.pdf"],
+    )
+
+    class _StubCoord:
+        def apply_user_overrides(
+            self, plan, *, conflict_policy=None, item_overrides=None
+        ):
+            if conflict_policy is not None:
+                plan.conflict_policy = conflict_policy
+                for it in plan.items:
+                    it.conflict_policy = conflict_policy
+            if item_overrides:
+                for it in plan.items:
+                    ov = item_overrides.get(it.item_id)
+                    if not ov:
+                        continue
+                    if "is_excluded" in ov:
+                        it.is_excluded = bool(ov["is_excluded"])
+                    if "conflict_policy" in ov:
+                        it.conflict_policy = str(ov["conflict_policy"])
+                    if "target_folder" in ov:
+                        tf = str(ov["target_folder"])
+                        if ".." in tf:
+                            raise ValueError("Cannot traverse parent directories.")
+                        it.target_folder = tf
+                    if "target_filename" in ov:
+                        fn = str(ov["target_filename"])
+                        if "/" in fn or "\\" in fn:
+                            raise ValueError("Filename cannot contain path separators.")
+                        it.target_filename = fn
+            return plan
+
+    modal = DropPlanConfirmModal(
+        summary="Move 1 file(s)?",
+        plan_lines=list(batch_plan.plan_lines),
+        batch_plan=batch_plan,
+        coordinator=_StubCoord(),
+    )
+
+    class _BannerApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(modal)
+
+    app = _BannerApp()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+
+        banner = modal.query_one("#drop-plan-error-banner", Static)
+        assert banner.has_class("hidden")
+
+        # 1. Invalid folder override shows inline banner + announcement
+        modal.apply_folder_override("../escape")
+        await pilot.pause()
+        assert not banner.has_class("hidden")
+        assert "Invalid folder override" in str(banner.render())
+        assert modal.last_announcement is not None
+        assert "Invalid folder override" in modal.last_announcement
+
+        # Valid policy update clears banner
+        modal.set_conflict_policy("skip")
+        await pilot.pause()
+        assert banner.has_class("hidden")
+
+        # 2. Empty filename override shows inline banner
+        modal.apply_filename_override("")
+        await pilot.pause()
+        assert not banner.has_class("hidden")
+        assert "filename cannot be empty" in str(banner.render()).lower()
+
+        # Selection toggle clears banner
+        modal.toggle_row_selection()
+        await pilot.pause()
+        assert banner.has_class("hidden")
+
+        # 3. Invalid filename override shows inline banner
+        modal.apply_filename_override("nested/bad.pdf")
+        await pilot.pause()
+        assert not banner.has_class("hidden")
+        assert "Invalid filename override" in str(banner.render())
+
+        # Valid filename rename clears banner
+        modal.apply_filename_override("clean_report.pdf")
+        await pilot.pause()
+        assert banner.has_class("hidden")
+
+        # 4. Confirming with all items excluded shows inline banner and blocks dismissal
+        modal.toggle_selected_exclusion()
+        await pilot.pause()
+        modal.query_one("#btn-confirm-drop-plan", Button).press()
+        await pilot.pause()
+        assert app.screen is modal
+        assert not banner.has_class("hidden")
+        assert "All items are excluded" in str(banner.render())
+        assert modal.last_announcement is not None
+        assert "All items are excluded" in modal.last_announcement
+
+        # Re-including item clears banner
+        modal.toggle_selected_exclusion()
+        await pilot.pause()
+        assert banner.has_class("hidden")
