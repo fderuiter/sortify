@@ -3,7 +3,9 @@
 import atexit
 import contextvars
 import functools
+import heapq
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -592,7 +594,17 @@ def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any
         else:
             strategy._vector_map = {}
 
-        plan = strategy._cluster_recursive(filenames, cast(list, documents), depth=1)
+        if isinstance(strategy, RecursiveKMeansStrategy):
+            strategy._term_count_index = _DocumentTermCountIndex.build(
+                cast(list, documents),
+                stop_words=strategy.stop_words,
+            )
+
+        plan = strategy._cluster_recursive(
+            filenames,
+            cast(list, documents),
+            depth=1,
+        )
 
         return {
             "status": "success",
@@ -611,6 +623,10 @@ def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any
         vector_buffers = []
         if strategy is not None:
             with suppress(OSError, RuntimeError, ValueError, TypeError, AttributeError):
+                term_count_index = getattr(strategy, "_term_count_index", None)
+                if term_count_index is not None:
+                    term_count_index.clear()
+                    strategy._term_count_index = None
                 strategy.pre_fetched_corpus = None
                 if hasattr(strategy, "_vector_map") and strategy._vector_map:
                     zero_vector_buffer(strategy._vector_map)
@@ -1142,6 +1158,353 @@ class _InlineClusteringCancelled(Exception):
     """Internal control-flow signal raised when inline clustering is cancelled."""
 
 
+class _DocumentTermCountIndex:
+    """Per-run sanitized document term-count index for local-subset TF-IDF scoring."""
+
+    __slots__ = (
+        "vocab",
+        "doc_term_items",
+        "is_status_doc",
+        "has_nonempty_text",
+        "_doc_id_to_index",
+        "_doc_text_to_index",
+        "_scored_subset_cache",
+    )
+
+    def __init__(
+        self,
+        vocab: list[str],
+        doc_term_items: list[tuple[tuple[int, int], ...]],
+        is_status_doc: list[bool],
+        has_nonempty_text: list[bool],
+        doc_id_to_index: dict[int, int],
+        doc_text_to_index: dict[str, int],
+    ) -> None:
+        self.vocab = vocab
+        self.doc_term_items = doc_term_items
+        self.is_status_doc = is_status_doc
+        self.has_nonempty_text = has_nonempty_text
+        self._doc_id_to_index = doc_id_to_index
+        self._doc_text_to_index = doc_text_to_index
+        self._scored_subset_cache: dict[
+            tuple[tuple[int, ...], bool, int | None],
+            tuple[list[str], list[str]],
+        ] = {}
+
+    @classmethod
+    def build(
+        cls,
+        documents: list[Any],
+        *,
+        stop_words: set | list[str] | tuple[str, ...] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> "_DocumentTermCountIndex":
+        """Sanitize and tokenize each unique document once into a shared term-count index."""
+        stop_set = (
+            frozenset(str(word).lower() for word in stop_words)
+            if stop_words
+            else frozenset()
+        )
+
+        doc_raw_counts: list[Counter[str]] = []
+        is_status_doc: list[bool] = []
+        has_nonempty_text: list[bool] = []
+        doc_id_to_index: dict[int, int] = {}
+        doc_text_to_index: dict[str, int] = {}
+        all_terms: set[str] = set()
+
+        for doc_idx, doc in enumerate(documents):
+            if cancel_check is not None and (doc_idx & 63) == 0 and cancel_check():
+                raise _InlineClusteringCancelled()
+
+            doc_key = doc if isinstance(doc, str) else (str(doc) if doc else "")
+            existing_idx = doc_text_to_index.get(doc_key)
+            if existing_idx is not None:
+                doc_id_to_index[id(doc)] = existing_idx
+                doc_raw_counts.append(doc_raw_counts[existing_idx])
+                is_status_doc.append(is_status_doc[existing_idx])
+                has_nonempty_text.append(has_nonempty_text[existing_idx])
+                continue
+
+            doc_text_to_index[doc_key] = doc_idx
+            doc_id_to_index[id(doc)] = doc_idx
+            status_flag = bool(doc) and doc_key.startswith("[STATUS:")
+            sanitized = sanitize_text(doc_key) if doc_key else ""
+            nonempty_flag = bool(sanitized.strip())
+
+            if sanitized:
+                tokens = [
+                    tok
+                    for tok in _NUMPY_TFIDF_TOKEN_RE.findall(sanitized.lower())
+                    if tok not in stop_set
+                ]
+                counts = Counter(tokens)
+                if counts:
+                    all_terms.update(counts.keys())
+            else:
+                counts = Counter()
+
+            doc_raw_counts.append(counts)
+            is_status_doc.append(status_flag)
+            has_nonempty_text.append(nonempty_flag)
+
+        vocab = sorted(all_terms)
+        term_to_id = {term: idx for idx, term in enumerate(vocab)}
+
+        # Map each unique Counter once to sorted (term_id, count) tuples.
+        encoded_by_counter_id: dict[int, tuple[tuple[int, int], ...]] = {}
+        doc_term_items: list[tuple[tuple[int, int], ...]] = []
+        for doc_idx, counts in enumerate(doc_raw_counts):
+            if cancel_check is not None and (doc_idx & 63) == 0 and cancel_check():
+                raise _InlineClusteringCancelled()
+            cid = id(counts)
+            encoded = encoded_by_counter_id.get(cid)
+            if encoded is None:
+                encoded = tuple(
+                    sorted((term_to_id[term], count) for term, count in counts.items())
+                )
+                encoded_by_counter_id[cid] = encoded
+            doc_term_items.append(encoded)
+
+        return cls(
+            vocab=vocab,
+            doc_term_items=doc_term_items,
+            is_status_doc=is_status_doc,
+            has_nonempty_text=has_nonempty_text,
+            doc_id_to_index=doc_id_to_index,
+            doc_text_to_index=doc_text_to_index,
+        )
+
+    def resolve_doc_indices(self, documents: list[Any]) -> list[int] | None:
+        """Resolve a document list to canonical indices in this index, or None on miss."""
+        id_map = self._doc_id_to_index
+        text_map = self._doc_text_to_index
+        indices: list[int] = []
+        for doc in documents:
+            idx = id_map.get(id(doc))
+            if idx is None:
+                doc_key = doc if isinstance(doc, str) else (str(doc) if doc else "")
+                idx = text_map.get(doc_key)
+                if idx is None:
+                    return None
+            indices.append(idx)
+        return indices
+
+    def _select_subset_features(
+        self,
+        doc_indices: list[int],
+        *,
+        max_features: int | None,
+        skip_status_docs: bool,
+        cancel_check: Callable[[], bool] | None,
+    ) -> tuple[list[int], dict[int, int], Any]:
+        """Aggregate subset term counts, select features, and compute smooth IDF."""
+        import numpy as np
+
+        corpus_counts: dict[int, int] = {}
+        doc_freq: dict[int, int] = {}
+        term_items_all = self.doc_term_items
+        status_flags = self.is_status_doc
+
+        for pos, doc_idx in enumerate(doc_indices):
+            if cancel_check is not None and (pos & 63) == 0 and cancel_check():
+                raise _InlineClusteringCancelled()
+            if skip_status_docs and status_flags[doc_idx]:
+                continue
+            for tid, count in term_items_all[doc_idx]:
+                corpus_counts[tid] = corpus_counts.get(tid, 0) + count
+                doc_freq[tid] = doc_freq.get(tid, 0) + 1
+
+        if not corpus_counts:
+            return [], {}, np.empty(0, dtype=np.float64)
+
+        if (
+            max_features is not None
+            and max_features > 0
+            and len(corpus_counts) > max_features
+        ):
+            top_items = heapq.nsmallest(
+                max_features,
+                corpus_counts.items(),
+                key=lambda item: (-item[1], item[0]),
+            )
+            selected_tids = sorted(tid for tid, _ in top_items)
+        else:
+            selected_tids = sorted(corpus_counts.keys())
+
+        col_map = {tid: col_idx for col_idx, tid in enumerate(selected_tids)}
+        n_docs = len(doc_indices)
+        df = np.array([float(doc_freq[tid]) for tid in selected_tids], dtype=np.float64)
+        idf = np.log((1.0 + n_docs) / (1.0 + df)) + 1.0
+        return selected_tids, col_map, idf
+
+    def build_subset_tfidf_matrix(
+        self,
+        doc_indices: list[int],
+        *,
+        max_features: int | None = 1000,
+        sparse: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> tuple[Any, list[str]]:
+        """Build an L2-normalized local-subset smooth TF-IDF matrix from indexed rows."""
+        import numpy as np
+
+        selected_tids, col_map, idf = self._select_subset_features(
+            doc_indices,
+            max_features=max_features,
+            skip_status_docs=False,
+            cancel_check=cancel_check,
+        )
+        if not selected_tids:
+            raise ValueError(
+                "empty vocabulary; perhaps the documents only contain stop words"
+            )
+
+        feature_names = [self.vocab[tid] for tid in selected_tids]
+        n_docs = len(doc_indices)
+        n_features = len(selected_tids)
+        term_items_all = self.doc_term_items
+
+        if sparse:
+            from scipy.sparse import csr_matrix
+
+            data: list[float] = []
+            indices: list[int] = []
+            indptr: list[int] = [0]
+            idf_list = idf.tolist()
+
+            for row_idx, doc_idx in enumerate(doc_indices):
+                if cancel_check is not None and (row_idx & 63) == 0 and cancel_check():
+                    raise _InlineClusteringCancelled()
+                row_cols: list[int] = []
+                row_vals: list[float] = []
+                norm_sq = 0.0
+                for tid, count in term_items_all[doc_idx]:
+                    col_idx = col_map.get(tid)
+                    if col_idx is not None:
+                        val = float(count) * idf_list[col_idx]
+                        row_cols.append(col_idx)
+                        row_vals.append(val)
+                        norm_sq += val * val
+                if norm_sq > 0.0:
+                    inv_norm = 1.0 / math.sqrt(norm_sq)
+                    indices.extend(row_cols)
+                    data.extend(v * inv_norm for v in row_vals)
+                indptr.append(len(data))
+
+            matrix = csr_matrix(
+                (
+                    np.asarray(data, dtype=np.float64),
+                    np.asarray(indices, dtype=np.int32),
+                    np.asarray(indptr, dtype=np.int32),
+                ),
+                shape=(n_docs, n_features),
+                dtype=np.float64,
+            )
+            return matrix, feature_names
+
+        tf = np.zeros((n_docs, n_features), dtype=np.float64)
+        for row_idx, doc_idx in enumerate(doc_indices):
+            if cancel_check is not None and (row_idx & 63) == 0 and cancel_check():
+                raise _InlineClusteringCancelled()
+            for tid, count in term_items_all[doc_idx]:
+                col_idx = col_map.get(tid)
+                if col_idx is not None:
+                    tf[row_idx, col_idx] = float(count)
+
+        tfidf = tf * idf
+        norms = np.linalg.norm(tfidf, axis=1, keepdims=True)
+        nonzero = norms > 0.0
+        tfidf = np.where(nonzero, tfidf / np.where(nonzero, norms, 1.0), 0.0)
+        return tfidf, feature_names
+
+    def score_subset_terms(
+        self,
+        doc_indices: list[int],
+        *,
+        max_features: int | None,
+        top_n: int,
+        skip_status_docs: bool = False,
+        require_positive_score: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[str]:
+        """Compute ranked local-subset TF-IDF terms with per-subset result caching."""
+        if not doc_indices:
+            return []
+
+        has_status_in_subset = any(self.is_status_doc[idx] for idx in doc_indices)
+        effective_skip_status = skip_status_docs and has_status_in_subset
+
+        if skip_status_docs and not any(
+            not self.is_status_doc[idx] and self.has_nonempty_text[idx]
+            for idx in doc_indices
+        ):
+            return []
+
+        cache_key = (tuple(doc_indices), effective_skip_status, max_features)
+        cached = self._scored_subset_cache.get(cache_key)
+        if cached is not None:
+            all_ranked, positive_ranked = cached
+            return (positive_ranked if require_positive_score else all_ranked)[:top_n]
+
+        import numpy as np
+
+        selected_tids, col_map, idf = self._select_subset_features(
+            doc_indices,
+            max_features=max_features,
+            skip_status_docs=effective_skip_status,
+            cancel_check=cancel_check,
+        )
+        if not selected_tids:
+            self._scored_subset_cache[cache_key] = ([], [])
+            return []
+
+        n_features = len(selected_tids)
+        scores = np.zeros(n_features, dtype=np.float64)
+        idf_list = idf.tolist()
+        term_items_all = self.doc_term_items
+        status_flags = self.is_status_doc
+
+        for row_idx, doc_idx in enumerate(doc_indices):
+            if cancel_check is not None and (row_idx & 63) == 0 and cancel_check():
+                raise _InlineClusteringCancelled()
+            if effective_skip_status and status_flags[doc_idx]:
+                continue
+            row_cols: list[int] = []
+            row_vals: list[float] = []
+            norm_sq = 0.0
+            for tid, count in term_items_all[doc_idx]:
+                col_idx = col_map.get(tid)
+                if col_idx is not None:
+                    val = float(count) * idf_list[col_idx]
+                    row_cols.append(col_idx)
+                    row_vals.append(val)
+                    norm_sq += val * val
+            if norm_sq > 0.0:
+                inv_norm = 1.0 / math.sqrt(norm_sq)
+                for col_idx, val in zip(row_cols, row_vals):
+                    scores[col_idx] += val * inv_norm
+
+        ranked_indices = scores.argsort()[::-1]
+        vocab = self.vocab
+        all_ranked = [vocab[selected_tids[int(i)]] for i in ranked_indices]
+        positive_ranked = [
+            vocab[selected_tids[int(i)]] for i in ranked_indices if scores[int(i)] > 0
+        ]
+        self._scored_subset_cache[cache_key] = (all_ranked, positive_ranked)
+        return (positive_ranked if require_positive_score else all_ranked)[:top_n]
+
+    def clear(self) -> None:
+        """Release all per-run sanitized text, vocabulary, and term-count buffers."""
+        self.vocab.clear()
+        self.doc_term_items.clear()
+        self.is_status_doc.clear()
+        self.has_nonempty_text.clear()
+        self._doc_id_to_index.clear()
+        self._doc_text_to_index.clear()
+        self._scored_subset_cache.clear()
+
+
 def _numpy_tfidf_fit_transform(
     documents: list[str],
     *,
@@ -1385,12 +1748,25 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         try:
             from app.core.analyzer import SortingPlan, _validate_sorting_plan_nodes
 
-            plan = self._cluster_recursive(filenames, documents, depth=1)
+            self._term_count_index = _DocumentTermCountIndex.build(
+                documents,
+                stop_words=self.stop_words,
+                cancel_check=cancel_check,
+            )
+            plan = self._cluster_recursive(
+                filenames,
+                documents,
+                depth=1,
+            )
             validated_plan = _validate_sorting_plan_nodes(plan)
             return SortingPlan(plan=validated_plan), self._error
         except _InlineClusteringCancelled:
             return {}, 0.0
         finally:
+            term_count_index = getattr(self, "_term_count_index", None)
+            if term_count_index is not None:
+                term_count_index.clear()
+            self._term_count_index = None
             self._cancel_check = None
             self._use_numpy_fast_path = False
             zero_vector_buffer(vector_buffers)
@@ -1576,46 +1952,39 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
         if not documents:
             return []
         try:
-            import numpy as np
+            cancel_check = getattr(self, "_cancel_check", None)
+            term_count_index: _DocumentTermCountIndex | None = getattr(
+                self, "_term_count_index", None
+            )
+            if term_count_index is not None:
+                doc_indices = term_count_index.resolve_doc_indices(documents)
+                if doc_indices is not None:
+                    return term_count_index.score_subset_terms(
+                        doc_indices,
+                        max_features=self.max_features,
+                        top_n=top_n,
+                        skip_status_docs=skip_status_docs,
+                        require_positive_score=require_positive_score,
+                        cancel_check=cancel_check,
+                    )
 
-            from app.core.text_utils import sanitize_secret_patterns
-
-            sanitized_docs = [
-                sanitize_secret_patterns(sanitize_text(doc))
-                if doc and (not skip_status_docs or not str(doc).startswith("[STATUS:"))
-                else ""
-                for doc in documents
-            ]
-            if skip_status_docs and not any(d.strip() for d in sanitized_docs):
-                return []
-
-            if getattr(self, "_use_numpy_fast_path", False):
-                X, feature_names = _numpy_tfidf_fit_transform(
-                    sanitized_docs,
-                    stop_words=self.stop_words,
-                    max_features=self.max_features,
-                    cancel_check=getattr(self, "_cancel_check", None),
+            # Backward-compatible single-call fallback outside generate_plan()
+            fallback_index = _DocumentTermCountIndex.build(
+                documents,
+                stop_words=getattr(self, "stop_words", None),
+                cancel_check=cancel_check,
+            )
+            try:
+                return fallback_index.score_subset_terms(
+                    list(range(len(documents))),
+                    max_features=getattr(self, "max_features", None),
+                    top_n=top_n,
+                    skip_status_docs=skip_status_docs,
+                    require_positive_score=require_positive_score,
+                    cancel_check=cancel_check,
                 )
-            else:
-                from sklearn.feature_extraction.text import TfidfVectorizer
-
-                vectorizer = TfidfVectorizer(
-                    stop_words=list(self.stop_words), max_features=self.max_features
-                )
-                X = vectorizer.fit_transform(sanitized_docs)
-                feature_names = vectorizer.get_feature_names_out()
-            if len(feature_names) == 0:
-                return []
-
-            scores = np.asarray(X.sum(axis=0)).ravel()
-            ranked_indices = scores.argsort()[::-1]
-            if require_positive_score:
-                selected_indices = [idx for idx in ranked_indices if scores[idx] > 0][
-                    :top_n
-                ]
-            else:
-                selected_indices = list(ranked_indices[:top_n])
-            return [str(feature_names[i]) for i in selected_indices]
+            finally:
+                fallback_index.clear()
         except _InlineClusteringCancelled:
             raise
         except Exception:
@@ -1656,7 +2025,14 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 "match": cluster_terms or "none",
             }
 
-    def _cluster_recursive(self, filenames: list, documents: list, depth: int) -> dict:
+    def _cluster_recursive(
+        self,
+        filenames: list,
+        documents: list,
+        depth: int,
+        *,
+        _doc_indices: list[int] | None = None,
+    ) -> dict:
         cancel_check = getattr(self, "_cancel_check", None)
         if cancel_check is not None and cancel_check():
             raise _InlineClusteringCancelled()
@@ -1708,26 +2084,37 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             getattr(self, "_use_numpy_fast_path", False)
         )
 
+        term_count_index: _DocumentTermCountIndex | None = getattr(
+            self, "_term_count_index", None
+        )
+        if _doc_indices is None and term_count_index is not None:
+            _doc_indices = term_count_index.resolve_doc_indices(documents)
+
         if not use_dense_vectors:
             try:
-                sanitized_docs = [
-                    sanitize_text(doc) if doc else "" for doc in documents
-                ]
-
-                if use_numpy_fast_path:
-                    X, _ = _numpy_tfidf_fit_transform(
-                        sanitized_docs,
-                        stop_words=self.stop_words,
+                if term_count_index is not None and _doc_indices is not None:
+                    X, _ = term_count_index.build_subset_tfidf_matrix(
+                        _doc_indices,
                         max_features=1000,
+                        sparse=not use_numpy_fast_path,
                         cancel_check=cancel_check,
                     )
                 else:
-                    from sklearn.feature_extraction.text import TfidfVectorizer
-
-                    vectorizer = TfidfVectorizer(
-                        stop_words=list(self.stop_words), max_features=1000
+                    # Backward-compatible single-call fallback outside generate_plan()
+                    fallback_index = _DocumentTermCountIndex.build(
+                        documents,
+                        stop_words=getattr(self, "stop_words", None),
+                        cancel_check=cancel_check,
                     )
-                    X = vectorizer.fit_transform(sanitized_docs)
+                    try:
+                        X, _ = fallback_index.build_subset_tfidf_matrix(
+                            list(range(len(documents))),
+                            max_features=1000,
+                            sparse=not use_numpy_fast_path,
+                            cancel_check=cancel_check,
+                        )
+                    finally:
+                        fallback_index.clear()
             except _InlineClusteringCancelled:
                 raise
             except Exception:
@@ -1753,12 +2140,21 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             self._error += kmeans.inertia_
 
         topic_groups = defaultdict(list)
-        for i, label in enumerate(labels):
-            topic_groups[label].append((filenames[i], documents[i]))
+        if _doc_indices is not None:
+            for i, label in enumerate(labels):
+                topic_groups[label].append(
+                    (filenames[i], documents[i], _doc_indices[i])
+                )
+        else:
+            for i, label in enumerate(labels):
+                topic_groups[label].append((filenames[i], documents[i], None))
 
         for topic_idx, group in topic_groups.items():
             sub_filenames = [item[0] for item in group]
             sub_documents = [item[1] for item in group]
+            sub_indices = (
+                [item[2] for item in group] if _doc_indices is not None else None
+            )
 
             folder_name = self._get_cluster_keywords(sub_documents)
 
@@ -1776,7 +2172,10 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 if cancel_check is not None and cancel_check():
                     raise _InlineClusteringCancelled()
                 sub_plan = self._cluster_recursive(
-                    sub_filenames, sub_documents, depth + 1
+                    sub_filenames,
+                    sub_documents,
+                    depth + 1,
+                    _doc_indices=sub_indices,
                 )
 
                 def deep_update(d, u):

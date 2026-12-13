@@ -11,7 +11,10 @@ from unittest.mock import patch
 import pytest
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from app.core.analyzer_strategies import RecursiveKMeansStrategy
+from app.core.analyzer_strategies import (
+    RecursiveKMeansStrategy,
+    _DocumentTermCountIndex,
+)
 
 
 def test_imputed_vector_fallback_partial_missing():
@@ -44,15 +47,27 @@ def test_imputed_vector_fallback_partial_missing():
 
     strategy = RecursiveKMeansStrategy()
 
-    # Track TfidfVectorizer instantiations to distinguish between keyword generation and clustering fallback
+    # Track lexical TF-IDF fallback calls to distinguish between keyword generation and clustering fallback
     init_max_features = []
     original_init = TfidfVectorizer.__init__
+    original_build_subset = _DocumentTermCountIndex.build_subset_tfidf_matrix
 
     def mock_init(self, *args, **kwargs):
         init_max_features.append(kwargs.get("max_features"))
         original_init(self, *args, **kwargs)
 
-    with patch.object(TfidfVectorizer, "__init__", mock_init):
+    def spy_build_subset(self, *args, **kwargs):
+        init_max_features.append(kwargs.get("max_features", 1000))
+        return original_build_subset(self, *args, **kwargs)
+
+    with (
+        patch.object(TfidfVectorizer, "__init__", mock_init),
+        patch.object(
+            _DocumentTermCountIndex,
+            "build_subset_tfidf_matrix",
+            spy_build_subset,
+        ),
+    ):
         plan, error = strategy.generate_plan(
             filenames=filenames,
             documents=documents,
@@ -95,15 +110,27 @@ def test_imputed_vector_fallback_100_percent_missing():
 
     strategy = RecursiveKMeansStrategy()
 
-    # Track TfidfVectorizer instantiations
+    # Track lexical TF-IDF fallback calls
     init_max_features = []
     original_init = TfidfVectorizer.__init__
+    original_build_subset = _DocumentTermCountIndex.build_subset_tfidf_matrix
 
     def mock_init(self, *args, **kwargs):
         init_max_features.append(kwargs.get("max_features"))
         original_init(self, *args, **kwargs)
 
-    with patch.object(TfidfVectorizer, "__init__", mock_init):
+    def spy_build_subset(self, *args, **kwargs):
+        init_max_features.append(kwargs.get("max_features", 1000))
+        return original_build_subset(self, *args, **kwargs)
+
+    with (
+        patch.object(TfidfVectorizer, "__init__", mock_init),
+        patch.object(
+            _DocumentTermCountIndex,
+            "build_subset_tfidf_matrix",
+            spy_build_subset,
+        ),
+    ):
         plan, error = strategy.generate_plan(
             filenames=filenames,
             documents=documents,
