@@ -15,6 +15,7 @@ from app.core.analyzer_strategies import (
     _DEFAULT_INLINE_FAST_PATH_MAX_DOCS,
     GenerativeNamingStrategy,
     RecursiveKMeansStrategy,
+    _DocumentTermCountIndex,
     _InlineClusteringCancelled,
     _numpy_kmeans_fit_predict,
     _numpy_tfidf_fit_transform,
@@ -597,7 +598,7 @@ def test_generate_plan_mid_iteration_cancellation_in_tfidf_and_kmeans(
         for i in range(200)
     ]
 
-    # 1. Cancel inside _numpy_tfidf_fit_transform before _numpy_kmeans_fit_predict is ever reached
+    # 1. Cancel inside TF-IDF index preprocessing before _numpy_kmeans_fit_predict is ever reached
     kmeans_called = False
 
     def _fail_if_kmeans_called(*args: Any, **kwargs: Any) -> tuple[Any, float]:
@@ -611,15 +612,18 @@ def test_generate_plan_mid_iteration_cancellation_in_tfidf_and_kmeans(
     )
 
     tfidf_state = {"in_tfidf": False, "cancelled": False}
-    orig_tfidf = _numpy_tfidf_fit_transform
+    orig_build = _DocumentTermCountIndex.build
 
-    def _wrapped_tfidf(*args: Any, **kwargs: Any) -> tuple[Any, list[str]]:
+    def _wrapped_build(
+        cls: type[_DocumentTermCountIndex], *args: Any, **kwargs: Any
+    ) -> _DocumentTermCountIndex:
         tfidf_state["in_tfidf"] = True
-        return orig_tfidf(*args, **kwargs)
+        return orig_build(*args, **kwargs)
 
     monkeypatch.setattr(
-        "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
-        _wrapped_tfidf,
+        _DocumentTermCountIndex,
+        "build",
+        classmethod(_wrapped_build),
     )
 
     tfidf_polls = {"count": 0}

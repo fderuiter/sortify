@@ -15,6 +15,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from app.core.analyzer import IncrementalAnalyzer
 from app.core.analyzer_strategies import (
     RecursiveKMeansStrategy,
+    _DocumentTermCountIndex,
     _numpy_tfidf_fit_transform,
 )
 from app.core.db import Database
@@ -198,10 +199,20 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
                 "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
                 wraps=_numpy_tfidf_fit_transform,
             ) as mock_numpy_tfidf,
+            patch.object(
+                _DocumentTermCountIndex,
+                "build_subset_tfidf_matrix",
+                wraps=_DocumentTermCountIndex.build_subset_tfidf_matrix,
+                autospec=True,
+            ) as mock_indexed_tfidf,
         ):
             plan = analyzer.generate_sorting_plan(base_dir)
             assert analyzer.embedding_manager.is_mock
-            assert mock_tfidf.called or mock_numpy_tfidf.called
+            assert (
+                mock_tfidf.called
+                or mock_numpy_tfidf.called
+                or mock_indexed_tfidf.called
+            )
             assert len(plan) > 0
     finally:
         if analyzer:
@@ -233,10 +244,20 @@ def test_fallback_to_tfidf_when_onnx_missing_or_corrupt(temp_env):
                 "app.core.analyzer_strategies._numpy_tfidf_fit_transform",
                 wraps=_numpy_tfidf_fit_transform,
             ) as mock_numpy_tfidf,
+            patch.object(
+                _DocumentTermCountIndex,
+                "build_subset_tfidf_matrix",
+                wraps=_DocumentTermCountIndex.build_subset_tfidf_matrix,
+                autospec=True,
+            ) as mock_indexed_tfidf,
         ):
             plan_corrupt = analyzer_corrupt.generate_sorting_plan(base_dir)
             assert analyzer_corrupt.embedding_manager.is_mock
-            assert mock_tfidf.called or mock_numpy_tfidf.called
+            assert (
+                mock_tfidf.called
+                or mock_numpy_tfidf.called
+                or mock_indexed_tfidf.called
+            )
             assert len(plan_corrupt) > 0
     finally:
         if analyzer_corrupt:
