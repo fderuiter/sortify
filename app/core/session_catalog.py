@@ -238,6 +238,11 @@ def can_undo_session(session_entry: dict[str, Any] | None, store: Any = None) ->
         return True
     if int(session_entry.get("step_count") or 0) <= 0:
         return False
+    if (
+        "completed_move_count" in session_entry
+        and session_entry.get("completed_move_count") is not None
+    ):
+        return True
     return _session_has_moves_in_states(
         session_entry,
         ("done", "verified", "intent"),
@@ -443,6 +448,11 @@ def has_remaining_undo_moves(session_entry: dict[str, Any], store: Any = None) -
         return False
     if not session_entry.get("session_id"):
         return False
+    if (
+        "completed_move_count" in session_entry
+        and session_entry.get("completed_move_count") is not None
+    ):
+        return int(session_entry["completed_move_count"]) > 0
     return _session_has_moves_in_states(
         session_entry,
         ("done", "verified"),

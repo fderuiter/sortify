@@ -841,6 +841,8 @@ class AutoSorterTUI(
         self._pending_scan_operation_kind: str | None = None
         self._last_failed_operation: dict[str, Any] | None = None
         self._runtime_error_message: str | None = None
+        self._audit_export_generation: int = 0
+        self._undo_lookup_generation: int = 0
 
     def compose(self) -> ComposeResult:
         """Compose main dual-pane TUI layout."""
@@ -3200,9 +3202,9 @@ class AutoSorterTUI(
         """Trigger session history view and audit log export modal screen."""
         if self._is_text_control_focused(allow_tree_search=True):
             return
-        from app.core.session_catalog import list_sessions
+        from app.ui.modals.session import HistoryModal
 
-        sessions = list_sessions()
+        modal = HistoryModal(base_dir=self.base_dir)
 
         def handle_history_modal_result(result: dict[str, Any] | None) -> None:
             if not result:
@@ -3225,38 +3227,27 @@ class AutoSorterTUI(
 
                 selected_base_dir: str | None = self.base_dir or None
                 if not selected_base_dir and session_id not in ("none", "all"):
-                    for sess_item in sessions:
+                    for sess_item in modal.sessions:
                         if sess_item.get("session_id") == session_id:
                             raw_bdir = sess_item.get("base_dir")
                             if raw_bdir:
                                 selected_base_dir = str(raw_bdir)
                             break
 
-                try:
-                    from app.core.services import acquire_services
-
-                    with acquire_services() as services:
-                        export_res = services.history.export_audit_log(
-                            output_path=output_path,
-                            session_id=session_id
-                            if session_id not in ("none", "all")
-                            else None,
-                            format=fmt,
-                            base_dir=selected_base_dir,
-                        )
-                    cnt = export_res.get("count", 0)
-                    out_p = export_res.get("output_path", output_path)
-                    msg = f"Audit log exported ({fmt.upper()}) to '{out_p}' ({cnt} records)."
-                    self.announce(msg)
-                    from app.ui.notifications import notify
-
-                    notify(msg, type="info")
-                except Exception as e:
-                    logger.error(f"Error exporting audit log from TUI: {e}")
-                    self.announce(f"Export error: {e}")
-                    from app.ui.notifications import notify
-
-                    notify(f"Export error: {e}", type="error")
+                self._audit_export_generation += 1
+                generation = self._audit_export_generation
+                self.announce(
+                    f"Exporting audit log ({fmt.upper()}) to '{output_path}'..."
+                )
+                self._run_audit_export_worker(
+                    generation=generation,
+                    output_path=output_path,
+                    session_id=session_id
+                    if session_id not in ("none", "all")
+                    else None,
+                    fmt=fmt,
+                    selected_base_dir=selected_base_dir,
+                )
 
             if has_mutations:
                 self._clear_manual_plan_edits()
@@ -3267,12 +3258,75 @@ class AutoSorterTUI(
                 ):
                     self._start_scan()
 
-        from app.ui.modals.session import HistoryModal
-
         self.push_screen(
-            HistoryModal(sessions=sessions, base_dir=self.base_dir),
+            modal,
             handle_history_modal_result,
         )
+
+    @work(thread=True, exclusive=True, group="audit-export")
+    def _run_audit_export_worker(
+        self,
+        *,
+        generation: int,
+        output_path: str,
+        session_id: str | None,
+        fmt: str,
+        selected_base_dir: str | None,
+    ) -> None:
+        """Export session audit logs off the Textual event loop."""
+        try:
+            from app.core.services import acquire_services
+
+            with acquire_services() as services:
+                export_res = services.history.export_audit_log(
+                    output_path=output_path,
+                    session_id=session_id,
+                    format=fmt,
+                    base_dir=selected_base_dir,
+                )
+        except Exception as e:
+            logger.error(f"Error exporting audit log from TUI: {e}")
+            if not self.is_running:
+                return
+            with contextlib.suppress(
+                RuntimeError, LookupError, ScreenStackError, NoScreen
+            ):
+                self.call_from_thread(self._on_audit_export_error, generation, str(e))
+            return
+
+        if not self.is_running:
+            return
+        cnt = int(export_res.get("count", 0))
+        out_p = str(export_res.get("output_path", output_path))
+        with contextlib.suppress(RuntimeError, LookupError, ScreenStackError, NoScreen):
+            self.call_from_thread(
+                self._on_audit_export_success, generation, fmt, out_p, cnt
+            )
+
+    def _on_audit_export_success(
+        self,
+        generation: int,
+        fmt: str,
+        out_path: str,
+        count: int,
+    ) -> None:
+        """Report completed audit log export on the UI thread."""
+        if not self.is_running or generation != self._audit_export_generation:
+            return
+        msg = f"Audit log exported ({fmt.upper()}) to '{out_path}' ({count} records)."
+        self.announce(msg)
+        from app.ui.notifications import notify
+
+        notify(msg, type="info")
+
+    def _on_audit_export_error(self, generation: int, error_text: str) -> None:
+        """Report failed audit log export on the UI thread."""
+        if not self.is_running or generation != self._audit_export_generation:
+            return
+        self.announce(f"Export error: {error_text}")
+        from app.ui.notifications import notify
+
+        notify(f"Export error: {error_text}", type="error")
 
     def action_undo_plan_edit(self) -> None:
         """Undo the most recent staged plan edit in memory without touching disk."""
@@ -3381,39 +3435,84 @@ class AutoSorterTUI(
         if not force_disk_rollback and self._staging_history.can_undo():
             self.action_undo_plan_edit()
             return
-        from app.core.session_catalog import has_remaining_undo_moves, list_sessions
-
-        sessions = list_sessions()
+        self._undo_lookup_generation += 1
+        generation = self._undo_lookup_generation
         active_base = (
             os.path.normcase(os.path.normpath(os.path.abspath(self.base_dir)))
             if self.base_dir
             else ""
         )
-        target_sess = None
         last_drop_sid = getattr(self, "_last_drop_session_id", None)
-        for s in sessions:
-            is_trash_only_completed = (
-                str(s.get("status", "")).lower() == "completed"
-                and int(s.get("step_count") or 0) <= 0
-                and int(s.get("trashed_count") or 0) > 0
-            )
-            if not has_remaining_undo_moves(s) and not is_trash_only_completed:
-                continue
-            if last_drop_sid and s.get("session_id") == last_drop_sid:
+        self._run_undo_lookup_worker(
+            generation=generation,
+            active_base=active_base,
+            last_drop_sid=str(last_drop_sid) if last_drop_sid else None,
+        )
+
+    @work(thread=True, exclusive=True, group="undo-lookup")
+    def _run_undo_lookup_worker(
+        self,
+        *,
+        generation: int,
+        active_base: str,
+        last_drop_sid: str | None,
+    ) -> None:
+        """Resolve the latest undoable completed sort session off the UI thread."""
+        from app.core.db_conn import DB_ERRORS
+        from app.core.session_catalog import has_remaining_undo_moves, list_sessions
+
+        target_sess: dict[str, Any] | None = None
+        error_msg: str | None = None
+        try:
+            sessions = list_sessions()
+            for s in sessions:
+                is_trash_only_completed = (
+                    str(s.get("status", "")).lower() == "completed"
+                    and int(s.get("step_count") or 0) <= 0
+                    and int(s.get("trashed_count") or 0) > 0
+                )
+                if not has_remaining_undo_moves(s) and not is_trash_only_completed:
+                    continue
+                if last_drop_sid and s.get("session_id") == last_drop_sid:
+                    target_sess = s
+                    break
+                if active_base:
+                    sess_base_raw = str(s.get("base_dir", "") or "")
+                    if not sess_base_raw:
+                        continue
+                    sess_base = os.path.normcase(
+                        os.path.normpath(os.path.abspath(sess_base_raw))
+                    )
+                    if sess_base != active_base:
+                        continue
                 target_sess = s
                 break
-            if active_base:
-                sess_base_raw = str(s.get("base_dir", "") or "")
-                if not sess_base_raw:
-                    continue
-                sess_base = os.path.normcase(
-                    os.path.normpath(os.path.abspath(sess_base_raw))
-                )
-                if sess_base != active_base:
-                    continue
-            target_sess = s
-            break
+        except (*DB_ERRORS, OSError, RuntimeError, ValueError, TypeError) as err:
+            logger.error("Error looking up undoable sort session: %s", err)
+            error_msg = str(err)
 
+        if not self.is_running:
+            return
+        with contextlib.suppress(RuntimeError, LookupError, ScreenStackError, NoScreen):
+            self.call_from_thread(
+                self._apply_undo_lookup_result,
+                generation,
+                target_sess,
+                error_msg,
+            )
+
+    def _apply_undo_lookup_result(
+        self,
+        generation: int,
+        target_sess: dict[str, Any] | None,
+        error_msg: str | None = None,
+    ) -> None:
+        """Present rollback confirmation or start trash-only undo on the UI thread."""
+        if not self.is_running or generation != self._undo_lookup_generation:
+            return
+        if error_msg is not None:
+            self.announce(f"Failed to check undo history: {error_msg}")
+            return
         if not target_sess:
             self.announce("No completed sorting session available to undo.")
             return
