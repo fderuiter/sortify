@@ -7,6 +7,7 @@ import pytest
 
 from app.config import AppSettings
 from app.core.analyzer_strategies import GenerativeNamingStrategy
+from app.core.db_conn import clear_connection_cache
 from app.core.session import AppSession
 
 
@@ -15,7 +16,10 @@ def mock_app_session_env():
     # We will use temp directories to simulate base_path and app_dir
     with tempfile.TemporaryDirectory() as base_temp:
         with tempfile.TemporaryDirectory() as app_temp:
-            yield str(Path(base_temp).resolve()), str(Path(app_temp).resolve())
+            try:
+                yield str(Path(base_temp).resolve()), str(Path(app_temp).resolve())
+            finally:
+                clear_connection_cache(only_current_and_inactive=False)
 
 
 def test_session_dual_path_resolution_local_priority(mock_app_session_env):

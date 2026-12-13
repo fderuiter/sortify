@@ -941,7 +941,7 @@ def search_moves_by_path(
     if not needle or not db_path or not os.path.exists(db_path):
         return {}
 
-    needle_lower = needle.lower()
+    needle_norm = needle.replace("\\", "/").lower()
     allowed_sids = (
         {str(sid) for sid in session_ids if sid} if session_ids is not None else None
     )
@@ -969,12 +969,13 @@ def search_moves_by_path(
         ).fetchall()
         moves_sids = {str(r[0]) for r in moves_sid_rows if r[0] is not None}
 
-        if needle_lower.isascii():
+        if needle_norm.isascii():
             cur_rows = conn.execute(
                 f"SELECT {_COLUMNS} FROM moves "
-                "WHERE INSTR(LOWER(src), ?) > 0 OR INSTR(LOWER(dst), ?) > 0 "
+                "WHERE INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0 "
                 "ORDER BY session_id ASC, seq ASC",
-                (needle_lower, needle_lower),
+                (needle_norm, needle_norm),
             ).fetchall()
         else:
             cur_rows = conn.execute(
@@ -988,9 +989,9 @@ def search_moves_by_path(
                 continue
             if allowed_sids is not None and sid not in allowed_sids:
                 continue
-            if not needle_lower.isascii() and (
-                needle_lower not in (move.src or "").lower()
-                and needle_lower not in (move.dst or "").lower()
+            if not needle_norm.isascii() and (
+                needle_norm not in (move.src or "").replace("\\", "/").lower()
+                and needle_norm not in (move.dst or "").replace("\\", "/").lower()
             ):
                 continue
             matches.setdefault(sid, []).append(_move_to_detail_dict(move))
@@ -1038,8 +1039,8 @@ def search_moves_by_path(
             continue
         for lm in legacy_moves:
             if (
-                needle_lower in (lm.src or "").lower()
-                or needle_lower in (lm.dst or "").lower()
+                needle_norm in (lm.src or "").replace("\\", "/").lower()
+                or needle_norm in (lm.dst or "").replace("\\", "/").lower()
             ):
                 matches.setdefault(lsid, []).append(_move_to_detail_dict(lm))
 

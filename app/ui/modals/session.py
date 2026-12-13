@@ -3,6 +3,7 @@
 import contextlib
 import logging
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -2286,25 +2287,40 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         query: str,
     ) -> str:
         """Escape path markup and highlight case-insensitive matches of ``query``."""
+
+        def _escape_segment(segment: str, *, before_tag: bool) -> str:
+            escaped = re.sub(
+                r"(\\*)(\[)",
+                lambda m: m.group(1) * 2 + r"\[",
+                segment,
+            )
+            if before_tag:
+                trailing_bs = len(escaped) - len(escaped.rstrip("\\"))
+                if trailing_bs:
+                    escaped += "\\" * trailing_bs
+            return escaped
+
         display_path = cls._compact_move_path(str(raw_path or ""), base_dir)
         needle = (query or "").strip()
         if not needle:
-            return escape_textual_markup(display_path)
-        lower_text = display_path.lower()
-        lower_needle = needle.lower()
+            return _escape_segment(display_path, before_tag=False)
+        lower_text = display_path.replace("\\", "/").lower()
+        lower_needle = needle.replace("\\", "/").lower()
         if lower_needle not in lower_text:
-            return escape_textual_markup(display_path)
+            return _escape_segment(display_path, before_tag=False)
         parts: list[str] = []
         pos = 0
         n_len = len(needle)
         while True:
             idx = lower_text.find(lower_needle, pos)
             if idx < 0:
-                parts.append(escape_textual_markup(display_path[pos:]))
+                parts.append(_escape_segment(display_path[pos:], before_tag=False))
                 break
             if idx > pos:
-                parts.append(escape_textual_markup(display_path[pos:idx]))
-            matched_chunk = escape_textual_markup(display_path[idx : idx + n_len])
+                parts.append(_escape_segment(display_path[pos:idx], before_tag=True))
+            matched_chunk = _escape_segment(
+                display_path[idx : idx + n_len], before_tag=True
+            )
             parts.append(
                 f"[bold black on yellow]{matched_chunk}[/bold black on yellow]"
             )

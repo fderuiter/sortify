@@ -823,7 +823,7 @@ def test_forensic_scanner_and_policy_engine_accept_new_formats(tmp_path):
 async def test_dropzone_modal_accepts_newly_supported_formats(tmp_path):
     """Verify DropZoneModal stages and accepts newly supported document, data, email, and image formats."""
     from app.ui.tui import DropZoneModal
-    from tests.test_dropzone_modal import DummySettings, ModalTestApp
+    from tests.test_dropzone_modal import DummySettings, ModalTestApp, _wait_for
 
     deck = tmp_path / "slides.pptx"
     _build_multi_slide_pptx(str(deck))
@@ -850,7 +850,7 @@ async def test_dropzone_modal_accepts_newly_supported_formats(tmp_path):
             modal.stage_paths(str(p))
         assert modal._is_supported_file(str(ignored)) is False
         modal.stage_paths(str(ignored))
-        await pilot.pause()
+        await _wait_for(app, pilot, lambda: not modal._staging_active)
         by_path = {
             os.path.abspath(entry["path"]): entry for entry in modal.staged_items
         }

@@ -217,9 +217,50 @@ def test_scheduled_link_audit_runs_live_validation_with_readonly_permissions():
     )
     assert link_step is not None
     assert "--local-only" not in link_step.get("run", "")
+    assert "tee link_audit.log" in link_step.get("run", "")
     assert (link_step.get("env") or {}).get(
         "GITHUB_TOKEN"
     ) == "${{ secrets.GITHUB_TOKEN }}"
+
+    upload_step = next(
+        (s for s in steps if "actions/upload-artifact@" in s.get("uses", "")), None
+    )
+    assert upload_step is not None
+    assert upload_step.get("if") == "failure()"
+    assert (upload_step.get("with") or {}).get("retention-days") == 7
+
+    assert "report-nightly-failures" in jobs
+    report_job = jobs["report-nightly-failures"]
+    assert report_job.get("runs-on") == "ubuntu-latest"
+    assert report_job.get("permissions") == {"issues": "write"}
+    assert report_job.get("timeout-minutes") is not None
+    assert set(report_job.get("needs") or []) == {"cross-os-tests", "link-audit"}
+    report_steps = report_job.get("steps") or []
+    assert not any("actions/checkout@" in s.get("uses", "") for s in report_steps)
+    assert not any("setup-python-uv" in s.get("uses", "") for s in report_steps)
+    assert "uv sync" not in yaml.safe_dump(report_steps)
+    script_step = next(
+        (s for s in report_steps if "actions/github-script@" in s.get("uses", "")),
+        None,
+    )
+    assert script_step is not None
+    assert "${{" not in (script_step.get("with") or {}).get("script", "")
+
+
+def test_ci_cross_os_smoke_job_is_readonly_and_pinned():
+    """ci.yml cross-os-smoke must remain strictly read-only with pinned checkout and timeout."""
+    path = Path(".github/workflows/ci.yml")
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert workflow.get("permissions") == {}
+    jobs = workflow.get("jobs") or {}
+    assert "cross-os-smoke" in jobs
+    smoke_job = jobs["cross-os-smoke"]
+    assert smoke_job.get("permissions") == {"contents": "read"}
+    assert smoke_job.get("timeout-minutes") is not None
+    assert (smoke_job.get("strategy") or {}).get("matrix", {}).get("os") == [
+        "windows-latest",
+        "macos-latest",
+    ]
 
 
 def test_classify_pr_workflow_filters_main_scopes_permissions_and_checks_out_main():

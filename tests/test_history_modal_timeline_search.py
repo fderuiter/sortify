@@ -171,6 +171,46 @@ def test_search_moves_by_path_canonical_and_legacy_fallback(
     assert len(legacy_rows) == 1
     assert legacy_rows[0]["target_path"] == "/legacy/Finance/tax_2025.pdf"
 
+    # Windows backslash paths stored in SQLite must still match forward-slash queries
+    win_db = tmp_path / "win_paths.db"
+    wconn = sqlite3.connect(str(win_db))
+    with wconn:
+        wconn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        wconn.execute(
+            "CREATE TABLE moves (session_id TEXT, seq INTEGER, src TEXT, dst TEXT, src_sha256 TEXT, size INTEGER, displaced TEXT, state TEXT, error TEXT, created_at REAL, updated_at REAL)"
+        )
+        wconn.execute(
+            "INSERT INTO sessions VALUES ('win_sess_1', 1700000002.0, 'C:\\ws', 'rolled_back')"
+        )
+        wconn.execute(
+            "INSERT INTO moves VALUES ('win_sess_1', 1, 'C:\\ws\\old_contract.pdf', 'C:\\ws\\Legal\\old_contract.pdf', 'abc', 12, NULL, 'done', NULL, 1700000002.0, 1700000002.0)"
+        )
+    wconn.close()
+
+    win_hits = search_moves_by_path(str(win_db), "legal/old_contract")
+    assert list(win_hits.keys()) == ["win_sess_1"]
+    win_hits_bs = search_moves_by_path(str(win_db), r"legal\old_contract")
+    assert list(win_hits_bs.keys()) == ["win_sess_1"]
+
+    # Rich markup rendering must not crash when a backslash precedes a highlight tag
+    from rich.text import Text
+
+    rendered = HistoryModal._format_highlighted_path(
+        r"Legal\old_contract.pdf", "", "old_contract"
+    )
+    parsed = Text.from_markup(rendered)
+    assert parsed.plain == r"Legal\old_contract.pdf"
+    assert any(span.style == "bold black on yellow" for span in parsed.spans)
+
+    rendered_slash = HistoryModal._format_highlighted_path(
+        r"Legal\old_contract.pdf", "", "legal/old_contract"
+    )
+    parsed_slash = Text.from_markup(rendered_slash)
+    assert parsed_slash.plain == r"Legal\old_contract.pdf"
+    assert any(span.style == "bold black on yellow" for span in parsed_slash.spans)
+
 
 def test_unwind_session_empty_selected_step_ids_preserves_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
