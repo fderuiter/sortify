@@ -233,6 +233,12 @@ def contains_secrets(text: str) -> bool:
     return False
 
 
+_SECRET_CANDIDATE_RE = re.compile(
+    r"enc:|=|:|-|eyJ|sk_|gh[pousr]_|A[KS]IA|key-|bearer|private key|\d(?:[ -]*\d){12}|[^\s]{20}",
+    re.IGNORECASE,
+)
+
+
 def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
     """Scrub or replace secret tokens and API credentials from string text.
 
@@ -242,6 +248,9 @@ def sanitize_secret_patterns(text: str, replacement: str = "") -> str:
     """
     if not isinstance(text, str) or not text:
         return text if text is not None else ""
+
+    if _SECRET_CANDIDATE_RE.search(text) is None:
+        return text
 
     result = text
 
