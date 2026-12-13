@@ -1,6 +1,7 @@
 """Unit tests for Base64-encoded communication channel and native directory selection dialog."""
 
 import base64
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -232,22 +233,32 @@ def test_select_native_directory_macos_success_cancel_error_and_initial_dir(
 ):
     """Verify macOS select_native_directory handles success, cancel, errors, initial_dir, and cleaned env."""
     monkeypatch.setenv("_MEIPASS", "/tmp/pyinstaller_bundle")
-    quoted_dir = tmp_path / 'folder "with" quotes'
-    quoted_dir.mkdir()
+    # Windows forbids double quotes in filesystem paths, so simulate an existing
+    # quoted directory via os.path.isdir while still exercising argv quoting safety.
+    quoted_dir = os.path.abspath(
+        os.path.join(str(tmp_path.resolve()), 'folder "with" quotes')
+    )
+    real_isdir = os.path.isdir
 
     with patch("sys.platform", "darwin"):
         mock_ok = MagicMock(returncode=0, stdout="/Users/alice/Projects/\n", stderr="")
-        with patch(
-            "app.core.native_dialog.run_background_process", return_value=mock_ok
-        ) as mock_run:
-            assert select_native_directory(str(quoted_dir)) == "/Users/alice/Projects/"
+        with (
+            patch(
+                "app.core.native_dialog.os.path.isdir",
+                side_effect=lambda p: p == quoted_dir or real_isdir(p),
+            ),
+            patch(
+                "app.core.native_dialog.run_background_process", return_value=mock_ok
+            ) as mock_run,
+        ):
+            assert select_native_directory(quoted_dir) == "/Users/alice/Projects/"
             cmd = mock_run.call_args.args[0]
             kwargs = mock_run.call_args.kwargs
             assert cmd[0] == "osascript"
             assert "on run argv" in cmd[2]
             assert "default location (POSIX file (item 1 of argv))" in cmd[2]
-            assert str(quoted_dir) not in cmd[2]
-            assert cmd[-2:] == ["--", str(quoted_dir.resolve())]
+            assert quoted_dir not in cmd[2]
+            assert cmd[-2:] == ["--", quoted_dir]
             assert "_MEIPASS" not in kwargs["env"]
 
         # Non-existent initial_dir should be omitted from osascript command
@@ -321,7 +332,10 @@ def test_select_native_directory_linux_success_cancel_error_and_initial_dir(
                 "--directory",
                 "--title=Select Target Directory",
             ]
-            assert f"--filename={str(start_dir.resolve())}/" in cmd
+            expected_filename = (
+                f"--filename={str(start_dir.resolve()).rstrip(os.sep)}{os.sep}"
+            )
+            assert expected_filename in cmd
             assert "_MEIPASS" not in kwargs["env"]
 
         # Non-existent initial_dir should not be forwarded to zenity
