@@ -14,13 +14,16 @@ from textual.geometry import Spacing
 from textual.widgets import (
     Button,
     DataTable,
+    Footer,
     Input,
     Label,
     Log,
     Select,
+    Static,
     TabbedContent,
     Tree,
 )
+from textual.widgets._footer import FooterKey
 from textual.worker import WorkerState
 
 from app.config import AppSettings
@@ -51,6 +54,7 @@ from app.ui.modals.settings import (
     SettingsModal,
 )
 from app.ui.modals.wizard import WizardModal
+from app.ui.staging_history import capture_staging_snapshot
 from app.ui.tui import AutoSorterTUI
 
 pytestmark = [
@@ -214,6 +218,203 @@ def test_responsive_compact_and_narrow_breakpoints(tmp_path: Path) -> None:
             await pilot.pause()
             assert "compact" not in app.classes
             assert "narrow" not in dual_pane.classes
+
+    asyncio.run(_run())
+
+
+def test_narrow_status_bar_wraps_action_feedback_and_orders_badges(
+    tmp_path: Path,
+) -> None:
+    """Verify #status-bar wraps cleanly on 80x24 across 3, 5, and 6 badges and restores at 100x30."""
+
+    async def _run() -> None:
+        long_dir = (
+            tmp_path
+            / "deeply_nested_workspace_directory_name"
+            / "quarterly_financial_documents"
+        )
+        long_dir.mkdir(parents=True, exist_ok=True)
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(long_dir), skip_wizard=True)
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            sb = app.query_one("#status-bar", Static)
+            dual_pane = app.query_one("#main-dual-pane")
+            footer = app.query_one(Footer)
+
+            # Default onboarding hint fits in 78 columns without cutting shortcut labels,
+            # while #meta-details preserves the full prose start hint.
+            assert "narrow" in app.classes
+            initial_lines = str(sb.render()).splitlines()
+            assert len(initial_lines) == 2
+            assert len(initial_lines[0]) <= sb.content_region.width <= 78
+            assert "Ctrl+S" in initial_lines[0]
+            assert "Ctrl+B" in initial_lines[0]
+            meta_text = str(app.query_one("#meta-details", Static).render())
+            assert "Press Ctrl+S to scan" in meta_text
+            assert sb.region.height <= 2
+            assert sb.region.y >= dual_pane.region.bottom
+            assert sb.region.bottom <= footer.region.y
+
+            action_msg = "Undid Reassign 2 files to Finance/Invoices."
+
+            # 1) 3 baseline badges (AI, Daemon, Profile)
+            app.update_status(action_msg)
+            await pilot.pause()
+            rendered_3 = str(sb.render())
+            lines_3 = rendered_3.splitlines()
+            assert lines_3[0] == action_msg
+            assert len(lines_3[0]) <= sb.content_region.width
+            assert "[Daemon: Idle]" in rendered_3
+            assert "[Profile: Default]" in rendered_3
+            assert sb.region.height <= 2
+            assert sb.region.y >= dual_pane.region.bottom
+            assert sb.region.bottom <= footer.region.y
+
+            # 2) 5 active badges (AI, Daemon, Profile, Depth, Staged)
+            app.pipeline = type(
+                "_DiagPipeline",
+                (),
+                {"scan_diagnostics": {"max_depth": 2, "effective_max_depth": 1}},
+            )()
+            snap = capture_staging_snapshot(app)
+            app._staging_history.record(
+                "reassign",
+                "Reassign 1 file to Finance",
+                snap,
+                snap,
+            )
+            app.update_status(action_msg)
+            await pilot.pause()
+            rendered_5 = str(sb.render())
+            lines_5 = rendered_5.splitlines()
+            assert lines_5[0] == action_msg
+            assert len(lines_5[0]) <= sb.content_region.width
+            assert "[Staged: 1 edit]" in lines_5[1]
+            assert "[Depth 1: 2 skipped]" in lines_5[1]
+            assert "[Daemon: Idle]" in lines_5[1]
+            assert "[Profile: Default]" in lines_5[1]
+            assert lines_5[1].index("[Staged: 1 edit]") < lines_5[1].index("[AI:")
+            assert lines_5[1].index("[Depth 1: 2 skipped]") < lines_5[1].index("[AI:")
+            assert sb.region.height <= 2
+            assert sb.region.y >= dual_pane.region.bottom
+            assert sb.region.bottom <= footer.region.y
+
+            # 3) 6 active badges (AI, Daemon, Profile, Quarantine, Depth, Staged)
+            app.pipeline.scan_diagnostics = {
+                "quarantine_files": 2,
+                "max_depth": 2,
+                "effective_max_depth": 1,
+            }
+            app.update_status(action_msg)
+            await pilot.pause()
+            rendered_6 = str(sb.render())
+            lines_6 = rendered_6.splitlines()
+            assert lines_6[0] == action_msg
+            assert len(lines_6[0]) <= sb.content_region.width
+            for expected_badge in (
+                "[Quarantine: 2 held]",
+                "[Staged: 1 edit]",
+                "[Depth 1: 2 skipped]",
+                "[AI:",
+                "[Daemon: Idle]",
+                "[Profile: Default]",
+            ):
+                assert expected_badge in lines_6[1]
+            # Operational alerts precede baseline telemetry on row 2.
+            assert lines_6[1].index("[Quarantine: 2 held]") < lines_6[1].index(
+                "[Staged: 1 edit]"
+            )
+            assert lines_6[1].index("[Staged: 1 edit]") < lines_6[1].index(
+                "[Depth 1: 2 skipped]"
+            )
+            assert lines_6[1].index("[Depth 1: 2 skipped]") < lines_6[1].index("[AI:")
+            assert sb.region.height <= 2
+            assert sb.region.y >= dual_pane.region.bottom
+            assert sb.region.bottom <= footer.region.y
+
+            # Re-passing a two-line narrow status string into update_status() must not duplicate badges.
+            app.update_status(rendered_6)
+            await pilot.pause()
+            dedup_6 = str(sb.render())
+            assert dedup_6 == rendered_6
+            assert dedup_6.count("[Quarantine: 2 held]") == 1
+            assert dedup_6.count("[Depth 1: 2 skipped]") == 1
+            assert dedup_6.count("[Staged: 1 edit]") == 1
+
+            # Resize to 100x30 -> single-row status bar with full badge prefix order restored.
+            await pilot.resize_terminal(100, 30)
+            await pilot.pause()
+            assert "narrow" not in app.classes
+            assert sb.region.height == 1
+            rendered_wide = str(sb.render())
+            assert "\n" not in rendered_wide
+            assert rendered_wide.index("[AI:") < rendered_wide.index("[Daemon: Idle]")
+            assert rendered_wide.index("[Daemon: Idle]") < rendered_wide.index(
+                "[Profile: Default]"
+            )
+            assert rendered_wide.index("[Profile: Default]") < rendered_wide.index(
+                "[Quarantine: 2 held]"
+            )
+            assert rendered_wide.endswith(action_msg)
+
+    asyncio.run(_run())
+
+
+def test_narrow_compact_footer_fits_and_restores_on_resize(tmp_path: Path) -> None:
+    """Verify _StableFooter uses compact labels within 80 cols at 80x24 and restores at 100x30."""
+
+    async def _run() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            footer = app.query_one(Footer)
+
+            assert footer.compact is True
+            assert footer.virtual_size.width <= 80
+
+            compact_keys = {fk.key: fk for fk in footer.query(FooterKey)}
+            for required_key in ("ctrl+q", "ctrl+b", "ctrl+f", "question_mark"):
+                assert required_key in compact_keys
+            assert compact_keys["ctrl+q"].description == "Quit"
+            assert compact_keys["ctrl+k"].description == "Palette"
+            assert compact_keys["ctrl+e"].description == "Run"
+            assert compact_keys["ctrl+z"].description == "Undo"
+            assert compact_keys["ctrl+b"].description == "Dir"
+            assert compact_keys["ctrl+f"].description == "Find"
+            assert compact_keys["question_mark"].description == "Help"
+            for fk in compact_keys.values():
+                assert fk.region.width > 0
+                assert fk.region.right <= 80, (
+                    f"FooterKey {fk.key!r} ({fk.description!r}) overflows 80 cols: {fk.region}"
+                )
+
+            # Resize to 100x30 -> full multi-word labels restored, compact is False.
+            await pilot.resize_terminal(100, 30)
+            await pilot.pause()
+            assert footer.compact is False
+            wide_keys = {fk.key: fk for fk in footer.query(FooterKey)}
+            assert wide_keys["ctrl+k"].description == "Command Palette"
+            assert wide_keys["ctrl+e"].description == "Execute Plan"
+            assert wide_keys["ctrl+z"].description == "Undo Sort"
+            assert wide_keys["ctrl+b"].description == "Browse Dir"
+            assert wide_keys["ctrl+f"].description == "Search Tree"
+            assert wide_keys["question_mark"].description == "Help"
+
+            # Resize back to 80x24 -> compact mode re-engaged immediately.
+            await pilot.resize_terminal(80, 24)
+            await pilot.pause()
+            assert footer.compact is True
+            assert footer.virtual_size.width <= 80
+            recompacted = {fk.key: fk for fk in footer.query(FooterKey)}
+            for required_key in ("ctrl+q", "ctrl+b", "ctrl+f", "question_mark"):
+                assert required_key in recompacted
+                assert recompacted[required_key].region.right <= 80
 
     asyncio.run(_run())
 

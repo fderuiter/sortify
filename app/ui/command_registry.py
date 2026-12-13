@@ -70,6 +70,7 @@ class KeyBindingSpec:
     description: str
     show: bool = False
     priority: bool = False
+    compact_description: str | None = None
 
     def to_binding(self) -> Binding:
         """Convert this specification into a Textual ``Binding``."""
@@ -179,7 +180,15 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="Workspace",
         description="Browse and choose directory to sort",
         action_name="action_select_dir",
-        bindings=(KeyBindingSpec("ctrl+b", "select_dir", "Browse Dir", show=True),),
+        bindings=(
+            KeyBindingSpec(
+                "ctrl+b",
+                "select_dir",
+                "Browse Dir",
+                show=True,
+                compact_description="Dir",
+            ),
+        ),
         cheat_sheet_section="Application Operations",
         cheat_sheet_description="Choose the folder to sort",
     ),
@@ -189,7 +198,15 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="Workspace",
         description="Execute pending document organization plan",
         action_name="action_execute_sort",
-        bindings=(KeyBindingSpec("ctrl+e", "execute_sort", "Execute Plan", show=True),),
+        bindings=(
+            KeyBindingSpec(
+                "ctrl+e",
+                "execute_sort",
+                "Execute Plan",
+                show=True,
+                compact_description="Run",
+            ),
+        ),
         cheat_sheet_section="Application Operations",
         cheat_sheet_description="Execute sorting plan",
     ),
@@ -423,7 +440,15 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="History",
         description="Revert the last completed sorting session",
         action_name="action_undo_last_sort",
-        bindings=(KeyBindingSpec("ctrl+z", "undo_last_sort", "Undo Sort", show=True),),
+        bindings=(
+            KeyBindingSpec(
+                "ctrl+z",
+                "undo_last_sort",
+                "Undo Sort",
+                show=True,
+                compact_description="Undo",
+            ),
+        ),
         action_kwargs=(("force_disk_rollback", True),),
         cheat_sheet_section="Application Operations",
         cheat_sheet_description="Undo staged plan edit (or last completed disk sort when none staged)",
@@ -539,7 +564,15 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="Tools",
         description="Focus interactive plan tree search filter",
         action_name="action_focus_search",
-        bindings=(KeyBindingSpec("ctrl+f", "focus_search", "Search Tree", show=True),),
+        bindings=(
+            KeyBindingSpec(
+                "ctrl+f",
+                "focus_search",
+                "Search Tree",
+                show=True,
+                compact_description="Find",
+            ),
+        ),
         cheat_sheet_section="Selection & Plan Inclusion",
         cheat_sheet_description="Search plan tree (badges, status:, route:, ext:, !, |)",
     ),
@@ -551,7 +584,13 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         description="Select or deselect the focused file, folder, or visual range",
         action_name="action_toggle_selection",
         bindings=(
-            KeyBindingSpec("space", "toggle_selection", "Toggle Selection", show=True),
+            KeyBindingSpec(
+                "space",
+                "toggle_selection",
+                "Toggle Selection",
+                show=True,
+                compact_description="Select",
+            ),
         ),
         cheat_sheet_section="Selection & Plan Inclusion",
         cheat_sheet_description="Select / deselect file, folder, or visual range",
@@ -646,6 +685,7 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
                 "Command Palette",
                 show=True,
                 priority=True,
+                compact_description="Palette",
             ),
         ),
         cheat_sheet_section="Application Operations",
@@ -816,6 +856,18 @@ _WIDGET_LEVEL_CHEAT_SHEET_ENTRIES: dict[str, tuple[CheatSheetEntry, ...]] = {
 
 
 _COMMANDS_BY_ID: dict[str, CommandSpec] = {spec.id: spec for spec in COMMAND_REGISTRY}
+
+_COMPACT_BINDING_DESCRIPTIONS: dict[tuple[str, str], str] = {
+    (binding_spec.key, binding_spec.action): binding_spec.compact_description
+    for spec in COMMAND_REGISTRY
+    for binding_spec in spec.bindings
+    if binding_spec.compact_description
+}
+
+
+def get_compact_binding_description(key: str, action: str, fallback: str) -> str:
+    """Return the compact footer label for a ``(key, action)`` pair, falling back to ``fallback``."""
+    return _COMPACT_BINDING_DESCRIPTIONS.get((key, action), fallback)
 
 
 def get_command_by_id(command_id: str) -> CommandSpec | None:

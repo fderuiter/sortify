@@ -11,11 +11,14 @@ import re
 import sys
 import threading
 import time
+from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from rich.cells import cell_len
 from textual import events, on, work
+from textual._context import active_message_pump
 from textual.app import App, ComposeResult, ScreenStackError
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
@@ -34,12 +37,17 @@ from textual.widgets import (
     Tree,
 )
 from textual.widgets import Switch as Switch
+from textual.widgets._footer import FooterKey
 from textual.widgets.tree import TreeNode
 
 from app.ui.a11y import A11yMixin
 from app.ui.a11y import A11yViolation as A11yViolation
 from app.ui.a11y import inspect_tui_component as inspect_tui_component
-from app.ui.command_registry import build_palette_commands, build_tui_bindings
+from app.ui.command_registry import (
+    build_palette_commands,
+    build_tui_bindings,
+    get_compact_binding_description,
+)
 from app.ui.heading import Heading
 from app.ui.layout import ResponsiveLayoutMixin
 from app.ui.mixins.pipeline import EXECUTE_NEEDS_SCAN_TOOLTIP, SortPipelineMixin
@@ -209,8 +217,27 @@ def _is_screen_instance(screen: Any, module_name: str, class_name: str) -> bool:
     return isinstance(cls, type) and isinstance(screen, cls)
 
 
+def _middle_truncate_path(path: str, max_len: int) -> str:
+    """Middle-truncate a directory path with '...' so both prefix and leaf remain readable."""
+    if len(path) <= max_len:
+        return path
+    if max_len <= 3:
+        return path[:max_len]
+    keep = max_len - 3
+    head = keep // 2
+    tail = keep - head
+    return f"{path[:head]}...{path[-tail:]}" if tail > 0 else f"{path[:head]}..."
+
+
 class _StableFooter(Footer):
     """Footer that composes bindings synchronously and skips no-op async recomposes."""
+
+    _NARROW_WIDTH_BREAKPOINT: ClassVar[int] = 100
+    _COMPACT_PRIORITY_TIERS: ClassVar[tuple[frozenset[str], ...]] = (
+        frozenset({"ctrl+q"}),
+        frozenset({"ctrl+k", "ctrl+s", "ctrl+b", "ctrl+f", "question_mark"}),
+        frozenset({"ctrl+e", "ctrl+z", "ctrl+u"}),
+    )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -218,6 +245,41 @@ class _StableFooter(Footer):
         self._rendered_bindings_sig: tuple[Any, ...] | None = None
         self._recompose_pending: bool = False
         self._tracked_active_screen: Screen[Any] | None = None
+        self._viewport_width: int | None = None
+
+    @classmethod
+    def _compact_priority_rank(cls, key: str) -> int:
+        for idx, tier in enumerate(cls._COMPACT_PRIORITY_TIERS):
+            if key in tier:
+                return idx
+        return len(cls._COMPACT_PRIORITY_TIERS)
+
+    @staticmethod
+    def _compact_item_width(key_display: str, description: str) -> int:
+        # In Footer.-compact / FooterKey.-compact:
+        # key padding is 0, description left padding is 1, and FooterKey margin-right is 1.
+        desc_width = (1 + cell_len(description)) if description else 0
+        return cell_len(key_display) + desc_width + 1
+
+    def _effective_budget_width(self) -> int:
+        if self._viewport_width is not None and self._viewport_width > 0:
+            return self._viewport_width
+        if self.size.width > 0:
+            return self.size.width
+        with contextlib.suppress(LookupError, RuntimeError):
+            if self.app.size.width > 0:
+                return self.app.size.width
+        return 80
+
+    def sync_viewport(self, width: int) -> None:
+        """Toggle compact mode and trigger recomposition when viewport width changes."""
+        if width <= 0:
+            return
+        self._viewport_width = width
+        should_be_compact = width < self._NARROW_WIDTH_BREAKPOINT
+        if self.compact != should_be_compact:
+            self.compact = should_be_compact
+        self._request_recompose_if_changed()
 
     def _compute_bindings_sig(self) -> tuple[Any, ...] | None:
         if not self._bindings_ready:
@@ -256,6 +318,7 @@ class _StableFooter(Footer):
                 )
         return (
             self.compact,
+            self._effective_budget_width() if self.compact else None,
             self.combine_groups,
             self.show_command_palette,
             bool(app.ENABLE_COMMAND_PALETTE),
@@ -263,9 +326,100 @@ class _StableFooter(Footer):
             palette_entry,
         )
 
+    def _compose_compact(self) -> ComposeResult:
+        active_bindings = self.screen.active_bindings
+        action_to_bindings: defaultdict[str, list[tuple[Any, bool, str]]] = defaultdict(
+            list
+        )
+        for _, binding, enabled, tooltip in active_bindings.values():
+            if binding.show:
+                action_to_bindings[binding.action].append((binding, enabled, tooltip))
+
+        budget = self._effective_budget_width()
+        palette_spec: tuple[Any, bool, str, str, str] | None = None
+        if self.show_command_palette and self.app.ENABLE_COMMAND_PALETTE:
+            raw_palette = active_bindings.get(self.app.COMMAND_PALETTE_BINDING)
+            if raw_palette is not None:
+                _, p_binding, p_enabled, _p_tooltip = raw_palette
+                p_key_display = self.app.get_key_display(p_binding)
+                p_desc = get_compact_binding_description(
+                    p_binding.key, p_binding.action, p_binding.description
+                )
+                p_tooltip = p_binding.tooltip or p_binding.description
+                palette_spec = (p_binding, p_enabled, p_tooltip, p_key_display, p_desc)
+                # Account for left border + compact key/description width.
+                budget = max(
+                    0, budget - (self._compact_item_width(p_key_display, p_desc) + 1)
+                )
+
+        candidates: list[tuple[int, Any, bool, str, str, str, int]] = []
+        for idx, multi_bindings in enumerate(action_to_bindings.values()):
+            binding, enabled, tooltip = multi_bindings[0]
+            key_display = self.app.get_key_display(binding)
+            compact_desc = get_compact_binding_description(
+                binding.key, binding.action, binding.description
+            )
+            cost = self._compact_item_width(key_display, compact_desc)
+            candidates.append(
+                (idx, binding, enabled, tooltip, key_display, compact_desc, cost)
+            )
+
+        total_cost = sum(item[6] for item in candidates)
+        if total_cost <= budget:
+            selected = candidates
+        else:
+            prioritized = sorted(
+                candidates,
+                key=lambda item: (self._compact_priority_rank(item[1].key), item[0]),
+            )
+            chosen_indices: set[int] = set()
+            used = 0
+            for item in prioritized:
+                cost = item[6]
+                if used + cost <= budget or (
+                    not chosen_indices and item[1].key == "ctrl+q"
+                ):
+                    chosen_indices.add(item[0])
+                    used += cost
+            selected = [item for item in candidates if item[0] in chosen_indices]
+
+        self.styles.grid_size_columns = len(selected)
+        for (
+            _idx,
+            binding,
+            enabled,
+            tooltip,
+            key_display,
+            compact_desc,
+            _cost,
+        ) in selected:
+            yield FooterKey(
+                binding.key,
+                key_display,
+                compact_desc,
+                binding.action,
+                disabled=not enabled,
+                tooltip=tooltip or binding.description,
+            ).data_bind(compact=Footer.compact)
+
+        if palette_spec is not None:
+            p_binding, p_enabled, p_tooltip, p_key_display, p_desc = palette_spec
+            yield FooterKey(
+                p_binding.key,
+                p_key_display,
+                p_desc,
+                p_binding.action,
+                classes="-command-palette",
+                disabled=not p_enabled,
+                tooltip=p_tooltip,
+            ).data_bind(compact=Footer.compact)
+
     def compose(self) -> ComposeResult:
         if self._bindings_ready:
             self._rendered_bindings_sig = self._compute_bindings_sig()
+        if self.compact and self._bindings_ready:
+            yield from self._compose_compact()
+            return
         yield from super().compose()
 
     def _request_recompose_if_changed(self) -> None:
@@ -318,6 +472,9 @@ class _StableFooter(Footer):
         self.app.screen_change_signal.subscribe(self, self._on_active_screen_changed)
         with contextlib.suppress(NoScreen, LookupError, RuntimeError):
             self._sync_active_screen_subscription(self.app.screen)
+        with contextlib.suppress(LookupError, RuntimeError):
+            if self.app.size.width > 0:
+                self.sync_viewport(self.app.size.width)
 
     def on_unmount(self) -> None:
         self._sync_active_screen_subscription(None)
@@ -345,7 +502,11 @@ class _StableFooter(Footer):
             and new_sig == self._rendered_bindings_sig
         ):
             return
-        await super().recompose()
+        token = active_message_pump.set(self)
+        try:
+            await super().recompose()
+        finally:
+            active_message_pump.reset(token)
 
 
 class AlertBanner(Static):
@@ -627,6 +788,10 @@ class AutoSorterTUI(
         background: $primary-darken-2;
         color: $text;
         padding: 0 1;
+    }
+    .narrow #status-bar {
+        height: auto;
+        max-height: 2;
     }
     .meta-header {
         text-style: bold;
@@ -1163,17 +1328,41 @@ class AutoSorterTUI(
         with contextlib.suppress(NoMatches, ScreenStackError):
             self.query_one("#progress-row", Horizontal).display = False
 
+    def _resolve_viewport_width(self) -> int:
+        """Return the effective viewport width in columns, falling back to wide layout."""
+        tracked = getattr(self, "_layout_viewport_width", None)
+        if isinstance(tracked, int) and tracked > 0:
+            return tracked
+        size = getattr(self, "size", None)
+        size_width = getattr(size, "width", 0)
+        if isinstance(size_width, int) and size_width > 0:
+            return size_width
+        return 100
+
+    def _is_narrow_viewport(self) -> bool:
+        """Return True when the active viewport is below the 100-column narrow breakpoint."""
+        return self._resolve_viewport_width() < 100
+
     def _update_layout(self, width: int, height: int | None = None) -> None:
         """Update container CSS classes based on viewport width and height breakpoints."""
         effective_height = self._resolve_viewport_height(height)
         is_compact = width <= 100 or effective_height <= 30
+        is_narrow = width < 100
+        was_narrow = getattr(self, "_layout_is_narrow", None)
+        prev_width = getattr(self, "_layout_viewport_width", None)
+        self._layout_is_narrow = is_narrow
+        self._layout_viewport_width = width
         if is_compact:
             self.add_class("compact")
         else:
             self.remove_class("compact")
+        if is_narrow:
+            self.add_class("narrow")
+        else:
+            self.remove_class("narrow")
         try:
             dual_pane = self.query_one("#main-dual-pane")
-            if width < 100:
+            if is_narrow:
                 dual_pane.add_class("narrow")
             else:
                 dual_pane.remove_class("narrow")
@@ -1190,12 +1379,36 @@ class AutoSorterTUI(
                     strip_w.remove_class("wide-summary")
         except Exception:
             pass
+        with contextlib.suppress(
+            NoMatches, ScreenStackError, LookupError, RuntimeError
+        ):
+            for footer in self.query(_StableFooter):
+                footer.sync_viewport(width)
+        if was_narrow != is_narrow or (is_narrow and prev_width != width):
+            if getattr(self, "_showing_default_start_hint", False):
+                self._current_status_text = f"Ready. {self._status_bar_start_hint()}"
+            self.update_status()
 
     def _start_hint(self) -> str:
         """Tell a user with no plan yet which key starts the workflow."""
         if self.base_dir:
             return f"No plan yet. Press Ctrl+S to scan {self.base_dir}, or Ctrl+B to choose another folder."
         return "No plan yet. Press Ctrl+B to choose a folder to sort."
+
+    def _status_bar_start_hint(self) -> str:
+        """Return the onboarding start hint sized for the status bar width."""
+        if self.base_dir and self._is_narrow_viewport():
+            width = self._resolve_viewport_width()
+            usable_width = max(40, width - 2)
+            prefix = "No plan yet. Ctrl+S: scan "
+            suffix = " | Ctrl+B: folder"
+            # Reserve 7 chars for the "Ready. " prefix prepended in on_mount().
+            max_dir_len = usable_width - 7 - len(prefix) - len(suffix)
+            if max_dir_len >= 10:
+                display_dir = _middle_truncate_path(str(self.base_dir), max_dir_len)
+                return f"{prefix}{display_dir}{suffix}"
+            return "No plan yet. Press Ctrl+S to scan or Ctrl+B for folder."
+        return self._start_hint()
 
     def on_mount(self) -> None:
         """Mount event handler."""
@@ -1224,7 +1437,8 @@ class AutoSorterTUI(
         except Exception:
             pass
         self._update_tree_summary_strip()
-        self.announce(f"Ready. {self._start_hint()}")
+        self.announce(f"Ready. {self._status_bar_start_hint()}")
+        self._showing_default_start_hint = True
         self._update_onboarding_cta_visibility()
         self.check_abandoned_sessions()
         self.set_interval(1.0, self._poll_daemon_status)
@@ -1909,21 +2123,37 @@ class AutoSorterTUI(
             if text is not None:
                 import re
 
-                clean_text = str(text)
-                clean_text = re.sub(r"^\[AI:[^\]]+\]\s*", "", clean_text)
-                for badge_str in (
-                    "[Daemon: Active]",
-                    "[Daemon: Paused]",
-                    "[Daemon: Idle]",
-                ):
-                    if clean_text.startswith(badge_str):
-                        clean_text = clean_text[len(badge_str) :].lstrip()
-                clean_text = re.sub(r"^\[Profile:[^\]]+\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Depth[^\]]*\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Staged:[^\]]+\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Redo:[^\]]+\]\s*", "", clean_text)
+                badge_token_re = re.compile(
+                    r"^(?:\[AI:[^\]]+\]"
+                    r"|\[Daemon:(?: Active| Paused| Idle)\]"
+                    r"|\[Profile:[^\]]+\]"
+                    r"|\[Quarantine:[^\]]+\]"
+                    r"|\[Depth[^\]]*\]"
+                    r"|\[Staged:[^\]]+\]"
+                    r"|\[Redo:[^\]]+\])"
+                )
+
+                def _strip_leading_badges(value: str) -> tuple[str, bool]:
+                    stripped = value.lstrip()
+                    found = False
+                    while True:
+                        match = badge_token_re.match(stripped)
+                        if not match:
+                            break
+                        found = True
+                        stripped = stripped[match.end() :].lstrip()
+                    return stripped, found
+
+                lines = str(text).splitlines()
+                while lines:
+                    remainder, had_badge = _strip_leading_badges(lines[-1])
+                    if had_badge and not remainder:
+                        lines.pop()
+                    else:
+                        break
+                clean_text, _ = _strip_leading_badges("\n".join(lines))
                 self._current_status_text = clean_text
+                self._showing_default_start_hint = False
             elif not hasattr(self, "_current_status_text"):
                 self._current_status_text = (
                     "Ready. Press [Ctrl+S] to Scan or [Ctrl+B] to select Directory."
@@ -1936,24 +2166,47 @@ class AutoSorterTUI(
             quarantine_badge = self._get_quarantine_status_badge()
             depth_badge = self._get_depth_status_badge()
             staged_badge = self._get_staged_edits_status_badge()
-            badges = " ".join(
-                b
-                for b in (
-                    ai_badge,
-                    daemon_badge,
-                    profile_badge,
-                    quarantine_badge,
-                    depth_badge,
-                    staged_badge,
-                )
-                if b
-            )
-            full_text = (
-                f"{badges} {self._current_status_text}"
-                if getattr(self, "_current_status_text", "")
-                else badges
-            )
             sb = self.query_one("#status-bar", Static)
+            status_msg = getattr(self, "_current_status_text", "")
+            if self._is_narrow_viewport():
+                narrow_badges = " ".join(
+                    b
+                    for b in (
+                        quarantine_badge,
+                        staged_badge,
+                        depth_badge,
+                        ai_badge,
+                        daemon_badge,
+                        profile_badge,
+                    )
+                    if b
+                )
+                usable_width = (
+                    sb.content_region.width
+                    if sb.content_region.width > 0
+                    else max(1, self._resolve_viewport_width() - 2)
+                )
+                if status_msg and narrow_badges:
+                    if len(narrow_badges) + 1 + len(status_msg) > usable_width:
+                        full_text = f"{status_msg}\n{narrow_badges}"
+                    else:
+                        full_text = f"{narrow_badges} {status_msg}"
+                else:
+                    full_text = status_msg or narrow_badges
+            else:
+                badges = " ".join(
+                    b
+                    for b in (
+                        ai_badge,
+                        daemon_badge,
+                        profile_badge,
+                        quarantine_badge,
+                        depth_badge,
+                        staged_badge,
+                    )
+                    if b
+                )
+                full_text = f"{badges} {status_msg}" if status_msg else badges
             sb.update(full_text)
         except Exception:
             pass
