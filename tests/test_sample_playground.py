@@ -223,7 +223,7 @@ def test_sample_playground_syncs_packs_and_folder_with_wizard_without_stale_over
             pg.query_one("#btn-commit-playground", Button).press()
             await pilot.pause(0.1)
 
-            # Back on WizardModal: verify starter packs and folder were synced
+            # Back on WizardModal: verify starter packs, staging mode, and folder were synced
             assert isinstance(app.screen, WizardModal)
             assert wizard.query_one("#input-dir", Input).value == os.path.abspath(
                 chosen_ws
@@ -233,6 +233,9 @@ def test_sample_playground_syncs_packs_and_folder_with_wizard_without_stale_over
                 is True
             )
             assert wizard.query_one("#chk-template-office_hr", Checkbox).value is True
+            assert (
+                wizard.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
+            )
 
             # Finishing wizard afterward must NOT overwrite playground rules or folder with stale values
             wizard.query_one("#btn-finish", Button).press()
@@ -243,9 +246,6 @@ def test_sample_playground_syncs_packs_and_folder_with_wizard_without_stale_over
             active_targets = set(scoped.KEYWORD_RULES.values())
             assert "Legal/Contracts" in active_targets
             assert "HR/Resumes" in active_targets
-            assert (
-                wizard.query_one("#chk-wizard-stage-disabled", Checkbox).value is False
-            )
 
     asyncio.run(_test())
 

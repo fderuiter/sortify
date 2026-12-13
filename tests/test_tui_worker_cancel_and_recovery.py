@@ -291,59 +291,52 @@ def test_scan_worker_failure_shows_sanitized_toast_and_recovery_banner_with_retr
 
         home_dir = os.path.expanduser("~")
         leaked_secret = make_github_pat("1234567890abcdef1234567890abcdef1234")
-        raw_err = PermissionError(
-            f"Access denied reading {home_dir}/private.txt token={leaked_secret}"
-        )
+        try_msg = f"Access denied reading {home_dir}/private.txt token={leaked_secret}"
+        raw_err = PermissionError(try_msg)
 
-        try:
-            async with app.run_test(size=(100, 30)) as pilot:
-                with patch.object(SortPipeline, "plan", side_effect=raw_err):
-                    worker = app.run_scan_worker()
-                    await worker.wait()
-                    await pilot.pause()
+        async with app.run_test(size=(100, 30)) as pilot:
+            with patch.object(SortPipeline, "plan", side_effect=raw_err):
+                worker = app.run_scan_worker()
+                await worker.wait()
+                await pilot.pause()
 
-                assert app.pipeline is not None
-                assert app.pipeline.state == PipelineLifecycleState.FAILED
+            assert app.pipeline is not None
+            assert app.pipeline.state == PipelineLifecycleState.FAILED
 
-                # Sanitized error toast emitted via app/ui/notifications.py
-                error_toasts = [e for e in captured_events if e.get("type") == "error"]
-                assert error_toasts
-                assert leaked_secret not in error_toasts[-1]["message"]
+            # Sanitized error toast emitted via app/ui/notifications.py
+            error_toasts = [e for e in captured_events if e.get("type") == "error"]
+            assert error_toasts
+            assert leaked_secret not in error_toasts[-1]["message"]
 
-                # Critical recovery banner rendered with Retry and Dismiss
-                banner = app.query_one("#alert-banner", Static)
-                assert banner.display is True
-                assert "alert-critical" in banner.classes
-                banner_text = str(banner.render())
-                assert "Scan failed:" in banner_text
-                assert leaked_secret not in banner_text
-                assert app.query_one("#btn-alert-retry", Button).display is True
-                assert app.query_one("#btn-alert-dismiss", Button).display is True
+            # Critical recovery banner rendered with Retry and Dismiss
+            banner = app.query_one("#alert-banner", Static)
+            assert banner.display is True
+            assert "alert-critical" in banner.classes
+            banner_text = str(banner.render())
+            assert "Scan failed:" in banner_text
+            assert leaked_secret not in banner_text
+            assert app.query_one("#btn-alert-retry", Button).display is True
+            assert app.query_one("#btn-alert-dismiss", Button).display is True
 
-                # Clicking Retry clears banner and re-runs action_scan_directory
-                with patch.object(app, "action_scan_directory") as mock_retry_scan:
-                    await pilot.click("#btn-alert-retry")
-                    await pilot.pause()
-                    assert mock_retry_scan.called
-                    assert banner.display is False
+            # Clicking Retry clears banner and re-runs action_scan_directory
+            with patch.object(app, "action_scan_directory") as mock_retry_scan:
+                await pilot.click("#btn-alert-retry")
+                await pilot.pause()
+                assert mock_retry_scan.called
+                assert banner.display is False
 
-                # Subfolder scan failure retries action_scan_subfolders
-                app._pending_scan_operation_kind = "scan_subfolders"
-                with patch.object(
-                    SortPipeline, "plan", side_effect=RuntimeError("boom")
-                ):
-                    worker2 = app.run_scan_worker()
-                    await worker2.wait()
-                    await pilot.pause()
+            # Subfolder scan failure retries action_scan_subfolders
+            app._pending_scan_operation_kind = "scan_subfolders"
+            with patch.object(SortPipeline, "plan", side_effect=RuntimeError("boom")):
+                worker2 = app.run_scan_worker()
+                await worker2.wait()
+                await pilot.pause()
 
-                assert banner.display is True
-                with patch.object(app, "action_scan_subfolders") as mock_retry_sub:
-                    await pilot.click("#btn-alert-retry")
-                    await pilot.pause()
-                    mock_retry_sub.assert_called_once_with(from_character=False)
-        finally:
-            if captured_events.append in nm._custom_handlers:
-                nm._custom_handlers.remove(captured_events.append)
+            assert banner.display is True
+            with patch.object(app, "action_scan_subfolders") as mock_retry_sub:
+                await pilot.click("#btn-alert-retry")
+                await pilot.pause()
+                mock_retry_sub.assert_called_once_with(from_character=False)
 
     asyncio.run(_run())
 

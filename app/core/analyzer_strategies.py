@@ -4268,5 +4268,9 @@ class ClusteringRegistry:
                     )
         return self._strategies.get(name)
 
+    def reset(self) -> None:
+        """Clear all cached clustering strategies."""
+        self._strategies.clear()
+
 
 clustering_registry = ClusteringRegistry()

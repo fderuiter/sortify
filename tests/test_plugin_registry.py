@@ -9,14 +9,6 @@ from app.core.analyzer_strategies import clustering_registry
 from app.core.plugin_registry import PluginRegistry
 
 
-@pytest.fixture(autouse=True)
-def reset_plugin_registry_fixture():
-    """Reset PluginRegistry before and after each test."""
-    PluginRegistry.reset_instance()
-    yield
-    PluginRegistry.reset_instance()
-
-
 def test_plugin_registry_singleton():
     """Verify PluginRegistry behaves as a thread-safe singleton."""
     reg1 = PluginRegistry.get_instance()

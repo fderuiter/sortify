@@ -809,7 +809,7 @@ class AutoSorterTUI(
         self.visual_selected_nodes: list[TreeNode[Any]] = []
         self.selected_paths: set[str] = set()
         self.excluded_paths: set[str] = set()
-        self._tree_expansion_memory: dict[str, bool] = {}
+        self._tree_expansion_memory: dict[str, bool] | None = {}
         self._last_rendered_expansion_snapshot: dict[str, bool] = {}
         self._wizard_dismissed_this_session: bool = False
         self.verification_result: dict[str, Any] = {}

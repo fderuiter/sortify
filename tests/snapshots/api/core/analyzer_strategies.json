@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e6a5a879da71a1fd4c9a5252c74614fc860fd1a3b55597f3112137f154ba979d"
+    "checksum": "2d7661c9e57cffd0b33b4a1b59c935dd8717e1391fb8376261deb27462721032"
   },
   "classes": [
     {
@@ -60,6 +60,19 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "reset",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
         }
       ]
     },

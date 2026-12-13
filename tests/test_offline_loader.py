@@ -744,7 +744,6 @@ def test_offline_load_skips_network_advisory_when_pinned_hashes_match(
         "pinned-model", expected_files=["config.json", "model.onnx"]
     )
 
-    SecurityAdvisoryClient.reset_instance()
     advisory_client = SecurityAdvisoryClient.get_instance()
     advisory_client._fallback_policy = "strict"
 
@@ -775,7 +774,6 @@ def test_offline_load_skips_network_advisory_when_pinned_hashes_match(
         OfflineModelLoader.load_model(
             "pinned-model", lambda resolved_dir: f"loaded:{resolved_dir}"
         )
-    SecurityAdvisoryClient.reset_instance()
 
 
 def test_cold_load_model_and_florence2_hash_safetensors_once(
@@ -784,7 +782,6 @@ def test_cold_load_model_and_florence2_hash_safetensors_once(
     """Cold OfflineModelLoader.load_model and Florence2VisualProcessor.load hash model.safetensors once."""
     from app.core import resilient_file_ops
     from app.core.hashes_registry import HASHES
-    from app.core.security_advisory import SecurityAdvisoryClient
 
     model_dir = isolated_home / ".smart-autosorter" / "offline_bundle" / "florence-2"
     model_dir.mkdir(parents=True)
@@ -806,7 +803,6 @@ def test_cold_load_model_and_florence2_hash_safetensors_once(
     OfflineModelLoader.register_model(
         "florence-2", expected_files=["config.json", "model.safetensors"]
     )
-    SecurityAdvisoryClient.reset_instance()
 
     orig_hash = resilient_file_ops.resilient_file_hash
     safetensors_hash_calls = 0

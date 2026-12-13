@@ -175,35 +175,31 @@ def test_extract_file_text_logs_warning_and_dispatches_notification_for_csv(
     notif_mgr = NotificationManager.get_instance()
     notif_mgr.register_handler(notif_events.append)
 
-    try:
-        settings = Settings(TABULAR_MAX_ROWS=5, TABULAR_MAX_CHARACTERS=100000)
-        with caplog.at_level(logging.WARNING):
-            result = extract_file_text(str(csv_file), settings=settings)
+    settings = Settings(TABULAR_MAX_ROWS=5, TABULAR_MAX_CHARACTERS=100000)
+    with caplog.at_level(logging.WARNING):
+        result = extract_file_text(str(csv_file), settings=settings)
 
-        assert result.truncated is True
-        assert result.truncation_reason == "MAX_ROWS_EXCEEDED"
-        assert result.truncated_bounds["max_rows"] == 5
+    assert result.truncated is True
+    assert result.truncation_reason == "MAX_ROWS_EXCEEDED"
+    assert result.truncated_bounds["max_rows"] == 5
 
-        # Verify structured warning log
-        warning_logs = [
-            record for record in caplog.records if record.levelno >= logging.WARNING
-        ]
-        assert len(warning_logs) >= 1
-        assert any(
-            "Tabular extraction truncated" in rec.message
-            and "MAX_ROWS_EXCEEDED" in rec.message
-            for rec in warning_logs
-        )
+    # Verify structured warning log
+    warning_logs = [
+        record for record in caplog.records if record.levelno >= logging.WARNING
+    ]
+    assert len(warning_logs) >= 1
+    assert any(
+        "Tabular extraction truncated" in rec.message
+        and "MAX_ROWS_EXCEEDED" in rec.message
+        for rec in warning_logs
+    )
 
-        # Verify NotificationManager.notify dispatched a warning event
-        assert len(notif_events) >= 1
-        last_event = notif_events[-1]
-        assert last_event["type"] == "warning"
-        assert "financial_records.csv" in last_event["message"]
-        assert "MAX_ROWS_EXCEEDED" in last_event["message"]
-    finally:
-        if notif_events.append in notif_mgr._custom_handlers:
-            notif_mgr._custom_handlers.remove(notif_events.append)
+    # Verify NotificationManager.notify dispatched a warning event
+    assert len(notif_events) >= 1
+    last_event = notif_events[-1]
+    assert last_event["type"] == "warning"
+    assert "financial_records.csv" in last_event["message"]
+    assert "MAX_ROWS_EXCEEDED" in last_event["message"]
 
 
 def test_extract_file_text_logs_warning_and_dispatches_notification_for_xlsx(
@@ -227,32 +223,28 @@ def test_extract_file_text_logs_warning_and_dispatches_notification_for_xlsx(
     notif_mgr = NotificationManager.get_instance()
     notif_mgr.register_handler(notif_events.append)
 
-    try:
-        settings = Settings(
-            TABULAR_MAX_SHEETS=2, TABULAR_MAX_ROWS=100, TABULAR_MAX_CHARACTERS=100000
-        )
-        with caplog.at_level(logging.WARNING):
-            result = extract_file_text(str(xlsx_file), settings=settings)
+    settings = Settings(
+        TABULAR_MAX_SHEETS=2, TABULAR_MAX_ROWS=100, TABULAR_MAX_CHARACTERS=100000
+    )
+    with caplog.at_level(logging.WARNING):
+        result = extract_file_text(str(xlsx_file), settings=settings)
 
-        assert result.truncated is True
-        assert result.truncation_reason == "MAX_SHEETS_EXCEEDED"
-        assert result.truncated_bounds["max_sheets"] == 2
+    assert result.truncated is True
+    assert result.truncation_reason == "MAX_SHEETS_EXCEEDED"
+    assert result.truncated_bounds["max_sheets"] == 2
 
-        # Verify warning log
-        warning_logs = [
-            record for record in caplog.records if record.levelno >= logging.WARNING
-        ]
-        assert any("MAX_SHEETS_EXCEEDED" in rec.message for rec in warning_logs)
+    # Verify warning log
+    warning_logs = [
+        record for record in caplog.records if record.levelno >= logging.WARNING
+    ]
+    assert any("MAX_SHEETS_EXCEEDED" in rec.message for rec in warning_logs)
 
-        # Verify NotificationManager dispatched event
-        assert len(notif_events) >= 1
-        event = notif_events[-1]
-        assert event["type"] == "warning"
-        assert "project_sheets.xlsx" in event["message"]
-        assert "MAX_SHEETS_EXCEEDED" in event["message"]
-    finally:
-        if notif_events.append in notif_mgr._custom_handlers:
-            notif_mgr._custom_handlers.remove(notif_events.append)
+    # Verify NotificationManager dispatched event
+    assert len(notif_events) >= 1
+    event = notif_events[-1]
+    assert event["type"] == "warning"
+    assert "project_sheets.xlsx" in event["message"]
+    assert "MAX_SHEETS_EXCEEDED" in event["message"]
 
 
 def test_extract_file_text_non_truncated_no_warning_no_notification(tmp_path, caplog):
@@ -264,29 +256,25 @@ def test_extract_file_text_non_truncated_no_warning_no_notification(tmp_path, ca
     notif_mgr = NotificationManager.get_instance()
     notif_mgr.register_handler(notif_events.append)
 
-    try:
-        settings = Settings(TABULAR_MAX_ROWS=1000, TABULAR_MAX_CHARACTERS=10000)
-        with caplog.at_level(logging.WARNING):
-            result = extract_file_text(str(csv_file), settings=settings)
+    settings = Settings(TABULAR_MAX_ROWS=1000, TABULAR_MAX_CHARACTERS=10000)
+    with caplog.at_level(logging.WARNING):
+        result = extract_file_text(str(csv_file), settings=settings)
 
-        assert result.truncated is False
-        assert result.truncation_reason is None
-        assert result.truncated_bounds is None
+    assert result.truncated is False
+    assert result.truncation_reason is None
+    assert result.truncated_bounds is None
 
-        # Verify no truncation warnings logged
-        truncation_warnings = [
-            rec
-            for rec in caplog.records
-            if rec.levelno >= logging.WARNING
-            and "Tabular extraction truncated" in rec.message
-        ]
-        assert len(truncation_warnings) == 0
+    # Verify no truncation warnings logged
+    truncation_warnings = [
+        rec
+        for rec in caplog.records
+        if rec.levelno >= logging.WARNING
+        and "Tabular extraction truncated" in rec.message
+    ]
+    assert len(truncation_warnings) == 0
 
-        # Verify no notification events dispatched
-        assert len(notif_events) == 0
-    finally:
-        if notif_events.append in notif_mgr._custom_handlers:
-            notif_mgr._custom_handlers.remove(notif_events.append)
+    # Verify no notification events dispatched
+    assert len(notif_events) == 0
 
 
 def test_xlsx_pandas_fallback_truncation(mocker):

@@ -47,7 +47,7 @@ class TUIHostProtocol(Protocol):
     collision_paths: set[str]
     _daemon_state: str
     _daemon_is_moving: bool
-    _tree_expansion_memory: dict[str, bool]
+    _tree_expansion_memory: dict[str, bool] | None
     _last_cursor_key: str | None
     _pending_flush_trash: bool
     initial_dest_dir: str | None

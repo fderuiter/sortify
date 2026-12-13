@@ -24,14 +24,6 @@ def _is_ci_or_parallel() -> bool:
     )
 
 
-@pytest.fixture(autouse=True)
-def reset_guard():
-    """Reset singleton guard state before and after each test."""
-    AudioConcurrencyGuard.reset_instance()
-    yield
-    AudioConcurrencyGuard.reset_instance()
-
-
 def test_audio_max_workers_setting_defaults_and_validation():
     """Test default values, bounds, and aliases for AUDIO_MAX_WORKERS."""
     s = Settings()

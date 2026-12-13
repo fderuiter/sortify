@@ -16,7 +16,6 @@ def test_run_execute_worker_logs_plain_summary_and_deduplicates_trash_warning(tm
     """Executing a move plan logs result.describe() + undo hint with no raw dict and deduplicates trash warning."""
 
     async def _test():
-        NotificationManager.reset_instance()
         mgr = NotificationManager.get_instance()
         mgr.set_mode(NotificationMode.TUI)
 
@@ -65,38 +64,29 @@ def test_run_execute_worker_logs_plain_summary_and_deduplicates_trash_warning(tm
 
         app.notify = _capture_notify
 
-        try:
-            async with app.run_test() as pilot:
-                log_w = app.query_one("#tui-log", Log)
-                worker = app.run_execute_worker()
-                await worker.wait()
-                await pilot.pause(0.1)
+        async with app.run_test() as pilot:
+            log_w = app.query_one("#tui-log", Log)
+            worker = app.run_execute_worker()
+            await worker.wait()
+            await pilot.pause(0.1)
 
-                lines = list(log_w.lines)
-                exec_lines = [
-                    line
-                    for line in lines
-                    if "Execution completed successfully!" in line
-                ]
-                assert len(exec_lines) == 1
-                assert "1 moved." in exec_lines[0]
-                assert "[Ctrl+Z] Undo available." in exec_lines[0]
-                assert "{" not in exec_lines[0]
-                assert "}" not in exec_lines[0]
-                assert "Summary:" not in exec_lines[0]
+            lines = list(log_w.lines)
+            exec_lines = [
+                line for line in lines if "Execution completed successfully!" in line
+            ]
+            assert len(exec_lines) == 1
+            assert "1 moved." in exec_lines[0]
+            assert "[Ctrl+Z] Undo available." in exec_lines[0]
+            assert "{" not in exec_lines[0]
+            assert "}" not in exec_lines[0]
+            assert "Summary:" not in exec_lines[0]
 
-                # Trash handoff warning should appear once in #tui-log and also emit a toast
-                trash_log_lines = [
-                    line
-                    for line in lines
-                    if "OS Trash" in line or "trash" in line.lower()
-                ]
-                assert len(trash_log_lines) == 1
-                assert any(
-                    "OS Trash" in msg or "trash" in msg.lower() for msg, _ in toasts
-                )
-        finally:
-            NotificationManager.reset_instance()
+            # Trash handoff warning should appear once in #tui-log and also emit a toast
+            trash_log_lines = [
+                line for line in lines if "OS Trash" in line or "trash" in line.lower()
+            ]
+            assert len(trash_log_lines) == 1
+            assert any("OS Trash" in msg or "trash" in msg.lower() for msg, _ in toasts)
 
     asyncio.run(_test())
 

@@ -69,13 +69,6 @@ def _reset_singletons(isolated_app_dir, monkeypatch, tmp_path):
     home_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home_dir))
     monkeypatch.setenv("USERPROFILE", str(home_dir))
-    DownloadManager.reset_instance()
-    SecurityAdvisoryClient.reset_instance()
-    _VERIFICATION_CACHE.clear()
-    yield
-    DownloadManager.reset_instance()
-    SecurityAdvisoryClient.reset_instance()
-    _VERIFICATION_CACHE.clear()
 
 
 def test_working_directory_model_folder_is_ignored_and_preserved_on_remove(
