@@ -11,6 +11,7 @@ import sys
 import threading
 import weakref
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -1133,7 +1134,7 @@ class ClusteringStrategy(Protocol):
         ...
 
 
-_DEFAULT_INLINE_FAST_PATH_MAX_DOCS = 250
+_DEFAULT_INLINE_FAST_PATH_MAX_DOCS = 2000
 _NUMPY_TFIDF_TOKEN_RE = re.compile(r"(?u)\b\w\w+\b")
 
 
@@ -1146,6 +1147,7 @@ def _numpy_tfidf_fit_transform(
     *,
     stop_words: set | list[str] | tuple[str, ...] | None = None,
     max_features: int | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[Any, list[str]]:
     """Compute L2-normalized smooth TF-IDF matrix using only stdlib and NumPy."""
     import numpy as np
@@ -1160,7 +1162,9 @@ def _numpy_tfidf_fit_transform(
     corpus_counts: Counter[str] = Counter()
     doc_freq: Counter[str] = Counter()
 
-    for doc in documents:
+    for doc_idx, doc in enumerate(documents):
+        if cancel_check is not None and (doc_idx & 63) == 0 and cancel_check():
+            raise _InlineClusteringCancelled()
         text = str(doc).lower() if doc else ""
         tokens = [
             tok for tok in _NUMPY_TFIDF_TOKEN_RE.findall(text) if tok not in stop_set
@@ -1195,6 +1199,8 @@ def _numpy_tfidf_fit_transform(
 
     tf = np.zeros((n_docs, n_features), dtype=np.float64)
     for row_idx, counts in enumerate(doc_term_counts):
+        if cancel_check is not None and (row_idx & 63) == 0 and cancel_check():
+            raise _InlineClusteringCancelled()
         for term, count in counts.items():
             col_idx = vocab_index.get(term)
             if col_idx is not None:
@@ -1218,6 +1224,7 @@ def _numpy_kmeans_fit_predict(
     max_iter: int = 100,
     n_init: int = 3,
     tol: float = 1e-4,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[Any, float]:
     """Deterministic pure-NumPy KMeans++ initialization and Lloyd iterations."""
     import numpy as np
@@ -1233,12 +1240,17 @@ def _numpy_kmeans_fit_predict(
     best_inertia = float("inf")
 
     for _ in range(max(1, n_init)):
+        if cancel_check is not None and cancel_check():
+            raise _InlineClusteringCancelled()
+
         centers = np.empty((k, n_features), dtype=np.float64)
         first_idx = int(rng.integers(0, n_samples))
         centers[0] = data[first_idx]
         closest_dist_sq = np.sum((data - centers[0]) ** 2, axis=1)
 
         for c_idx in range(1, k):
+            if cancel_check is not None and cancel_check():
+                raise _InlineClusteringCancelled()
             total_dist = float(np.sum(closest_dist_sq))
             if total_dist <= 1e-12:
                 next_idx = int(rng.integers(0, n_samples))
@@ -1256,6 +1268,8 @@ def _numpy_kmeans_fit_predict(
 
         labels = np.zeros(n_samples, dtype=np.int64)
         for _iter in range(max_iter):
+            if cancel_check is not None and cancel_check():
+                raise _InlineClusteringCancelled()
             c_sq = np.sum(centers * centers, axis=1)[np.newaxis, :]
             dists_sq = np.maximum(x_sq + c_sq - 2.0 * (data @ centers.T), 0.0)
             labels = np.argmin(dists_sq, axis=1)
@@ -1580,6 +1594,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                     sanitized_docs,
                     stop_words=self.stop_words,
                     max_features=self.max_features,
+                    cancel_check=getattr(self, "_cancel_check", None),
                 )
             else:
                 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -1601,6 +1616,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             else:
                 selected_indices = list(ranked_indices[:top_n])
             return [str(feature_names[i]) for i in selected_indices]
+        except _InlineClusteringCancelled:
+            raise
         except Exception:
             return []
 
@@ -1702,6 +1719,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                         sanitized_docs,
                         stop_words=self.stop_words,
                         max_features=1000,
+                        cancel_check=cancel_check,
                     )
                 else:
                     from sklearn.feature_extraction.text import TfidfVectorizer
@@ -1710,6 +1728,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                         stop_words=list(self.stop_words), max_features=1000
                     )
                     X = vectorizer.fit_transform(sanitized_docs)
+            except _InlineClusteringCancelled:
+                raise
             except Exception:
                 self._populate_cluster_leaf_nodes(plan, filenames, documents)
                 return {"Miscellaneous": plan} if depth == 1 else plan
@@ -1719,7 +1739,9 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             actual_k = 2
 
         if use_numpy_fast_path:
-            labels, inertia = _numpy_kmeans_fit_predict(X, actual_k, random_state=42)
+            labels, inertia = _numpy_kmeans_fit_predict(
+                X, actual_k, random_state=42, cancel_check=cancel_check
+            )
             self._error += inertia
         else:
             from sklearn.cluster import MiniBatchKMeans
