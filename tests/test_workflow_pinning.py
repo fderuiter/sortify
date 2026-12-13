@@ -234,7 +234,11 @@ def test_scheduled_link_audit_runs_live_validation_with_readonly_permissions():
     assert report_job.get("runs-on") == "ubuntu-latest"
     assert report_job.get("permissions") == {"issues": "write"}
     assert report_job.get("timeout-minutes") is not None
-    assert set(report_job.get("needs") or []) == {"cross-os-tests", "link-audit"}
+    assert set(report_job.get("needs") or []) == {
+        "cross-os-tests",
+        "cross-os-lite-smoke",
+        "link-audit",
+    }
     report_steps = report_job.get("steps") or []
     assert not any("actions/checkout@" in s.get("uses", "") for s in report_steps)
     assert not any("setup-python-uv" in s.get("uses", "") for s in report_steps)
