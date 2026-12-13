@@ -52,8 +52,20 @@ class MemoryKeyring(KeyringBackend):
         self.passwords.clear()
 
 
-_memory_keyring = MemoryKeyring()
-keyring.set_keyring(_memory_keyring)
+# Reuse an already-installed MemoryKeyring when tests/conftest.py is imported a
+# second time under a different module name (e.g. ``from tests.conftest import ...``)
+# so the autouse reset_shared_registry fixture and keyring.get_keyring() always
+# point to the same backend instance.
+_existing_keyring = getattr(keyring.core, "_keyring_backend", None)
+if (
+    _existing_keyring is not None
+    and type(_existing_keyring).__name__ == "MemoryKeyring"
+    and callable(getattr(_existing_keyring, "clear", None))
+):
+    _memory_keyring: Any = _existing_keyring
+else:
+    _memory_keyring = MemoryKeyring()
+    keyring.set_keyring(_memory_keyring)
 
 
 @pytest.fixture(autouse=True)
@@ -350,6 +362,12 @@ def reset_shared_registry():
                 link_cls.clear()
 
         _memory_keyring.clear()
+        active_keyring = getattr(keyring.core, "_keyring_backend", None)
+        if active_keyring is not _memory_keyring:
+            clear_fn = getattr(active_keyring, "clear", None)
+            if callable(clear_fn):
+                clear_fn()
+            keyring.set_keyring(_memory_keyring)
 
     _cleanup_test_app_dir(clear_cache=False)
     _cleanup_root_log_filters()

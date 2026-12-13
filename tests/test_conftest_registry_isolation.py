@@ -109,6 +109,16 @@ def _assert_all_seven_globals_clean_and_mutate(tag: str) -> None:
     keyring.set_password("sortify-isolation-test", "shared-user", f"secret-{tag}")
 
 
+def test_importing_tests_conftest_preserves_canonical_memory_keyring() -> None:
+    """Importing tests.conftest must not swap out the active MemoryKeyring cleared by fixtures."""
+    active_before = keyring.get_keyring()
+
+    import tests.conftest as tests_conftest_mod
+
+    assert tests_conftest_mod._memory_keyring is active_before
+    assert keyring.get_keyring() is active_before
+
+
 def test_global_registry_isolation_alpha() -> None:
     """First sequential mutator verifies clean state before mutating all seven globals."""
     _assert_all_seven_globals_clean_and_mutate("alpha")
