@@ -124,6 +124,12 @@ repos:
         language: system
         pass_filenames: false
         files: '^(\.github/rulesets/.*\.json|scripts/validate_ruleset\.py)$'
+      - id: validate-repo-metadata
+        name: Validate Repository Metadata Manifest
+        entry: uv run --no-sync python scripts/validate_repo_metadata.py --check
+        language: system
+        pass_filenames: false
+        files: '^(\.github/repository-metadata\.json|docs/assets/social-preview\.png|scripts/validate_repo_metadata\.py)$'
       - id: validate-signatures
         name: Validate API and CLI Signatures
         entry: uv run --no-sync python scripts/validate_signatures.py

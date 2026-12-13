@@ -8,6 +8,7 @@ on:
     branches: [ main ]
     paths:
       - ".github/rulesets/main.json"
+      - ".github/repository-metadata.json"
   workflow_dispatch:
     inputs:
       task:
@@ -22,6 +23,8 @@ on:
           - "link-audit"
           - "ruleset-audit"
           - "ruleset-sync"
+          - "metadata-audit"
+          - "metadata-sync"
           - "heavy-tests"
           - "verify-offline-bundle"
           - "refresh-readme-assets"
@@ -768,6 +771,283 @@ jobs:
         run: |
           uv run --no-sync python scripts/validate_ruleset.py --apply --require-app-token
 
+  metadata-audit:
+    name: Audit Live Repository Metadata
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 1 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'metadata-audit') && inputs.apply_ruleset != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Audit Live Repository Metadata
+        id: live-audit
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          uv run --no-sync python scripts/validate_repo_metadata.py --live 2>&1 | tee "$RUNNER_TEMP/metadata_audit.log"
+
+      - name: Open, Update, or Close Metadata Drift Triage Issue
+        if: always() && (steps.live-audit.outcome == 'failure' || steps.live-audit.outcome == 'success')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          AUDIT_OUTCOME: ${{ steps.live-audit.outcome }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          WORKFLOW_EVENT: ${{ github.event_name }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const auditOutcome = process.env.AUDIT_OUTCOME || 'failure';
+            const workflowRef = process.env.WORKFLOW_REF || '';
+            const workflowSha = process.env.WORKFLOW_SHA || '';
+            const workflowEvent = process.env.WORKFLOW_EVENT || '';
+            const isMainRef = workflowRef === 'refs/heads/main';
+
+            const marker = '<!-- repo-metadata-drift-triage -->';
+            const title = '[Metadata] Repository metadata or social preview drift detected';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            const isIssuesDisabledError = (err) =>
+              Boolean(err && (err.status === 410 || (err.response && err.response.status === 410)));
+
+            const emitError = (msg) => {
+              if (typeof core.error === 'function') {
+                core.error(msg);
+              } else {
+                core.info(`ERROR: ${msg}`);
+              }
+            };
+
+            const emitWarning = (msg) => {
+              if (typeof core.warning === 'function') {
+                core.warning(msg);
+              } else {
+                core.info(`WARNING: ${msg}`);
+              }
+            };
+
+            let issuesEnabled = true;
+            if (github.rest && github.rest.repos && typeof github.rest.repos.get === 'function') {
+              try {
+                const repoResp = await github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                });
+                if (repoResp && repoResp.data && repoResp.data.has_issues === false) {
+                  issuesEnabled = false;
+                  core.info('Repository has_issues is false; using step summary and artifact fallback for metadata drift.');
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                } else {
+                  emitWarning(`Unable to query repository has_issues setting: ${err && err.message ? err.message : err}`);
+                }
+              }
+            }
+
+            if (auditOutcome === 'success') {
+              if (!issuesEnabled) {
+                core.info('Live repository metadata audit passed; GitHub Issues is disabled so no triage issue auto-close is needed.');
+                return;
+              }
+              if (!isMainRef) {
+                core.info(`Live repository metadata audit passed on ${workflowRef || 'unknown ref'}; skipping issue auto-close outside main.`);
+                return;
+              }
+              try {
+                const issues = await github.paginate(github.rest.issues.listForRepo, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+                const existing = issues.find(
+                  (issue) =>
+                    !issue.pull_request &&
+                    (issue.title === title || (issue.body || '').includes(marker)),
+                );
+                if (existing) {
+                  await github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    body: [
+                      `Closing automatically: \`scripts/validate_repo_metadata.py --live\` passed on \`main\` (${workflowSha || 'unknown SHA'}, event \`${workflowEvent}\`).`,
+                      '',
+                      `Workflow run: ${runUrl}`,
+                    ].join('\n'),
+                  });
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    state: 'closed',
+                    state_reason: 'completed',
+                  });
+                  core.info(`Auto-closed recovered metadata drift triage issue #${existing.number}.`);
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  emitWarning('GitHub Issues returned HTTP 410 while checking metadata drift triage issue; skipping auto-close.');
+                } else {
+                  throw err;
+                }
+              }
+              return;
+            }
+
+            const logPath = path.join(process.env.RUNNER_TEMP || '/tmp', 'metadata_audit.log');
+            let auditOutput = 'Live repository metadata audit failed without output.';
+            if (fs.existsSync(logPath)) {
+              const raw = fs.readFileSync(logPath, 'utf8').trim();
+              if (raw) {
+                auditOutput = raw.slice(0, 6000);
+              }
+            }
+
+            const body = [
+              marker,
+              '## Repository Metadata or Social Preview Drift Detected',
+              '',
+              'The live GitHub repository metadata audit (`scripts/validate_repo_metadata.py --live`) failed against `.github/repository-metadata.json`.',
+              '',
+              '### Audit Output',
+              '```text',
+              auditOutput,
+              '```',
+              '',
+              '### Recovery',
+              '1. For `description`, `homepage`, or `topics` drift: trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via `workflow_dispatch` on `main` with `task=metadata-sync` (requires a configured metadata/ruleset sync GitHub App with `Administration: Read and write`).',
+              '2. For missing or default `opengraph.githubassets.com` social preview: GitHub has no public API to upload social preview images. Open **Settings > General > Social preview > Edit > Upload an image...** and upload `docs/assets/social-preview.png` (`1280x640`).',
+              '3. Verify locally with `uv run python scripts/validate_repo_metadata.py --live`.',
+              '',
+              `Workflow run: ${runUrl}`,
+            ].join('\n');
+
+            const writeFallbackDriftReport = () => {
+              const reportDir = 'metadata-triage-reports';
+              fs.mkdirSync(reportDir, { recursive: true });
+              const reportPath = path.join(reportDir, 'metadata-drift-triage.md');
+              const fallbackMarkdown = [
+                body,
+                '',
+                '> **Note:** GitHub Issues is disabled for this repository (`has_issues: false` or HTTP 410). This repository metadata drift report was written to `GITHUB_STEP_SUMMARY` and uploaded as a retained artifact instead of opening an issue.',
+              ].join('\n');
+              fs.writeFileSync(reportPath, `${fallbackMarkdown}\n`, 'utf8');
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${fallbackMarkdown}\n\n`, 'utf8');
+              }
+              emitError(
+                `Repository metadata drift detected and GitHub Issues is disabled; inspect GITHUB_STEP_SUMMARY or ${reportPath} for recovery steps.`
+              );
+            };
+
+            if (!issuesEnabled) {
+              writeFallbackDriftReport();
+            } else {
+              try {
+                const issues = await github.paginate(github.rest.issues.listForRepo, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+                const existing = issues.find(
+                  (issue) =>
+                    !issue.pull_request &&
+                    (issue.title === title || (issue.body || '').includes(marker)),
+                );
+
+                if (existing) {
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    title,
+                    body,
+                  });
+                  core.info(`Updated existing metadata drift triage issue #${existing.number}.`);
+                } else {
+                  const created = await github.rest.issues.create({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    title,
+                    body,
+                    labels: ['needs-triage', 'bug'],
+                  });
+                  core.info(`Created metadata drift triage issue #${created.data.number}.`);
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  writeFallbackDriftReport();
+                } else {
+                  throw err;
+                }
+              }
+            }
+
+            core.setFailed('Live repository metadata audit failed.');
+
+      - name: Upload Metadata Drift Triage Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metadata-drift-triage-report
+          path: metadata-triage-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  metadata-sync:
+    name: Sync Repository Metadata
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.task == 'metadata-sync' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "dev"
+          sync-args: "--group dev"
+
+      - name: Apply and Verify Repository Metadata
+        env:
+          METADATA_SYNC_APP_ID: ${{ secrets.METADATA_SYNC_APP_ID || secrets.RULESET_SYNC_APP_ID }}
+          METADATA_SYNC_APP_PRIVATE_KEY: ${{ secrets.METADATA_SYNC_APP_PRIVATE_KEY || secrets.RULESET_SYNC_APP_PRIVATE_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          uv run --no-sync python scripts/validate_repo_metadata.py --apply --require-app-token
+
   nightly-heavy-tests:
     name: Nightly Heavy ML Tests
     if: >-
@@ -947,3 +1227,19 @@ jobs:
             docs/assets/social-preview.png
           if-no-files-found: error
           retention-days: 7
+
+      - name: Remind Maintainer to Upload Social Preview
+        run: |
+          if [ -f docs/assets/social-preview.png ]; then
+            {
+              echo "## Social Preview Upload Reminder"
+              echo ""
+              echo "GitHub provides no public API to upload a repository social preview image."
+              echo "Whenever \`docs/assets/social-preview.png\` (\`1280x640\`) is regenerated:"
+              echo ""
+              echo "1. Download \`docs/assets/social-preview.png\` from the \`readme-visual-assets\` artifact (or commit the refreshed asset)."
+              echo "2. Open **Settings > General > Social preview > Edit > Upload an image...** in GitHub Settings."
+              echo "3. Upload \`docs/assets/social-preview.png\` and verify with \`uv run python scripts/validate_repo_metadata.py --live\`."
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

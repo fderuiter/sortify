@@ -84,6 +84,7 @@ def test_ci_static_checks_catalog_gate_and_deduplicated_snapshots() -> None:
         upload_mismatch_step.get("with", {}).get("name")
         == "snapshot-mismatches-shard-${{ matrix.shard }}"
     )
+    assert upload_mismatch_step.get("with", {}).get("if-no-files-found") == "ignore"
     assert build_steps.index(fast_step) < build_steps.index(upload_mismatch_step), (
         "'Upload Snapshot Mismatch Artifacts' must run after 'Fast Smoke Tests'"
     )

@@ -1,0 +1,23 @@
+{
+  "description": "Local, offline-first Python file organizer that sorts folders by rules and content clustering, with dry-run verification and full undo.",
+  "homepage": "https://fderuiter.github.io/sortify/",
+  "topics": [
+    "automation",
+    "cli",
+    "document-clustering",
+    "file-management",
+    "file-organizer",
+    "local-ai",
+    "offline-first",
+    "privacy-first",
+    "python",
+    "textual",
+    "tf-idf",
+    "tui"
+  ],
+  "social_preview": {
+    "path": "docs/assets/social-preview.png",
+    "width": 1280,
+    "height": 640
+  }
+}
