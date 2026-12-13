@@ -1386,25 +1386,29 @@ class AutoSorterTUI(
                 footer.sync_viewport(width)
         if was_narrow != is_narrow or (is_narrow and prev_width != width):
             if getattr(self, "_showing_default_start_hint", False):
-                self._current_status_text = f"Ready. {self._start_hint()}"
+                self._current_status_text = f"Ready. {self._status_bar_start_hint()}"
             self.update_status()
 
     def _start_hint(self) -> str:
         """Tell a user with no plan yet which key starts the workflow."""
         if self.base_dir:
-            width = self._resolve_viewport_width()
-            if width < 100:
-                usable_width = max(40, width - 2)
-                prefix = "No plan yet. Ctrl+S: scan "
-                suffix = " | Ctrl+B: folder"
-                # Reserve 7 chars for the "Ready. " prefix prepended in on_mount().
-                max_dir_len = usable_width - 7 - len(prefix) - len(suffix)
-                if max_dir_len >= 10:
-                    display_dir = _middle_truncate_path(str(self.base_dir), max_dir_len)
-                    return f"{prefix}{display_dir}{suffix}"
-                return "No plan yet. Press Ctrl+S to scan or Ctrl+B for folder."
             return f"No plan yet. Press Ctrl+S to scan {self.base_dir}, or Ctrl+B to choose another folder."
         return "No plan yet. Press Ctrl+B to choose a folder to sort."
+
+    def _status_bar_start_hint(self) -> str:
+        """Return the onboarding start hint sized for the status bar width."""
+        if self.base_dir and self._is_narrow_viewport():
+            width = self._resolve_viewport_width()
+            usable_width = max(40, width - 2)
+            prefix = "No plan yet. Ctrl+S: scan "
+            suffix = " | Ctrl+B: folder"
+            # Reserve 7 chars for the "Ready. " prefix prepended in on_mount().
+            max_dir_len = usable_width - 7 - len(prefix) - len(suffix)
+            if max_dir_len >= 10:
+                display_dir = _middle_truncate_path(str(self.base_dir), max_dir_len)
+                return f"{prefix}{display_dir}{suffix}"
+            return "No plan yet. Press Ctrl+S to scan or Ctrl+B for folder."
+        return self._start_hint()
 
     def on_mount(self) -> None:
         """Mount event handler."""
@@ -1433,7 +1437,7 @@ class AutoSorterTUI(
         except Exception:
             pass
         self._update_tree_summary_strip()
-        self.announce(f"Ready. {self._start_hint()}")
+        self.announce(f"Ready. {self._status_bar_start_hint()}")
         self._showing_default_start_hint = True
         self._update_onboarding_cta_visibility()
         self.check_abandoned_sessions()
@@ -2119,20 +2123,35 @@ class AutoSorterTUI(
             if text is not None:
                 import re
 
-                clean_text = str(text)
-                clean_text = re.sub(r"^\[AI:[^\]]+\]\s*", "", clean_text)
-                for badge_str in (
-                    "[Daemon: Active]",
-                    "[Daemon: Paused]",
-                    "[Daemon: Idle]",
-                ):
-                    if clean_text.startswith(badge_str):
-                        clean_text = clean_text[len(badge_str) :].lstrip()
-                clean_text = re.sub(r"^\[Profile:[^\]]+\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Depth[^\]]*\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Staged:[^\]]+\]\s*", "", clean_text)
-                clean_text = re.sub(r"^\[Redo:[^\]]+\]\s*", "", clean_text)
+                badge_token_re = re.compile(
+                    r"^(?:\[AI:[^\]]+\]"
+                    r"|\[Daemon:(?: Active| Paused| Idle)\]"
+                    r"|\[Profile:[^\]]+\]"
+                    r"|\[Quarantine:[^\]]+\]"
+                    r"|\[Depth[^\]]*\]"
+                    r"|\[Staged:[^\]]+\]"
+                    r"|\[Redo:[^\]]+\])"
+                )
+
+                def _strip_leading_badges(value: str) -> tuple[str, bool]:
+                    stripped = value.lstrip()
+                    found = False
+                    while True:
+                        match = badge_token_re.match(stripped)
+                        if not match:
+                            break
+                        found = True
+                        stripped = stripped[match.end() :].lstrip()
+                    return stripped, found
+
+                lines = str(text).splitlines()
+                while lines:
+                    remainder, had_badge = _strip_leading_badges(lines[-1])
+                    if had_badge and not remainder:
+                        lines.pop()
+                    else:
+                        break
+                clean_text, _ = _strip_leading_badges("\n".join(lines))
                 self._current_status_text = clean_text
                 self._showing_default_start_hint = False
             elif not hasattr(self, "_current_status_text"):

@@ -244,13 +244,16 @@ def test_narrow_status_bar_wraps_action_feedback_and_orders_badges(
             dual_pane = app.query_one("#main-dual-pane")
             footer = app.query_one(Footer)
 
-            # Default onboarding hint fits in 78 columns without cutting shortcut labels.
+            # Default onboarding hint fits in 78 columns without cutting shortcut labels,
+            # while #meta-details preserves the full prose start hint.
             assert "narrow" in app.classes
             initial_lines = str(sb.render()).splitlines()
             assert len(initial_lines) == 2
             assert len(initial_lines[0]) <= sb.content_region.width <= 78
             assert "Ctrl+S" in initial_lines[0]
             assert "Ctrl+B" in initial_lines[0]
+            meta_text = str(app.query_one("#meta-details", Static).render())
+            assert "Press Ctrl+S to scan" in meta_text
             assert sb.region.height <= 2
             assert sb.region.y >= dual_pane.region.bottom
             assert sb.region.bottom <= footer.region.y
@@ -331,6 +334,15 @@ def test_narrow_status_bar_wraps_action_feedback_and_orders_badges(
             assert sb.region.height <= 2
             assert sb.region.y >= dual_pane.region.bottom
             assert sb.region.bottom <= footer.region.y
+
+            # Re-passing a two-line narrow status string into update_status() must not duplicate badges.
+            app.update_status(rendered_6)
+            await pilot.pause()
+            dedup_6 = str(sb.render())
+            assert dedup_6 == rendered_6
+            assert dedup_6.count("[Quarantine: 2 held]") == 1
+            assert dedup_6.count("[Depth 1: 2 skipped]") == 1
+            assert dedup_6.count("[Staged: 1 edit]") == 1
 
             # Resize to 100x30 -> single-row status bar with full badge prefix order restored.
             await pilot.resize_terminal(100, 30)
