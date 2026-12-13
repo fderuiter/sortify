@@ -1008,3 +1008,384 @@ def test_model_registry_caches_find_spec_probes_across_calls(monkeypatch):
     model_registry.inspect_whisper_runtime_state()
 
     assert calls == ["easyocr", "whisper", "easyocr", "whisper"]
+
+
+async def _wait_for_screen_type(app, pilot, screen_type, max_steps: int = 20):
+    """Pause until app.screen is a mounted instance of screen_type."""
+    for _ in range(max_steps):
+        await pilot.pause(0.05)
+        if isinstance(app.screen, screen_type) and app.screen.is_mounted:
+            return app.screen
+    raise AssertionError(
+        f"Expected mounted screen {screen_type.__name__}, got {type(app.screen).__name__}"
+    )
+
+
+def test_unsaved_model_manager_modal_accessibility_audit() -> None:
+    """UnsavedModelManagerModal passes WCAG 2.1 accessibility inspection."""
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    modal = UnsavedModelManagerModal()
+    violations = inspect_tui_component(modal)
+    assert len(violations) == 0, f"Accessibility violations found: {violations}"
+
+
+def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
+    tmp_path,
+) -> None:
+    """Clean close and edits to excluded controls dismiss directly without prompting."""
+    from textual.widgets import Button, Checkbox, Switch
+
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = False
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            # 1) Clean close via Escape
+            app.action_open_model_manager()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+            assert len(modal._baseline_snapshot) == 9
+            assert modal._has_unsaved_changes() is False
+
+            await pilot.press("escape")
+            for _ in range(10):
+                await pilot.pause(0.05)
+                if not isinstance(app.screen, ModelManagerModal):
+                    break
+            assert not isinstance(app.screen, ModelManagerModal)
+            assert not isinstance(app.screen, UnsavedModelManagerModal)
+
+            # 2) Excluded controls (#switch-ai-consent, #chk-prefetch-without-runtime, #input-offline-zip)
+            dismissed: list[object] = []
+            app.push_screen(
+                ModelManagerModal(settings),
+                lambda res: dismissed.append(res),
+            )
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            modal.query_one("#switch-ai-consent", Switch).value = True
+            modal.query_one("#chk-prefetch-without-runtime", Checkbox).value = True
+            modal.query_one("#input-offline-zip", Input).value = str(
+                tmp_path / "offline_bundle.zip"
+            )
+            await pilot.pause(0.05)
+            assert modal._has_unsaved_changes() is False
+
+            modal.query_one("#btn-close", Button).press()
+            for _ in range(10):
+                await pilot.pause(0.05)
+                if dismissed:
+                    break
+            assert not isinstance(app.screen, ModelManagerModal)
+            assert not isinstance(app.screen, UnsavedModelManagerModal)
+            assert dismissed == [{"changed": True, "fields": ["AI_CONSENT_GRANTED"]}]
+
+    asyncio.run(_test())
+
+
+def test_model_manager_dirty_close_prompts_keep_editing_and_discard_preserves_consent(
+    tmp_path,
+) -> None:
+    """Dirty close prompts on Escape/#btn-close; Keep Editing preserves edits; Discard preserves AI_CONSENT_GRANTED."""
+    from textual.widgets import Button, Switch
+
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = False
+        dismissed: list[object] = []
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(
+                ModelManagerModal(settings),
+                lambda res: dismissed.append(res),
+            )
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            # Toggle AI consent (persisted immediately), then make an unsaved path edit
+            modal.query_one("#switch-ai-consent", Switch).value = True
+            await pilot.pause(0.05)
+            assert settings.AI_CONSENT_GRANTED is True
+
+            unsaved_gguf = str(tmp_path / "unsaved.gguf")
+            modal.query_one("#input-gguf-path", Input).value = unsaved_gguf
+            await pilot.pause(0.05)
+            assert modal._has_unsaved_changes() is True
+
+            # Pressing Escape opens UnsavedModelManagerModal
+            await pilot.press("escape")
+            confirm = await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
+
+            # Clicking Keep Editing returns to ModelManagerModal with edits intact
+            confirm.query_one("#btn-keep-editing", Button).press()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+            assert modal.query_one("#input-gguf-path", Input).value == unsaved_gguf
+            assert dismissed == []
+
+            # Pressing Escape on UnsavedModelManagerModal also keeps editing
+            await pilot.press("escape")
+            await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
+            await pilot.press("escape")
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+            assert modal.query_one("#input-gguf-path", Input).value == unsaved_gguf
+
+            # Clicking #btn-close opens prompt; Discard Changes dismisses while keeping AI_CONSENT_GRANTED
+            modal.query_one("#btn-close", Button).press()
+            confirm = await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
+            confirm.query_one("#btn-discard-changes", Button).press()
+            for _ in range(15):
+                await pilot.pause(0.05)
+                if dismissed:
+                    break
+
+            assert not isinstance(app.screen, ModelManagerModal)
+            assert not isinstance(app.screen, UnsavedModelManagerModal)
+            assert dismissed == [{"changed": True, "fields": ["AI_CONSENT_GRANTED"]}]
+            assert settings.GENERATIVE_MODEL_PATH == ""
+
+    asyncio.run(_test())
+
+
+def test_model_manager_save_and_close_persists_both_columns_and_dismisses(
+    tmp_path,
+) -> None:
+    """Save & Close saves dirty left-column path and right-column provisioning fields and dismisses."""
+    from textual.widgets import Button, Select
+
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    gguf_file = tmp_path / "model.gguf"
+    gguf_file.write_bytes(b"GGUF")
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = True
+        dismissed: list[object] = []
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(
+                ModelManagerModal(settings),
+                lambda res: dismissed.append(res),
+            )
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            modal.query_one("#input-gguf-path", Input).value = str(gguf_file)
+            modal.query_one(
+                "#input-trusted-hosts", Input
+            ).value = "models.corp.internal"
+            modal.query_one(
+                "#input-model-url", Input
+            ).value = "https://models.corp.internal/onnx/model.onnx"
+            modal.query_one("#select-advisory-policy", Select).value = "permissive"
+            await pilot.pause(0.05)
+            assert modal._has_unsaved_changes() is True
+
+            modal.query_one("#btn-close", Button).press()
+            confirm = await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
+            confirm.query_one("#btn-save-and-close", Button).press()
+            for _ in range(15):
+                await pilot.pause(0.05)
+                if dismissed:
+                    break
+
+            assert not isinstance(app.screen, ModelManagerModal)
+            assert not isinstance(app.screen, UnsavedModelManagerModal)
+            assert settings.GENERATIVE_MODEL_PATH == str(gguf_file)
+            assert settings.TRUSTED_MODEL_HOSTS == ["models.corp.internal"]
+            assert settings.MODEL_URL == "https://models.corp.internal/onnx/model.onnx"
+            assert settings.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
+            assert len(dismissed) == 1
+            payload = dismissed[0]
+            assert isinstance(payload, dict)
+            assert payload["changed"] is True
+            assert "GENERATIVE_MODEL_PATH" in payload["fields"]
+            assert "MODEL_URL" in payload["fields"]
+            assert "TRUSTED_MODEL_HOSTS" in payload["fields"]
+            assert "SECURITY_ADVISORY_FALLBACK_POLICY" in payload["fields"]
+
+    asyncio.run(_test())
+
+
+def test_model_manager_save_and_close_validation_failure_keeps_modal_open(
+    tmp_path,
+) -> None:
+    """Save & Close validation failure on either or both columns keeps ModelManagerModal open with inline errors."""
+    from textual.widgets import Button
+
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = True
+        dismissed: list[object] = []
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(
+                ModelManagerModal(settings),
+                lambda res: dismissed.append(res),
+            )
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            # Enter invalid values in both columns
+            modal.query_one("#input-gguf-path", Input).value = "../escape/model.gguf"
+            modal.query_one(
+                "#input-model-url", Input
+            ).value = "http://insecure.example.com/model.onnx"
+            await pilot.pause(0.05)
+
+            await pilot.press("escape")
+            confirm = await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
+            confirm.query_one("#btn-save-and-close", Button).press()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+            await pilot.pause(0.05)
+
+            # Modal must remain open with inline validation labels visible on both columns
+            assert isinstance(app.screen, ModelManagerModal)
+            assert dismissed == []
+            lbl_gguf = modal.query_one("#lbl-gguf-validation", Label)
+            lbl_url = modal.query_one("#lbl-model-url-validation", Label)
+            assert lbl_gguf.display is True
+            assert "Invalid:" in str(lbl_gguf.content)
+            assert lbl_url.display is True
+            assert "Invalid:" in str(lbl_url.content)
+
+    asyncio.run(_test())
+
+
+def test_model_manager_partial_save_after_start_download_keeps_paths_dirty(
+    tmp_path,
+) -> None:
+    """Starting a download saves right-column provisioning while left-column path edits still prompt on close."""
+    from textual.widgets import Button, Checkbox
+
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    gguf_file = tmp_path / "local.gguf"
+    gguf_file.write_bytes(b"GGUF")
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = True
+        dismissed: list[object] = []
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(
+                ModelManagerModal(settings),
+                lambda res: dismissed.append(res),
+            )
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            # Edit both left-column path and right-column provisioning
+            modal.query_one("#input-gguf-path", Input).value = str(gguf_file)
+            modal.query_one(
+                "#input-trusted-hosts", Input
+            ).value = "models.corp.internal"
+            modal.query_one(
+                "#input-model-url", Input
+            ).value = "https://models.corp.internal/onnx/model.onnx"
+            modal.query_one("#chk-prefetch-without-runtime", Checkbox).value = True
+            await pilot.pause(0.05)
+
+            with patch.object(DownloadManager, "start_download"):
+                modal.action_start_download()
+                await pilot.pause(0.05)
+
+            # Right-column provisioning is now saved and clean, but left-column path is still dirty
+            assert settings.MODEL_URL == "https://models.corp.internal/onnx/model.onnx"
+            assert settings.GENERATIVE_MODEL_PATH == ""
+            assert modal._has_unsaved_changes() is True
+
+            # Closing still prompts because left-column path edit is unsaved
+            await pilot.press("escape")
+            confirm = await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
+            confirm.query_one("#btn-save-and-close", Button).press()
+            for _ in range(15):
+                await pilot.pause(0.05)
+                if dismissed:
+                    break
+
+            assert not isinstance(app.screen, ModelManagerModal)
+            assert settings.GENERATIVE_MODEL_PATH == str(gguf_file)
+            assert len(dismissed) == 1
+
+    asyncio.run(_test())
+
+
+def test_model_manager_action_close_without_active_app_dismisses_immediately() -> None:
+    """In isolated unit tests without an active app, action_close falls back to immediate dismissal."""
+    settings = AppSettings()
+    modal = ModelManagerModal(settings=settings)
+    dismissed: list[object] = []
+
+    with (
+        patch.object(modal, "_has_unsaved_changes", return_value=True),
+        patch.object(modal, "announce"),
+        patch.object(modal, "dismiss", side_effect=lambda res: dismissed.append(res)),
+    ):
+        modal.action_close()
+
+    assert dismissed == [{"changed": False, "fields": []}]
+
+
+def test_unsaved_settings_modal_copy_clarifies_saved_model_manager_changes(
+    tmp_path,
+) -> None:
+    """UnsavedSettingsModal #lbl-unsaved-info clarifies that saved Model Manager changes are already applied."""
+    from textual.widgets import Static
+
+    from app.ui.modals.settings import UnsavedSettingsModal
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.push_screen(UnsavedSettingsModal())
+            confirm = await _wait_for_screen_type(app, pilot, UnsavedSettingsModal)
+            info_text = str(confirm.query_one("#lbl-unsaved-info", Static).content)
+            assert (
+                "Saved changes made in Model Manager are already applied." in info_text
+            )
+
+    asyncio.run(_test())

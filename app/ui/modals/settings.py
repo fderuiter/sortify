@@ -330,7 +330,7 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
                 )
                 yield Static(
                     "You have unsaved edits in Application Settings. "
-                    "Changes made in Model Manager are already saved.",
+                    "Saved changes made in Model Manager are already applied.",
                     classes="unsaved-info-label",
                     id="lbl-unsaved-info",
                     markup=False,
