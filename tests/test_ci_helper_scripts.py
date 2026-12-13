@@ -136,6 +136,36 @@ def test_detect_docs_build_flag_pr_docs_vs_non_docs_and_missing_shas(
     )
 
 
+def test_detect_docs_build_flag_setup_python_uv_action_triggers_build(
+    tmp_path: Path,
+) -> None:
+    """PR changes under .github/actions/setup-python-uv/ return --build to match docs.yml."""
+    repo_dir, _, base_sha = _init_git_repo(tmp_path)
+
+    _run_git(repo_dir, "checkout", "--quiet", "-b", "feat/setup-action", base_sha)
+    action_dir = repo_dir / ".github" / "actions" / "setup-python-uv"
+    action_dir.mkdir(parents=True)
+    (action_dir / "action.yml").write_text(
+        "name: Setup Python and uv\n", encoding="utf-8"
+    )
+    _run_git(repo_dir, "add", ".")
+    _run_git(repo_dir, "commit", "--quiet", "-m", "update setup-python-uv action")
+    action_head = _run_git(repo_dir, "rev-parse", "HEAD")
+
+    assert (
+        docs_flag_mod.detect_docs_build_flag(
+            env={
+                "EVENT_NAME": "pull_request",
+                "GITHUB_REF_FULL": "refs/pull/3/merge",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": action_head,
+            },
+            cwd=repo_dir,
+        )
+        == "--build"
+    )
+
+
 def test_detect_docs_build_flag_merge_group_and_workflow_dispatch_fallbacks(
     tmp_path: Path,
 ) -> None:

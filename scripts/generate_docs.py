@@ -1936,12 +1936,15 @@ def main():
 
         if not has_mkdocs:
             sys.stderr.write(
-                "\nWarning: 'mkdocs' is not installed in the current environment.\n"
-                "Skipping MkDocs HTML site generation.\n"
+                "\nError: 'mkdocs' is not installed in the current environment, "
+                "but --build was requested.\n"
                 "To build documentation with MkDocs, run with the docs dependency group:\n"
                 "  uv run --group docs python scripts/generate_docs.py --build\n"
-                "  or: uv run --group docs mkdocs build\n\n"
+                "  or: uv run --group docs mkdocs build\n"
+                "To skip HTML site generation, re-run with --no-build.\n\n"
             )
+            sys.exit(1)
+            return
         else:
             build_cmd = [sys.executable, "-m", "mkdocs", "build"]
             if args.mkdocs_config:
