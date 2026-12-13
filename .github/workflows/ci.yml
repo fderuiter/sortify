@@ -252,6 +252,10 @@ jobs:
       run: |
         uv run python scripts/validate_ruleset.py --check
 
+    - name: Validate Repository Metadata Manifest
+      run: |
+        uv run python scripts/validate_repo_metadata.py --check
+
     - name: Lint with Ruff
       run: |
         uv run ruff check .

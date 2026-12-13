@@ -37,6 +37,7 @@ uv run python scripts/check_ty_warnings.py  # 3-OS type check including tests/ a
 uv run python scripts/check_dependencies.py  # dual-pass deptry audit (strict runtime pass + scripts/ tooling pass)
 SKIP=no-commit-to-branch uv run --no-sync pre-commit run --all-files  # every hook offline without re-syncing .venv, including on main
 uv run python scripts/validate_ruleset.py --check                # verify .github/rulesets/main.json branch-protection invariants
+uv run python scripts/validate_repo_metadata.py --check          # verify .github/repository-metadata.json and 1280x640 social preview PNG
 uv run python scripts/validate_config.py --check                 # verify config schema and pyproject.toml bounds read-only
 uv run python scripts/validate_lockfile_contracts.py --check     # verify CPU PyTorch lockfile routing and Dependabot 0.x isolation read-only
 uv run python scripts/prompt_manifest.py verify --strict         # verify Ed25519-signed .github/AGENTS/ prompt manifest
@@ -64,6 +65,7 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 | `validate-config-schema` | `uv run --no-sync python scripts/validate_config.py --check` | `app/config.py` and `app/config_schema.json` disagree, or `pyproject.toml` `hatchling` bounds drift |
 | `validate-agent-prompts` | `uv run --no-sync python scripts/prompt_manifest.py verify --strict` | `.github/AGENTS/` prompt files or `.github/AGENTS/manifest.json` fail Ed25519 signature or SHA-256 hash verification |
 | `validate-ruleset` | `uv run --no-sync python scripts/validate_ruleset.py --check` | `.github/rulesets/main.json` drops active enforcement, adds `bypass_actors`, disables `do_not_enforce_on_create: false`, or omits required PR/status rules |
+| `validate-repo-metadata` | `uv run --no-sync python scripts/validate_repo_metadata.py --check` | `.github/repository-metadata.json` fails schema/topic/length limits or `docs/assets/social-preview.png` is missing or not `1280x640` |
 | `validate-signatures` | `uv run --no-sync python scripts/validate_signatures.py` | a public API or CLI signature changed without updating its baseline in `tests/snapshots/api/`, or an orphaned snapshot exists under `tests/snapshots/` |
 | `validate-architecture` | `uv run --no-sync python scripts/validate_architecture.py` | a centralized helper, `Settings` usage, architecture diagram inventory, or `tests/` fixture guardrail (duplicated `find_abandoned_sessions` or `AUTOSORTER_APP_DIR` fixtures outside `tests/conftest.py`) drifts across `app/`, `scripts/`, `tests/`, or `docs/assets/diagrams/` (accepts scoped file arguments and uses `.cache/sortify-hooks/` AST hash cache; pass `--no-cache` for clean runs) |
 | `deptry` | `uv run --no-sync python scripts/check_dependencies.py` | a declared dependency is unused, an import comes only in transitively, or runtime code imports a dev-only package (exceptions are in `[tool.deptry]` in `pyproject.toml`) |

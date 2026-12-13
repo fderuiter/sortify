@@ -1439,6 +1439,15 @@ _OFFLINE_CI_GATE_SPECS = (
     },
     {
         "job": "static-checks",
+        "step_name": "Validate Repository Metadata Manifest",
+        "ci_needle": "scripts/validate_repo_metadata.py --check",
+        "hook_ids": ("validate-repo-metadata",),
+        "hook_needle": "scripts/validate_repo_metadata.py --check",
+        "agents_needle": "scripts/validate_repo_metadata.py --check",
+        "contributing_needle": "scripts/validate_repo_metadata.py --check",
+    },
+    {
+        "job": "static-checks",
         "step_name": "Validate Lockfile and Dependabot Contracts",
         "ci_needle": "scripts/validate_lockfile_contracts.py --check",
         "hook_ids": ("validate-lockfile-contracts",),
@@ -1497,7 +1506,7 @@ def _validate_offline_ci_gate_parity(
     contributing_md: str,
 ) -> None:
     """Assert every offline CI static gate has a local pre-commit hook and AGENTS.md + CONTRIBUTING.md entries."""
-    assert len(_OFFLINE_CI_GATE_SPECS) == 19
+    assert len(_OFFLINE_CI_GATE_SPECS) == 20
     local_repo = next(
         (r for r in precommit_cfg.get("repos", []) if r.get("repo") == "local"),
         None,
@@ -2224,6 +2233,8 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("maintenance.yml", "link-audit"): {"dev"},
         ("maintenance.yml", "audit-live-ruleset"): {"dev"},
         ("maintenance.yml", "sync-main-ruleset"): {"dev"},
+        ("maintenance.yml", "metadata-audit"): {"dev"},
+        ("maintenance.yml", "metadata-sync"): {"dev"},
         ("maintenance.yml", "nightly-heavy-tests"): {"ml"},
         ("maintenance.yml", "nightly-verify-offline-bundle"): {"offline-bundle"},
         ("maintenance.yml", "refresh-readme-assets"): {"dev"},
@@ -4198,3 +4209,229 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
     assert all(a["op"] == "warning" for a in actions_410)
     assert not any(a["op"] == "create" for a in actions_410)
     assert "[FAIL] https://broken.test" in summary_410.read_text(encoding="utf-8")
+
+
+def test_repo_metadata_workflow_contracts_pinning_and_triage_fallbacks(
+    tmp_path: Path,
+) -> None:
+    """Verify ci.yml static-checks and maintenance.yml metadata-audit/metadata-sync/refresh-readme-assets contracts."""
+    import json
+    from typing import Any
+
+    ci_workflow = _load_ci_workflow()
+    static_steps = ci_workflow["jobs"]["static-checks"]["steps"]
+    assert any(
+        "scripts/validate_repo_metadata.py --check" in (step.get("run") or "")
+        for step in static_steps
+    ), "ci.yml static-checks must run scripts/validate_repo_metadata.py --check"
+
+    workflow_path = Path(".github/workflows/maintenance.yml")
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+
+    triggers = workflow.get("on") or workflow.get(True) or {}
+    push_cfg = triggers.get("push") or {}
+    assert ".github/repository-metadata.json" in (push_cfg.get("paths") or [])
+    task_options = ((triggers.get("workflow_dispatch") or {}).get("inputs") or {}).get(
+        "task", {}
+    ).get("options") or []
+    assert "metadata-audit" in task_options
+    assert "metadata-sync" in task_options
+    assert workflow.get("permissions") == {}
+
+    jobs = workflow.get("jobs") or {}
+    assert {"metadata-audit", "metadata-sync", "refresh-readme-assets"} <= set(jobs)
+
+    # 1. metadata-audit: nightly 0 1 * * *, least privilege, zero App secrets, fallback pattern
+    audit_job = jobs["metadata-audit"]
+    assert audit_job.get("permissions") == {"contents": "read", "issues": "write"}
+    audit_if = str(audit_job.get("if") or "")
+    assert "0 1 * * *" in audit_if
+    assert "inputs.task == 'metadata-audit'" in audit_if
+    audit_dump = yaml.safe_dump(audit_job)
+    assert "METADATA_SYNC_APP_ID" not in audit_dump
+    assert "METADATA_SYNC_APP_PRIVATE_KEY" not in audit_dump
+    assert "RULESET_SYNC_APP_ID" not in audit_dump
+    assert "RULESET_SYNC_APP_PRIVATE_KEY" not in audit_dump
+    assert "scripts/validate_repo_metadata.py --live" in audit_dump
+    assert "core.setFailed" in audit_dump
+    assert "has_issues" in audit_dump
+    assert "GITHUB_STEP_SUMMARY" in audit_dump
+    assert "metadata-drift-triage-report" in audit_dump
+
+    # 2. metadata-sync: main-only guard, contents: read, App secrets + --apply --require-app-token
+    sync_job = jobs["metadata-sync"]
+    assert sync_job.get("permissions") == {"contents": "read"}
+    sync_if = str(sync_job.get("if") or "")
+    assert "refs/heads/main" in sync_if
+    assert "inputs.task == 'metadata-sync'" in sync_if
+    sync_dump = yaml.safe_dump(sync_job)
+    assert "METADATA_SYNC_APP_ID" in sync_dump
+    assert "METADATA_SYNC_APP_PRIVATE_KEY" in sync_dump
+    assert "scripts/validate_repo_metadata.py --apply --require-app-token" in sync_dump
+
+    # 3. refresh-readme-assets: step summary reminds maintainers to upload social-preview.png
+    refresh_runs = "\n".join(
+        str(step.get("run") or "")
+        for step in jobs["refresh-readme-assets"].get("steps") or []
+    )
+    assert "GITHUB_STEP_SUMMARY" in refresh_runs
+    assert "docs/assets/social-preview.png" in refresh_runs
+    assert "Settings > General > Social preview" in refresh_runs
+
+    # 4. Every GitHub Action SHA in metadata jobs matches ci.yml
+    ci_action_pins: dict[str, str] = {}
+    for job in (ci_workflow.get("jobs") or {}).values():
+        for step in job.get("steps") or []:
+            uses = step.get("uses", "")
+            if "@" in uses:
+                action_name, ref = uses.split("@", 1)
+                ci_action_pins[action_name] = ref
+
+    for job_name in ("metadata-audit", "metadata-sync", "refresh-readme-assets"):
+        for step in jobs[job_name].get("steps") or []:
+            uses = step.get("uses", "")
+            if "@" in uses:
+                action_name, ref = uses.split("@", 1)
+                assert action_name in ci_action_pins, (
+                    f"{job_name}: action {action_name!r} is not pinned in ci.yml"
+                )
+                assert ref == ci_action_pins[action_name], (
+                    f"{job_name}: {action_name} pinned to {ref!r}, expected {ci_action_pins[action_name]!r} from ci.yml"
+                )
+
+    # 5. Execute metadata-audit github-script in Node for failure (has_issues true/false/410) and recovery auto-close
+    node = shutil.which("node")
+    if node is None:
+        return
+
+    script_step = next(
+        s for s in audit_job["steps"] if "actions/github-script@" in s.get("uses", "")
+    )
+    script = script_step["with"]["script"]
+    assert "${{" not in script
+
+    def _run_metadata_audit_script(
+        work_dir: Path,
+        *,
+        outcome: str,
+        has_issues: bool,
+        issues_410: bool = False,
+        initial_issues: list[dict[str, Any]] | None = None,
+        workflow_ref: str = "refs/heads/main",
+    ) -> tuple[list[dict[str, Any]], str, Path]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        runner_temp = work_dir / "runner_temp"
+        runner_temp.mkdir(parents=True, exist_ok=True)
+        (runner_temp / "metadata_audit.log").write_text(
+            "ERROR: live metadata audit (fderuiter/sortify): repository is serving GitHub's default OpenGraph image\n",
+            encoding="utf-8",
+        )
+        summary_file = work_dir / "step_summary.md"
+        harness = (
+            f"const state = {{ issues: {json.dumps(initial_issues or [])}, actions: [] }};\n"
+            "const core = {\n"
+            "  info: () => {},\n"
+            "  warning: (m) => { state.actions.push({op: 'warning', m}); },\n"
+            "  error: (m) => { state.actions.push({op: 'error', m}); },\n"
+            "  setFailed: (m) => { state.actions.push({op: 'fail', m}); },\n"
+            "};\n"
+            "const context = { serverUrl: 'https://github.com', repo: { owner: 'fderuiter', repo: 'sortify' }, runId: 777 };\n"
+            f"const hasIssues = {json.dumps(has_issues)};\n"
+            f"const issues410 = {json.dumps(issues_410)};\n"
+            "const err410 = () => { const e = new Error('Issues are disabled for this repo'); e.status = 410; return e; };\n"
+            "const github = {\n"
+            "  paginate: async () => { if (issues410) throw err410(); return state.issues; },\n"
+            "  rest: {\n"
+            "    repos: { get: async () => ({ data: { has_issues: hasIssues } }) },\n"
+            "    issues: {\n"
+            "      listForRepo: async () => { if (issues410) throw err410(); return { data: state.issues }; },\n"
+            "      create: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'create', ...p}); return { data: { number: 202 } }; },\n"
+            "      update: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'update', ...p}); return { data: p }; },\n"
+            "      createComment: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'comment', ...p}); return { data: p }; },\n"
+            "    },\n"
+            "  },\n"
+            "};\n"
+            "(async () => {\n"
+            "  await (async () => {\n"
+            f"{script}\n"
+            "  })();\n"
+            "  console.log(JSON.stringify(state.actions));\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        proc = subprocess.run(
+            [node, "-e", harness],
+            cwd=work_dir,
+            env={
+                **os.environ,
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+                "AUDIT_OUTCOME": outcome,
+                "WORKFLOW_REF": workflow_ref,
+                "WORKFLOW_SHA": "abcdef123456",
+                "WORKFLOW_EVENT": "schedule",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        summary_text = (
+            summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
+        )
+        return (
+            json.loads(proc.stdout),
+            summary_text,
+            work_dir / "metadata-triage-reports" / "metadata-drift-triage.md",
+        )
+
+    # 5a. failure + has_issues: true creates deduplicated issue and fails closed
+    actions_create, _, _ = _run_metadata_audit_script(
+        tmp_path / "meta_create", outcome="failure", has_issues=True
+    )
+    assert [a["op"] for a in actions_create] == ["create", "fail"]
+    assert "<!-- repo-metadata-drift-triage -->" in actions_create[0]["body"]
+    assert "docs/assets/social-preview.png" in actions_create[0]["body"]
+
+    # 5b. failure + existing open issue updates in place instead of duplicating
+    existing_issue = [
+        {
+            "number": 202,
+            "title": "[Metadata] Repository metadata or social preview drift detected",
+            "body": "<!-- repo-metadata-drift-triage -->",
+        }
+    ]
+    actions_update, _, _ = _run_metadata_audit_script(
+        tmp_path / "meta_update",
+        outcome="failure",
+        has_issues=True,
+        initial_issues=existing_issue,
+    )
+    assert [a["op"] for a in actions_update] == ["update", "fail"]
+    assert actions_update[0]["issue_number"] == 202
+
+    # 5c. failure + has_issues: false writes summary + report + error annotation and fails closed
+    actions_false, summary_false, report_false = _run_metadata_audit_script(
+        tmp_path / "meta_false", outcome="failure", has_issues=False
+    )
+    assert [a["op"] for a in actions_false] == ["error", "fail"]
+    assert "Repository Metadata or Social Preview Drift Detected" in summary_false
+    assert "task=metadata-sync" in summary_false
+    assert report_false.is_file()
+
+    # 5d. failure + HTTP 410 falls back to summary + report + error annotation and fails closed
+    actions_410, summary_410, report_410 = _run_metadata_audit_script(
+        tmp_path / "meta_410", outcome="failure", has_issues=True, issues_410=True
+    )
+    assert [a["op"] for a in actions_410] == ["error", "fail"]
+    assert "Repository Metadata or Social Preview Drift Detected" in summary_410
+    assert report_410.is_file()
+
+    # 5e. success on main auto-closes existing open drift triage issue
+    actions_close, _, _ = _run_metadata_audit_script(
+        tmp_path / "meta_close",
+        outcome="success",
+        has_issues=True,
+        initial_issues=existing_issue,
+    )
+    assert [a["op"] for a in actions_close] == ["comment", "update"]
+    assert actions_close[1]["state"] == "closed"
