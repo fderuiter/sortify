@@ -594,16 +594,16 @@ def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any
         else:
             strategy._vector_map = {}
 
-        strategy._term_count_index = _DocumentTermCountIndex.build(
-            cast(list, documents),
-            stop_words=strategy.stop_words,
-        )
+        if isinstance(strategy, RecursiveKMeansStrategy):
+            strategy._term_count_index = _DocumentTermCountIndex.build(
+                cast(list, documents),
+                stop_words=strategy.stop_words,
+            )
 
         plan = strategy._cluster_recursive(
             filenames,
             cast(list, documents),
             depth=1,
-            _doc_indices=list(range(len(documents))),
         )
 
         return {
@@ -626,7 +626,7 @@ def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any
                 term_count_index = getattr(strategy, "_term_count_index", None)
                 if term_count_index is not None:
                     term_count_index.clear()
-                strategy._term_count_index = None
+                    strategy._term_count_index = None
                 strategy.pre_fetched_corpus = None
                 if hasattr(strategy, "_vector_map") and strategy._vector_map:
                     zero_vector_buffer(strategy._vector_map)
@@ -1757,7 +1757,6 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 filenames,
                 documents,
                 depth=1,
-                _doc_indices=list(range(len(documents))),
             )
             validated_plan = _validate_sorting_plan_nodes(plan)
             return SortingPlan(plan=validated_plan), self._error
