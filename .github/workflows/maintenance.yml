@@ -171,12 +171,22 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           AUDIT_JOB_STATUS: ${{ needs.audit-and-stage.result }}
+          SECURITY_TRIAGE_REPORT_PATH: security-triage-reports/security-triage-report.md
           PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
         run: |
           uv run --no-sync python scripts/remediate_vulnerabilities.py \
             --publish-from remediation-stage \
             --audit-job-status "$AUDIT_JOB_STATUS" \
             --require-app-token
+
+      - name: Upload Security Triage Fallback Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-triage-report
+          path: security-triage-reports/
+          if-no-files-found: ignore
+          retention-days: 7
 
   link-audit:
     name: Live External Link Audit
@@ -316,12 +326,77 @@ jobs:
               },
             ];
 
-            const openIssues = await github.paginate(github.rest.issues.listForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            });
+            const isIssuesDisabledError = (err) =>
+              Boolean(err && (err.status === 410 || (err.response && err.response.status === 410)));
+
+            const emitWarning = (msg) => {
+              if (typeof core.warning === 'function') {
+                core.warning(msg);
+              } else {
+                core.info(`WARNING: ${msg}`);
+              }
+            };
+
+            const appendStepSummary = (markdown) => {
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n\n`, 'utf8');
+              }
+            };
+
+            const writeFallbackTriageReport = (check, body) => {
+              const reportDir = 'nightly-triage-reports';
+              fs.mkdirSync(reportDir, { recursive: true });
+              const reportPath = path.join(reportDir, `${check.key}-triage.md`);
+              const fallbackMarkdown = [
+                body,
+                '',
+                '> **Note:** GitHub Issues is disabled for this repository (`has_issues: false` or HTTP 410). This triage report was written to the workflow step summary and uploaded as a retained artifact instead of opening an issue.',
+              ].join('\n');
+              fs.writeFileSync(reportPath, `${fallbackMarkdown}\n`, 'utf8');
+              appendStepSummary(fallbackMarkdown);
+              emitWarning(
+                `GitHub Issues is disabled; recorded nightly failure triage for '${check.key}' (${check.result}) in GITHUB_STEP_SUMMARY and ${reportPath}.`
+              );
+            };
+
+            let issuesEnabled = true;
+            if (github.rest && github.rest.repos && typeof github.rest.repos.get === 'function') {
+              try {
+                const repoResp = await github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                });
+                if (repoResp && repoResp.data && repoResp.data.has_issues === false) {
+                  issuesEnabled = false;
+                  core.info('Repository has_issues is false; using step summary and artifact triage fallback.');
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                } else {
+                  emitWarning(`Unable to query repository has_issues setting: ${err && err.message ? err.message : err}`);
+                }
+              }
+            }
+
+            let openIssues = [];
+            if (issuesEnabled) {
+              try {
+                openIssues = await github.paginate(github.rest.issues.listForRepo, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                  emitWarning('GitHub Issues API returned HTTP 410; switching to step summary and artifact triage fallback.');
+                } else {
+                  throw err;
+                }
+              }
+            }
 
             for (const check of checks) {
               if (check.result === 'skipped') {
@@ -329,32 +404,47 @@ jobs:
                 continue;
               }
 
-              const existing = openIssues.find(
-                (issue) =>
-                  !issue.pull_request &&
-                  ((issue.body || '').includes(check.marker) || issue.title === check.title),
-              );
+              const existing = issuesEnabled
+                ? openIssues.find(
+                    (issue) =>
+                      !issue.pull_request &&
+                      ((issue.body || '').includes(check.marker) || issue.title === check.title),
+                  )
+                : null;
 
               if (check.result === 'success') {
+                if (!issuesEnabled) {
+                  core.info(`Check '${check.key}' passed; GitHub Issues is disabled so no issue auto-close is needed.`);
+                  continue;
+                }
                 if (existing && isMainRef) {
-                  await github.rest.issues.createComment({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: existing.number,
-                    body: [
-                      `Closing automatically: \`${check.key}\` passed on \`main\` (${workflowSha || 'unknown SHA'}, event \`${workflowEvent}\`).`,
-                      '',
-                      `Workflow run: ${runUrl}`,
-                    ].join('\n'),
-                  });
-                  await github.rest.issues.update({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: existing.number,
-                    state: 'closed',
-                    state_reason: 'completed',
-                  });
-                  core.info(`Auto-closed recovered triage issue #${existing.number} for '${check.key}'.`);
+                  try {
+                    await github.rest.issues.createComment({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: existing.number,
+                      body: [
+                        `Closing automatically: \`${check.key}\` passed on \`main\` (${workflowSha || 'unknown SHA'}, event \`${workflowEvent}\`).`,
+                        '',
+                        `Workflow run: ${runUrl}`,
+                      ].join('\n'),
+                    });
+                    await github.rest.issues.update({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: existing.number,
+                      state: 'closed',
+                      state_reason: 'completed',
+                    });
+                    core.info(`Auto-closed recovered triage issue #${existing.number} for '${check.key}'.`);
+                  } catch (err) {
+                    if (isIssuesDisabledError(err)) {
+                      issuesEnabled = false;
+                      emitWarning(`GitHub Issues returned HTTP 410 while closing issue #${existing.number} for '${check.key}'; skipping.`);
+                    } else {
+                      throw err;
+                    }
+                  }
                 }
                 continue;
               }
@@ -379,26 +469,49 @@ jobs:
               }
               const body = bodyLines.join('\n');
 
-              if (existing) {
-                await github.rest.issues.update({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: existing.number,
-                  title: check.title,
-                  body,
-                });
-                core.info(`Updated existing triage issue #${existing.number} for '${check.key}'.`);
-              } else {
-                const created = await github.rest.issues.create({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  title: check.title,
-                  body,
-                  labels: ['needs-triage', 'bug'],
-                });
-                core.info(`Created triage issue #${created.data.number} for '${check.key}'.`);
+              if (!issuesEnabled) {
+                writeFallbackTriageReport(check, body);
+                continue;
+              }
+
+              try {
+                if (existing) {
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    title: check.title,
+                    body,
+                  });
+                  core.info(`Updated existing triage issue #${existing.number} for '${check.key}'.`);
+                } else {
+                  const created = await github.rest.issues.create({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    title: check.title,
+                    body,
+                    labels: ['needs-triage', 'bug'],
+                  });
+                  core.info(`Created triage issue #${created.data.number} for '${check.key}'.`);
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                  writeFallbackTriageReport(check, body);
+                } else {
+                  throw err;
+                }
               }
             }
+
+      - name: Upload Nightly Triage Fallback Reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-triage-reports
+          path: nightly-triage-reports/
+          if-no-files-found: ignore
+          retention-days: 7
 
   audit-live-ruleset:
     name: Audit Live Main Branch Ruleset
@@ -464,44 +577,124 @@ jobs:
               '```',
               '',
               '### Recovery',
-              'Trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via `workflow_dispatch` on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to reconcile `.github/rulesets/main.json` to GitHub.',
+              '1. Configure the ruleset-sync GitHub App secrets (`Administration: Read and write`) as documented in `docs/branch_protection.md` (or run `uv run python scripts/validate_ruleset.py --preflight` for exact admin steps).',
+              '2. Trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via `workflow_dispatch` on `main` with `task=ruleset-sync` (or `apply_ruleset=true`) to reconcile `.github/rulesets/main.json` to GitHub.',
+              '3. Alternatively, import `.github/rulesets/main.json` manually in **Settings > Rules > Rulesets > New ruleset > Import a ruleset** and set Enforcement Status to **Active**.',
               '',
               `Workflow run: ${runUrl}`,
             ].join('\n');
 
-            const issues = await github.paginate(github.rest.issues.listForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            });
-            const existing = issues.find(
-              (issue) =>
-                !issue.pull_request &&
-                (issue.title === title || (issue.body || '').includes(marker)),
-            );
+            const isIssuesDisabledError = (err) =>
+              Boolean(err && (err.status === 410 || (err.response && err.response.status === 410)));
 
-            if (existing) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: existing.number,
-                title,
+            const emitError = (msg) => {
+              if (typeof core.error === 'function') {
+                core.error(msg);
+              } else {
+                core.info(`ERROR: ${msg}`);
+              }
+            };
+
+            const emitWarning = (msg) => {
+              if (typeof core.warning === 'function') {
+                core.warning(msg);
+              } else {
+                core.info(`WARNING: ${msg}`);
+              }
+            };
+
+            const writeFallbackDriftReport = () => {
+              const reportDir = 'ruleset-triage-reports';
+              fs.mkdirSync(reportDir, { recursive: true });
+              const reportPath = path.join(reportDir, 'ruleset-drift-triage.md');
+              const fallbackMarkdown = [
                 body,
-              });
-              core.info(`Updated existing ruleset drift triage issue #${existing.number}.`);
+                '',
+                '> **Note:** GitHub Issues is disabled for this repository (`has_issues: false` or HTTP 410). This ruleset drift report was written to `GITHUB_STEP_SUMMARY` and uploaded as a retained artifact instead of opening an issue.',
+              ].join('\n');
+              fs.writeFileSync(reportPath, `${fallbackMarkdown}\n`, 'utf8');
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${fallbackMarkdown}\n\n`, 'utf8');
+              }
+              emitError(
+                `Main branch ruleset drift detected and GitHub Issues is disabled; inspect GITHUB_STEP_SUMMARY or ${reportPath} for admin recovery steps.`
+              );
+            };
+
+            let issuesEnabled = true;
+            if (github.rest && github.rest.repos && typeof github.rest.repos.get === 'function') {
+              try {
+                const repoResp = await github.rest.repos.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                });
+                if (repoResp && repoResp.data && repoResp.data.has_issues === false) {
+                  issuesEnabled = false;
+                  core.info('Repository has_issues is false; using step summary and artifact fallback for ruleset drift.');
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  issuesEnabled = false;
+                } else {
+                  emitWarning(`Unable to query repository has_issues setting: ${err && err.message ? err.message : err}`);
+                }
+              }
+            }
+
+            if (!issuesEnabled) {
+              writeFallbackDriftReport();
             } else {
-              const created = await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title,
-                body,
-                labels: ['needs-triage', 'bug'],
-              });
-              core.info(`Created ruleset drift triage issue #${created.data.number}.`);
+              try {
+                const issues = await github.paginate(github.rest.issues.listForRepo, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  per_page: 100,
+                });
+                const existing = issues.find(
+                  (issue) =>
+                    !issue.pull_request &&
+                    (issue.title === title || (issue.body || '').includes(marker)),
+                );
+
+                if (existing) {
+                  await github.rest.issues.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    title,
+                    body,
+                  });
+                  core.info(`Updated existing ruleset drift triage issue #${existing.number}.`);
+                } else {
+                  const created = await github.rest.issues.create({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    title,
+                    body,
+                    labels: ['needs-triage', 'bug'],
+                  });
+                  core.info(`Created ruleset drift triage issue #${created.data.number}.`);
+                }
+              } catch (err) {
+                if (isIssuesDisabledError(err)) {
+                  writeFallbackDriftReport();
+                } else {
+                  throw err;
+                }
+              }
             }
 
             core.setFailed('Live main branch ruleset enforcement check failed.');
+
+      - name: Upload Ruleset Drift Triage Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ruleset-drift-triage-report
+          path: ruleset-triage-reports/
+          if-no-files-found: ignore
+          retention-days: 7
 
   sync-main-ruleset:
     name: Sync Main Branch Ruleset

@@ -2494,7 +2494,14 @@ def build_failure_issue_payload(
 class GitHubRemediationClient:
     """GitHub API client for checking duplicate PRs, creating signed branches/PRs, and updating issues."""
 
-    def __init__(self, token: str | None, owner: str, repo: str):
+    def __init__(
+        self,
+        token: str | None,
+        owner: str,
+        repo: str,
+        *,
+        triage_report_path: Path | None = None,
+    ):
         self.token = token.strip() if isinstance(token, str) else ""
         self.base_url = f"https://api.github.com/repos/{owner}/{repo}"
         self.headers: dict[str, str] = {
@@ -2503,6 +2510,96 @@ class GitHubRemediationClient:
         }
         if self.token:
             self.headers["Authorization"] = f"Bearer {self.token}"
+        self._has_issues: bool | None = None
+        if triage_report_path is not None:
+            self.triage_report_path: Path | None = triage_report_path
+        else:
+            env_report_path = os.environ.get("SECURITY_TRIAGE_REPORT_PATH", "").strip()
+            self.triage_report_path = Path(env_report_path) if env_report_path else None
+
+    @staticmethod
+    def _is_issues_disabled_response(resp: Any) -> bool:
+        return getattr(resp, "status_code", None) == 410
+
+    @staticmethod
+    def _is_issues_disabled_exception(exc: Exception) -> bool:
+        if isinstance(exc, requests.HTTPError):
+            response = exc.response
+            if response is not None and response.status_code == 410:
+                return True
+        return False
+
+    def is_issues_enabled(self) -> bool:
+        """Return whether GitHub Issues is enabled on the target repository (cached)."""
+        if self._has_issues is not None:
+            return self._has_issues
+        try:
+            resp = requests.get(self.base_url, headers=self.headers, timeout=30)
+            if self._is_issues_disabled_response(resp):
+                self._has_issues = False
+                return False
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, dict) and "has_issues" in payload:
+                    self._has_issues = bool(payload["has_issues"])
+                    return self._has_issues
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning(
+                f"Unable to query repository has_issues setting: "
+                f"{sanitize_sensitive_info(str(exc), token=self.token)}"
+            )
+        return True
+
+    def _emit_issues_disabled_fallback(
+        self,
+        *,
+        title: str,
+        body: str,
+        annotation_level: str = "warning",
+    ) -> None:
+        """Write security triage report to GITHUB_STEP_SUMMARY, local artifact file, and workflow annotation."""
+        sanitized_title = sanitize_sensitive_info(title, token=self.token)
+        sanitized_body = sanitize_sensitive_info(body, token=self.token)
+        fallback_markdown = (
+            f"## {sanitized_title}\n\n"
+            "> **Note:** GitHub Issues is disabled for this repository (`has_issues: false` or HTTP 410). "
+            "Security triage output was written to `GITHUB_STEP_SUMMARY` and retained as a report file.\n\n"
+            f"{sanitized_body}\n"
+        )
+
+        summary_path_raw = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path_raw:
+            try:
+                summary_path = Path(summary_path_raw)
+                summary_path.parent.mkdir(parents=True, exist_ok=True)
+                with summary_path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{fallback_markdown}\n")
+            except OSError as exc:
+                logger.warning(
+                    f"Failed to append security triage fallback to GITHUB_STEP_SUMMARY: {exc}"
+                )
+
+        if self.triage_report_path is not None:
+            try:
+                self.triage_report_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.triage_report_path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{fallback_markdown}\n")
+            except OSError as exc:
+                logger.warning(
+                    f"Failed to write security triage fallback report to {self.triage_report_path}: {exc}"
+                )
+
+        level = (
+            annotation_level if annotation_level in ("warning", "error") else "warning"
+        )
+        single_line_title = sanitized_title.replace("\r", " ").replace("\n", " ")
+        print(
+            f"::{level}::GitHub Issues is disabled; recorded security triage alert "
+            f"({single_line_title}) in GITHUB_STEP_SUMMARY."
+        )
+        logger.warning(
+            f"GitHub Issues is disabled; emitted security triage fallback for {single_line_title!r}."
+        )
 
     def list_open_prs(self) -> list[dict[str, Any]]:
         url = f"{self.base_url}/pulls?state=open&per_page=100"
@@ -2711,11 +2808,22 @@ class GitHubRemediationClient:
         """Create or update a maintainer issue while preserving existing non-severity triage labels."""
         if labels is None:
             labels = ["security"]
+        if not self.is_issues_enabled():
+            self._emit_issues_disabled_fallback(
+                title=title, body=body, annotation_level="error"
+            )
+            return True
         try:
             issues_url = (
                 f"{self.base_url}/issues?state=open&labels=security&per_page=100"
             )
             resp = requests.get(issues_url, headers=self.headers, timeout=30)
+            if self._is_issues_disabled_response(resp):
+                self._has_issues = False
+                self._emit_issues_disabled_fallback(
+                    title=title, body=body, annotation_level="error"
+                )
+                return True
             resp.raise_for_status()
             open_issues = resp.json()
 
@@ -2754,6 +2862,12 @@ class GitHubRemediationClient:
                     json={"body": body, "labels": merged_labels},
                     timeout=30,
                 )
+                if self._is_issues_disabled_response(patch_resp):
+                    self._has_issues = False
+                    self._emit_issues_disabled_fallback(
+                        title=title, body=body, annotation_level="error"
+                    )
+                    return True
                 if patch_resp.status_code not in (200, 201):
                     logger.error(
                         f"Failed to update security issue #{existing['number']}: "
@@ -2768,6 +2882,12 @@ class GitHubRemediationClient:
             create_resp = requests.post(
                 create_url, headers=self.headers, json=payload, timeout=30
             )
+            if self._is_issues_disabled_response(create_resp):
+                self._has_issues = False
+                self._emit_issues_disabled_fallback(
+                    title=title, body=body, annotation_level="error"
+                )
+                return True
             if create_resp.status_code not in (200, 201):
                 logger.error(
                     f"Failed to create security issue: "
@@ -2777,6 +2897,12 @@ class GitHubRemediationClient:
             logger.info(f"Created new security issue: {title}")
             return True
         except Exception as e:
+            if self._is_issues_disabled_exception(e):
+                self._has_issues = False
+                self._emit_issues_disabled_fallback(
+                    title=title, body=body, annotation_level="error"
+                )
+                return True
             logger.error(
                 f"Failed to report security issue: "
                 f"{sanitize_sensitive_info(str(e), token=self.token)}"
@@ -2789,11 +2915,29 @@ class GitHubRemediationClient:
             "✅ **Automated Dependency Audit Clean:** All unexempted dependency vulnerabilities "
             "have been resolved and verified against `uv.lock`. Closing this automated security alert."
         )
+        clean_fallback_title = (
+            "Automated Dependency Audit Clean (GitHub Issues Disabled)"
+        )
+        if not self.is_issues_enabled():
+            self._emit_issues_disabled_fallback(
+                title=clean_fallback_title,
+                body=resolution_comment,
+                annotation_level="warning",
+            )
+            return True
         try:
             issues_url = (
                 f"{self.base_url}/issues?state=open&labels=security&per_page=100"
             )
             resp = requests.get(issues_url, headers=self.headers, timeout=30)
+            if self._is_issues_disabled_response(resp):
+                self._has_issues = False
+                self._emit_issues_disabled_fallback(
+                    title=clean_fallback_title,
+                    body=resolution_comment,
+                    annotation_level="warning",
+                )
+                return True
             resp.raise_for_status()
             open_issues = resp.json()
             if not isinstance(open_issues, list):
@@ -2836,6 +2980,14 @@ class GitHubRemediationClient:
                     json={"body": resolution_comment},
                     timeout=30,
                 )
+                if self._is_issues_disabled_response(comment_resp):
+                    self._has_issues = False
+                    self._emit_issues_disabled_fallback(
+                        title=clean_fallback_title,
+                        body=resolution_comment,
+                        annotation_level="warning",
+                    )
+                    return True
                 if comment_resp.status_code not in (200, 201):
                     logger.warning(
                         f"Failed to post resolution comment on security issue #{issue_number}: "
@@ -2851,6 +3003,14 @@ class GitHubRemediationClient:
                     json={"state": "closed", "labels": preserved_labels},
                     timeout=30,
                 )
+                if self._is_issues_disabled_response(patch_resp):
+                    self._has_issues = False
+                    self._emit_issues_disabled_fallback(
+                        title=clean_fallback_title,
+                        body=resolution_comment,
+                        annotation_level="warning",
+                    )
+                    return True
                 if patch_resp.status_code not in (200, 201):
                     logger.error(
                         f"Failed to close resolved security issue #{issue_number}: "
@@ -2861,6 +3021,14 @@ class GitHubRemediationClient:
                     logger.info(f"Closed resolved security alert issue #{issue_number}")
             return all_ok
         except Exception as e:
+            if self._is_issues_disabled_exception(e):
+                self._has_issues = False
+                self._emit_issues_disabled_fallback(
+                    title=clean_fallback_title,
+                    body=resolution_comment,
+                    annotation_level="warning",
+                )
+                return True
             logger.error(
                 f"Failed to close resolved security issues: "
                 f"{sanitize_sensitive_info(str(e), token=self.token)}"
