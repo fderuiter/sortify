@@ -4,7 +4,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, ClassVar
 
 from textual import on, work
@@ -931,10 +931,23 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         self._update_selection_count_label()
 
         if filtered:
-            if not self.selected_job_id or not any(
-                x.get("job_id") == self.selected_job_id for x in filtered
-            ):
+            target_idx = (
+                next(
+                    (
+                        idx
+                        for idx, record in enumerate(filtered)
+                        if record.get("job_id") == self.selected_job_id
+                    ),
+                    None,
+                )
+                if self.selected_job_id
+                else None
+            )
+            if target_idx is None:
+                target_idx = 0
                 self.selected_job_id = filtered[0].get("job_id")
+            with suppress(IndexError, ValueError, AttributeError):
+                dt.move_cursor(row=target_idx)
             self._render_detail_pane(self.selected_job_id)
         else:
             self.selected_job_id = None
@@ -953,16 +966,11 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             self._update_selection_count_label()
             self._render_detail_pane(job_id)
 
-    @on(DataTable.CellHighlighted)
-    def _on_cell_highlighted(self, event: DataTable.CellHighlighted) -> None:
-        try:
-            dt = self.query_one("#quarantine-table", DataTable)
-            row_key = dt.coordinate_to_cell_key(event.coordinate).row_key
-            if row_key and row_key.value:
-                self.selected_job_id = row_key.value
-                self._render_detail_pane(self.selected_job_id)
-        except Exception:
-            pass
+    @on(DataTable.RowHighlighted, "#quarantine-table")
+    def _on_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.row_key and event.row_key.value:
+            self.selected_job_id = event.row_key.value
+            self._render_detail_pane(self.selected_job_id)
 
     def _get_selected_record(self, job_id: str | None) -> dict[str, Any] | None:
         if not job_id:
