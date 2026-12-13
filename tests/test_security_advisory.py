@@ -20,22 +20,6 @@ from app.core.security_advisory import (
 )
 
 
-@pytest.fixture(autouse=True)
-def reset_advisory_client():
-    """Ensure clean SecurityAdvisoryClient and sandbox thread-local state for every test."""
-    from app.core.shared_registry import _thread_local
-
-    was_sandboxed = getattr(_thread_local, "sandboxed", False)
-    was_reason = getattr(_thread_local, "reason", "worker execution")
-    SecurityAdvisoryClient.reset_instance()
-    try:
-        yield
-    finally:
-        SecurityAdvisoryClient.reset_instance()
-        _thread_local.sandboxed = was_sandboxed
-        _thread_local.reason = was_reason
-
-
 def test_advisory_client_singleton_and_cache():
     """Test singleton pattern, cache storage, and TTL expiration."""
     client1 = SecurityAdvisoryClient.get_instance()

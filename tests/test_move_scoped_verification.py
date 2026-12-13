@@ -35,7 +35,6 @@ def test_verify_plan_integrity_bounded_syscalls_and_flat_latency_with_5000_unrel
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """verify_plan_integrity performs O(moves) stat/lstat calls regardless of 5,000 unrelated/ignored files."""
-    LinkManager.clear()
     base_dir = tmp_path / "workspace"
     base_dir.mkdir()
     plan = _make_20_file_plan(base_dir)
@@ -106,7 +105,6 @@ def test_verify_plan_integrity_bounded_syscalls_and_flat_latency_with_5000_unrel
 
 def test_move_scoped_probing_detects_all_collision_types(tmp_path: Path) -> None:
     """Move-scoped probing preserves target_collision, target_is_directory, parent_directory_collision, and duplicate_target."""
-    LinkManager.clear()
     base_dir = tmp_path / "ws"
     base_dir.mkdir()
 
@@ -180,7 +178,6 @@ def test_move_scoped_probing_detects_all_collision_types(tmp_path: Path) -> None
 
 def test_symlink_escape_blocked_in_verifier_and_mover(tmp_path: Path) -> None:
     """An existing ancestor symlink pointing outside base_dir is blocked by both mover and verifier."""
-    LinkManager.clear()
     base_dir = tmp_path / "base"
     outside_dir = tmp_path / "outside"
     base_dir.mkdir()
@@ -268,7 +265,6 @@ def test_unmoved_symlink_target_preserved_and_missing_or_moved_away_detected(
     tmp_path: Path,
 ) -> None:
     """Symlinks pointing to unmoved workspace files pass without full disk walk; missing/moved-away targets fail."""
-    LinkManager.clear()
     base_dir = tmp_path / "ws"
     base_dir.mkdir()
 
@@ -347,8 +343,6 @@ def test_unmoved_symlink_target_preserved_and_missing_or_moved_away_detected(
     # Because path_map remaps moving.txt -> dst_elsewhere and dst_elsewhere is NOT in final_nodes:
     broken = tracker.check_broken_links(moves_list, str(base_dir), final_nodes)
     assert len(broken) == 1
-
-    LinkManager.clear()
 
 
 def test_check_broken_links_indexed_500_symlinks_200_moves_and_dir_remap(

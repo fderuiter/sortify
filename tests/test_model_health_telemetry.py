@@ -201,15 +201,12 @@ def test_incremental_analyzer_propagates_degraded_telemetry(db, tmp_path):
     notif_mgr = NotificationManager.get_instance()
     notif_mgr.register_handler(notifications.append)
 
-    try:
-        plan = analyzer.generate_sorting_plan(base_dir=str(tmp_path))
+    plan = analyzer.generate_sorting_plan(base_dir=str(tmp_path))
 
-        assert plan.model_status == "DEGRADED_FALLBACK"
-        assert "Model weights not found" in str(plan.degradation_reason)
-        assert plan.recovery_action == "RE_DOWNLOAD_MODEL"
-        assert notifications == []
-    finally:
-        notif_mgr._custom_handlers.remove(notifications.append)
+    assert plan.model_status == "DEGRADED_FALLBACK"
+    assert "Model weights not found" in str(plan.degradation_reason)
+    assert plan.recovery_action == "RE_DOWNLOAD_MODEL"
+    assert notifications == []
 
 
 def test_missing_onnxruntime_records_install_ml_extra_and_marks_runtime_fallback(

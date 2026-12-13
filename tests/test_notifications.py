@@ -5,21 +5,11 @@ import logging
 from unittest import mock
 from unittest.mock import MagicMock
 
-import pytest
-
 from app.ui.notifications import (
     NotificationManager,
     NotificationMode,
     notify,
 )
-
-
-@pytest.fixture(autouse=True)
-def reset_notification_manager():
-    """Reset singleton instance before and after each test."""
-    NotificationManager.reset_instance()
-    yield
-    NotificationManager.reset_instance()
 
 
 def test_notification_mode_enum():
@@ -364,7 +354,6 @@ def test_notification_sanitization_edge_cases():
     mgr.register_handler(throwing_handler)
     res2 = notify("test message")
     assert res2["message"] == "test message"
-    mgr._custom_handlers.remove(throwing_handler)
 
 
 def test_notification_tui_dispatch_fallbacks():

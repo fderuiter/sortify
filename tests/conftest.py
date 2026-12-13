@@ -47,6 +47,10 @@ class MemoryKeyring(KeyringBackend):
         if service in self.passwords and username in self.passwords[service]:
             del self.passwords[service][username]
 
+    def clear(self) -> None:
+        """Clear all stored in-memory credentials."""
+        self.passwords.clear()
+
 
 _memory_keyring = MemoryKeyring()
 keyring.set_keyring(_memory_keyring)
@@ -308,9 +312,49 @@ def reset_shared_registry():
             if parser_cls is not None:
                 parser_cls._active_cli_args = None
 
+    def _reset_optional_registries() -> None:
+        strategies_mod = sys.modules.get("app.core.analyzer_strategies")
+        if strategies_mod is not None:
+            registry = getattr(strategies_mod, "clustering_registry", None)
+            if registry is not None:
+                registry.reset()
+
+        plugin_mod = sys.modules.get("app.core.plugin_registry")
+        if plugin_mod is not None:
+            plugin_cls = getattr(plugin_mod, "PluginRegistry", None)
+            if plugin_cls is not None:
+                plugin_cls.reset_instance()
+
+        notif_mod = sys.modules.get("app.ui.notifications")
+        if notif_mod is not None:
+            notif_cls = getattr(notif_mod, "NotificationManager", None)
+            if notif_cls is not None:
+                notif_cls.reset_instance()
+
+        advisory_mod = sys.modules.get("app.core.security_advisory")
+        if advisory_mod is not None:
+            advisory_cls = getattr(advisory_mod, "SecurityAdvisoryClient", None)
+            if advisory_cls is not None:
+                advisory_cls.reset_instance()
+
+        worker_pool_mod = sys.modules.get("app.core.worker_pool")
+        if worker_pool_mod is not None:
+            guard_cls = getattr(worker_pool_mod, "AudioConcurrencyGuard", None)
+            if guard_cls is not None:
+                guard_cls.reset_instance()
+
+        link_mod = sys.modules.get("app.core.link_manager")
+        if link_mod is not None:
+            link_cls = getattr(link_mod, "LinkManager", None)
+            if link_cls is not None:
+                link_cls.clear()
+
+        _memory_keyring.clear()
+
     _cleanup_test_app_dir(clear_cache=False)
     _cleanup_root_log_filters()
     _reset_cli_parser_state()
+    _reset_optional_registries()
     reset_app_settings_observers()
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None
@@ -326,6 +370,7 @@ def reset_shared_registry():
     _cleanup_test_app_dir(clear_cache=True)
     _cleanup_root_log_filters()
     _reset_cli_parser_state()
+    _reset_optional_registries()
     reset_app_settings_observers()
     DownloadManager.reset_instance()
     SharedModelRegistry._instance = None

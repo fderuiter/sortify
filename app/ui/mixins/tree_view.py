@@ -244,7 +244,7 @@ class PathLookupIndex(NamedTuple):
 class TreeViewMixin:
     """Render the plan tree, filter it by search query and fill the inspector."""
 
-    _tree_expansion_memory: dict[str, bool] = {}
+    _tree_expansion_memory: dict[str, bool] | None = None
     _last_cursor_key: str | None = None
 
     def _build_path_lookup_index(
@@ -559,6 +559,7 @@ class TreeViewMixin:
             or self._tree_expansion_memory is None
         ):
             self._tree_expansion_memory = {}
+        expansion_memory = self._tree_expansion_memory
 
         prev_query = getattr(self, "_last_rendered_search_query", "")
         last_snap: dict[str, bool] = (
@@ -575,11 +576,10 @@ class TreeViewMixin:
                     and not search_query
                     and not prev_query
                 ):
-                    if (
-                        key not in self._tree_expansion_memory
-                        or node.is_expanded != last_snap.get(key)
+                    if key not in expansion_memory or node.is_expanded != last_snap.get(
+                        key
                     ):
-                        self._tree_expansion_memory[key] = node.is_expanded
+                        expansion_memory[key] = node.is_expanded
             for child in node.children:
                 _walk(child)
 
@@ -2057,13 +2057,14 @@ class TreeViewMixin:
             or self._tree_expansion_memory is None
         ):
             self._tree_expansion_memory = {}
+        expansion_memory = self._tree_expansion_memory
 
         def _record_plan_folders(d: dict[str, Any], prefix: str = "") -> None:
             for k, v in d.items():
                 if isinstance(v, dict) and v.get("__type__") != "file":
                     sub = f"{prefix}/{k}" if prefix else k
-                    self._tree_expansion_memory[sub] = expanded
-                    self._tree_expansion_memory[str(k)] = expanded
+                    expansion_memory[sub] = expanded
+                    expansion_memory[str(k)] = expanded
                     _record_plan_folders(v, sub)
 
         if isinstance(self.plan, dict):
@@ -2088,7 +2089,7 @@ class TreeViewMixin:
                 folder_count += 1
                 fkey = ndata.get("filepath") or ndata.get("folder") or ndata.get("key")
                 if fkey:
-                    self._tree_expansion_memory[str(fkey)] = expanded
+                    expansion_memory[str(fkey)] = expanded
                     snap[str(fkey)] = expanded
                 if expanded:
                     node.expand()

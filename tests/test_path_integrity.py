@@ -135,7 +135,6 @@ def test_broken_symlink_detection():
     base_dir = "/base/dir"
 
     # Register a relative symlink from sym_link.txt pointing to target.txt
-    LinkManager.clear()
     LinkManager._registry[os.path.abspath("/base/dir/sym_link.txt")] = {
         "type": "symlink",
         "target": "target.txt",
@@ -177,7 +176,6 @@ def test_physical_filesystem_remains_unaltered():
                 f.write("mock link")
 
         # Register them
-        LinkManager.clear()
         if __import__("sys").platform != "win32":
             LinkManager.register_link(tmp_dir, "link.txt")
 
