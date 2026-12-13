@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.exceptions import AuditExportError
-from app.core.path_utils import safe_relpath
+from app.core.path_utils import RunScopedPathResolver
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,11 @@ def generate_audit_report(
         Dict[str, Any]: Complete audit report containing metrics, detailed records, and failed items.
     """
     base_dir = os.path.normpath(base_dir) if base_dir else ""
+    path_resolver = (
+        RunScopedPathResolver.current() or RunScopedPathResolver(base_dir)
+        if base_dir
+        else None
+    )
     processed_records: list[dict[str, Any]] = []
     failed_items: list[dict[str, Any]] = []
 
@@ -117,10 +122,14 @@ def generate_audit_report(
             unverified_count += 1
 
         rel_src = (
-            safe_relpath(src, base_dir).replace("\\", "/") if src and base_dir else src
+            path_resolver.safe_relpath(src, base_dir).replace("\\", "/")
+            if src and path_resolver is not None
+            else src
         )
         rel_dst = (
-            safe_relpath(dst, base_dir).replace("\\", "/") if dst and base_dir else dst
+            path_resolver.safe_relpath(dst, base_dir).replace("\\", "/")
+            if dst and path_resolver is not None
+            else dst
         )
         filename = os.path.basename(dst or src)
 

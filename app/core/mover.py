@@ -8,7 +8,6 @@ import contextlib
 import json
 import logging
 import os
-import stat
 import threading
 import unicodedata
 import uuid
@@ -24,7 +23,11 @@ from app.core.domain_contracts import _get_val
 from app.core.exceptions import SortifyBaseError
 from app.core.lifecycle import LifecycleTelemetryMixin
 from app.core.link_manager import LinkManager
-from app.core.path_utils import is_junction_path, safe_relpath
+from app.core.path_utils import (
+    RunScopedPathResolver,
+    is_junction_path,
+    safe_relpath,
+)
 from app.core.pipeline import PipelineLifecycleState
 from app.core.progress import emit_progress
 from app.core.verifier import VerificationEngine
@@ -282,149 +285,43 @@ def _is_same_path(p1: str, p2: str) -> bool:
     )
 
 
-def _resolve_path_with_cache(
-    p: Path, resolved_cache: dict[str, Path] | None = None
-) -> Path:
-    """Resolve symlinks and Windows 8.3 short paths using an optional per-run directory cache."""
-    with contextlib.suppress(OSError, RuntimeError, ValueError):
-        p = p.expanduser()
-
-    if resolved_cache is not None:
-        cached = resolved_cache.get(str(p))
-        if cached is not None:
-            return cached
-
-    if ".." not in p.parts:
-        with contextlib.suppress(OSError):
-            lst = p.lstat()
-            mode = lst.st_mode
-            if stat.S_ISLNK(mode):
-                return p.resolve()
-            if stat.S_ISDIR(mode):
-                resolved = p.resolve()
-                if resolved_cache is not None:
-                    resolved_cache[str(p)] = resolved
-                return resolved
-            # Existing regular file (not a symlink or directory):
-            # resolve its parent via cache unless Windows 8.3 short name may apply.
-            if os.name == "nt" and "~" in p.name:
-                return p.resolve()
-            parent = p.parent
-            if parent != p:
-                parent_resolved = _resolve_path_with_cache(parent, resolved_cache)
-                return parent_resolved / p.name
-            return p.resolve()
-    else:
-        with contextlib.suppress(OSError, RuntimeError, ValueError):
-            if p.exists():
-                resolved = p.resolve()
-                if resolved_cache is not None and p.is_dir():
-                    resolved_cache[str(p)] = resolved
-                return resolved
-
-    parts: list[str] = []
-    unresolved_paths: list[Path] = []
-    curr = p
-    curr_resolved: Path | None = None
-    while True:
-        if resolved_cache is not None:
-            cached_curr = resolved_cache.get(str(curr))
-            if cached_curr is not None:
-                curr_resolved = cached_curr
-                break
-        curr_exists = False
-        with contextlib.suppress(OSError, RuntimeError, ValueError):
-            curr_exists = curr.exists()
-        if curr_exists:
-            break
-        parent_curr = curr.parent
-        if parent_curr == curr:
-            break
-        parts.append(curr.name)
-        unresolved_paths.append(curr)
-        curr = parent_curr
-
-    if curr_resolved is None:
-        try:
-            curr_resolved = curr.resolve()
-        except (OSError, RuntimeError, ValueError):
-            curr_resolved = curr
-        if resolved_cache is not None:
-            resolved_cache[str(curr)] = curr_resolved
-
-    for part, orig_path in zip(
-        reversed(parts), reversed(unresolved_paths), strict=True
-    ):
-        curr_resolved = curr_resolved / part
-        if resolved_cache is not None and orig_path != p:
-            resolved_cache[str(orig_path)] = curr_resolved
-
-    return curr_resolved
-
-
 class _ScopedSubpathChecker:
-    """Run-scoped boundary checker that resolves base_dir once and caches resolved parent directories."""
+    """Run-scoped boundary checker delegating to :class:`RunScopedPathResolver`."""
 
-    def __init__(self, parent: str | None) -> None:
-        self._resolved_cache: dict[str, Path] = {}
-        self._clean_parent: str | None = (
-            str(parent).replace("\\", "/") if parent is not None else None
+    def __init__(
+        self,
+        parent: str | None,
+        *,
+        resolver: RunScopedPathResolver | None = None,
+    ) -> None:
+        self._parent: str | None = parent
+        self._resolver: RunScopedPathResolver = (
+            resolver or RunScopedPathResolver.current() or RunScopedPathResolver(parent)
         )
-        self._p_parent: Path | None = None
-        self._s_parent: str | None = None
-        self._parent_resolved_ok: bool = False
-        if self._clean_parent is not None:
-            try:
-                p_parent = _resolve_path_with_cache(
-                    Path(self._clean_parent), self._resolved_cache
-                )
-                self._p_parent = p_parent
-                self._s_parent = str(p_parent).replace("\\", "/").rstrip("/").lower()
-                self._parent_resolved_ok = True
-            except (OSError, RuntimeError, ValueError, TypeError):
-                self._parent_resolved_ok = False
+
+    @property
+    def resolver(self) -> RunScopedPathResolver:
+        """Return the underlying run-scoped path resolver."""
+        return self._resolver
 
     def is_subpath_or_equal(self, child: str | None) -> bool:
         """Check whether child resolves equal to or inside the configured parent directory."""
-        if child is None or self._clean_parent is None:
+        if child is None or self._parent is None:
             return False
+        return self._resolver.is_subpath_or_equal(child, self._parent)
 
-        clean_child = str(child).replace("\\", "/")
+    def safe_relpath(
+        self,
+        path: str | Path,
+        start: str | Path | None = None,
+    ) -> str:
+        """Compute a relative path using this checker's run-scoped cache."""
+        effective_start = self._parent if start is None else start
+        return self._resolver.safe_relpath(path, effective_start)
 
-        if (
-            self._parent_resolved_ok
-            and self._p_parent is not None
-            and self._s_parent is not None
-        ):
-            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError):
-                p_child = _resolve_path_with_cache(
-                    Path(clean_child), self._resolved_cache
-                )
-                if p_child == self._p_parent:
-                    return True
-                with contextlib.suppress(AttributeError, ValueError):
-                    if p_child.is_relative_to(self._p_parent):
-                        return True
-
-                s_child = str(p_child).replace("\\", "/").rstrip("/").lower()
-                if s_child == self._s_parent:
-                    return True
-                return s_child.startswith(self._s_parent + "/")
-
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            abs_c = os.path.abspath(clean_child).replace("\\", "/").rstrip("/").lower()
-            abs_p = (
-                os.path.abspath(self._clean_parent)
-                .replace("\\", "/")
-                .rstrip("/")
-                .lower()
-            )
-            if abs_c == abs_p:
-                return True
-            if abs_c.startswith(abs_p + "/"):
-                return True
-
-        return False
+    def invalidate(self, path: str | Path) -> None:
+        """Evict cached directory entries for ``path`` and its descendants."""
+        self._resolver.invalidate(path)
 
 
 def _resolve_path(p: Path) -> Path:
@@ -1349,6 +1246,8 @@ def _prune_emptied_dirs(
     protected_paths: list[str] | None = None,
     scan_filter: Any = None,
     settings: Any = None,
+    *,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> None:
     """Remove the given directories, and then their parents, while they are empty.
 
@@ -1359,6 +1258,11 @@ def _prune_emptied_dirs(
     from app.core.resilient_file_ops import resilient_remove
     from app.core.scanner import ScanFilter
 
+    resolver = (
+        path_resolver
+        or RunScopedPathResolver.current()
+        or RunScopedPathResolver(base_dir)
+    )
     eff_filter = scan_filter or ScanFilter.from_settings(
         settings=settings, base_dir=base_dir, max_depth=None
     )
@@ -1367,12 +1271,14 @@ def _prune_emptied_dirs(
         current = os.path.abspath(start)
         while True:
             cur_norm = os.path.normcase(current)
-            if cur_norm == base_norm or not is_subpath_or_equal(current, base_dir):
+            if cur_norm == base_norm or not resolver.is_subpath_or_equal(
+                current, base_dir
+            ):
                 break
             if _is_foreign_hidden_dir(current):
                 break
             if protected_paths and any(
-                is_subpath_or_equal(current, p) for p in protected_paths
+                resolver.is_subpath_or_equal(current, p) for p in protected_paths
             ):
                 break
             if eff_filter.should_preserve_dir(current, base_dir=base_dir):
@@ -1388,6 +1294,7 @@ def _prune_emptied_dirs(
                 resilient_remove(current)
             except OSError:
                 break
+            resolver.invalidate(current)
             current = os.path.dirname(current)
 
 
@@ -1926,7 +1833,11 @@ def _resolve_prepared_destination(
         reserved_dests.add(os.path.normcase(os.path.abspath(dest_path)))
     _update_path_map_entry(path_map, source_path, dest_path, lock=db_lock)
 
-    rel_dest = safe_relpath(dest_path, base_dir).replace("\\", "/")
+    rel_dest = (
+        path_checker.safe_relpath(dest_path, base_dir)
+        if path_checker is not None
+        else safe_relpath(dest_path, base_dir)
+    ).replace("\\", "/")
     abs_dest_path = os.path.abspath(dest_path)
     prepared["dest_path"] = dest_path
     prepared["collision"] = collision
@@ -2162,6 +2073,7 @@ def _prepare_chunk_move_item(
     db_lock: threading.Lock,
     chunk_hash_map: dict[str, str] | None = None,
     scan_filter: Any = None,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> dict[str, Any] | None:
     """Pre-compute source metadata, sensitivity routing, and pre-move SHA-256 off-thread without DB writes."""
     source_path = item["source_path"]
@@ -2274,7 +2186,11 @@ def _prepare_chunk_move_item(
     else:
         conflict_policy = "rename"
 
-    source_rel_path = safe_relpath(source_path, base_dir).replace("\\", "/")
+    source_rel_path = (
+        path_resolver.safe_relpath(source_path, base_dir)
+        if path_resolver is not None
+        else safe_relpath(source_path, base_dir)
+    ).replace("\\", "/")
 
     if chunk_hash_map is not None:
         file_hash = chunk_hash_map.get(source_rel_path) or ""
@@ -2384,6 +2300,7 @@ def _execute_special_policy_move(
     db_updates_batch: list,
     audit_records: list | None,
     unarchived_children_out: list[str] | None,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> bool:
     """Execute multi-step MoveLedger policy transforms (``unarchive`` or ``redact``)."""
     source_path = prepared["source_path"]
@@ -2473,7 +2390,11 @@ def _execute_special_policy_move(
         if post_unarchive_action in ("move", "archive", "relocate"):
             raw_arch_sub = str(post_unarchive_target or "Archive").strip() or "Archive"
             arch_dir = os.path.normpath(os.path.join(base_dir, raw_arch_sub))
-            if not is_subpath_or_equal(arch_dir, base_dir):
+            if not (
+                path_resolver.is_subpath_or_equal(arch_dir, base_dir)
+                if path_resolver is not None
+                else is_subpath_or_equal(arch_dir, base_dir)
+            ):
                 arch_dir = os.path.normpath(os.path.join(base_dir, "Archive"))
             os.makedirs(arch_dir, exist_ok=True)
             arch_dst = get_safe_path(
@@ -2483,9 +2404,11 @@ def _execute_special_policy_move(
                 archive_final_path, _ = _execute_ledger_move(
                     moves, session_id, base_dir, source_path, arch_dst, pre_hash
                 )
-                rel_arch_dst = safe_relpath(archive_final_path, base_dir).replace(
-                    "\\", "/"
-                )
+                rel_arch_dst = (
+                    path_resolver.safe_relpath(archive_final_path, base_dir)
+                    if path_resolver is not None
+                    else safe_relpath(archive_final_path, base_dir)
+                ).replace("\\", "/")
                 with db_lock:
                     db_updates_batch.append(
                         {
@@ -2546,7 +2469,11 @@ def _execute_special_policy_move(
                 if child_sub_dir
                 else dest_dir
             )
-            if not is_subpath_or_equal(child_dest_dir, base_dir):
+            if not (
+                path_resolver.is_subpath_or_equal(child_dest_dir, base_dir)
+                if path_resolver is not None
+                else is_subpath_or_equal(child_dest_dir, base_dir)
+            ):
                 continue
             os.makedirs(child_dest_dir, exist_ok=True)
             child_dst_candidate = get_safe_path(
@@ -2571,7 +2498,11 @@ def _execute_special_policy_move(
             with db_lock:
                 unarchived_children_out.extend(placed_children)
 
-        dest_sub_display = safe_relpath(dest_dir, base_dir).replace("\\", "/")
+        dest_sub_display = (
+            path_resolver.safe_relpath(dest_dir, base_dir)
+            if path_resolver is not None
+            else safe_relpath(dest_dir, base_dir)
+        ).replace("\\", "/")
         if dest_sub_display == ".":
             dest_sub_display = ""
         _record_policy_quarantine_audit(
@@ -2654,7 +2585,11 @@ def _execute_special_policy_move(
                     moves, session_id, base_dir, source_path, q_dst, pre_hash
                 )
             _update_path_map_entry(path_map, source_path, actual_q_dst, lock=db_lock)
-            rel_q_dst = safe_relpath(actual_q_dst, base_dir).replace("\\", "/")
+            rel_q_dst = (
+                path_resolver.safe_relpath(actual_q_dst, base_dir)
+                if path_resolver is not None
+                else safe_relpath(actual_q_dst, base_dir)
+            ).replace("\\", "/")
             with db_lock:
                 db_updates_batch.append(
                     {
@@ -2732,9 +2667,11 @@ def _execute_special_policy_move(
             allow_overwrite=allow_ow,
         )
         _update_path_map_entry(path_map, source_path, actual_redacted_dst, lock=db_lock)
-        rel_redacted_dst = safe_relpath(actual_redacted_dst, base_dir).replace(
-            "\\", "/"
-        )
+        rel_redacted_dst = (
+            path_resolver.safe_relpath(actual_redacted_dst, base_dir)
+            if path_resolver is not None
+            else safe_relpath(actual_redacted_dst, base_dir)
+        ).replace("\\", "/")
 
         if db:
             with db_lock:
@@ -2929,6 +2866,7 @@ def _execute_prepared_move_group(
     db: Any = None,
     pending_links: list | None = None,
     error_policy: str = "rollback",
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> None:
     """Execute physical file moves and post-move SHA-256 verification off-thread.
 
@@ -2980,7 +2918,11 @@ def _execute_prepared_move_group(
                     if p.get("link_entry") is not None:
                         with db_lock:
                             p["link_entry"]["dest_path"] = dest_path
-                rel_dest = safe_relpath(dest_path, base_dir).replace("\\", "/")
+                rel_dest = (
+                    path_resolver.safe_relpath(dest_path, base_dir)
+                    if path_resolver is not None
+                    else safe_relpath(dest_path, base_dir)
+                ).replace("\\", "/")
             except Exception as err:
                 logging.error(
                     f"Failed to move file {source_path} to {dest_path}: {err}"
@@ -3148,6 +3090,7 @@ def _prepare_disposal_item(
     moves_by_src: dict[str, list[Any]] | None = None,
     reserved_dests: set[str] | None = None,
     next_counters: dict[tuple[str, str, str], int] | None = None,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> dict[str, Any] | None:
     """Validate ADR 0005 primary survival and prepare staging target/hash off-lock."""
     from app.core.extractor import get_file_hash
@@ -3314,7 +3257,11 @@ def _prepare_disposal_item(
         "pre_hash": pre_hash,
         "intent_size": intent_size,
         "is_trash_target": is_trash_target,
-        "source_rel_path": safe_relpath(source_path, base_dir).replace("\\", "/"),
+        "source_rel_path": (
+            path_resolver.safe_relpath(source_path, base_dir)
+            if path_resolver is not None
+            else safe_relpath(source_path, base_dir)
+        ).replace("\\", "/"),
     }
 
 
@@ -3333,6 +3280,7 @@ def _stage_disposal_chunk(
     flush_db: bool = True,
     error_policy: str = "rollback",
     next_counters: dict[tuple[str, str, str], int] | None = None,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Stage a chunk of duplicate or policy-trashed items with batched MoveLedger commits."""
     from app.core.extractor import get_file_hash
@@ -3353,6 +3301,7 @@ def _stage_disposal_chunk(
             moves_by_src=moves_by_src,
             reserved_dests=reserved_stage_dests,
             next_counters=next_counters,
+            path_resolver=path_resolver,
         )
         if prep_d is not None:
             prepared_disposals.append(prep_d)
@@ -3438,7 +3387,11 @@ def _stage_disposal_chunk(
                 }
             )
         _update_path_map_entry(path_map, pd["source_path"], final_dest, lock=db_lock)
-        rel_dest = safe_relpath(final_dest, base_dir).replace("\\", "/")
+        rel_dest = (
+            path_resolver.safe_relpath(final_dest, base_dir)
+            if path_resolver is not None
+            else safe_relpath(final_dest, base_dir)
+        ).replace("\\", "/")
         disp_db_updates.append(
             {
                 "type": "document_path",
@@ -3703,6 +3656,8 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
         unarchived_children_out: list[str] = []
         has_flushed_db = False
         summary: MoveResult | None = None
+        run_path_resolver = RunScopedPathResolver(base_dir)
+        run_path_resolver.__enter__()
 
         try:
             effective_progress_cb = progress_callback or getattr(
@@ -3743,7 +3698,9 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
 
             # Materialize any explicit empty folder categories preserved in the plan
             # (such as user-created Ctrl+N folders) within base_dir.
-            run_path_checker = _ScopedSubpathChecker(base_dir)
+            run_path_checker = _ScopedSubpathChecker(
+                base_dir, resolver=run_path_resolver
+            )
             empty_plan_folders = collect_empty_plan_folders(plan)
             for empty_rel in empty_plan_folders:
                 if _is_absolute_path(empty_rel):
@@ -4103,7 +4060,9 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                 summary.state = self.state
 
                 chunk_rel_paths = [
-                    safe_relpath(item["source_path"], base_dir).replace("\\", "/")
+                    run_path_resolver.safe_relpath(
+                        item["source_path"], base_dir
+                    ).replace("\\", "/")
                     for item in chunk
                     if "source_path" in item
                 ]
@@ -4192,6 +4151,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 db_lock,
                                 chunk_hash_map,
                                 scan_filter,
+                                run_path_resolver,
                             )
                             for item in chunk
                         ],
@@ -4268,6 +4228,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                     db_updates_batch=db_updates_batch,
                                     audit_records=audit_records,
                                     unarchived_children_out=unarchived_children_out,
+                                    path_resolver=run_path_resolver,
                                 )
                         except Exception as sp_err:
                             if not is_partial_commit:
@@ -4339,6 +4300,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                     db,
                                     pending_links,
                                     effective_error_policy,
+                                    run_path_resolver,
                                 )
                                 for group in dest_groups.values()
                             ],
@@ -4484,6 +4446,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             flush_db=True,
                             error_policy=effective_error_policy,
                             next_counters=disposal_next_counters,
+                            path_resolver=run_path_resolver,
                         )
                         staged_duplicates.extend(chunk_staged)
                         if chunk_flushed:
@@ -4571,6 +4534,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                     )
 
                                     resilient_remove(src_path)
+                                    run_path_resolver.invalidate(src_path)
                                     summary["deleted_folders"] += 1
                             except OSError:
                                 pass
@@ -4586,6 +4550,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         base_dir,
                         protected_paths,
                         scan_filter=scan_filter,
+                        path_resolver=run_path_resolver,
                     )
                 else:
                     for node in dirs_to_process:
@@ -4786,6 +4751,8 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         exc_info=True,
                     )
             raise e
+        finally:
+            run_path_resolver.__exit__(None, None, None)
 
 
 def execute_moves(
