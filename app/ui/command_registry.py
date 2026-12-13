@@ -382,6 +382,7 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="History",
         description="Undo the most recent staged plan edit without moving files on disk",
         action_name="action_undo_plan_edit",
+        shortcut_display="Ctrl+Z",
         cheat_sheet_section="Navigation & Tree Controls",
         cheat_sheet_description="Undo latest staged plan edit (Ctrl+Z when staged edits exist)",
     ),
@@ -391,6 +392,16 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="History",
         description="Redo the most recently undone staged plan edit",
         action_name="action_redo_plan_edit",
+        bindings=(
+            KeyBindingSpec(
+                "ctrl+shift+z", "redo_plan_edit", "Redo Plan Edit", show=False
+            ),
+            KeyBindingSpec(
+                "ctrl+alt+z", "redo_plan_edit", "Redo Plan Edit", show=False
+            ),
+        ),
+        cheat_sheet_section="Navigation & Tree Controls",
+        cheat_sheet_description="Redo most recently undone staged plan edit",
     ),
     CommandSpec(
         id="reset_plan_edits",
@@ -398,6 +409,13 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         category="History",
         description="Discard all staged plan edits and reload a clean scanned plan",
         action_name="action_reset_plan_edits",
+        bindings=(
+            KeyBindingSpec(
+                "ctrl+alt+r", "reset_plan_edits", "Reset Plan Edits", show=False
+            ),
+        ),
+        cheat_sheet_section="Navigation & Tree Controls",
+        cheat_sheet_description="Discard all staged plan edits and reload a clean scan",
     ),
     CommandSpec(
         id="undo_last_sort",
@@ -930,7 +948,9 @@ def build_cheat_sheet_sections() -> list[tuple[str, list[CheatSheetEntry]]]:
         grouped[section].extend(_WIDGET_LEVEL_CHEAT_SHEET_ENTRIES.get(section, ()))
 
     for spec in COMMAND_REGISTRY:
-        if not spec.bindings or not spec.cheat_sheet_section:
+        if (not spec.bindings and not spec.shortcut_display) or (
+            not spec.cheat_sheet_section
+        ):
             continue
         section = spec.cheat_sheet_section
         if section not in grouped:

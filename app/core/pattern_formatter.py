@@ -66,13 +66,20 @@ def resolve_disk_file_date(
     return None
 
 
+_ISO_DATE_RE = re.compile(r"^(\d{4})[\-/](\d{1,2})[\-/](\d{1,2})")
+_COMPACT_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})")
+_TOKEN_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+_ORIG_EXT_RE = re.compile(r"^\.[a-zA-Z0-9]{1,8}$")
+_DATE_TOKENS = frozenset({"date", "year", "month", "day"})
+
+
 def _split_date_parts(date_str: str) -> tuple[str, str, str]:
     """Extract (YYYY, MM, DD) parts from an ISO or compact date string."""
     cleaned = str(date_str or "").strip()
-    m = re.match(r"^(\d{4})[\-/](\d{1,2})[\-/](\d{1,2})", cleaned)
+    m = _ISO_DATE_RE.match(cleaned)
     if m:
         return m.group(1), f"{int(m.group(2)):02d}", f"{int(m.group(3)):02d}"
-    m_compact = re.match(r"^(\d{4})(\d{2})(\d{2})", cleaned)
+    m_compact = _COMPACT_DATE_RE.match(cleaned)
     if m_compact:
         return m_compact.group(1), m_compact.group(2), m_compact.group(3)
     now = datetime.now()
@@ -97,7 +104,7 @@ class PatternTokenFormatter:
         """
         if not pattern:
             return []
-        return re.findall(r"\{([a-zA-Z0-9_]+)\}", pattern)
+        return _TOKEN_RE.findall(pattern)
 
     @classmethod
     def find_unknown_tokens(cls, pattern: str) -> list[str]:
@@ -124,6 +131,7 @@ class PatternTokenFormatter:
         seq: int = 1,
         fallback_original: str = "",
         file_path: str | None = None,
+        needed_tokens: frozenset[str] | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         """Normalize metadata dictionary and resolve stem, extension, date, year/month/day, and sequence."""
         meta = dict(metadata or {})
@@ -152,9 +160,7 @@ class PatternTokenFormatter:
             orig_stem, orig_ext = os.path.splitext(orig_str)
             meta["stem"] = (
                 orig_stem
-                if orig_stem
-                and orig_ext
-                and re.match(r"^\.[a-zA-Z0-9]{1,8}$", orig_ext)
+                if orig_stem and orig_ext and _ORIG_EXT_RE.match(orig_ext)
                 else orig_str
             )
         elif not has_stem and not has_orig:
@@ -172,47 +178,52 @@ class PatternTokenFormatter:
                 fallback_ext if fallback_ext else DEFAULT_TOKEN_FALLBACKS["extension"]
             )
 
-        raw_date = meta.get("date")
-        if raw_date is None or str(raw_date).strip() == "":
-            raw_date = meta.get("file_date")
+        if needed_tokens is None or bool(needed_tokens & _DATE_TOKENS):
+            raw_date = meta.get("date")
+            if raw_date is None or str(raw_date).strip() == "":
+                raw_date = meta.get("file_date")
 
-        if raw_date is None or str(raw_date).strip() == "":
-            disk_date = resolve_disk_file_date(
-                file_path or meta.get("source_path") or meta.get("filepath"),
-                base_dir=meta.get("base_dir"),
-            )
-            if disk_date:
-                meta["date"] = disk_date
+            if raw_date is None or str(raw_date).strip() == "":
+                disk_date = resolve_disk_file_date(
+                    file_path or meta.get("source_path") or meta.get("filepath"),
+                    base_dir=meta.get("base_dir"),
+                )
+                if disk_date:
+                    meta["date"] = disk_date
+                else:
+                    date_prov = DEFAULT_TOKEN_FALLBACKS["date"]
+                    meta["date"] = (
+                        date_prov() if callable(date_prov) else str(date_prov)
+                    )
+            elif isinstance(raw_date, datetime):
+                meta["date"] = raw_date.strftime("%Y-%m-%d")
             else:
-                date_prov = DEFAULT_TOKEN_FALLBACKS["date"]
-                meta["date"] = date_prov() if callable(date_prov) else str(date_prov)
-        elif isinstance(raw_date, datetime):
-            meta["date"] = raw_date.strftime("%Y-%m-%d")
-        else:
-            meta["date"] = str(raw_date).strip()
+                meta["date"] = str(raw_date).strip()
 
-        year_str, month_str, day_str = _split_date_parts(str(meta["date"]))
-        if not meta.get("year") or str(meta.get("year")).strip() == "":
-            meta["year"] = year_str
-        if not meta.get("month") or str(meta.get("month")).strip() == "":
-            meta["month"] = month_str
-        if not meta.get("day") or str(meta.get("day")).strip() == "":
-            meta["day"] = day_str
+            year_str, month_str, day_str = _split_date_parts(str(meta["date"]))
+            if not meta.get("year") or str(meta.get("year")).strip() == "":
+                meta["year"] = year_str
+            if not meta.get("month") or str(meta.get("month")).strip() == "":
+                meta["month"] = month_str
+            if not meta.get("day") or str(meta.get("day")).strip() == "":
+                meta["day"] = day_str
 
-        if (
-            "category" not in meta
-            or meta["category"] is None
-            or str(meta["category"]).strip() == ""
-        ):
-            meta["category"] = DEFAULT_TOKEN_FALLBACKS["category"]
-        else:
-            cat_norm = str(meta["category"]).replace("\\", "/").strip("/")
-            if "/" in cat_norm:
-                cat_norm = cat_norm.rsplit("/", 1)[-1].strip()
-            meta["category"] = cat_norm or DEFAULT_TOKEN_FALLBACKS["category"]
+        if needed_tokens is None or "category" in needed_tokens:
+            if (
+                "category" not in meta
+                or meta["category"] is None
+                or str(meta["category"]).strip() == ""
+            ):
+                meta["category"] = DEFAULT_TOKEN_FALLBACKS["category"]
+            else:
+                cat_norm = str(meta["category"]).replace("\\", "/").strip("/")
+                if "/" in cat_norm:
+                    cat_norm = cat_norm.rsplit("/", 1)[-1].strip()
+                meta["category"] = cat_norm or DEFAULT_TOKEN_FALLBACKS["category"]
 
-        raw_keywords = meta.get("keywords")
-        meta["keywords"] = "" if raw_keywords is None else str(raw_keywords).strip()
+        if needed_tokens is None or "keywords" in needed_tokens:
+            raw_keywords = meta.get("keywords")
+            meta["keywords"] = "" if raw_keywords is None else str(raw_keywords).strip()
 
         raw_seq = meta.get("seq")
         if raw_seq is None:
@@ -260,16 +271,18 @@ class PatternTokenFormatter:
                 return sanitize_name(fallback_original)
             return ""
 
+        tokens_in_pattern = cls.parse_tokens(pattern)
+        needed_tokens = frozenset(t.lower() for t in tokens_in_pattern)
+
         meta, fallback_ext, ext_val = cls._prepare_metadata(
             metadata=metadata,
             seq=seq,
             fallback_original=fallback_original,
             file_path=file_path,
+            needed_tokens=needed_tokens,
         )
 
         try:
-            tokens_in_pattern = cls.parse_tokens(pattern)
-
             # If no tokens present in pattern string, treat pattern as static string
             if not tokens_in_pattern:
                 safe_stem = sanitize_name(pattern)
@@ -279,10 +292,10 @@ class PatternTokenFormatter:
                     return f"{safe_stem}{fallback_ext}"
                 return safe_stem
 
-            has_extension_token = "extension" in [t.lower() for t in tokens_in_pattern]
-            has_empty_keywords = "keywords" in [
-                t.lower() for t in tokens_in_pattern
-            ] and not meta.get("keywords")
+            has_extension_token = "extension" in needed_tokens
+            has_empty_keywords = "keywords" in needed_tokens and not meta.get(
+                "keywords"
+            )
 
             formatted = pattern
 

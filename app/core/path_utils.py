@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,21 @@ RESERVED_NAMES = {
 
 ILLEGAL_PATH_CHARS_SET = set('<>:"|?*')
 ILLEGAL_NAME_CHARS_SET = ILLEGAL_PATH_CHARS_SET | set("/\\")
+
+_VALID_EXT_RE = re.compile(r"^\.[a-zA-Z0-9]{1,5}$")
+_PATH_SEP_SPLIT_RE = re.compile(r"[/\\]+")
+_UNDERSCORE_WS_UNDERSCORE_RE = re.compile(r"_[ \t]*_")
+_MULTI_WS_RE = re.compile(r"[ \t]+")
+_MULTI_UNDERSCORE_RE = re.compile(r"_{2,}")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_ILLEGAL_NAME_CHARS_RE = re.compile(
+    "[" + "".join(re.escape(c) for c in sorted(ILLEGAL_NAME_CHARS_SET)) + "]"
+)
+_DRIVE_PREFIX_ABS_RE = re.compile(r"^[a-zA-Z]:[/\\]?")
+_PII_CANDIDATE_RE = re.compile(
+    r"@|\d(?:[().\-\s]*\d){8}|mrn|patient|subject|med[ _-]?rec|hcid|confidential medical report|diagnosis:",
+    re.IGNORECASE,
+)
 
 _BOUND_LEFT = r"(?:^|(?<=[^a-zA-Z0-9]))"
 _BOUND_RIGHT = r"(?:$|(?=[^a-zA-Z0-9]))"
@@ -247,11 +263,11 @@ def scrub_user_home_paths(text: str, home_dir: str | Path | None = None) -> str:
 
 def _split_name_ext(name: str) -> tuple[str, str, bool]:
     """Split a name into (stem, ext, valid_ext)."""
-    if name.startswith(".") and re.match(r"^\.[a-zA-Z0-9]{1,5}$", name):
+    if name.startswith(".") and _VALID_EXT_RE.match(name):
         return "", name, True
-    last_component = re.split(r"[/\\]+", name)[-1]
+    last_component = _PATH_SEP_SPLIT_RE.split(name)[-1]
     _, ext = os.path.splitext(last_component)
-    valid_ext = bool(ext and re.match(r"^\.[a-zA-Z0-9]{1,5}$", ext))
+    valid_ext = bool(ext and _VALID_EXT_RE.match(ext))
     if valid_ext:
         stem = name[: -len(ext)]
         return stem, ext, True
@@ -269,19 +285,21 @@ def scrub_pii_from_filename(name: str) -> str:
 
     if valid_ext:
         scrubbed = sanitize_secret_patterns(stem)
-        for pattern in PII_FILENAME_PATTERNS:
-            scrubbed = pattern.sub(" ", scrubbed)
-        scrubbed = re.sub(r"_[ \t]*_", "_", scrubbed)
-        scrubbed = re.sub(r"[ \t]+", " ", scrubbed).strip()
-        scrubbed = re.sub(r"_{2,}", "_", scrubbed)
+        if _PII_CANDIDATE_RE.search(scrubbed) is not None:
+            for pattern in PII_FILENAME_PATTERNS:
+                scrubbed = pattern.sub(" ", scrubbed)
+        scrubbed = _UNDERSCORE_WS_UNDERSCORE_RE.sub("_", scrubbed)
+        scrubbed = _MULTI_WS_RE.sub(" ", scrubbed).strip()
+        scrubbed = _MULTI_UNDERSCORE_RE.sub("_", scrubbed)
         result = (scrubbed + ext) if scrubbed else ext
     else:
         scrubbed = sanitize_secret_patterns(name)
-        for pattern in PII_FILENAME_PATTERNS:
-            scrubbed = pattern.sub(" ", scrubbed)
-        scrubbed = re.sub(r"_[ \t]*_", "_", scrubbed)
-        scrubbed = re.sub(r"[ \t]+", " ", scrubbed).strip()
-        scrubbed = re.sub(r"_{2,}", "_", scrubbed)
+        if _PII_CANDIDATE_RE.search(scrubbed) is not None:
+            for pattern in PII_FILENAME_PATTERNS:
+                scrubbed = pattern.sub(" ", scrubbed)
+        scrubbed = _UNDERSCORE_WS_UNDERSCORE_RE.sub("_", scrubbed)
+        scrubbed = _MULTI_WS_RE.sub(" ", scrubbed).strip()
+        scrubbed = _MULTI_UNDERSCORE_RE.sub("_", scrubbed)
         result = scrubbed
 
     return result
@@ -463,8 +481,6 @@ def sanitize_name(name: str) -> str:
     if not name:
         return name
 
-    import unicodedata
-
     name = scrub_pii_from_filename(name)
     if not name or not name.strip():
         return "Unnamed_safe"
@@ -474,10 +490,8 @@ def sanitize_name(name: str) -> str:
     target_text = stem if valid_ext else name
     target_text = unicodedata.normalize("NFC", target_text)
     target_text = target_text.replace("\x00", "")
-    target_text = re.sub(r"[\x00-\x1f\x7f]", "_", target_text)
-
-    escaped_chars = "".join(re.escape(c) for c in ILLEGAL_NAME_CHARS_SET)
-    safe_text = re.sub(f"[{escaped_chars}]", "_", target_text)
+    target_text = _CONTROL_CHARS_RE.sub("_", target_text)
+    safe_text = _ILLEGAL_NAME_CHARS_RE.sub("_", target_text)
 
     safe_text = safe_text.rstrip(". ")
     clean_stem = safe_text.strip(". _")
@@ -502,7 +516,7 @@ def _is_absolute_path(path: str) -> bool:
     return (
         path.startswith(("/", "\\"))
         or os.path.isabs(path)
-        or bool(re.match(r"^[a-zA-Z]:[/\\]?", path))
+        or bool(_DRIVE_PREFIX_ABS_RE.match(path))
     )
 
 
