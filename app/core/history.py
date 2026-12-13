@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.core.db_conn import DB_ERRORS, get_db_connection
+from app.core.db_conn import DB_ERRORS, filepath_where_clause, get_db_connection
 from app.core.exceptions import InvalidStateTransitionError
 from app.core.lifecycle import LifecycleTelemetryMixin
 from app.core.migrations import Migration, add_missing_columns, migrate
@@ -374,19 +374,25 @@ def _move_aside_blocking_parents(
                 }
             )
         elif db_conn is not None:
+
+            def _update_blocking_parent_doc() -> None:
+                upd_cur = db_conn.execute(
+                    "UPDATE documents SET filepath = ? WHERE base_dir = ? AND filepath = ?",
+                    (rel_safe, base_dir, rel_current),
+                )
+                if upd_cur is not None and upd_cur.rowcount == 0 and "/" in rel_current:
+                    db_conn.execute(
+                        "UPDATE documents SET filepath = ? WHERE base_dir = ? AND filepath = ?",
+                        (rel_safe, base_dir, rel_current.replace("/", "\\")),
+                    )
+
             if getattr(db_conn, "in_transaction", False) or not hasattr(
                 db_conn, "__enter__"
             ):
-                db_conn.execute(
-                    "UPDATE documents SET filepath = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                    (rel_safe, base_dir, rel_current, rel_current),
-                )
+                _update_blocking_parent_doc()
             else:
                 with db_conn:
-                    db_conn.execute(
-                        "UPDATE documents SET filepath = ? WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                        (rel_safe, base_dir, rel_current, rel_current),
-                    )
+                    _update_blocking_parent_doc()
 
 
 def _normalize_restored_path(path: str) -> str:
@@ -1358,10 +1364,11 @@ class HistoryManager:
                         dconn = get_db_connection(del_db_path)
                         with dconn:
                             for del_base, del_rel in pending_deletes:
+                                where_clause, fp_params = filepath_where_clause(del_rel)
                                 with contextlib.suppress(*DB_ERRORS):
                                     dconn.execute(
-                                        "DELETE FROM documents WHERE base_dir = ? AND (filepath = ? OR REPLACE(filepath, '\\', '/') = ?)",
-                                        (del_base, del_rel, del_rel),
+                                        f"DELETE FROM documents WHERE {where_clause}",
+                                        (del_base, *fp_params),
                                     )
                     if extra_conn_ops is not None:
                         wconn = get_db_connection(self.db_path)
