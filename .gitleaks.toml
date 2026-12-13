@@ -121,6 +121,19 @@ id = "generic-api-key"
     ]
 
     [[rules.allowlists]]
+    description = "Historical synthetic Stripe token fixture in tests/test_precomputed_term_count_index.py prior to main merge"
+    condition = "AND"
+    commits = [
+        "826240efd96d3ebd2919e129e6750681200995b2",
+    ]
+    paths = [
+        '''(?:^|/)tests/test_precomputed_term_count_index\.py$''',
+    ]
+    regexes = [
+        '''^sk_live_51Nxabc123XYZ4567890abcdef$''',
+    ]
+
+    [[rules.allowlists]]
     description = "Document filename identifiers assigned to key/node_key/file_key/dest_key/item_key/scoped_key/row_key in app, scripts, and tests"
     condition = "AND"
     paths = [
@@ -173,6 +186,19 @@ id = "stripe-access-token"
     ]
     regexes = [
         '''^sk_live_1234567890123456789012345$''',
+    ]
+
+    [[rules.allowlists]]
+    description = "Historical synthetic Stripe token fixture in tests/test_precomputed_term_count_index.py prior to main merge"
+    condition = "AND"
+    commits = [
+        "826240efd96d3ebd2919e129e6750681200995b2",
+    ]
+    paths = [
+        '''(?:^|/)tests/test_precomputed_term_count_index\.py$''',
+    ]
+    regexes = [
+        '''^sk_live_51Nxabc123XYZ4567890abcdef$''',
     ]
 
 [[rules]]

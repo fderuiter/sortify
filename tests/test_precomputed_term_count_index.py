@@ -18,6 +18,7 @@ from app.core.analyzer_strategies import (
     _execute_worker_clustering_request,
     _numpy_tfidf_fit_transform,
 )
+from tests.synthetic_secrets import make_stripe_key
 
 
 def _make_multilevel_corpus(n_docs: int = 48) -> tuple[list[str], list[str]]:
@@ -268,7 +269,7 @@ def test_worker_and_inline_parity_status_docs_and_secret_redaction() -> None:
         "sec2.txt",
         "status1.txt",
     ]
-    secret_token = "sk_live_51Nxabc123XYZ4567890abcdef"
+    secret_token = make_stripe_key()
     documents = [
         "quarterly invoice ledger revenue budget",
         "annual invoice tax statement ledger",
@@ -411,9 +412,7 @@ def test_generative_naming_strategy_compatibility_with_shared_index() -> None:
     strategy._generator = MagicMock()
 
     filenames, documents = _make_multilevel_corpus(12)
-    with patch.object(
-        strategy, "_run_prompt", return_value="sk_live_51Nxabc123XYZ4567890abcdef"
-    ):
+    with patch.object(strategy, "_run_prompt", return_value=make_stripe_key()):
         plan, error = strategy.generate_plan(
             filenames=filenames,
             documents=documents,
