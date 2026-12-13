@@ -513,6 +513,177 @@ def test_quarantine_vault_batch_actions_target_only_visible_selected_records(
     asyncio.run(_test())
 
 
+def test_quarantine_vault_keyboard_navigation_updates_selection_and_actions(
+    temp_db, tmp_path
+):
+    """Moving the row cursor updates selected_job_id, detail pane, and single-item actions."""
+    base_dir = str(tmp_path / "base")
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    f1 = src_dir / "first_doc.pdf"
+    f2 = src_dir / "second_doc.pdf"
+    f1.write_text("first", encoding="utf-8")
+    f2.write_text("second", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=temp_db)
+    service.stage_incoming_file(
+        source_path=str(f1),
+        base_dir=base_dir,
+        original_relative_path="docs/first_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    service.stage_incoming_file(
+        source_path=str(f2),
+        base_dir=base_dir,
+        original_relative_path="docs/second_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    dest_dir = tmp_path / "release_dest"
+    dest_dir.mkdir()
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=temp_db, base_dir="")
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert len(modal.filtered_records) == 2
+            first_job = str(modal.filtered_records[0]["job_id"])
+            second_job = str(modal.filtered_records[1]["job_id"])
+
+            table = modal.query_one("#quarantine-table", DataTable)
+            detail_title = modal.query_one("#quarantine-detail-title", Label)
+
+            assert modal.selected_job_id == first_job
+            assert first_job in str(detail_title.render())
+            assert modal._get_target_job_ids() == [first_job]
+
+            table.focus()
+            await pilot.pause()
+            await pilot.press("down")
+            await pilot.pause()
+
+            assert table.cursor_row == 1
+            assert modal.selected_job_id == second_job
+            assert second_job in str(detail_title.render())
+            assert modal._get_target_job_ids() == [second_job]
+
+            # Rebuilding the table via _apply_filters preserves cursor and selected_job_id
+            modal._apply_filters()
+            await pilot.pause()
+            assert table.cursor_row == 1
+            assert modal.selected_job_id == second_job
+            assert second_job in str(detail_title.render())
+
+            with mock.patch.object(
+                modal, "execute_batch_reinspect_async"
+            ) as mock_reinspect:
+                modal.action_reinspect_selected()
+                mock_reinspect.assert_called_once_with([second_job])
+
+            with mock.patch.object(
+                modal, "execute_batch_dismiss_async"
+            ) as mock_dismiss:
+                modal.action_dismiss_selected()
+                await pilot.pause()
+                assert isinstance(app.screen, QuarantineDismissConfirmModal)
+                assert [r.get("job_id") for r in app.screen.target_records] == [
+                    second_job
+                ]
+                app.screen.query_one("#btn-dismiss-confirm", Button).press()
+                await pilot.pause()
+                mock_dismiss.assert_called_once_with(
+                    [second_job], disposition="restore"
+                )
+
+            with mock.patch.object(
+                modal, "execute_batch_release_async"
+            ) as mock_release:
+                modal.action_release_selected()
+                await pilot.pause()
+                app.screen.dismiss(str(dest_dir))
+                await pilot.pause()
+                mock_release.assert_called_once_with([second_job], str(dest_dir))
+
+    asyncio.run(_test())
+
+
+def test_quarantine_vault_checked_rows_take_precedence_over_highlighted_row(
+    temp_db, tmp_path
+):
+    """Checked rows in selected_job_ids take precedence over the highlighted row for actions."""
+    base_dir = str(tmp_path / "base")
+    src_dir = tmp_path / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    f1 = src_dir / "checked_doc.pdf"
+    f2 = src_dir / "highlighted_doc.pdf"
+    f1.write_text("checked", encoding="utf-8")
+    f2.write_text("highlighted", encoding="utf-8")
+
+    service = QuarantineInterceptorService(db=temp_db)
+    service.stage_incoming_file(
+        source_path=str(f1),
+        base_dir=base_dir,
+        original_relative_path="docs/checked_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+    service.stage_incoming_file(
+        source_path=str(f2),
+        base_dir=base_dir,
+        original_relative_path="docs/highlighted_doc.pdf",
+        policy_action="QUARANTINE_STAGING",
+    )
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=temp_db, base_dir="")
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings)
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert len(modal.filtered_records) == 2
+            first_job = str(modal.filtered_records[0]["job_id"])
+            second_job = str(modal.filtered_records[1]["job_id"])
+
+            table = modal.query_one("#quarantine-table", DataTable)
+            detail_title = modal.query_one("#quarantine-detail-title", Label)
+
+            # Toggle checkbox on first row via Enter, then move highlight cursor to second row
+            table.focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert modal.selected_job_ids == {first_job}
+            assert str(table.get_cell(first_job, "Sel")) == "[x]"
+
+            await pilot.press("down")
+            await pilot.pause()
+
+            assert modal.selected_job_id == second_job
+            assert second_job in str(detail_title.render())
+            assert modal.selected_job_ids == {first_job}
+            assert modal._get_target_job_ids() == [first_job]
+
+            with mock.patch.object(
+                modal, "execute_batch_reinspect_async"
+            ) as mock_reinspect:
+                modal.action_reinspect_selected()
+                mock_reinspect.assert_called_once_with([first_job])
+
+    asyncio.run(_test())
+
+
 def test_quarantine_dismiss_confirm_modal_lists_targets_and_overflow():
     """QuarantineDismissConfirmModal lists all 3 filenames for 3 items and 5 + (+2 more) for 7 items."""
     three_records = [
