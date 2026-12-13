@@ -440,6 +440,22 @@ def test_rename_and_reassign_modals_detect_nested_plan_collisions_and_traversal(
         },
     }
 
+    async def _wait_for_warning_text(
+        pilot: Any,
+        warn_widget: Static,
+        expected_substring: str,
+        *,
+        max_pauses: int = 20,
+    ) -> str:
+        """Wait for bubbled Input.Changed messages to update ``warn_widget``."""
+        text = str(warn_widget.render())
+        for _ in range(max_pauses):
+            if expected_substring in text:
+                return text
+            await pilot.pause()
+            text = str(warn_widget.render())
+        return text
+
     async def _run() -> None:
         app = AutoSorterTUI(
             base_dir=str(ws),
@@ -466,8 +482,7 @@ def test_rename_and_reassign_modals_detect_nested_plan_collisions_and_traversal(
             warn = rename_modal.query_one("#warning-collision", Static)
 
             inp.value = "existing"
-            await pilot.pause()
-            warn_text = str(warn.render())
+            warn_text = await _wait_for_warning_text(pilot, warn, "Collision detected")
             assert "Collision detected" in warn_text
             assert "existing.pdf" in warn_text
             assert "Financial/Invoices" in warn_text
@@ -475,9 +490,11 @@ def test_rename_and_reassign_modals_detect_nested_plan_collisions_and_traversal(
             # Traversal destination override blocks confirmation
             dest_inp = rename_modal.query_one("#input-destination", Input)
             dest_inp.value = "../escape"
-            await pilot.pause()
+            dest_warn_text = await _wait_for_warning_text(
+                pilot, warn, "Directory traversal"
+            )
             assert warn.has_class("modal-error")
-            assert "Directory traversal" in str(warn.render())
+            assert "Directory traversal" in dest_warn_text
             rename_modal.action_confirm()
             await pilot.pause()
             assert app.screen is rename_modal
@@ -498,8 +515,7 @@ def test_rename_and_reassign_modals_detect_nested_plan_collisions_and_traversal(
             f_inp = folder_modal.query_one("#input-name", Input)
             f_warn = folder_modal.query_one("#warning-collision", Static)
             f_inp.value = "Taxes/Returns"
-            await pilot.pause()
-            f_warn_text = str(f_warn.render())
+            f_warn_text = await _wait_for_warning_text(pilot, f_warn, "Taxes/Returns")
             assert "Taxes/Returns" in f_warn_text
             assert "merge" in f_warn_text.lower()
             folder_modal.dismiss(None)
@@ -518,8 +534,9 @@ def test_rename_and_reassign_modals_detect_nested_plan_collisions_and_traversal(
             r_inp = reassign_modal.query_one("#input-target-folder", Input)
             r_warn = reassign_modal.query_one("#warning-collision", Static)
             r_inp.value = "Taxes/Returns"
-            await pilot.pause()
-            r_warn_text = str(r_warn.render())
+            r_warn_text = await _wait_for_warning_text(
+                pilot, r_warn, "Collision detected"
+            )
             assert "Collision detected" in r_warn_text
             assert "draft.pdf" in r_warn_text
             assert "Taxes/Returns" in r_warn_text

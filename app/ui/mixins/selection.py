@@ -1,5 +1,6 @@
 """Plan tree selection, include/exclude, reassign, rename, lock and rating actions."""
 
+import contextlib
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -281,6 +282,10 @@ def _commit_staging_edit(
     update_status = getattr(host, "update_status", None)
     if callable(update_status):
         update_status()
+    refresh_bindings = getattr(host, "refresh_bindings", None)
+    if callable(refresh_bindings):
+        with contextlib.suppress(RuntimeError, LookupError):
+            refresh_bindings()
 
 
 def _record_manual_edit(

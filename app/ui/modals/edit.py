@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -3100,6 +3101,10 @@ class UnsavedWorkspaceSwitchModal(ResponsiveModalScreen[bool]):
         detail: str | None = None,
         confirm_label: str | None = None,
         cancel_label: str | None = None,
+        escape_label: str | None = None,
+        mount_announcement: str | None = None,
+        confirm_announcement: str | None = None,
+        cancel_announcement: str | None = None,
     ):
         super().__init__()
         self.new_sources: list[str] = list(new_sources or [])
@@ -3108,6 +3113,27 @@ class UnsavedWorkspaceSwitchModal(ResponsiveModalScreen[bool]):
         self.dialog_detail = detail
         self.confirm_label = confirm_label or "Discard & Switch"
         self.cancel_label = cancel_label or "Keep Current"
+        self.escape_label = escape_label or "Keep current workspace"
+        self.mount_announcement = (
+            mount_announcement
+            or "Unsaved manual plan modifications detected. Confirm before switching workspaces."
+        )
+        self.confirm_announcement = (
+            confirm_announcement
+            or "Confirmed discarding unsaved plan edits and switching workspace."
+        )
+        self.cancel_announcement = (
+            cancel_announcement
+            or "Cancelled workspace switch; kept unsaved plan edits."
+        )
+        existing_escape = self._bindings.key_to_bindings.get("escape")
+        if existing_escape:
+            self._bindings.key_to_bindings["escape"] = [
+                replace(binding, description=self.escape_label)
+                if binding.action == "cancel"
+                else binding
+                for binding in existing_escape
+            ]
 
     def compose(self) -> ComposeResult:
         """Compose unsaved workspace switch confirmation dialog."""
@@ -3159,27 +3185,25 @@ class UnsavedWorkspaceSwitchModal(ResponsiveModalScreen[bool]):
                 yield btn_confirm
 
     def on_mount(self) -> None:
-        """Focus Keep Current button by default and emit screen reader announcement."""
+        """Focus cancel button by default and emit screen reader announcement."""
         super().on_mount()
         with contextlib.suppress(Exception):
             self.query_one("#btn-cancel-switch", Button).focus()
         self.announce(
-            "Unsaved manual plan modifications detected. Confirm before switching workspaces.",
+            self.mount_announcement,
             priority="assertive",
         )
 
     @on(Button.Pressed, "#btn-confirm-switch")
     def action_confirm(self) -> None:
-        """Confirm discarding unsaved manual edits and switching workspaces."""
-        self.announce(
-            "Confirmed discarding unsaved plan edits and switching workspace."
-        )
+        """Confirm discarding unsaved manual edits."""
+        self.announce(self.confirm_announcement)
         self.dismiss(True)
 
     @on(Button.Pressed, "#btn-cancel-switch")
     def action_cancel(self) -> None:
-        """Cancel workspace switch and preserve current manual edits."""
-        self.announce("Cancelled workspace switch; kept unsaved plan edits.")
+        """Cancel pending action and preserve current manual edits."""
+        self.announce(self.cancel_announcement)
         self.dismiss(False)
 
 

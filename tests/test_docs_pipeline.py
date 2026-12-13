@@ -1997,14 +1997,17 @@ def test_user_guide_command_palette_section():
     expected_unbound_titles = [
         cmd.title for cmd in DEFAULT_COMMAND_CATALOG if not cmd.shortcut
     ]
-    assert len(expected_unbound_titles) == 11
+    assert len(expected_unbound_titles) == 8
     bullet_lines = [
         line for line in unbound_section.splitlines() if line.strip().startswith("- ")
     ]
-    assert len(bullet_lines) == 11
+    assert len(bullet_lines) == 8
     for title in expected_unbound_titles:
         assert any(f"`{title}`" in line for line in bullet_lines)
     assert not any("Open Model Manager" in line for line in bullet_lines)
+    assert not any("Undo Plan Edit" in line for line in bullet_lines)
+    assert not any("Redo Plan Edit" in line for line in bullet_lines)
+    assert not any("Reset Plan Edits" in line for line in bullet_lines)
 
     # Cross reference in sorting instructions
     sorting_section = content.split("## Sorting a Folder")[1].split("\n## ")[0]
