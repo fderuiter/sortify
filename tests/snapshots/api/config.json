@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "f316dfbb4e49da11e65cfb990dcf342af6751f811bce5705ad9b204d05ff5235"
+    "checksum": "fb843ae0f1907544d5e07c17d285f96905797f517fc6fb5a500254b9094979bc"
   },
   "classes": [
     {
@@ -595,6 +595,27 @@
             }
           ],
           "returns": "list[str]"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@field_validator('PROXY')",
+            "@classmethod"
+          ],
+          "name": "validate_proxy",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "v"
+            }
+          ],
+          "returns": "str"
         },
         {
           "async": false,

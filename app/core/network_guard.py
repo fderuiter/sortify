@@ -170,16 +170,47 @@ def _validate_outbound_https_url(
         )
 
 
+def validate_proxy_url(proxy_val: str) -> str:
+    """Validate an optional HTTP/HTTPS proxy URL without exposing credentials in errors."""
+    if not isinstance(proxy_val, str):
+        raise ValueError("Proxy URL must be a string.")
+    cleaned = proxy_val.strip()
+    if not cleaned:
+        return ""
+    if "<DECRYPTION_FAILED>" in cleaned:
+        raise ValueError(
+            "Proxy setting failed decryption; re-enter or clear the proxy URL."
+        )
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError as exc:
+        raise ValueError("Invalid proxy URL format.") from exc
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Proxy URL must use an HTTP or HTTPS scheme.")
+    if not parsed.hostname or not parsed.hostname.strip():
+        raise ValueError("Proxy URL hostname is missing or empty.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Proxy URL port is invalid.") from exc
+    return cleaned
+
+
 def _build_proxy_opener(
     proxy: str | None = None,
     *,
     error_cls: type[Exception] = ValueError,
 ) -> urllib.request.OpenerDirector:
-    """Build a urllib opener for an optional proxy and reject failed decryptions."""
+    """Build a urllib opener for an optional proxy and reject invalid URLs or failed decryptions."""
     p_str = str(proxy).strip() if proxy is not None else ""
     if p_str:
         if "<DECRYPTION_FAILED>" in p_str:
             raise error_cls("Invalid proxy configuration: decryption failed.")
+        try:
+            p_str = validate_proxy_url(p_str)
+        except ValueError as err:
+            raise error_cls(f"Invalid proxy configuration: {err}") from err
         handler = urllib.request.ProxyHandler({"http": p_str, "https": p_str})
     else:
         handler = urllib.request.ProxyHandler({})

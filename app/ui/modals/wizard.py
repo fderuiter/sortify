@@ -1,5 +1,6 @@
 """First-run onboarding wizard."""
 
+import contextlib
 import logging
 import os
 from typing import Any
@@ -119,6 +120,19 @@ class WizardModal(ResponsiveModalScreen[None]):
         height: 3;
         align: left middle;
     }
+    .proxy-input-row {
+        width: 100%;
+        height: auto;
+        align: left middle;
+    }
+    .proxy-input-row Input {
+        width: 1fr;
+    }
+    .proxy-input-row Button {
+        width: auto;
+        min-width: 8;
+        margin-left: 1;
+    }
     .button-row {
         height: auto;
         min-height: 4;
@@ -211,6 +225,10 @@ class WizardModal(ResponsiveModalScreen[None]):
         &.narrow .button-row Button,
         &.narrow .wizard-actions Button {
             min-width: 0;
+            padding: 0 1;
+        }
+        &.narrow .proxy-input-row Button {
+            min-width: 6;
             padding: 0 1;
         }
     }
@@ -382,9 +400,15 @@ class WizardModal(ResponsiveModalScreen[None]):
                         self._watch_toggle_control(chk, self.on_checkbox_changed)
                         yield chk
 
+                proxy_val = (
+                    str(getattr(self.settings, "PROXY", "") or "")
+                    if self.settings is not None
+                    else ""
+                )
+                proxy_decryption_failed = proxy_val.strip() == "<DECRYPTION_FAILED>"
                 advanced_collapsible = Collapsible(
                     title="Advanced Setup (Network, Sample Data & Quarantine)",
-                    collapsed=True,
+                    collapsed=not proxy_decryption_failed,
                     id="wizard-advanced-options-collapsible",
                 )
                 advanced_collapsible.tooltip = "Expand to configure deferred downloads, proxy URL, sample corpus, and compliance quarantine"
@@ -398,20 +422,34 @@ class WizardModal(ResponsiveModalScreen[None]):
                     self._watch_toggle_control(chk_defer, self.on_checkbox_changed)
                     yield chk_defer
 
-                    proxy_val = (
-                        getattr(self.settings, "PROXY", "") or ""
-                        if self.settings is not None
+                    yield Label("Network Proxy (optional):", classes="preset-label")
+                    with Horizontal(classes="proxy-input-row"):
+                        inp_proxy = Input(
+                            value=proxy_val,
+                            placeholder="Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080)",
+                            password=True,
+                            id="input-wizard-proxy",
+                        )
+                        inp_proxy.tooltip = "Optional HTTP/HTTPS proxy URL used when downloading local AI model weights"
+                        yield inp_proxy
+                        btn_toggle_proxy = Button(
+                            "Show",
+                            id="btn-wizard-toggle-proxy",
+                            variant="default",
+                        )
+                        btn_toggle_proxy.tooltip = "Show or hide the network proxy URL"
+                        yield btn_toggle_proxy
+                    proxy_err_text = (
+                        "Proxy setting failed decryption; re-enter or clear the proxy URL."
+                        if proxy_decryption_failed
                         else ""
                     )
-                    yield Label("Network Proxy (optional):", classes="preset-label")
-                    inp_proxy = Input(
-                        value=str(proxy_val),
-                        placeholder="Optional HTTP/HTTPS proxy URL (e.g. http://proxy.example.com:8080)",
-                        password=True,
-                        id="input-wizard-proxy",
+                    yield Label(
+                        proxy_err_text,
+                        id="lbl-wizard-proxy-error",
+                        classes="error-banner",
+                        markup=False,
                     )
-                    inp_proxy.tooltip = "Optional HTTP/HTTPS proxy URL used when downloading local AI model weights"
-                    yield inp_proxy
 
                     chk_sample = Checkbox(
                         "Generate Sample Documents",
@@ -665,15 +703,46 @@ class WizardModal(ResponsiveModalScreen[None]):
         except Exception:
             pass
 
-    def _show_error(self, message: str) -> None:
-        """Display inline error banner, announce message, and focus input."""
+    def _show_error(self, message: str, focus_selector: str = "#input-dir") -> None:
+        """Display inline error banner, announce message, and focus target input."""
         banner = self.query("#lbl-error")
         if banner:
             banner.first(Static).update(message)
         self.announce(message, priority="assertive")
-        inp = self.query("#input-dir")
-        if inp:
-            inp.first(Input).focus()
+        target = self.query(focus_selector)
+        if target:
+            target.first().focus()
+
+    @on(Button.Pressed, "#btn-wizard-toggle-proxy")
+    def action_toggle_proxy_visibility(self) -> None:
+        """Toggle masking of the optional network proxy input."""
+        try:
+            inp_proxy = self.query_one("#input-wizard-proxy", Input)
+            btn_toggle = self.query_one("#btn-wizard-toggle-proxy", Button)
+        except NoMatches:
+            return
+        inp_proxy.password = not inp_proxy.password
+        if inp_proxy.password:
+            btn_toggle.label = "Show"
+            self.announce("Network proxy input hidden.")
+        else:
+            btn_toggle.label = "Hide"
+            self.announce("Network proxy input revealed.")
+
+    @on(Input.Changed, "#input-wizard-proxy")
+    def on_proxy_input_changed(self, event: Input.Changed) -> None:
+        """Clear proxy error and general error banner when user edits proxy URL."""
+        with contextlib.suppress(NoMatches):
+            lbl = self.query_one("#lbl-wizard-proxy-error", Label)
+            if event.value.strip() == "<DECRYPTION_FAILED>":
+                lbl.update(
+                    "Proxy setting failed decryption; re-enter or clear the proxy URL."
+                )
+            else:
+                lbl.update("")
+        banner = self.query("#lbl-error")
+        if banner:
+            banner.first(Static).update("")
 
     @on(Input.Changed, "#input-dir")
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -1028,18 +1097,40 @@ class WizardModal(ResponsiveModalScreen[None]):
             return
         chosen_dir = os.path.abspath(os.path.expanduser(raw_dir))
 
+        from app.core.network_guard import validate_proxy_url
+
+        proxy_val = ""
+        try:
+            proxy_val = self.query_one("#input-wizard-proxy", Input).value.strip()
+        except Exception:
+            proxy_val = str(getattr(self.settings, "PROXY", "") or "").strip()
+
+        try:
+            if proxy_val == "<DECRYPTION_FAILED>":
+                raise ValueError(
+                    "Proxy setting failed decryption; re-enter or clear the proxy URL."
+                )
+            proxy_val = validate_proxy_url(proxy_val)
+        except ValueError as exc:
+            err_msg = str(exc)
+            with contextlib.suppress(NoMatches):
+                self.query_one(
+                    "#wizard-advanced-options-collapsible", Collapsible
+                ).collapsed = False
+            with contextlib.suppress(NoMatches):
+                self.query_one("#lbl-wizard-proxy-error", Label).update(err_msg)
+            self._show_error(err_msg, focus_selector="#input-wizard-proxy")
+            return
+
+        with contextlib.suppress(NoMatches):
+            self.query_one("#lbl-wizard-proxy-error", Label).update("")
+
         try:
             consent = self.query_one("#switch-consent", Switch).value
         except Exception:
             consent = False
         self.settings.AI_CONSENT_GRANTED = consent
-
-        proxy_val = ""
-        try:
-            proxy_val = self.query_one("#input-wizard-proxy", Input).value.strip()
-            self.settings.PROXY = proxy_val
-        except Exception:
-            proxy_val = str(getattr(self.settings, "PROXY", "") or "").strip()
+        self.settings.PROXY = proxy_val
 
         existing_ratings = [
             str(r).upper()
@@ -1181,6 +1272,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                     dm = DownloadManager.get_instance()
                     if proxy_val:
                         dm.update_proxy(proxy_val)
+                        dm.get_opener()
                     if not dm.state.get(
                         "is_downloading", False
                     ) and not verify_downloaded_model(model_dir):
