@@ -9,6 +9,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.widgets import (
     Button,
     Checkbox,
@@ -16,6 +17,7 @@ from textual.widgets import (
     Label,
     ProgressBar,
     Select,
+    Static,
     Switch,
 )
 
@@ -30,6 +32,170 @@ _WHISPER_STATUS_LABELS: dict[str, str] = {
     "MISSING_WHISPER": "Whisper CLI missing",
     "MISSING_FFMPEG": "FFmpeg missing",
 }
+
+_PATH_FIELD_SELECTORS: dict[str, str] = {
+    "GENERATIVE_MODEL_PATH": "#input-gguf-path",
+    "EASYOCR_MODEL_DIR": "#input-easyocr-dir",
+    "WHISPER_CMD": "#input-whisper-cmd",
+    "FFMPEG_PATH": "#input-ffmpeg-path",
+}
+
+_PROVISIONING_FIELD_SELECTORS: dict[str, str] = {
+    "MODEL_URL": "#input-model-url",
+    "TRUSTED_MODEL_HOSTS": "#input-trusted-hosts",
+    "SECURITY_ADVISORY_ENDPOINT": "#input-advisory-endpoint",
+    "SECURITY_ADVISORY_FALLBACK_POLICY": "#select-advisory-policy",
+    "PROXY": "#input-proxy",
+}
+
+_TRACKED_CONFIG_SELECTORS: dict[str, str] = {
+    **_PATH_FIELD_SELECTORS,
+    **_PROVISIONING_FIELD_SELECTORS,
+}
+
+
+class UnsavedModelManagerModal(ResponsiveModalScreen[str]):
+    """Confirmation dialog shown when closing ModelManagerModal with unsaved edits."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Keep editing", show=True),
+        Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
+        Binding("f1", "open_help_overlay(False)", "Help", show=False),
+    ]
+
+    MODAL_CSS = """
+    UnsavedModelManagerModal .modal-box {
+        border: thick $warning;
+        max-width: 74;
+        height: auto;
+    }
+    UnsavedModelManagerModal .modal-body {
+        height: auto;
+    }
+    UnsavedModelManagerModal .modal-title {
+        color: $warning;
+    }
+    .unsaved-info-label {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        color: $text;
+    }
+    .unsaved-warning-label {
+        width: 100%;
+        height: auto;
+        margin-top: 1;
+        margin-bottom: 1;
+        color: $warning;
+        text-style: bold;
+    }
+    UnsavedModelManagerModal .button-row {
+        dock: none;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-gutter: 0 1;
+        min-height: 3;
+    }
+    UnsavedModelManagerModal .button-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    Button:focus {
+        border: heavy $accent;
+        text-style: bold;
+    }
+    UnsavedModelManagerModal {
+        &.compact .unsaved-info-label {
+            margin-top: 0;
+        }
+        &.compact .unsaved-warning-label {
+            margin-top: 0;
+            margin-bottom: 0;
+        }
+        &.compact .button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0;
+        }
+        &.narrow .button-row {
+            layout: grid;
+            grid-size: 1;
+            grid-columns: 1fr;
+        }
+        &.narrow .button-row Button {
+            width: 100%;
+            min-width: 0;
+            margin: 0;
+        }
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        """Compose unsaved model manager changes confirmation modal."""
+        with ModalBox(classes="modal-box"):
+            with Vertical(classes="modal-body"):
+                yield Heading(
+                    "Unsaved Model Manager Changes",
+                    level=1,
+                    classes="modal-title",
+                )
+                yield Static(
+                    "You have unsaved model path or provisioning edits in Model Manager.",
+                    classes="unsaved-info-label",
+                    id="lbl-unsaved-model-info",
+                    markup=False,
+                )
+                yield Static(
+                    "Choose Save & Close to apply them, Discard Changes to close without saving, "
+                    "or Keep Editing to stay in Model Manager.",
+                    classes="unsaved-warning-label",
+                    id="lbl-unsaved-model-warning",
+                    markup=False,
+                )
+            with Horizontal(classes="button-row"):
+                yield Button(
+                    "Keep Editing",
+                    id="btn-keep-editing",
+                    variant="default",
+                )
+                yield Button(
+                    "Discard Changes",
+                    id="btn-discard-changes",
+                    variant="error",
+                )
+                yield Button(
+                    "Save & Close",
+                    id="btn-save-and-close",
+                    variant="primary",
+                )
+
+    def on_mount(self) -> None:
+        """Focus Keep Editing and announce unsaved model manager changes."""
+        super().on_mount()
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one("#btn-keep-editing", Button).focus()
+        self.announce(
+            "Unsaved model manager changes. Choose Save & Close, Discard Changes, or Keep Editing.",
+            priority="assertive",
+        )
+
+    @on(Button.Pressed, "#btn-save-and-close")
+    def action_save_and_close(self) -> None:
+        """Confirm saving pending changes and closing ModelManagerModal."""
+        self.dismiss("save")
+
+    @on(Button.Pressed, "#btn-discard-changes")
+    def action_discard_changes(self) -> None:
+        """Confirm discarding pending changes and closing ModelManagerModal."""
+        self.dismiss("discard")
+
+    @on(Button.Pressed, "#btn-keep-editing")
+    def action_cancel(self) -> None:
+        """Return to ModelManagerModal with edits intact."""
+        self.dismiss("keep")
 
 
 def _parse_trusted_hosts_csv(raw_value: str) -> list[str]:
@@ -234,6 +400,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._last_poll_snapshot: tuple[Any, ...] | None = None
         self._last_lifecycle_snapshot: tuple[Any, ...] | None = None
         self._active_busy_token: dict[str, Any] | None = None
+        self._baseline_snapshot: dict[str, Any] = {}
 
     def _resolve_model_dir(self) -> str:
         """Resolve primary model directory path."""
@@ -747,6 +914,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         ):
             self.query_one(val_id, Label).display = False
         self._refresh_ui_state()
+        self._baseline_snapshot = self._capture_config_snapshot()
         consent_granted = (
             getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
             if self.settings is not None
@@ -847,12 +1015,58 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         lbl.update(message)
         lbl.display = bool(message)
 
+    def _snapshot_widget_value(self, selector: str) -> Any:
+        """Read a normalized snapshot value for a tracked persisted control."""
+        widget = self.query_one(selector)
+        if isinstance(widget, Select):
+            raw = widget.value
+            return "" if (raw is Select.BLANK or raw is None) else str(raw)
+        if isinstance(widget, Input):
+            return widget.value
+        return getattr(widget, "value", None)
+
+    def _capture_config_snapshot(
+        self, keys: tuple[str, ...] | list[str] | None = None
+    ) -> dict[str, Any]:
+        """Capture current widget values for all tracked persisted controls (or a subset)."""
+        target_keys = (
+            keys if keys is not None else tuple(_TRACKED_CONFIG_SELECTORS.keys())
+        )
+        snapshot: dict[str, Any] = {}
+        for key in target_keys:
+            selector = _TRACKED_CONFIG_SELECTORS.get(key)
+            if not selector:
+                continue
+            with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                snapshot[key] = self._snapshot_widget_value(selector)
+        return snapshot
+
+    def _has_unsaved_changes(
+        self, keys: tuple[str, ...] | list[str] | None = None
+    ) -> bool:
+        """Return True when any tracked persisted control differs from the baseline snapshot."""
+        if not self._baseline_snapshot:
+            return False
+        target_keys = (
+            list(keys) if keys is not None else list(self._baseline_snapshot.keys())
+        )
+        current = self._capture_config_snapshot(target_keys)
+        return any(
+            current.get(key) != self._baseline_snapshot[key]
+            for key in target_keys
+            if key in current and key in self._baseline_snapshot
+        )
+
     @on(Input.Submitted, "#input-gguf-path")
     @on(Input.Submitted, "#input-easyocr-dir")
     @on(Input.Submitted, "#input-whisper-cmd")
     @on(Input.Submitted, "#input-ffmpeg-path")
     @on(Button.Pressed, "#btn-save-paths")
     def action_save_model_paths(self) -> None:
+        """Validate, persist, and refresh local GGUF, EasyOCR, Whisper, and FFmpeg paths."""
+        self._save_model_paths()
+
+    def _save_model_paths(self) -> bool:
         """Validate, persist, and refresh local GGUF, EasyOCR, Whisper, and FFmpeg paths."""
         from pydantic import ValidationError
 
@@ -893,7 +1107,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             summary = f"Invalid model path setting(s): {'; '.join(errors)}"
             notify(summary, type="error")
             self.announce(summary, priority="assertive")
-            return
+            return False
 
         changed_path_fields: set[str] = set()
         if self.settings is not None:
@@ -992,9 +1206,15 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     level="warn",
                 )
 
+        if self._baseline_snapshot:
+            self._baseline_snapshot.update(
+                self._capture_config_snapshot(tuple(_PATH_FIELD_SELECTORS.keys()))
+            )
+
         msg = "Saved local model path settings."
         notify(msg, type="info")
         self.announce(msg, priority="polite")
+        return True
 
     @on(Input.Submitted, "#input-model-url")
     @on(Input.Submitted, "#input-trusted-hosts")
@@ -1168,6 +1388,13 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if self.settings is not None:
             dm._settings = self.settings
         dm.update_proxy(proxy_val)
+
+        if self._baseline_snapshot:
+            self._baseline_snapshot.update(
+                self._capture_config_snapshot(
+                    tuple(_PROVISIONING_FIELD_SELECTORS.keys())
+                )
+            )
 
         if announce_success:
             msg = "Saved provisioning settings."
@@ -1745,9 +1972,8 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             lbl_prog.update(f"Model deletion failed: {err}")
             self.announce(f"Model deletion failed: {err}", priority="assertive")
 
-    @on(Button.Pressed, "#btn-close")
-    def action_close(self) -> None:
-        """Close model management dialog and report whether runtime configuration changed."""
+    def _dismiss_modal(self) -> None:
+        """Dismiss ModelManagerModal and report whether runtime configuration changed."""
         self.announce("Closed Model Management dialog.")
         self.dismiss(
             {
@@ -1755,5 +1981,45 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "fields": sorted(self._changed_fields),
             }
         )
+
+    @on(Button.Pressed, "#btn-close")
+    def action_close(self) -> None:
+        """Close model management dialog, prompting confirmation if edits are unsaved."""
+        try:
+            active_app = self.app
+        except (RuntimeError, AttributeError, LookupError):
+            active_app = None
+
+        if not self._has_unsaved_changes() or active_app is None:
+            self._dismiss_modal()
+            return
+
+        def _on_unsaved_decision(decision: str | None) -> None:
+            if decision == "discard":
+                self._dismiss_modal()
+                return
+            if decision == "save":
+                paths_dirty = self._has_unsaved_changes(
+                    tuple(_PATH_FIELD_SELECTORS.keys())
+                )
+                provisioning_dirty = self._has_unsaved_changes(
+                    tuple(_PROVISIONING_FIELD_SELECTORS.keys())
+                )
+                paths_ok = self._save_model_paths() if paths_dirty else True
+                provisioning_ok = (
+                    self._apply_provisioning_settings(announce_success=True) is not None
+                    if provisioning_dirty
+                    else True
+                )
+                if paths_ok and provisioning_ok:
+                    self._dismiss_modal()
+                return
+            if hasattr(self, "announce"):
+                self.announce(
+                    "Returned to Model Management dialog with edits intact.",
+                    priority="polite",
+                )
+
+        active_app.push_screen(UnsavedModelManagerModal(), _on_unsaved_decision)
 
     action_cancel = action_close
