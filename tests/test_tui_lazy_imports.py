@@ -142,13 +142,19 @@ def test_is_pypdf_not_decrypted_error_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """_is_pypdf_not_decrypted_error checks loaded pypdf.errors without eager import."""
-    from app.core.extractor import _is_pypdf_not_decrypted_error
-
-    monkeypatch.delitem(sys.modules, "pypdf.errors", raising=False)
-    assert _is_pypdf_not_decrypted_error(ValueError("not pdf")) is False
-    assert "pypdf.errors" not in sys.modules
-
     import pypdf.errors
 
-    assert _is_pypdf_not_decrypted_error(pypdf.errors.FileNotDecryptedError("enc"))
+    from app.core.extractor import _is_pypdf_not_decrypted_error
+
+    loaded_pypdf_errors = pypdf.errors
+
+    with monkeypatch.context() as mp:
+        mp.delitem(sys.modules, "pypdf.errors", raising=False)
+        assert _is_pypdf_not_decrypted_error(ValueError("not pdf")) is False
+        assert "pypdf.errors" not in sys.modules
+
+    assert sys.modules.get("pypdf.errors") is loaded_pypdf_errors
+    assert _is_pypdf_not_decrypted_error(
+        loaded_pypdf_errors.FileNotDecryptedError("enc")
+    )
     assert not _is_pypdf_not_decrypted_error(ValueError("other"))
