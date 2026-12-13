@@ -595,6 +595,7 @@ class SessionSummaryRow(NamedTuple):
     step_count: int
     file_count: int
     trashed_count: int
+    completed_move_count: int = 0
 
 
 _META_SESSION_SUMMARY_QUERY = (
@@ -603,7 +604,8 @@ _META_SESSION_SUMMARY_QUERY = (
     "s.session_id, s.timestamp, s.base_dir, s.status, "
     "COALESCE(m.step_count, 0) AS step_count, "
     "COALESCE(m.file_count, 0) AS file_count, "
-    "COALESCE(m.trashed_count, 0) AS trashed_count "
+    "COALESCE(m.trashed_count, 0) AS trashed_count, "
+    "COALESCE(m.completed_move_count, 0) AS completed_move_count "
     "FROM session_summary_meta meta "
     "LEFT JOIN ("
     "SELECT rowid, session_id, timestamp, base_dir, status "
@@ -615,7 +617,8 @@ _META_SESSION_SUMMARY_QUERY = (
     "SELECT session_id, "
     "SUM(state != 'exported_to_trash') AS step_count, "
     "COUNT(DISTINCT CASE WHEN state != 'exported_to_trash' THEN src END) AS file_count, "
-    "SUM(state = 'exported_to_trash') AS trashed_count "
+    "SUM(state = 'exported_to_trash') AS trashed_count, "
+    "SUM(state IN ('done', 'verified')) AS completed_move_count "
     "FROM moves "
     "WHERE (SELECT (epoch != ?1 OR rev != ?2) FROM session_summary_meta WHERE id = 1) "
     "AND state IN ('done', 'verified', 'intent', 'exported_to_trash') "
@@ -630,13 +633,15 @@ _DIRECT_SESSION_SUMMARY_QUERY = (
     "s.session_id, s.timestamp, s.base_dir, s.status, "
     "COALESCE(m.step_count, 0) AS step_count, "
     "COALESCE(m.file_count, 0) AS file_count, "
-    "COALESCE(m.trashed_count, 0) AS trashed_count "
+    "COALESCE(m.trashed_count, 0) AS trashed_count, "
+    "COALESCE(m.completed_move_count, 0) AS completed_move_count "
     "FROM sessions s "
     "LEFT JOIN ("
     "SELECT session_id, "
     "SUM(state != 'exported_to_trash') AS step_count, "
     "COUNT(DISTINCT CASE WHEN state != 'exported_to_trash' THEN src END) AS file_count, "
-    "SUM(state = 'exported_to_trash') AS trashed_count "
+    "SUM(state = 'exported_to_trash') AS trashed_count, "
+    "SUM(state IN ('done', 'verified')) AS completed_move_count "
     "FROM moves "
     "WHERE state IN ('done', 'verified', 'intent', 'exported_to_trash') "
     "GROUP BY session_id"
@@ -737,8 +742,8 @@ def _load_session_summary_entry(
         summary_rows: tuple[SessionSummaryRow, ...] = ()
     else:
         summary_rows = tuple(
-            SessionSummaryRow(sid, ts, bdir, st, sc, fc, tc)
-            for _, _, _, sid, ts, bdir, st, sc, fc, tc in rows
+            SessionSummaryRow(sid, ts, bdir, st, sc, fc, tc, cmc)
+            for _, _, _, sid, ts, bdir, st, sc, fc, tc, cmc in rows
         )
     dict_map: dict[str | None, tuple[dict[str, Any], ...]] = {}
     if use_cache:
@@ -762,8 +767,10 @@ def _build_summary_dicts(
     rows: Iterable[tuple[Any, ...]], history_db_path: str | None
 ) -> list[dict[str, Any]]:
     extra = {"history_db_path": history_db_path} if history_db_path is not None else {}
-    return [
-        {
+    summaries: list[dict[str, Any]] = []
+    for row in rows:
+        sid, ts, bdir, st, sc, fc, tc = row[:7]
+        item: dict[str, Any] = {
             "session_id": sid,
             "timestamp": ts,
             "base_dir": bdir,
@@ -773,8 +780,10 @@ def _build_summary_dicts(
             "trashed_count": tc,
             **extra,
         }
-        for sid, ts, bdir, st, sc, fc, tc in rows
-    ]
+        if len(row) > 7:
+            item["completed_move_count"] = row[7]
+        summaries.append(item)
+    return summaries
 
 
 def session_summary_dicts(

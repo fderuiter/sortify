@@ -2333,11 +2333,11 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         base_dir: str = "",
     ):
         super().__init__()
-        if sessions is None:
-            from app.core.session_catalog import list_sessions
-
-            sessions = list_sessions()
-        self.sessions = self._filter_visible_sessions(sessions)
+        self._sessions_loading: bool = sessions is None
+        self._sessions_generation: int = 0
+        self.sessions = (
+            [] if sessions is None else self._filter_visible_sessions(sessions)
+        )
         self.filtered_sessions: list[dict[str, Any]] = list(self.sessions)
         self.selected_session_id: str | None = None
         self.has_mutations: bool = False
@@ -2509,12 +2509,74 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "Original Path",
             "Sorted Path",
         )
-        self._rebuild_sessions_table()
+        if self._sessions_loading:
+            self._update_selected_session_view(None)
+            self._sessions_generation += 1
+            self._load_sessions_worker(self._sessions_generation)
+        else:
+            self._rebuild_sessions_table()
         dt_sessions.focus()
         self.announce("Opened session history timeline and undo modal dialog.")
 
+    @work(thread=True, exclusive=True, group="history-sessions")
+    def _load_sessions_worker(self, generation: int) -> None:
+        """Load historical session summaries off the UI thread."""
+        from app.core.db_conn import DB_ERRORS
+        from app.core.session_catalog import list_sessions
+
+        loaded: list[dict[str, Any]] = []
+        error_msg: str | None = None
+        try:
+            loaded = list_sessions()
+        except (*DB_ERRORS, OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.debug("Failed to load session history in worker: %s", exc)
+            error_msg = str(exc)
+
+        if not (self.is_mounted or self.is_attached):
+            return
+        try:
+            app_obj = self.app
+        except (AppError, ScreenError, RuntimeError, LookupError):
+            return
+        if app_obj is not None and getattr(app_obj, "call_from_thread", None):
+            with contextlib.suppress(AppError, ScreenError, RuntimeError, LookupError):
+                app_obj.call_from_thread(
+                    self._apply_loaded_sessions,
+                    generation,
+                    loaded,
+                    error_msg,
+                )
+
+    def _apply_loaded_sessions(
+        self,
+        generation: int,
+        loaded_sessions: list[dict[str, Any]],
+        error_msg: str | None = None,
+    ) -> None:
+        """Apply asynchronously loaded session summaries on the UI thread."""
+        if (
+            not (self.is_mounted and self.is_attached)
+            or generation != self._sessions_generation
+        ):
+            return
+        self._sessions_loading = False
+        if error_msg is not None:
+            with contextlib.suppress(QueryError, AppError, ScreenError):
+                self.query_one("#lbl-session-details", Label).update(
+                    f"Failed to load session history: {error_msg}"
+                )
+            self.announce(f"Failed to load session history: {error_msg}")
+            return
+        self.sessions = self._filter_visible_sessions(loaded_sessions)
+        self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
+        if self._search_query:
+            self._execute_move_search(self._search_query)
+
     def on_unmount(self) -> None:
         """Cancel any pending debounced search timer and clear cached moves on unmount."""
+        self._sessions_generation += 1
+        self._search_generation += 1
+        self._moves_generation += 1
         timer = self._search_debounce_timer
         if timer is not None:
             timer.stop()
@@ -2743,7 +2805,10 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         matches_by_session: dict[str, list[dict[str, Any]]],
     ) -> None:
         """Apply background move search results on the UI thread."""
-        if not self.is_mounted or generation != self._search_generation:
+        if (
+            not (self.is_mounted and self.is_attached)
+            or generation != self._search_generation
+        ):
             return
         self._search_matches_by_session = matches_by_session
         self._rebuild_sessions_table(preferred_sid=self.selected_session_id)
@@ -2771,6 +2836,22 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if curr in (f"{default_stem}.csv", f"{default_stem}.json"):
                 inp_path.value = f"{default_stem}.{fmt_val}"
 
+    @staticmethod
+    def _is_session_undoable_summary(session_entry: dict[str, Any] | None) -> bool:
+        """Evaluate undo eligibility purely from in-memory session summary fields."""
+        if not session_entry or not isinstance(session_entry, dict):
+            return False
+        if not session_entry.get("session_id"):
+            return False
+        from app.core.session_catalog import UNDOABLE_SESSION_STATUSES
+
+        status = str(session_entry.get("status") or "").strip().lower()
+        if status not in UNDOABLE_SESSION_STATUSES:
+            return False
+        if status == "completed" and int(session_entry.get("trashed_count") or 0) > 0:
+            return True
+        return int(session_entry.get("step_count") or 0) > 0
+
     def _update_selected_session_view(self, session_val: Any) -> None:
         """Update session details label, undo button state, and read-only move detail table."""
         try:
@@ -2780,7 +2861,9 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             return
 
         if not session_val or session_val in ("none", "all"):
-            if self._search_query:
+            if self._sessions_loading:
+                lbl_details.update("Loading session history...")
+            elif self._search_query:
                 lbl_details.update(
                     f"No sessions matched search '{self._search_query}'."
                 )
@@ -2818,10 +2901,8 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
         lbl_details.update(details_str)
 
-        from app.core.session_catalog import can_undo_session
-
         status_lower = status.lower()
-        if not can_undo_session(target):
+        if not self._is_session_undoable_summary(target):
             btn_rollback.disabled = True
             if status_lower == "rolled_back":
                 btn_rollback.tooltip = "Session has already been undone"
@@ -2892,7 +2973,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         moves: list[dict[str, Any]],
     ) -> None:
         """Apply loaded move rows on the UI thread, discarding stale worker responses."""
-        if not self.is_mounted:
+        if not (self.is_mounted and self.is_attached):
             return
         self._session_moves_cache[session_id] = list(moves)
         if (
@@ -3024,8 +3105,6 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Button.Pressed, "#btn-rollback-session")
     def action_rollback_session(self) -> None:
         """Prompt confirmation and initiate asynchronous session undo."""
-        from app.core.session_catalog import can_undo_session
-
         session_val = self.selected_session_id
         if not session_val or session_val in ("none", "all"):
             self.announce("Please select a specific session to undo.")
@@ -3033,7 +3112,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         target_sess = self._find_session(session_val)
 
-        if not target_sess or not can_undo_session(target_sess):
+        if not target_sess or not self._is_session_undoable_summary(target_sess):
             status_lower = (
                 str(target_sess.get("status") or "").strip().lower()
                 if target_sess
@@ -3093,7 +3172,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             handle_confirm_result,
         )
 
-    @work(thread=True)
+    @work(thread=True, exclusive=True, group="history-rollback")
     def run_rollback_worker(
         self,
         session_id: str,
@@ -3106,6 +3185,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         app_obj = getattr(self, "app", None)
         try:
             from app.core.pipeline import SortPipeline
+            from app.core.session_catalog import list_sessions
 
             effective_allow_missing = bool(allow_missing or ignore_missing)
             app_session = getattr(app_obj, "app_session", None)
@@ -3146,22 +3226,38 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 if undo_result.rollback_completed
                 else int(undo_result.summary.get("missing_count") or 0)
             )
+            refreshed_sessions = list_sessions()
 
+            if not (self.is_mounted or self.is_attached):
+                return
             if app_obj and getattr(app_obj, "call_from_thread", None):
-                app_obj.call_from_thread(
-                    self._on_rollback_success,
+                with contextlib.suppress(
+                    AppError, ScreenError, RuntimeError, LookupError
+                ):
+                    app_obj.call_from_thread(
+                        self._on_rollback_success,
+                        session_id,
+                        restored_count,
+                        trashed_remaining,
+                        missing_count,
+                        refreshed_sessions,
+                    )
+            else:
+                self._on_rollback_success(
                     session_id,
                     restored_count,
                     trashed_remaining,
                     missing_count,
-                )
-            else:
-                self._on_rollback_success(
-                    session_id, restored_count, trashed_remaining, missing_count
+                    refreshed_sessions,
                 )
         except Exception as err:
+            if not (self.is_mounted or self.is_attached):
+                return
             if app_obj and getattr(app_obj, "call_from_thread", None):
-                app_obj.call_from_thread(self._on_rollback_failure, session_id, err)
+                with contextlib.suppress(
+                    AppError, ScreenError, RuntimeError, LookupError
+                ):
+                    app_obj.call_from_thread(self._on_rollback_failure, session_id, err)
             else:
                 self._on_rollback_failure(session_id, err)
         finally:
@@ -3173,11 +3269,13 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
         restored_count: int,
         trashed_remaining: int = 0,
         missing_count: int = 0,
+        refreshed_sessions: list[dict[str, Any]] | None = None,
     ) -> None:
         """Handle successful session rollback completion on main thread."""
         self._rollback_in_progress = False
+        if not (self.is_mounted and self.is_attached):
+            return
         from app.core.plan_format import format_session_rollback_outcome
-        from app.core.session_catalog import list_sessions
 
         prev_sess = self._find_session(session_id)
         prev_status = (
@@ -3186,7 +3284,8 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
             else None
         )
 
-        self.sessions = self._filter_visible_sessions(list_sessions())
+        if refreshed_sessions is not None:
+            self.sessions = self._filter_visible_sessions(refreshed_sessions)
         self._session_moves_cache.pop(session_id, None)
 
         new_sess = self._find_session(session_id)
@@ -3244,6 +3343,8 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def _on_rollback_failure(self, session_id: str, err: Exception) -> None:
         """Handle session undo failure on main thread."""
         self._rollback_in_progress = False
+        if not (self.is_mounted and self.is_attached):
+            return
         lbl_status = self.query_one("#lbl-rollback-status", Label)
         lbl_status.update(f"❌ Undo failed: {err}")
 
