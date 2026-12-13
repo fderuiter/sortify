@@ -957,3 +957,211 @@ rules:
             )
 
     asyncio.run(_test())
+
+
+def test_wizard_proxy_reveal_toggle_switches_masking_and_label(tmp_path):
+    """Verify #btn-wizard-toggle-proxy toggles #input-wizard-proxy password masking and button label."""
+    from textual.widgets import Button, Collapsible, Input
+
+    async def _test():
+        ws = tmp_path / "toggle_proxy_ws"
+        ws.mkdir()
+        raw_proxy = "http://alice:proxy-pass@proxy.example.com:8080"
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.PROXY = raw_proxy
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            adv = modal.query_one("#wizard-advanced-options-collapsible", Collapsible)
+            adv.collapsed = False
+            await pilot.pause(0.05)
+
+            inp_proxy = modal.query_one("#input-wizard-proxy", Input)
+            btn_toggle = modal.query_one("#btn-wizard-toggle-proxy", Button)
+            assert inp_proxy.password is True
+            assert str(btn_toggle.label) == "Show"
+
+            btn_toggle.press()
+            await pilot.pause(0.05)
+            assert inp_proxy.password is False
+            assert str(btn_toggle.label) == "Hide"
+            assert inp_proxy.value == raw_proxy
+
+            btn_toggle.press()
+            await pilot.pause(0.05)
+            assert inp_proxy.password is True
+            assert str(btn_toggle.label) == "Show"
+
+    asyncio.run(_test())
+
+
+def test_wizard_rejects_malformed_proxy_inline_without_echoing_credentials(tmp_path):
+    """Verify malformed proxy URLs block Finish, expand Advanced Setup, focus proxy input, and hide credentials."""
+    from unittest.mock import patch
+
+    from textual.widgets import Button, Collapsible, Input, Label, Static, Switch
+
+    async def _test():
+        ws = tmp_path / "bad_proxy_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.PROXY = "http://good.proxy.local:8080"
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            bad_proxy = "ftp://bob:topsecretpw@proxy.example.com:8080"
+            modal.query_one("#input-dir", Input).value = str(ws)
+            modal.query_one("#switch-consent", Switch).value = False
+            modal.query_one("#input-wizard-proxy", Input).value = bad_proxy
+            await pilot.pause(0.05)
+
+            with patch.object(app, "action_scan_directory") as mock_scan:
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+
+            assert isinstance(app.screen, WizardModal)
+            mock_scan.assert_not_called()
+            assert settings.PROXY == "http://good.proxy.local:8080"
+
+            adv = modal.query_one("#wizard-advanced-options-collapsible", Collapsible)
+            assert adv.collapsed is False
+
+            proxy_err = str(modal.query_one("#lbl-wizard-proxy-error", Label).render())
+            banner_err = str(modal.query_one("#lbl-error", Static).render())
+            assert "HTTP or HTTPS" in proxy_err
+            assert "HTTP or HTTPS" in banner_err
+            assert "bob" not in proxy_err
+            assert "topsecretpw" not in proxy_err
+            assert "bob" not in banner_err
+            assert "topsecretpw" not in banner_err
+            assert app.focused is modal.query_one("#input-wizard-proxy", Input)
+
+            # Editing the proxy input clears both inline and general error banners
+            modal.query_one(
+                "#input-wizard-proxy", Input
+            ).value = "http://fixed.proxy.local:3128"
+            await pilot.pause(0.05)
+            assert str(modal.query_one("#lbl-wizard-proxy-error", Label).render()) == ""
+            assert str(modal.query_one("#lbl-error", Static).render()) == ""
+
+    asyncio.run(_test())
+
+
+def test_wizard_decryption_failed_proxy_expands_warns_and_blocks_finish(tmp_path):
+    """Verify <DECRYPTION_FAILED> proxy expands Advanced Setup on open and blocks Finish until cleared/replaced."""
+    from unittest.mock import patch
+
+    from textual.widgets import Button, Collapsible, Input, Label, Switch
+
+    async def _test():
+        ws = tmp_path / "decrypt_fail_proxy_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings.PROXY = "<DECRYPTION_FAILED>"
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            adv = modal.query_one("#wizard-advanced-options-collapsible", Collapsible)
+            assert adv.collapsed is False
+            initial_err = str(
+                modal.query_one("#lbl-wizard-proxy-error", Label).render()
+            )
+            assert "failed decryption" in initial_err.lower()
+
+            modal.query_one("#input-dir", Input).value = str(ws)
+            modal.query_one("#switch-consent", Switch).value = False
+            await pilot.pause(0.05)
+
+            with patch.object(app, "action_scan_directory") as mock_scan:
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+
+            assert isinstance(app.screen, WizardModal)
+            mock_scan.assert_not_called()
+            assert app.focused is modal.query_one("#input-wizard-proxy", Input)
+            assert settings.PROXY == "<DECRYPTION_FAILED>"
+
+            # Clearing the broken proxy allows Finish to succeed
+            modal.query_one("#input-wizard-proxy", Input).value = ""
+            await pilot.pause(0.05)
+            with patch.object(app, "action_scan_directory") as mock_scan2:
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+
+            assert not isinstance(app.screen, WizardModal)
+            mock_scan2.assert_called_once()
+            assert settings.PROXY == ""
+
+    asyncio.run(_test())
+
+
+def test_wizard_finish_verifies_download_opener_after_update_proxy(tmp_path):
+    """Verify WizardModal.action_finish calls dm.get_opener() after dm.update_proxy and surfaces NetworkError."""
+    from unittest.mock import MagicMock, patch
+
+    from textual.widgets import Button, Input, Switch
+
+    from app.core.downloader import NetworkError
+
+    async def _test():
+        ws = tmp_path / "opener_check_ws"
+        ws.mkdir()
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        app = AutoSorterTUI(settings=settings, base_dir=str(ws), skip_wizard=True)
+
+        fake_dm = MagicMock()
+        fake_dm.state = {"is_downloading": False}
+        fake_dm.get_opener.side_effect = NetworkError(
+            "Invalid proxy configuration: simulated opener failure"
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = WizardModal(settings, current_dir=str(ws))
+            app.push_screen(modal)
+            await pilot.pause(0.05)
+
+            modal.query_one("#input-dir", Input).value = str(ws)
+            modal.query_one("#switch-consent", Switch).value = True
+            modal.query_one(
+                "#input-wizard-proxy", Input
+            ).value = "http://proxy.example.com:8080"
+            await pilot.pause(0.05)
+
+            with (
+                patch(
+                    "app.core.downloader.is_onnxruntime_available", return_value=True
+                ),
+                patch(
+                    "app.core.downloader.DownloadManager.get_instance",
+                    return_value=fake_dm,
+                ),
+                patch("app.ui.notifications.notify") as mock_notify,
+                patch.object(app, "action_scan_directory"),
+            ):
+                modal.query_one("#btn-finish", Button).press()
+                await pilot.pause(0.1)
+
+            fake_dm.update_proxy.assert_called_once_with(
+                "http://proxy.example.com:8080"
+            )
+            fake_dm.get_opener.assert_called_once_with()
+            fake_dm.start_download.assert_not_called()
+            assert any(
+                call.kwargs.get("type") == "warning"
+                and "simulated opener failure" in str(call.args[0])
+                for call in mock_notify.call_args_list
+            )
+
+    asyncio.run(_test())

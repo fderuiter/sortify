@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "a735a86664c8aa7056023158564c87634da8e502701665dc94a6107c6e72c4dc"
+    "checksum": "7c1a872a9400f2d6866b1790a7e713f6a5e4ba10b4d185509fc0db03bc770213"
   },
   "classes": [],
   "functions": [
@@ -198,6 +198,19 @@
       "name": "uninstall",
       "parameters": [],
       "returns": "None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "validate_proxy_url",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "proxy_val"
+        }
+      ],
+      "returns": "str"
     }
   ]
 }

@@ -1359,3 +1359,79 @@ def test_download_manager_on_proxy_changed_redacts_log(caplog):
     assert "alice" not in caplog.text
     assert "proxy-pass" not in caplog.text
     assert dm._proxy == raw_proxy
+
+
+def test_settings_proxy_validator_accepts_valid_empty_sentinel_and_ciphertext():
+    """Verify Settings.PROXY allows empty strings, valid HTTP/HTTPS URLs, sentinel, and enc: ciphertext."""
+    assert Settings(PROXY="").PROXY == ""
+    assert Settings(PROXY="   ").PROXY == ""
+    assert Settings(PROXY="<DECRYPTION_FAILED>").PROXY == "<DECRYPTION_FAILED>"
+    assert (
+        Settings(PROXY="enc:v1:ciphertextpayload").PROXY == "enc:v1:ciphertextpayload"
+    )
+    assert (
+        Settings(PROXY="  http://proxy.example.com:8080  ").PROXY
+        == "http://proxy.example.com:8080"
+    )
+    assert (
+        Settings(PROXY="https://user:secret@proxy.example.com:3128").PROXY
+        == "https://user:secret@proxy.example.com:3128"
+    )
+
+
+def test_settings_proxy_validator_rejects_malformed_urls_without_echoing_credentials(
+    tmp_path,
+):
+    """Verify Settings.PROXY rejects malformed proxy URLs without leaking embedded credentials."""
+    bad_proxies = [
+        ("ftp://alice:my-secret-pw@proxy.example.com:8080", "HTTP or HTTPS"),
+        ("http://alice:my-secret-pw@proxy.example.com:99999", "port is invalid"),
+        ("http://alice:my-secret-pw@:8080", "hostname is missing"),
+        ("not-a-proxy-url", "HTTP or HTTPS"),
+    ]
+    for bad_proxy, expected_fragment in bad_proxies:
+        with pytest.raises(ValidationError) as exc_info:
+            Settings(PROXY=bad_proxy)
+        err_msg = exc_info.value.errors()[0]["msg"]
+        assert expected_fragment in err_msg
+        assert "my-secret-pw" not in err_msg
+        assert "alice" not in err_msg
+
+    # Runtime assignment via AppSettings also rejects invalid values and preserves prior state
+    app_settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    try:
+        app_settings.PROXY = "http://valid.proxy.local:8080"
+        with pytest.raises(ValidationError) as exc_rt:
+            app_settings.PROXY = "socks5://bob:topsecret@proxy.example.com:1080"
+        err_rt_msg = exc_rt.value.errors()[0]["msg"]
+        assert "topsecret" not in err_rt_msg
+        assert "bob" not in err_rt_msg
+        assert app_settings.PROXY == "http://valid.proxy.local:8080"
+    finally:
+        if app_settings._save_timer:
+            app_settings._save_timer.cancel()
+
+
+def test_network_guard_validate_proxy_url_and_build_opener_reexport():
+    """Verify validate_proxy_url is shared across network_guard and models.py and enforced by _build_proxy_opener."""
+    from app.core.downloader import NetworkError
+    from app.core.network_guard import _build_proxy_opener, validate_proxy_url
+    from app.ui.modals.models import _validate_proxy_url
+
+    assert _validate_proxy_url is validate_proxy_url
+    assert validate_proxy_url("") == ""
+    assert (
+        validate_proxy_url("http://proxy.example.com:8080")
+        == "http://proxy.example.com:8080"
+    )
+
+    with pytest.raises(ValueError, match="failed decryption"):
+        validate_proxy_url("<DECRYPTION_FAILED>")
+
+    with pytest.raises(NetworkError) as exc_info:
+        _build_proxy_opener(
+            "ftp://user:hiddenpass@proxy.example.com:21", error_cls=NetworkError
+        )
+    assert "Invalid proxy configuration" in str(exc_info.value)
+    assert "hiddenpass" not in str(exc_info.value)
+    assert "user" not in str(exc_info.value)

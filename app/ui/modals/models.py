@@ -19,6 +19,7 @@ from textual.widgets import (
     Switch,
 )
 
+from app.core.network_guard import validate_proxy_url as _validate_proxy_url
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.notifications import TROUBLESHOOTING_URL
@@ -61,31 +62,6 @@ def _validate_trusted_host_token(token: str) -> str:
         _validate_url(probe_url, trusted_hosts=[cleaned])
     except DownloadError as exc:
         raise ValueError(str(exc)) from exc
-    return cleaned
-
-
-def _validate_proxy_url(proxy_val: str) -> str:
-    """Validate an optional HTTP/HTTPS proxy URL without exposing credentials in errors."""
-    cleaned = proxy_val.strip()
-    if not cleaned:
-        return ""
-    if "<DECRYPTION_FAILED>" in cleaned:
-        raise ValueError(
-            "Proxy setting failed decryption; re-enter or clear the proxy URL."
-        )
-    try:
-        parsed = urllib.parse.urlsplit(cleaned)
-    except ValueError as exc:
-        raise ValueError("Invalid proxy URL format.") from exc
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        raise ValueError("Proxy URL must use an HTTP or HTTPS scheme.")
-    if not parsed.hostname or not parsed.hostname.strip():
-        raise ValueError("Proxy URL hostname is missing or empty.")
-    try:
-        _ = parsed.port
-    except ValueError as exc:
-        raise ValueError("Proxy URL port is invalid.") from exc
     return cleaned
 
 

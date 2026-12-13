@@ -1158,6 +1158,23 @@ class Settings(BaseSettings):
             )
         return self
 
+    @field_validator("PROXY")
+    @classmethod
+    def validate_proxy(cls, v: str) -> str:
+        """Validate cleartext proxy URLs while preserving empty, sentinel, and encrypted values."""
+        if not isinstance(v, str):
+            raise ValueError("PROXY must be a string.")
+        cleaned = v.strip()
+        if (
+            not cleaned
+            or cleaned == "<DECRYPTION_FAILED>"
+            or cleaned.startswith("enc:")
+        ):
+            return cleaned
+        from app.core.network_guard import validate_proxy_url
+
+        return validate_proxy_url(cleaned)
+
     @field_validator("CONFLICT_POLICY")
     @classmethod
     def validate_conflict_policy(cls, v: str) -> str:
