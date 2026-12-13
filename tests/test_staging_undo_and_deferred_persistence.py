@@ -850,3 +850,323 @@ def test_rename_modal_scrollable_batch_preview_and_collision_highlighting(
             await pilot.pause()
 
     asyncio.run(_run())
+
+
+def test_staging_shortcuts_redo_reset_footer_and_status_badge(tmp_path: Path) -> None:
+    """Ctrl+Z footer label, status bar redo count, Ctrl+Shift+Z / Ctrl+Alt+Z redo, and Ctrl+Alt+R reset work end-to-end."""
+    ws = tmp_path / "ws_staging_shortcuts"
+    ws.mkdir()
+    f1 = ws / "inv_01.txt"
+    f2 = ws / "notes_01.txt"
+    f1.write_text("Acme invoice billing", encoding="utf-8")
+    f2.write_text("Personal family notes", encoding="utf-8")
+
+    settings = _make_settings(
+        tmp_path,
+        KEYWORD_RULES={"invoice": "Invoices", "notes": "Notes"},
+    )
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        try:
+            async with app.run_test(size=(120, 36)) as pilot:
+                app.action_scan_directory()
+                await _wait_for_idle(app, pilot)
+                tree = app.query_one("#plan-tree", VimTree)
+                tree.focus()
+                await pilot.pause()
+
+                # Initially Ctrl+Z advertises Undo Sort and Ctrl+Y belongs to open_history
+                assert app.screen.active_bindings["ctrl+z"].binding.description == (
+                    "Undo Sort"
+                )
+                assert app.screen.active_bindings["ctrl+y"].binding.action == (
+                    "open_history"
+                )
+
+                # Stage Edit 1: lock inv_01.txt
+                inv_node = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "inv_01.txt"
+                    ),
+                )
+                assert inv_node is not None
+                tree.select_node(inv_node)
+                tree.move_cursor(inv_node)
+                app.active_tree_node = inv_node
+                app.action_toggle_lock()
+                await pilot.pause()
+
+                # Stage Edit 2: exclude notes_01.txt
+                notes_node = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "notes_01.txt"
+                    ),
+                )
+                assert notes_node is not None
+                tree.select_node(notes_node)
+                tree.move_cursor(notes_node)
+                app.active_tree_node = notes_node
+                app.action_exclude_selected()
+                await pilot.pause()
+
+                assert app._staging_history.undo_count == 2
+                assert app.screen.active_bindings["ctrl+z"].binding.description == (
+                    "Undo Edit"
+                )
+                status_text = str(app.query_one("#status-bar", Static).render())
+                assert "[Staged: 2 edits]" in status_text
+
+                # Undo once with Ctrl+Z -> [Staged: 1 edit | Redo: 1], footer remains Undo Edit
+                tree.focus()
+                await pilot.press("ctrl+z")
+                await pilot.pause()
+                assert app._staging_history.undo_count == 1
+                assert app._staging_history.redo_count == 1
+                assert app.screen.active_bindings["ctrl+z"].binding.description == (
+                    "Undo Edit"
+                )
+                status_text = str(app.query_one("#status-bar", Static).render())
+                assert "[Staged: 1 edit | Redo: 1]" in status_text
+
+                # Redo with Ctrl+Shift+Z -> back to 2 staged edits, redo cleared
+                await pilot.press("ctrl+shift+z")
+                await pilot.pause()
+                assert app._staging_history.undo_count == 2
+                assert app._staging_history.redo_count == 0
+                status_text = str(app.query_one("#status-bar", Static).render())
+                assert "[Staged: 2 edits]" in status_text
+                assert "Redo:" not in status_text
+
+                # Undo both edits -> undo_count == 0, redo_count == 2, footer reverts to Undo Sort, badge shows [Redo: 2]
+                await pilot.press("ctrl+z")
+                await pilot.pause()
+                await pilot.press("ctrl+z")
+                await pilot.pause()
+                assert app._staging_history.undo_count == 0
+                assert app._staging_history.redo_count == 2
+                assert app.screen.active_bindings["ctrl+z"].binding.description == (
+                    "Undo Sort"
+                )
+                status_text = str(app.query_one("#status-bar", Static).render())
+                assert "[Redo: 2]" in status_text
+                assert "[Staged:" not in status_text
+
+                # While text search input is focused, Ctrl+Alt+Z and Ctrl+Alt+R are ignored
+                search_inp = app.query_one("#tree-search-input", Input)
+                search_inp.focus()
+                await pilot.pause()
+                await pilot.press("ctrl+alt+z")
+                await pilot.pause()
+                assert app._staging_history.undo_count == 0
+                assert app._staging_history.redo_count == 2
+                await pilot.press("ctrl+alt+r")
+                await pilot.pause()
+                assert not isinstance(app.screen, UnsavedWorkspaceSwitchModal)
+
+                # Refocus tree -> Ctrl+Alt+Z fallback redoes the edit and switches footer back to Undo Edit
+                tree.focus()
+                await pilot.pause()
+                await pilot.press("ctrl+alt+z")
+                await pilot.pause()
+                assert app._staging_history.undo_count == 1
+                assert app._staging_history.redo_count == 1
+                assert app.screen.active_bindings["ctrl+z"].binding.description == (
+                    "Undo Edit"
+                )
+                status_text = str(app.query_one("#status-bar", Static).render())
+                assert "[Staged: 1 edit | Redo: 1]" in status_text
+
+                # Ctrl+Alt+R opens reset confirmation modal with action-specific Escape label
+                await pilot.press("ctrl+alt+r")
+                await pilot.pause()
+                assert isinstance(app.screen, UnsavedWorkspaceSwitchModal)
+                assert app.screen.active_bindings["escape"].binding.description == (
+                    "Cancel reset"
+                )
+                await pilot.click("#btn-confirm-switch")
+                await _wait_for_idle(app, pilot)
+                assert app._staging_history.undo_count == 0
+                assert app._staging_history.redo_count == 0
+                assert app.screen.active_bindings["ctrl+z"].binding.description == (
+                    "Undo Sort"
+                )
+                status_text = str(app.query_one("#status-bar", Static).render())
+                assert "[Staged:" not in status_text
+                assert "[Redo:" not in status_text
+        finally:
+            if app.app_session is not None:
+                app.app_session.close()
+
+    asyncio.run(_run())
+
+
+def test_cheat_sheet_lists_staging_undo_redo_and_reset(tmp_path: Path) -> None:
+    """ShortcutCheatSheetModal lists undo_plan_edit, redo_plan_edit, and reset_plan_edits under Navigation & Tree Controls."""
+    from app.ui.command_registry import build_cheat_sheet_sections
+    from app.ui.modals.help import ShortcutCheatSheetModal
+
+    sections_by_title = dict(build_cheat_sheet_sections())
+    nav_entries = sections_by_title["Navigation & Tree Controls"]
+    nav_shortcuts = {entry.shortcut for entry in nav_entries}
+    assert "Ctrl+Z" in nav_shortcuts
+    assert "Ctrl+Shift+Z / Ctrl+Alt+Z" in nav_shortcuts
+    assert "Ctrl+Alt+R" in nav_shortcuts
+
+    ws = tmp_path / "ws_cheat_sheet_staging"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.action_open_cheat_sheet()
+            await pilot.pause()
+            assert isinstance(app.screen, ShortcutCheatSheetModal)
+            rows = [str(lbl.render()) for lbl in app.screen.query(".shortcut-row")]
+            assert any(
+                "Ctrl+Z" in row and "Undo latest staged plan edit" in row
+                for row in rows
+            )
+            assert any(
+                "Ctrl+Shift+Z / Ctrl+Alt+Z" in row and "Redo" in row for row in rows
+            )
+            assert any("Ctrl+Alt+R" in row and "Discard" in row for row in rows)
+
+    asyncio.run(_run())
+
+
+def test_unsaved_workspace_switch_modal_context_specific_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UnsavedWorkspaceSwitchModal keeps workspace-switch defaults and accepts action-specific Escape labels & announcements."""
+    ws = tmp_path / "ws_modal_copy"
+    ws.mkdir()
+    f1 = ws / "doc.txt"
+    f1.write_text("sample doc", encoding="utf-8")
+    settings = _make_settings(tmp_path)
+
+    def _capture_announcements(target: Any, bucket: list[str]) -> None:
+        def _record(
+            message: str,
+            priority: str = "polite",
+            help_url: str | None = None,
+        ) -> str:
+            bucket.append(message)
+            return message
+
+        monkeypatch.setattr(target, "announce", _record)
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        app.plan = {
+            "Docs": {
+                "doc.txt": {
+                    "__type__": "file",
+                    "source_path": "doc.txt",
+                    "filepath": str(f1),
+                    "target_filename": "doc.txt",
+                    "folder": "Docs",
+                    "is_checked": False,
+                    "is_excluded": False,
+                }
+            }
+        }
+        async with app.run_test(size=(120, 36)) as pilot:
+            app.rebuild_tree(run_validation=False)
+            await pilot.pause()
+            tree = app.query_one("#plan-tree", Tree)
+            node = _find_node(
+                tree.root,
+                lambda n: isinstance(n.data, dict) and n.data.get("key") == "doc.txt",
+            )
+            assert node is not None
+            tree.select_node(node)
+            tree.move_cursor(node)
+            app.active_tree_node = node
+
+            # 1. Default workspace-switch modal remains backward compatible
+            default_announcements: list[str] = []
+            default_modal = UnsavedWorkspaceSwitchModal(
+                new_sources=[str(tmp_path / "other")],
+                modification_summary="1 staged edit",
+            )
+            _capture_announcements(default_modal, default_announcements)
+            app.push_screen(default_modal)
+            await pilot.pause()
+            assert default_modal.active_bindings["escape"].binding.description == (
+                "Keep current workspace"
+            )
+            assert any("switching workspaces" in m for m in default_announcements)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert any("Cancelled workspace switch" in m for m in default_announcements)
+
+            # Stage an edit so reset, quit, and profile switch open confirmation modals
+            app.action_exclude_selected()
+            await pilot.pause()
+
+            # 2. Reset modal copy
+            app.action_reset_plan_edits()
+            await pilot.pause()
+            reset_modal = app.screen
+            assert isinstance(reset_modal, UnsavedWorkspaceSwitchModal)
+            assert reset_modal.active_bindings["escape"].binding.description == (
+                "Cancel reset"
+            )
+            assert "resetting all staged plan edits" in reset_modal.mount_announcement
+            assert "resetting all staged plan edits" in reset_modal.confirm_announcement
+            assert "Cancelled resetting plan edits" in reset_modal.cancel_announcement
+            reset_announcements: list[str] = []
+            _capture_announcements(reset_modal, reset_announcements)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert any(
+                "Cancelled resetting plan edits" in m for m in reset_announcements
+            )
+
+            # 3. Quit modal copy
+            await app.action_quit()
+            await pilot.pause()
+            quit_modal = app.screen
+            assert isinstance(quit_modal, UnsavedWorkspaceSwitchModal)
+            assert quit_modal.active_bindings["escape"].binding.description == (
+                "Stay in app"
+            )
+            assert "before quitting" in quit_modal.mount_announcement
+            assert "quitting" in quit_modal.confirm_announcement
+            assert "Cancelled quit" in quit_modal.cancel_announcement
+            quit_announcements: list[str] = []
+            _capture_announcements(quit_modal, quit_announcements)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert any("Cancelled quit" in m for m in quit_announcements)
+
+            # 4. Profile switch modal copy
+            from app.ui.modals.profile import ProfileSwitcherModal
+
+            other_profile = tmp_path / "work_profile.json"
+            other_profile.write_text("{}", encoding="utf-8")
+            app.action_switch_profile()
+            await pilot.pause()
+            assert isinstance(app.screen, ProfileSwitcherModal)
+            app.screen.dismiss(str(other_profile))
+            await pilot.pause()
+            profile_modal = app.screen
+            assert isinstance(profile_modal, UnsavedWorkspaceSwitchModal)
+            assert profile_modal.active_bindings["escape"].binding.description == (
+                "Keep current profile"
+            )
+            assert "switching to profile" in profile_modal.mount_announcement
+            assert "switching to profile" in profile_modal.confirm_announcement
+            assert "Cancelled profile switch" in profile_modal.cancel_announcement
+            profile_announcements: list[str] = []
+            _capture_announcements(profile_modal, profile_announcements)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert any("Cancelled profile switch" in m for m in profile_announcements)
+
+    asyncio.run(_run())

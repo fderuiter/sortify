@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -1850,13 +1851,42 @@ class AutoSorterTUI(
         except Exception:
             pass
 
+    def _sync_ctrl_z_binding_description(self) -> None:
+        """Keep the active Ctrl+Z footer label aligned with staging undo availability."""
+        history = getattr(self, "_staging_history", None)
+        can_undo = bool(
+            history is not None and hasattr(history, "can_undo") and history.can_undo()
+        )
+        desired = "Undo Edit" if can_undo else "Undo Sort"
+        bindings_map = getattr(self, "_bindings", None)
+        if bindings_map is None:
+            return
+        existing = bindings_map.key_to_bindings.get("ctrl+z")
+        if not existing:
+            return
+        updated = [
+            replace(binding, description=desired)
+            if binding.action == "undo_last_sort" and binding.description != desired
+            else binding
+            for binding in existing
+        ]
+        if updated != existing:
+            bindings_map.key_to_bindings["ctrl+z"] = updated
+
+    def refresh_bindings(self) -> None:
+        """Refresh active bindings after synchronizing dynamic footer descriptions."""
+        self._sync_ctrl_z_binding_description()
+        super().refresh_bindings()
+
     def _get_staged_edits_status_badge(self) -> str:
-        """Return visual status badge when unexecuted staged plan edits are pending."""
+        """Return visual status badge for staged plan edits and redo availability."""
         history = getattr(self, "_staging_history", None)
         undo_count = int(getattr(history, "undo_count", 0) or 0)
+        redo_count = int(getattr(history, "redo_count", 0) or 0)
+        redo_suffix = f" | Redo: {redo_count}" if redo_count > 0 else ""
         if undo_count > 0:
             word = "edit" if undo_count == 1 else "edits"
-            return f"[Staged: {undo_count} {word}]"
+            return f"[Staged: {undo_count} {word}{redo_suffix}]"
         pending = getattr(self, "_pending_persistence", None)
         has_pending = bool(
             (
@@ -1868,7 +1898,9 @@ class AutoSorterTUI(
             or getattr(self, "_manual_empty_folders", None)
         )
         if has_pending:
-            return "[Staged: pending]"
+            return f"[Staged: pending{redo_suffix}]"
+        if redo_count > 0:
+            return f"[Redo: {redo_count}]"
         return ""
 
     def update_status(self, text: str | None = None) -> None:
@@ -1890,6 +1922,7 @@ class AutoSorterTUI(
                 clean_text = re.sub(r"^\[Quarantine:[^\]]+\]\s*", "", clean_text)
                 clean_text = re.sub(r"^\[Depth[^\]]*\]\s*", "", clean_text)
                 clean_text = re.sub(r"^\[Staged:[^\]]+\]\s*", "", clean_text)
+                clean_text = re.sub(r"^\[Redo:[^\]]+\]\s*", "", clean_text)
                 self._current_status_text = clean_text
             elif not hasattr(self, "_current_status_text"):
                 self._current_status_text = (
@@ -1978,6 +2011,8 @@ class AutoSorterTUI(
         if pending is not None and hasattr(pending, "clear"):
             pending.clear()
         self.update_status()
+        with contextlib.suppress(RuntimeError, LookupError):
+            self.refresh_bindings()
 
     def _has_pending_staged_edits(self) -> bool:
         """Return True when unexecuted staged plan edits or deferred updates exist."""
@@ -2349,6 +2384,18 @@ class AutoSorterTUI(
                     UnsavedWorkspaceSwitchModal(
                         new_sources=[f"profile '{target_label}'"],
                         modification_summary=summary,
+                        escape_label="Keep current profile",
+                        mount_announcement=(
+                            "Unsaved manual plan modifications detected. "
+                            f"Confirm before switching to profile '{target_label}'."
+                        ),
+                        confirm_announcement=(
+                            "Confirmed discarding unsaved plan edits and "
+                            f"switching to profile '{target_label}'."
+                        ),
+                        cancel_announcement=(
+                            "Cancelled profile switch; kept unsaved plan edits."
+                        ),
                     ),
                     _on_confirm_switch,
                 )
@@ -3378,6 +3425,8 @@ class AutoSorterTUI(
         self._suppress_next_highlight_announce = True
         self.rebuild_tree(run_validation=True)
         self.update_status(msg)
+        with contextlib.suppress(RuntimeError, LookupError):
+            self.refresh_bindings()
         self.announce(msg)
 
     def action_redo_plan_edit(self) -> None:
@@ -3394,6 +3443,8 @@ class AutoSorterTUI(
         self._suppress_next_highlight_announce = True
         self.rebuild_tree(run_validation=True)
         self.update_status(msg)
+        with contextlib.suppress(RuntimeError, LookupError):
+            self.refresh_bindings()
         self.announce(msg)
 
     def action_reset_plan_edits(self) -> None:
@@ -3460,6 +3511,10 @@ class AutoSorterTUI(
                 detail=detail,
                 cancel_label="Cancel",
                 confirm_label="Reset Edits",
+                escape_label="Cancel reset",
+                mount_announcement="Confirm resetting all staged plan edits.",
+                confirm_announcement="Confirmed resetting all staged plan edits.",
+                cancel_announcement="Cancelled resetting plan edits; kept staged edits.",
             ),
             _on_confirm_reset,
         )
@@ -3971,6 +4026,14 @@ class AutoSorterTUI(
                     detail=detail,
                     cancel_label="Stay",
                     confirm_label="Discard & Quit",
+                    escape_label="Stay in app",
+                    mount_announcement=(
+                        "Unsaved staged plan edits detected. Confirm before quitting."
+                    ),
+                    confirm_announcement=(
+                        "Confirmed discarding unsaved plan edits and quitting."
+                    ),
+                    cancel_announcement="Cancelled quit; kept unsaved plan edits.",
                 ),
                 _on_confirm_quit,
             )
