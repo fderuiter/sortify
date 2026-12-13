@@ -40,7 +40,7 @@ permissions: {}
 
 jobs:
   cross-os-tests:
-    name: Cross-OS Full Suite & Smoke (${{ matrix.os }})
+    name: Cross-OS Full Suite (${{ matrix.os }}, Shard ${{ matrix.shard }}/4)
     if: >-
       (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
       (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'cross-os-tests'))
@@ -48,6 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+        shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -67,12 +68,52 @@ jobs:
       - name: Set up Python and uv
         uses: ./.github/actions/setup-python-uv
         with:
-          cache-suffix: "dev-build"
-          sync-args: "--group dev --group build"
+          cache-suffix: "dev"
+          sync-args: "--group dev"
 
       - name: Run Full Non-Slow Test Suite
         run: |
-          python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto tests/
+          python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto --shard-index=${{ matrix.shard }} --shard-count=4 tests/
+
+      - name: Upload Pytest Failure Artifacts
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scheduled-pytest-failures-${{ matrix.os }}-shard-${{ matrix.shard }}
+          path: pytest_failures.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  cross-os-lite-smoke:
+    name: Cross-OS Lite Smoke (${{ matrix.os }})
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.task == 'all' || inputs.task == 'cross-os-tests'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+      UV_NO_SYNC: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "build"
+          sync-args: "--no-dev --group build"
 
       - name: CLI Smoke Tests
         run: |
@@ -85,15 +126,6 @@ jobs:
       - name: Verify compiled executable (Smoke Test)
         run: |
           python scripts/verify_compiled_executable.py
-
-      - name: Upload Pytest Failure Artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: scheduled-pytest-failures-${{ matrix.os }}
-          path: pytest_failures.txt
-          if-no-files-found: ignore
-          retention-days: 7
 
   audit-and-stage:
     name: Audit and Stage Vulnerability Patches
@@ -227,9 +259,9 @@ jobs:
 
   report-nightly-failures:
     name: Report Nightly Maintenance Failures
-    needs: [cross-os-tests, link-audit]
+    needs: [cross-os-tests, cross-os-lite-smoke, link-audit]
     if: >-
-      ${{ always() && (needs.cross-os-tests.result != 'skipped' || needs.link-audit.result != 'skipped') }}
+      ${{ always() && (needs.cross-os-tests.result != 'skipped' || needs.cross-os-lite-smoke.result != 'skipped' || needs.link-audit.result != 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -255,6 +287,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           CROSS_OS_RESULT: ${{ needs.cross-os-tests.result }}
+          CROSS_OS_LITE_SMOKE_RESULT: ${{ needs.cross-os-lite-smoke.result }}
           LINK_AUDIT_RESULT: ${{ needs.link-audit.result }}
           WORKFLOW_REF: ${{ github.ref }}
           WORKFLOW_EVENT: ${{ github.event_name }}
@@ -312,8 +345,17 @@ jobs:
                 marker: '<!-- nightly-cross-os-triage -->',
                 title: '[Nightly] Cross-OS test suite failed',
                 heading: 'Nightly Cross-OS Test Suite Failure',
-                summary: 'The scheduled `cross-os-tests` job (Windows / macOS non-slow suite + CLI/Lite smoke) did not succeed.',
+                summary: 'The scheduled `cross-os-tests` job (Windows / macOS sharded non-slow pytest suite) did not succeed.',
                 artifactDir: 'nightly-artifacts/cross-os',
+              },
+              {
+                key: 'cross-os-lite-smoke',
+                result: process.env.CROSS_OS_LITE_SMOKE_RESULT || 'skipped',
+                marker: '<!-- nightly-cross-os-lite-smoke-triage -->',
+                title: '[Nightly] Cross-OS Lite smoke & build failed',
+                heading: 'Nightly Cross-OS Lite Smoke Failure',
+                summary: 'The scheduled `cross-os-lite-smoke` job (Windows / macOS CLI smoke & Lite executable build) did not succeed.',
+                artifactDir: 'nightly-artifacts/cross-os-lite-smoke',
               },
               {
                 key: 'link-audit',

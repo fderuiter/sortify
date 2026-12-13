@@ -2217,7 +2217,8 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("ci.yml", "heavy-tests"): {"ml"},
         ("ci.yml", "verify-offline-bundle"): {"offline-bundle"},
         ("docs.yml", "build-docs"): {"docs"},
-        ("maintenance.yml", "cross-os-tests"): {"dev-build"},
+        ("maintenance.yml", "cross-os-tests"): {"dev"},
+        ("maintenance.yml", "cross-os-lite-smoke"): {"build"},
         ("maintenance.yml", "audit-and-stage"): {"dev"},
         ("maintenance.yml", "publish-remediation"): {"dev"},
         ("maintenance.yml", "link-audit"): {"dev"},
@@ -3477,7 +3478,7 @@ def test_build_and_test_linux_only_coverage_and_failure_artifacts() -> None:
 def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_coverage() -> (
     None
 ):
-    """Verify maintenance.yml cross-os-tests runs full uninstrumented non-slow pytest + CLI/Lite smoke on Windows and macOS."""
+    """Verify maintenance.yml shards cross-os-tests without coverage and decouples cross-os-lite-smoke."""
     path = Path(".github/workflows/maintenance.yml")
     assert path.exists(), "Missing .github/workflows/maintenance.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -3493,41 +3494,49 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
     job = jobs["cross-os-tests"]
     assert job.get("permissions") == {"contents": "read"}
     assert job.get("runs-on") == "${{ matrix.os }}"
-    assert job.get("timeout-minutes") is not None
+    assert job.get("timeout-minutes") == 45
     strategy = job.get("strategy") or {}
     assert strategy.get("fail-fast") is False
-    assert (strategy.get("matrix") or {}).get("os") == [
-        "windows-latest",
-        "macos-latest",
-    ]
+    matrix = strategy.get("matrix") or {}
+    assert matrix.get("os") == ["windows-latest", "macos-latest"]
+    assert matrix.get("shard") == [1, 2, 3, 4]
 
     steps = job.get("steps") or []
+    checkout_step = next(
+        (s for s in steps if "actions/checkout@" in s.get("uses", "")), None
+    )
+    assert checkout_step is not None
+    assert (checkout_step.get("with") or {}).get("persist-credentials") is False
+
     sync_step = next(
         (s for s in steps if s.get("uses") == "./.github/actions/setup-python-uv"),
         None,
     )
     assert sync_step is not None
-    assert (sync_step.get("with") or {}).get("sync-args") == "--group dev --group build"
+    sync_with = sync_step.get("with") or {}
+    assert sync_with.get("cache-suffix") == "dev"
+    assert sync_with.get("sync-args") == "--group dev"
 
     test_step = next(
         (s for s in steps if s.get("name") == "Run Full Non-Slow Test Suite"), None
     )
     assert test_step is not None
+    test_run = test_step.get("run", "")
     assert (
-        'python scripts/run_pytest_with_failure_dump.py -m "not slow"'
-        in test_step.get("run", "")
+        'python scripts/run_pytest_with_failure_dump.py -m "not slow" -n auto '
+        "--shard-index=${{ matrix.shard }} --shard-count=4 tests/" in test_run
     )
-    assert "pytest_failures.txt" not in test_step.get("run", "")
-    assert "--cov" not in test_step.get("run", "")
+    assert "pytest_failures.txt" not in test_run
+    assert "--cov" not in test_run
 
     step_names = {s.get("name") for s in steps}
-    for required_smoke in (
+    for decoupled_smoke in (
         "CLI Smoke Tests",
         "Build executable (Lite)",
         "Verify compiled executable (Smoke Test)",
     ):
-        assert required_smoke in step_names, (
-            f"maintenance.yml cross-os-tests missing {required_smoke!r}"
+        assert decoupled_smoke not in step_names, (
+            f"maintenance.yml cross-os-tests should not couple {decoupled_smoke!r}"
         )
 
     fail_upload = next(
@@ -3535,11 +3544,60 @@ def test_scheduled_cross_os_tests_workflow_runs_full_non_slow_suite_without_cove
         None,
     )
     assert fail_upload is not None
-    assert fail_upload.get("if") == "failure()"
+    fail_upload_if = str(fail_upload.get("if") or "")
+    assert "failure()" in fail_upload_if
+    assert "cancelled()" in fail_upload_if
     fail_with = fail_upload.get("with") or {}
-    assert "${{ matrix.os }}" in str(fail_with.get("name", ""))
+    assert (
+        fail_with.get("name")
+        == "scheduled-pytest-failures-${{ matrix.os }}-shard-${{ matrix.shard }}"
+    )
     assert fail_with.get("path") == "pytest_failures.txt"
     assert fail_with.get("if-no-files-found") == "ignore"
+
+    assert "cross-os-lite-smoke" in jobs
+    smoke_job = jobs["cross-os-lite-smoke"]
+    assert smoke_job.get("if") == job.get("if")
+    assert smoke_job.get("permissions") == {"contents": "read"}
+    assert smoke_job.get("runs-on") == "${{ matrix.os }}"
+    assert smoke_job.get("timeout-minutes") == 30
+    smoke_strategy = smoke_job.get("strategy") or {}
+    assert smoke_strategy.get("fail-fast") is False
+    assert (smoke_strategy.get("matrix") or {}).get("os") == [
+        "windows-latest",
+        "macos-latest",
+    ]
+    assert "shard" not in (smoke_strategy.get("matrix") or {})
+
+    smoke_steps = smoke_job.get("steps") or []
+    smoke_checkout = next(
+        (s for s in smoke_steps if "actions/checkout@" in s.get("uses", "")), None
+    )
+    assert smoke_checkout is not None
+    assert (smoke_checkout.get("with") or {}).get("persist-credentials") is False
+
+    smoke_sync = next(
+        (
+            s
+            for s in smoke_steps
+            if s.get("uses") == "./.github/actions/setup-python-uv"
+        ),
+        None,
+    )
+    assert smoke_sync is not None
+    smoke_sync_with = smoke_sync.get("with") or {}
+    assert smoke_sync_with.get("cache-suffix") == "build"
+    assert smoke_sync_with.get("sync-args") == "--no-dev --group build"
+
+    smoke_runs = "\n".join(s.get("run", "") for s in smoke_steps)
+    for required_cmd in (
+        "scripts/test_cli.py",
+        "scripts/build.py --lite",
+        "scripts/verify_compiled_executable.py",
+    ):
+        assert required_cmd in smoke_runs, (
+            f"maintenance.yml cross-os-lite-smoke missing {required_cmd!r}"
+        )
 
 
 def test_cross_platform_marker_registered_and_tui_xdist_groups_balanced() -> None:
@@ -3929,10 +3987,15 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
     assert rep_job.get("runs-on") == "ubuntu-latest"
     assert rep_job.get("timeout-minutes") is not None
     assert rep_job.get("permissions") == {"issues": "write"}
-    assert _needs_set(rep_job) == {"cross-os-tests", "link-audit"}
+    assert _needs_set(rep_job) == {
+        "cross-os-tests",
+        "cross-os-lite-smoke",
+        "link-audit",
+    }
     rep_if = str(rep_job.get("if") or "")
     assert "always()" in rep_if
     assert "needs.cross-os-tests.result != 'skipped'" in rep_if
+    assert "needs.cross-os-lite-smoke.result != 'skipped'" in rep_if
     assert "needs.link-audit.result != 'skipped'" in rep_if
 
     rep_steps = rep_job.get("steps") or []
@@ -3942,9 +4005,15 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
         (s for s in rep_steps if "actions/github-script@" in s.get("uses", "")), None
     )
     assert script_step is not None
+    script_env = script_step.get("env") or {}
+    assert (
+        script_env.get("CROSS_OS_LITE_SMOKE_RESULT")
+        == "${{ needs.cross-os-lite-smoke.result }}"
+    )
     script = (script_step.get("with") or {}).get("script", "")
     assert "${{" not in script
     assert "<!-- nightly-cross-os-triage -->" in script
+    assert "<!-- nightly-cross-os-lite-smoke-triage -->" in script
     assert "<!-- nightly-link-audit-triage -->" in script
     assert "has_issues" in script
     assert "GITHUB_STEP_SUMMARY" in script
@@ -3967,10 +4036,25 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
     (log_dir / "link_audit.log").write_text(
         "[FAIL] https://broken.test\n", encoding="utf-8"
     )
-    cross_os_dir = tmp_path / "nightly-artifacts" / "cross-os"
-    cross_os_dir.mkdir(parents=True)
-    (cross_os_dir / "pytest_failures.txt").write_text(
+    cross_os_win_shard = (
+        tmp_path
+        / "nightly-artifacts"
+        / "cross-os"
+        / "scheduled-pytest-failures-windows-latest-shard-2"
+    )
+    cross_os_win_shard.mkdir(parents=True)
+    (cross_os_win_shard / "pytest_failures.txt").write_text(
         "FAILED tests/test_core.py::test_windows_path\n", encoding="utf-8"
+    )
+    cross_os_mac_shard = (
+        tmp_path
+        / "nightly-artifacts"
+        / "cross-os"
+        / "scheduled-pytest-failures-macos-latest-shard-4"
+    )
+    cross_os_mac_shard.mkdir(parents=True)
+    (cross_os_mac_shard / "pytest_failures.txt").write_text(
+        "FAILED tests/test_core.py::test_macos_case\n", encoding="utf-8"
     )
 
     def _run_reporter(
@@ -4064,11 +4148,12 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
     assert actions_recover[1]["issue_number"] == 42
     assert actions_recover[1]["state"] == "closed"
 
-    # 3. When has_issues is false, writes failure excerpts for cross-os-tests and link-audit to GITHUB_STEP_SUMMARY without calling issues.create
+    # 3. When has_issues is false, writes failure excerpts for sharded cross-os-tests, cross-os-lite-smoke, and link-audit to GITHUB_STEP_SUMMARY without calling issues.create
     summary_false = tmp_path / "nightly_summary_false.md"
     actions_disabled = _run_reporter(
         {
             "CROSS_OS_RESULT": "failure",
+            "CROSS_OS_LITE_SMOKE_RESULT": "failure",
             "LINK_AUDIT_RESULT": "failure",
             "WORKFLOW_REF": "refs/heads/main",
             "WORKFLOW_EVENT": "schedule",
@@ -4079,13 +4164,20 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
         summary_file=summary_false,
     )
     assert all(a["op"] == "warning" for a in actions_disabled)
-    assert len(actions_disabled) == 2
+    assert len(actions_disabled) == 3
     summary_text = summary_false.read_text(encoding="utf-8")
     assert "Nightly Cross-OS Test Suite Failure" in summary_text
+    assert "scheduled-pytest-failures-windows-latest-shard-2" in summary_text
     assert "FAILED tests/test_core.py::test_windows_path" in summary_text
+    assert "scheduled-pytest-failures-macos-latest-shard-4" in summary_text
+    assert "FAILED tests/test_core.py::test_macos_case" in summary_text
+    assert "Nightly Cross-OS Lite Smoke Failure" in summary_text
     assert "Nightly Live External Link Audit Failure" in summary_text
     assert "[FAIL] https://broken.test" in summary_text
     assert (tmp_path / "nightly-triage-reports" / "cross-os-tests-triage.md").is_file()
+    assert (
+        tmp_path / "nightly-triage-reports" / "cross-os-lite-smoke-triage.md"
+    ).is_file()
     assert (tmp_path / "nightly-triage-reports" / "link-audit-triage.md").is_file()
 
     # 4. HTTP 410 from GitHub Issues API falls back cleanly to GITHUB_STEP_SUMMARY
