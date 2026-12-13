@@ -1391,11 +1391,12 @@ class SortPipeline(LifecycleTelemetryMixin):
         self.transition_to(PipelineLifecycleState.ROLLING_BACK)
         self.emit_telemetry("undo_start", session_id=session_id)
 
-        from app.core.mover import is_subpath_or_equal, overwrite_backup_dir
+        from app.core.mover import overwrite_backup_dir
         from app.core.moves import EXPORTED_TO_TRASH, FAILED, INTENT
-        from app.core.path_utils import safe_relpath
+        from app.core.path_utils import RunScopedPathResolver
 
         lease = None
+        path_resolver: RunScopedPathResolver | None = None
         try:
             if (
                 self.session is not None
@@ -1424,6 +1425,8 @@ class SortPipeline(LifecycleTelemetryMixin):
                     error=f"Session not found: {session_id}",
                 )
                 raise ValueError(f"Session not found: {session_id}")
+            path_resolver = RunScopedPathResolver(base_dir)
+            path_resolver.__enter__()
             session_backup_dir = overwrite_backup_dir(base_dir, session_id)
             ephemeral_paths: set[str] = set()
             moves = []
@@ -1439,7 +1442,7 @@ class SortPipeline(LifecycleTelemetryMixin):
                     continue
                 norm_src = os.path.normcase(os.path.abspath(m.src))
                 norm_dst = os.path.normcase(os.path.abspath(m.dst))
-                if is_subpath_or_equal(m.src, session_backup_dir):
+                if path_resolver.is_subpath_or_equal(m.src, session_backup_dir):
                     ephemeral_paths.add(norm_dst)
                     continue
                 if norm_src in ephemeral_paths:
@@ -1462,7 +1465,7 @@ class SortPipeline(LifecycleTelemetryMixin):
             if trashed_moves:
                 for tm in trashed_moves:
                     result.trashed.append(
-                        safe_relpath(tm.src, base_dir).replace("\\", "/")
+                        path_resolver.safe_relpath(tm.src, base_dir).replace("\\", "/")
                     )
                 result.summary["trashed_unrestorable"] = len(trashed_moves)
                 result.summary["trashed_paths"] = list(result.trashed)
@@ -1500,7 +1503,7 @@ class SortPipeline(LifecycleTelemetryMixin):
 
             missing_rel_paths: list[str] = []
             for move in moves:
-                src = safe_relpath(move.src, base_dir).replace("\\", "/")
+                src = path_resolver.safe_relpath(move.src, base_dir).replace("\\", "/")
                 if move.seq in pre_missing_seqs:
                     missing_rel_paths.append(src)
                     result.skipped.append(src)
@@ -1540,6 +1543,8 @@ class SortPipeline(LifecycleTelemetryMixin):
                 self.emit_telemetry("undo_error", session_id=session_id, error=str(err))
             raise
         finally:
+            if path_resolver is not None:
+                path_resolver.__exit__(None, None, None)
             if lease is not None:
                 lease.close()
 

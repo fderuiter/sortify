@@ -1,13 +1,16 @@
 """Utility functions for handling paths and sanitizing filenames."""
 
 import contextlib
+import contextvars
 import functools
 import getpass
 import logging
 import os
 import re
+import stat
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -1007,6 +1010,348 @@ def safe_relpath(path: str | Path, start: str | Path | None = None) -> str:
         return os.path.relpath(path_str, start_str)
     except (OSError, ValueError, TypeError):
         return os.path.abspath(path_str)
+
+
+_ACTIVE_PATH_RESOLVER: contextvars.ContextVar["RunScopedPathResolver | None"] = (
+    contextvars.ContextVar("sortify_active_path_resolver", default=None)
+)
+
+
+class RunScopedPathResolver:
+    """Thread-safe, run-scoped path resolver caching resolved roots and parent directories.
+
+    Caches resolved directory paths and invariant boundary roots for the
+    lifetime of a single execute, audit, or undo run so repeated
+    :meth:`safe_relpath` and :meth:`is_subpath_or_equal` calls resolve each
+    invariant root and unique parent directory at most once.
+
+    Parameters
+    ----------
+    base_dir : str | Path | None, optional
+        Default workspace root used when ``start`` or ``parent`` is omitted in
+        :meth:`safe_relpath` or :meth:`is_subpath_or_equal`.
+    """
+
+    def __init__(self, base_dir: str | Path | None = None) -> None:
+        """Initialize a run-scoped resolver with an optional default root directory."""
+        self._base_dir: str | None = str(base_dir) if base_dir is not None else None
+        self._lock = threading.RLock()
+        self._generation = 0
+        self._resolved_cache: dict[str, Path] = {}
+        self._root_cache: dict[str, tuple[Path, str]] = {}
+        self._context_tokens: list[
+            contextvars.Token["RunScopedPathResolver | None"]
+        ] = []
+
+    @classmethod
+    def current(cls) -> "RunScopedPathResolver | None":
+        """Return the active run-scoped resolver for the current execution context, if any."""
+        return _ACTIVE_PATH_RESOLVER.get()
+
+    def __enter__(self) -> "RunScopedPathResolver":
+        """Activate this resolver for the current execution context."""
+        token = _ACTIVE_PATH_RESOLVER.set(self)
+        with self._lock:
+            self._context_tokens.append(token)
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Deactivate this resolver and restore the previous execution context."""
+        with self._lock:
+            token = self._context_tokens.pop() if self._context_tokens else None
+        if token is not None:
+            _ACTIVE_PATH_RESOLVER.reset(token)
+
+    def _get_cached(self, key: str) -> tuple[Path | None, int]:
+        with self._lock:
+            return self._resolved_cache.get(key), self._generation
+
+    def _put_cached(self, key: str, resolved: Path, expected_gen: int) -> None:
+        with self._lock:
+            if self._generation == expected_gen:
+                self._resolved_cache[key] = resolved
+
+    def resolve_path(
+        self,
+        path: str | Path,
+        *,
+        expand_user: bool = True,
+    ) -> Path:
+        """Resolve symlinks, NTFS junctions, and Windows 8.3 short paths with run-scoped caching.
+
+        Parameters
+        ----------
+        path : str | Path
+            Filesystem path to resolve.
+        expand_user : bool, optional
+            When ``True`` (default), expand leading ``~`` segments before resolving.
+
+        Returns
+        -------
+        Path
+            Resolved path with symlinks, junctions, and 8.3 short names expanded
+            for all existing ancestors.
+        """
+        p = path if isinstance(path, Path) else Path(path)
+        if expand_user:
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                p = p.expanduser()
+
+        key = str(p)
+        cached, gen = self._get_cached(key)
+        if cached is not None:
+            return cached
+
+        if ".." in p.parts:
+            try:
+                resolved = p.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved = p
+            return resolved
+
+        with contextlib.suppress(OSError):
+            lst = p.lstat()
+            mode = lst.st_mode
+            if stat.S_ISLNK(mode):
+                return p.resolve()
+            if stat.S_ISDIR(mode):
+                if os.name != "nt" and not is_junction_path(key) and p.parent != p:
+                    parent_cached, _ = self._get_cached(str(p.parent))
+                    if parent_cached is not None:
+                        resolved = parent_cached / p.name
+                        self._put_cached(key, resolved, gen)
+                        return resolved
+                resolved = p.resolve()
+                self._put_cached(key, resolved, gen)
+                return resolved
+            # Existing regular file (not a symlink or directory):
+            # resolve its parent via cache unless Windows 8.3 short name may apply.
+            if os.name == "nt" and "~" in p.name:
+                return p.resolve()
+            parent = p.parent
+            if parent != p:
+                parent_resolved = self.resolve_path(parent, expand_user=False)
+                return parent_resolved / p.name
+            return p.resolve()
+
+        parts: list[str] = []
+        unresolved_paths: list[Path] = []
+        curr = p
+        curr_resolved: Path | None = None
+        curr_is_dir = False
+        while True:
+            curr_key = str(curr)
+            cached_curr, _ = self._get_cached(curr_key)
+            if cached_curr is not None:
+                curr_resolved = cached_curr
+                break
+            curr_exists = False
+            with contextlib.suppress(OSError, RuntimeError, ValueError):
+                curr_stat = curr.lstat()
+                curr_exists = True
+                curr_is_dir = stat.S_ISDIR(curr_stat.st_mode) and not stat.S_ISLNK(
+                    curr_stat.st_mode
+                )
+            if curr_exists:
+                break
+            parent_curr = curr.parent
+            if parent_curr == curr:
+                break
+            parts.append(curr.name)
+            unresolved_paths.append(curr)
+            curr = parent_curr
+
+        if curr_resolved is None:
+            try:
+                curr_resolved = curr.resolve()
+            except (OSError, RuntimeError, ValueError):
+                curr_resolved = curr
+            if curr_is_dir or curr != p:
+                self._put_cached(str(curr), curr_resolved, gen)
+
+        for part, orig_path in zip(
+            reversed(parts), reversed(unresolved_paths), strict=True
+        ):
+            curr_resolved = curr_resolved / part
+            if orig_path != p:
+                self._put_cached(str(orig_path), curr_resolved, gen)
+
+        return curr_resolved
+
+    def _get_resolved_root(self, clean_parent: str) -> tuple[Path, str] | None:
+        with self._lock:
+            cached = self._root_cache.get(clean_parent)
+            if cached is not None:
+                return cached
+            gen = self._generation
+
+        try:
+            p_parent = self.resolve_path(Path(clean_parent), expand_user=True)
+            s_parent = str(p_parent).replace("\\", "/").rstrip("/").lower()
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return None
+
+        entry = (p_parent, s_parent)
+        with self._lock:
+            if self._generation == gen:
+                self._root_cache[clean_parent] = entry
+        return entry
+
+    def is_subpath_or_equal(
+        self,
+        child: str | Path | None,
+        parent: str | Path | None = None,
+    ) -> bool:
+        """Check if ``child`` resolves equal to or inside ``parent`` (case-insensitive, cross-platform).
+
+        Parameters
+        ----------
+        child : str | Path | None
+            Candidate child path to check for boundary containment.
+        parent : str | Path | None, optional
+            Boundary parent directory. Defaults to ``base_dir`` configured on
+            this resolver when omitted.
+
+        Returns
+        -------
+        bool
+            ``True`` if ``child`` is equal to or nested inside ``parent``,
+            ``False`` otherwise.
+        """
+        effective_parent = self._base_dir if parent is None else parent
+        if child is None or effective_parent is None:
+            return False
+
+        clean_child = str(child).replace("\\", "/")
+        clean_parent = str(effective_parent).replace("\\", "/")
+
+        root_entry = self._get_resolved_root(clean_parent)
+        if root_entry is not None:
+            p_parent, s_parent = root_entry
+            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError):
+                p_child = self.resolve_path(Path(clean_child), expand_user=True)
+                if p_child == p_parent:
+                    return True
+                with contextlib.suppress(AttributeError, ValueError):
+                    if p_child.is_relative_to(p_parent):
+                        return True
+
+                s_child = str(p_child).replace("\\", "/").rstrip("/").lower()
+                if s_child == s_parent:
+                    return True
+                return s_child.startswith(s_parent + "/")
+
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            abs_c = os.path.abspath(clean_child).replace("\\", "/").rstrip("/").lower()
+            abs_p = os.path.abspath(clean_parent).replace("\\", "/").rstrip("/").lower()
+            if abs_c == abs_p:
+                return True
+            if abs_c.startswith(abs_p + "/"):
+                return True
+
+        return False
+
+    def safe_relpath(
+        self,
+        path: str | Path,
+        start: str | Path | None = None,
+    ) -> str:
+        """Compute a relative path using cached directory resolutions.
+
+        Matches :func:`safe_relpath` semantics including Windows cross-drive
+        fallbacks and ``..`` handling while avoiding redundant ``realpath``
+        syscalls on invariant roots and shared parent directories.
+
+        Parameters
+        ----------
+        path : str | Path
+            Target path to relativize.
+        start : str | Path | None, optional
+            Base directory to compute the relative path from. Defaults to
+            ``base_dir`` configured on this resolver when omitted.
+
+        Returns
+        -------
+        str
+            Relative path string, or normalized absolute path if on different
+            drives/mounts.
+        """
+        if not path:
+            return ""
+        path_str = str(path)
+        effective_start = self._base_dir if start is None else start
+        if effective_start is None:
+            return os.path.abspath(path_str)
+        start_str = str(effective_start)
+
+        try:
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                real_p = str(self.resolve_path(path_str, expand_user=False))
+                real_s = str(self.resolve_path(start_str, expand_user=False))
+                rel = os.path.relpath(real_p, real_s)
+                if not rel.startswith(".."):
+                    return rel
+            return os.path.relpath(path_str, start_str)
+        except (OSError, ValueError, TypeError):
+            return os.path.abspath(path_str)
+
+    def invalidate(self, path: str | Path) -> None:
+        """Evict cached directory entries for ``path`` and any cached descendants.
+
+        Call this whenever a directory is removed or a blocking file is moved
+        aside within the same run.
+
+        Parameters
+        ----------
+        path : str | Path
+            Filesystem path whose cached resolution (and descendants) should
+            be evicted.
+        """
+        if not path:
+            return
+        raw_target = str(path)
+        candidates: set[str] = set()
+        for variant in (raw_target, raw_target.replace("\\", "/")):
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                p = Path(variant)
+                candidates.add(os.path.normcase(str(p)).rstrip("/\\"))
+                candidates.add(os.path.normcase(os.path.abspath(str(p))).rstrip("/\\"))
+
+        with self._lock:
+            self._generation += 1
+            if not self._resolved_cache and not self._root_cache:
+                return
+            prefixes = tuple(c + os.sep for c in candidates if c)
+            alt_prefixes = tuple(c + "/" for c in candidates if c)
+            stale_keys = [
+                k
+                for k in self._resolved_cache
+                if (
+                    (nk := os.path.normcase(k).rstrip("/\\")) in candidates
+                    or nk.startswith(prefixes)
+                    or nk.startswith(alt_prefixes)
+                )
+            ]
+            for k in stale_keys:
+                self._resolved_cache.pop(k, None)
+            stale_roots = [
+                k
+                for k in self._root_cache
+                if (
+                    (nk := os.path.normcase(k).rstrip("/\\")) in candidates
+                    or nk.startswith(prefixes)
+                    or nk.startswith(alt_prefixes)
+                )
+            ]
+            for k in stale_roots:
+                self._root_cache.pop(k, None)
+
+    def clear(self) -> None:
+        """Clear all cached path resolutions and root entries."""
+        with self._lock:
+            self._generation += 1
+            self._resolved_cache.clear()
+            self._root_cache.clear()
 
 
 def is_path_too_long(path: str, limit: int = 260) -> bool:

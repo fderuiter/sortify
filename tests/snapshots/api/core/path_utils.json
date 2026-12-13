@@ -1,8 +1,148 @@
 {
   "_metadata": {
-    "checksum": "82a32187620931b186b912b0848dcdf28764057292ad1525db789fde1d488bec"
+    "checksum": "87b96610770fa577b6cac64694dee61e4a668eb8ba48eec7e4c98cf34d7e318c"
   },
-  "classes": [],
+  "classes": [
+    {
+      "class_name": "RunScopedPathResolver",
+      "decorators": [],
+      "methods": [
+        {
+          "async": false,
+          "decorators": [],
+          "name": "__init__",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path | None",
+              "default": "None",
+              "name": "base_dir"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "clear",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "current",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            }
+          ],
+          "returns": "'RunScopedPathResolver | None'"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "invalidate",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path",
+              "default": null,
+              "name": "path"
+            }
+          ],
+          "returns": "None"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "is_subpath_or_equal",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path | None",
+              "default": null,
+              "name": "child"
+            },
+            {
+              "annotation": "str | Path | None",
+              "default": "None",
+              "name": "parent"
+            }
+          ],
+          "returns": "bool"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "resolve_path",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path",
+              "default": null,
+              "name": "path"
+            },
+            {
+              "annotation": "bool",
+              "default": "True",
+              "name": "expand_user"
+            }
+          ],
+          "returns": "Path"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "safe_relpath",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str | Path",
+              "default": null,
+              "name": "path"
+            },
+            {
+              "annotation": "str | Path | None",
+              "default": "None",
+              "name": "start"
+            }
+          ],
+          "returns": "str"
+        }
+      ]
+    }
+  ],
   "functions": [
     {
       "async": false,

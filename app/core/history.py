@@ -33,7 +33,7 @@ from app.core.moves import (
     migrate_moves_exported_to_trash,
     session_summary_dicts,
 )
-from app.core.path_utils import safe_relpath
+from app.core.path_utils import RunScopedPathResolver, safe_relpath
 
 UNDO_BATCH_SIZE = 50
 _ACTIVE_RUNTIME_SETTINGS: ContextVar[Any] = ContextVar(
@@ -341,6 +341,8 @@ def _move_aside_blocking_parents(
     base_dir: str,
     db_conn=None,
     doc_updates: list[dict[str, Any]] | None = None,
+    *,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> None:
     """Move any file standing where a parent folder of ``path`` must go.
 
@@ -351,7 +353,11 @@ def _move_aside_blocking_parents(
         return
     from app.core.mover import get_safe_path
 
-    rel_str = safe_relpath(path, base_dir).replace("\\", "/")
+    rel_str = (
+        path_resolver.safe_relpath(path, base_dir)
+        if path_resolver is not None
+        else safe_relpath(path, base_dir)
+    ).replace("\\", "/")
     parts = [p for p in rel_str.split("/") if p and p != "."]
     if not parts or ".." in parts or os.path.isabs(rel_str):
         return
@@ -364,8 +370,18 @@ def _move_aside_blocking_parents(
             os.path.dirname(current), os.path.basename(current)
         )
         _robust_move(current, safe_current)
-        rel_current = safe_relpath(current, base_dir).replace("\\", "/")
-        rel_safe = safe_relpath(safe_current, base_dir).replace("\\", "/")
+        if path_resolver is not None:
+            path_resolver.invalidate(current)
+        rel_current = (
+            path_resolver.safe_relpath(current, base_dir)
+            if path_resolver is not None
+            else safe_relpath(current, base_dir)
+        ).replace("\\", "/")
+        rel_safe = (
+            path_resolver.safe_relpath(safe_current, base_dir)
+            if path_resolver is not None
+            else safe_relpath(safe_current, base_dir)
+        ).replace("\\", "/")
         if doc_updates is not None:
             doc_updates.append(
                 {
@@ -458,6 +474,8 @@ def _restore_trapped_branch_files(
     docs_conn,
     failures: list[Exception],
     doc_updates: list[dict[str, Any]] | None = None,
+    *,
+    path_resolver: RunScopedPathResolver | None = None,
 ) -> int:
     """Restore any files parked in ``<base_dir>/.branches/<session_id>`` back into ``base_dir``."""
     from app.core.resilient_file_ops import resilient_move, resilient_rmtree
@@ -478,6 +496,7 @@ def _restore_trapped_branch_files(
                     base_dir,
                     docs_conn,
                     doc_updates=doc_updates,
+                    path_resolver=path_resolver,
                 )
                 os.makedirs(os.path.dirname(restore_dst), exist_ok=True)
                 resilient_move(trapped_src, restore_dst)
@@ -1218,7 +1237,6 @@ class HistoryManager:
         """
         from app.core.mover import (
             _prune_emptied_dirs,
-            is_subpath_or_equal,
             overwrite_backup_dir,
         )
         from app.core.resilient_file_ops import (
@@ -1288,6 +1306,9 @@ class HistoryManager:
                 pass
 
         effective_roots = candidate_roots or ([base_dir] if base_dir else [])
+        path_resolver = RunScopedPathResolver.current() or RunScopedPathResolver(
+            base_dir or (effective_roots[0] if effective_roots else None)
+        )
         session_backup_roots = [
             overwrite_backup_dir(r, session_id) for r in effective_roots if r
         ]
@@ -1296,7 +1317,8 @@ class HistoryManager:
             if not path_str:
                 return False
             return any(
-                is_subpath_or_equal(path_str, b_root) for b_root in session_backup_roots
+                path_resolver.is_subpath_or_equal(path_str, b_root)
+                for b_root in session_backup_roots
             )
 
         def _best_root_for(path_str: str) -> str | None:
@@ -1408,7 +1430,9 @@ class HistoryManager:
                         unwound_seqs.append(move.seq)
                         doc_root = _best_root_for(moved)
                         if doc_root:
-                            rel_moved = safe_relpath(moved, doc_root).replace("\\", "/")
+                            rel_moved = path_resolver.safe_relpath(
+                                moved, doc_root
+                            ).replace("\\", "/")
                             doc_path_updates.append(
                                 {
                                     "type": "document_delete",
@@ -1425,6 +1449,7 @@ class HistoryManager:
                                 src_root,
                                 None,
                                 doc_updates=doc_path_updates if db else None,
+                                path_resolver=path_resolver,
                             )
                         os.makedirs(os.path.dirname(move.src), exist_ok=True)
                         restored_to = move.src
@@ -1452,12 +1477,12 @@ class HistoryManager:
                                     "type": "document_path",
                                     "args": (
                                         doc_root,
-                                        safe_relpath(moved, doc_root).replace(
-                                            "\\", "/"
-                                        ),
-                                        safe_relpath(restored_to, doc_root).replace(
-                                            "\\", "/"
-                                        ),
+                                        path_resolver.safe_relpath(
+                                            moved, doc_root
+                                        ).replace("\\", "/"),
+                                        path_resolver.safe_relpath(
+                                            restored_to, doc_root
+                                        ).replace("\\", "/"),
                                     ),
                                     "clear_verified_target": True,
                                 }
@@ -1499,10 +1524,13 @@ class HistoryManager:
                     None,
                     failures,
                     doc_updates=doc_path_updates if db else None,
+                    path_resolver=path_resolver,
                 )
             if os.path.exists(root_dir):
                 _remove_staging_leftovers(root_dir)
-                _prune_emptied_dirs(dirs_to_prune, root_dir)
+                _prune_emptied_dirs(
+                    dirs_to_prune, root_dir, path_resolver=path_resolver
+                )
                 if (
                     not failures
                     and not conflicts
