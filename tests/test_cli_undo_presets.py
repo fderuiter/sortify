@@ -82,6 +82,39 @@ def test_preset_documents_resolution(tmp_path, monkeypatch):
 
 
 @pytest.mark.xdist_group(name="cli_undo_presets")
+def test_preset_documents_tui_resolution_and_conflict(tmp_path, monkeypatch):
+    """Verify --preset documents passes ~/Documents to TUI and rejects conflicting positional directories."""
+    from unittest.mock import patch
+
+    fake_home = tmp_path / "user_home"
+    docs_dir = fake_home / "Documents"
+    create_sample_corpus(docs_dir)
+    other_dir = tmp_path / "other_workspace"
+    other_dir.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    with patch("app.ui.tui.run_tui") as mock_run_tui:
+        code, _stdout, stderr = run_cli(["sort", "--preset", "documents", "--tui"])
+    assert code == 0, f"Expected 0 exit code, got {code}. Stderr: {stderr}"
+    mock_run_tui.assert_called_once()
+    assert Path(mock_run_tui.call_args.args[1]).resolve() == docs_dir.resolve()
+
+    code_txt, _out_txt, err_txt = run_cli(
+        ["sort", str(other_dir), "--preset", "documents"]
+    )
+    assert code_txt == 1
+    assert "--preset documents" in err_txt
+
+    code_json, out_json, _err_json = run_cli(
+        ["scan", str(other_dir), "--preset", "documents", "--json"]
+    )
+    assert code_json == 1
+    payload = json.loads(out_json)
+    assert payload["status"] == "error"
+    assert "--preset documents" in payload["message"]
+
+
+@pytest.mark.xdist_group(name="cli_undo_presets")
 def test_undo_latest_twice_reaches_the_previous_sort(tmp_path, monkeypatch):
     """A second `undo --latest` undoes the sort before, not the first undo's safety snapshot."""
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "app_dir"))
