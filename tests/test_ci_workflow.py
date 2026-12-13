@@ -3059,6 +3059,9 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
     assert "RULESET_SYNC_APP_PRIVATE_KEY" not in audit_dump
     assert "scripts/validate_ruleset.py --live" in audit_dump
     assert "core.setFailed" in audit_dump
+    assert "has_issues" in audit_dump
+    assert "GITHUB_STEP_SUMMARY" in audit_dump
+    assert "ruleset-drift-triage-report" in audit_dump
 
     # 2. sync-main-ruleset: main-only guard, contents: read, App secrets + --apply --require-app-token
     sync_job = jobs["sync-main-ruleset"]
@@ -3080,18 +3083,214 @@ def test_ruleset_sync_workflow_permissions_triggers_and_action_pinning():
                 action_name, ref = uses.split("@", 1)
                 ci_action_pins[action_name] = ref
 
-    for job_name in ("audit-live-ruleset", "sync-main-ruleset"):
+    for job_name in (
+        "audit-live-ruleset",
+        "sync-main-ruleset",
+        "report-nightly-failures",
+        "publish-remediation",
+    ):
         job = jobs[job_name]
         for step in job.get("steps") or []:
             uses = step.get("uses", "")
             if "@" in uses:
                 action_name, ref = uses.split("@", 1)
+                if action_name == "actions/download-artifact":
+                    continue
                 assert action_name in ci_action_pins, (
                     f"{job_name}: action {action_name!r} is not pinned in ci.yml"
                 )
                 assert ref == ci_action_pins[action_name], (
                     f"{job_name}: {action_name} pinned to {ref!r}, expected {ci_action_pins[action_name]!r} from ci.yml"
                 )
+
+
+def test_audit_live_ruleset_triage_fallbacks_and_preflight_helper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify audit-live-ruleset handles has_issues true/false/410 fail-closed and validate_ruleset --preflight reports recovery steps."""
+    import json
+    from unittest.mock import MagicMock
+
+    from scripts.validate_ruleset import (
+        format_preflight_report,
+        preflight_repository_settings,
+    )
+    from scripts.validate_ruleset import main as ruleset_main
+
+    # 1. validate_ruleset preflight helper: drifted + has_issues=false
+    drifted_session = MagicMock()
+    repo_resp_disabled = MagicMock()
+    repo_resp_disabled.json.return_value = {"has_issues": False}
+    empty_rulesets_resp = MagicMock()
+    empty_rulesets_resp.json.return_value = []
+    drifted_session.get.side_effect = [repo_resp_disabled, empty_rulesets_resp]
+
+    report = preflight_repository_settings(
+        "fderuiter/sortify", "tok", session=drifted_session
+    )
+    assert report["has_issues"] is False
+    assert report["live_ruleset_ok"] is False
+    assert report["live_ruleset_errors"]
+    assert any("RULESET_SYNC_APP_ID" in s for s in report["recovery_steps"])
+    assert any("task=ruleset-sync" in s for s in report["recovery_steps"])
+    formatted = format_preflight_report(report)
+    assert "has_issues: false" in formatted
+    assert "missing or drifted" in formatted
+    assert "sync-main-ruleset" in formatted
+
+    # 2. validate_ruleset preflight helper: compliant + has_issues=true
+    canonical = json.loads(
+        Path(".github/rulesets/main.json").read_text(encoding="utf-8")
+    )
+    ok_session = MagicMock()
+    repo_resp_enabled = MagicMock()
+    repo_resp_enabled.json.return_value = {"has_issues": True}
+    list_resp = MagicMock()
+    list_resp.json.return_value = [
+        {"id": 77, "name": "Protect Main Branch", "target": "branch"}
+    ]
+    detail_resp = MagicMock()
+    detail_resp.json.return_value = {**canonical, "id": 77}
+    ok_session.get.side_effect = [repo_resp_enabled, list_resp, detail_resp]
+
+    ok_report = preflight_repository_settings(
+        "fderuiter/sortify", "tok", session=ok_session
+    )
+    assert ok_report["has_issues"] is True
+    assert ok_report["live_ruleset_ok"] is True
+    assert ok_report["recovery_steps"] == []
+    assert "compliant" in format_preflight_report(ok_report)
+
+    # 3. CLI --preflight exits 1 on drift and prints recovery guidance
+    monkeypatch.setattr(
+        "scripts.validate_ruleset.preflight_repository_settings",
+        lambda repo, token: report,
+    )
+    assert ruleset_main(["--preflight", "--repo", "fderuiter/sortify"]) == 1
+    cli_out = capsys.readouterr()
+    assert "Repository Governance Preflight" in cli_out.out
+    assert "RULESET_SYNC_APP_ID" in cli_out.out
+
+    # 4. Runbook documents one-time admin prerequisites and fallback behavior
+    branch_doc = Path("docs/branch_protection.md").read_text(encoding="utf-8")
+    for required_token in (
+        "RULESET_SYNC_APP_ID",
+        "RULESET_SYNC_APP_PRIVATE_KEY",
+        "task=ruleset-sync",
+        "has_issues: false",
+        "GITHUB_STEP_SUMMARY",
+        "--preflight",
+    ):
+        assert required_token in branch_doc
+
+    # 5. Execute audit-live-ruleset github-script in Node for has_issues true/false/410
+    node = shutil.which("node")
+    if node is None:
+        return
+
+    workflow = yaml.safe_load(
+        Path(".github/workflows/maintenance.yml").read_text(encoding="utf-8")
+    )
+    audit_steps = workflow["jobs"]["audit-live-ruleset"]["steps"]
+    script_step = next(
+        s for s in audit_steps if "actions/github-script@" in s.get("uses", "")
+    )
+    script = script_step["with"]["script"]
+    assert "${{" not in script
+
+    def _run_audit_script(
+        work_dir: Path,
+        *,
+        has_issues: bool,
+        issues_410: bool = False,
+        initial_issues: list[dict] | None = None,
+    ) -> tuple[list[dict], str, Path]:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        runner_temp = work_dir / "runner_temp"
+        runner_temp.mkdir(parents=True, exist_ok=True)
+        (runner_temp / "ruleset_audit.log").write_text(
+            "ERROR: live ruleset audit (fderuiter/sortify): no branch rulesets returned by GitHub API\n",
+            encoding="utf-8",
+        )
+        summary_file = work_dir / "step_summary.md"
+        harness = (
+            f"const state = {{ issues: {json.dumps(initial_issues or [])}, actions: [] }};\n"
+            "const core = {\n"
+            "  info: () => {},\n"
+            "  warning: (m) => { state.actions.push({op: 'warning', m}); },\n"
+            "  error: (m) => { state.actions.push({op: 'error', m}); },\n"
+            "  setFailed: (m) => { state.actions.push({op: 'fail', m}); },\n"
+            "};\n"
+            "const context = { serverUrl: 'https://github.com', repo: { owner: 'fderuiter', repo: 'sortify' }, runId: 555 };\n"
+            f"const hasIssues = {json.dumps(has_issues)};\n"
+            f"const issues410 = {json.dumps(issues_410)};\n"
+            "const err410 = () => { const e = new Error('Issues are disabled for this repo'); e.status = 410; return e; };\n"
+            "const github = {\n"
+            "  paginate: async () => { if (issues410) throw err410(); return state.issues; },\n"
+            "  rest: {\n"
+            "    repos: { get: async () => ({ data: { has_issues: hasIssues } }) },\n"
+            "    issues: {\n"
+            "      listForRepo: async () => { if (issues410) throw err410(); return { data: state.issues }; },\n"
+            "      create: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'create', ...p}); return { data: { number: 101 } }; },\n"
+            "      update: async (p) => { if (issues410) throw err410(); state.actions.push({op: 'update', ...p}); return { data: p }; },\n"
+            "    },\n"
+            "  },\n"
+            "};\n"
+            "(async () => {\n"
+            f"{script}\n"
+            "  console.log(JSON.stringify(state.actions));\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        proc = subprocess.run(
+            [node, "-e", harness],
+            cwd=work_dir,
+            env={
+                **os.environ,
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        summary_text = (
+            summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
+        )
+        return (
+            json.loads(proc.stdout),
+            summary_text,
+            work_dir / "ruleset-triage-reports" / "ruleset-drift-triage.md",
+        )
+
+    # 5a. has_issues: true creates drift issue and still fails closed
+    actions_true, _, _ = _run_audit_script(tmp_path / "audit_true", has_issues=True)
+    assert [a["op"] for a in actions_true] == ["create", "fail"]
+    assert "<!-- ruleset-drift-triage -->" in actions_true[0]["body"]
+
+    # 5b. has_issues: false skips issues.create, writes summary + report + error annotation, and still fails closed
+    actions_false, summary_false, report_false = _run_audit_script(
+        tmp_path / "audit_false", has_issues=False
+    )
+    assert [a["op"] for a in actions_false] == ["error", "fail"]
+    assert "Main Branch Ruleset Drift Detected" in summary_false
+    assert "docs/branch_protection.md" in summary_false
+    assert "task=ruleset-sync" in summary_false
+    assert "no branch rulesets returned" in summary_false
+    assert report_false.is_file()
+    assert "Main Branch Ruleset Drift Detected" in report_false.read_text(
+        encoding="utf-8"
+    )
+
+    # 5c. HTTP 410 falls back to summary + report + error annotation and still fails closed
+    actions_410, summary_410, report_410 = _run_audit_script(
+        tmp_path / "audit_410", has_issues=True, issues_410=True
+    )
+    assert [a["op"] for a in actions_410] == ["error", "fail"]
+    assert "Main Branch Ruleset Drift Detected" in summary_410
+    assert report_410.is_file()
 
 
 def test_pytest_logreport_emits_github_error_under_cp1252_stdout(
@@ -3747,6 +3946,17 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
     assert "${{" not in script
     assert "<!-- nightly-cross-os-triage -->" in script
     assert "<!-- nightly-link-audit-triage -->" in script
+    assert "has_issues" in script
+    assert "GITHUB_STEP_SUMMARY" in script
+
+    rep_upload = next(
+        (s for s in rep_steps if "actions/upload-artifact@" in s.get("uses", "")),
+        None,
+    )
+    assert rep_upload is not None
+    assert (rep_upload.get("with") or {}).get("name") == "nightly-triage-reports"
+    assert (rep_upload.get("with") or {}).get("path") == "nightly-triage-reports/"
+    assert (rep_upload.get("with") or {}).get("retention-days") == 7
 
     node = shutil.which("node")
     if node is None:
@@ -3757,34 +3967,57 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
     (log_dir / "link_audit.log").write_text(
         "[FAIL] https://broken.test\n", encoding="utf-8"
     )
+    cross_os_dir = tmp_path / "nightly-artifacts" / "cross-os"
+    cross_os_dir.mkdir(parents=True)
+    (cross_os_dir / "pytest_failures.txt").write_text(
+        "FAILED tests/test_core.py::test_windows_path\n", encoding="utf-8"
+    )
 
     def _run_reporter(
-        env_overrides: dict[str, str], initial_issues: list[dict]
-    ) -> dict:
+        env_overrides: dict[str, str],
+        initial_issues: list[dict],
+        *,
+        has_issues: bool = True,
+        issues_410: bool = False,
+        summary_file: Path | None = None,
+    ) -> list[dict]:
         harness = (
             "const state = { issues: "
             + json.dumps(initial_issues)
             + ", actions: [] };\n"
-            "const core = { info: () => {}, setFailed: (m) => { state.actions.push({op:'fail', m}); } };\n"
+            "const core = {\n"
+            "  info: () => {},\n"
+            "  warning: (m) => { state.actions.push({op:'warning', m}); },\n"
+            "  setFailed: (m) => { state.actions.push({op:'fail', m}); },\n"
+            "};\n"
             "const context = { serverUrl: 'https://github.com', repo: { owner: 'fderuiter', repo: 'sortify' }, runId: 999 };\n"
+            f"const hasIssues = {json.dumps(has_issues)};\n"
+            f"const issues410 = {json.dumps(issues_410)};\n"
+            "const err410 = () => { const e = new Error('Issues are disabled'); e.status = 410; return e; };\n"
             "const github = {\n"
-            "  paginate: async () => state.issues,\n"
-            "  rest: { issues: {\n"
-            "    listForRepo: async () => ({ data: state.issues }),\n"
-            "    create: async (p) => { const n = 100 + state.issues.length; state.actions.push({op:'create', ...p}); return { data: { number: n } }; },\n"
-            "    update: async (p) => { state.actions.push({op:'update', ...p}); return { data: p }; },\n"
-            "    createComment: async (p) => { state.actions.push({op:'comment', ...p}); return { data: p }; },\n"
-            "  } },\n"
+            "  paginate: async () => { if (issues410) throw err410(); return state.issues; },\n"
+            "  rest: {\n"
+            "    repos: { get: async () => ({ data: { has_issues: hasIssues } }) },\n"
+            "    issues: {\n"
+            "      listForRepo: async () => { if (issues410) throw err410(); return { data: state.issues }; },\n"
+            "      create: async (p) => { if (issues410) throw err410(); const n = 100 + state.issues.length; state.actions.push({op:'create', ...p}); return { data: { number: n } }; },\n"
+            "      update: async (p) => { if (issues410) throw err410(); state.actions.push({op:'update', ...p}); return { data: p }; },\n"
+            "      createComment: async (p) => { if (issues410) throw err410(); state.actions.push({op:'comment', ...p}); return { data: p }; },\n"
+            "    },\n"
+            "  },\n"
             "};\n"
             "(async () => {\n"
             f"{script}\n"
             "  console.log(JSON.stringify(state.actions));\n"
             "})().catch((e) => { console.error(e); process.exit(1); });\n"
         )
+        run_env = {**os.environ, **env_overrides}
+        if summary_file is not None:
+            run_env["GITHUB_STEP_SUMMARY"] = str(summary_file)
         proc = subprocess.run(
             [node, "-e", harness],
             cwd=tmp_path,
-            env={**os.environ, **env_overrides},
+            env=run_env,
             capture_output=True,
             text=True,
             check=False,
@@ -3792,7 +4025,7 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
         assert proc.returncode == 0, proc.stderr
         return json.loads(proc.stdout)
 
-    # 1. Failure opens deduplicated triage issue with marker and log excerpt
+    # 1. Failure opens deduplicated triage issue with marker and log excerpt when has_issues is true
     actions = _run_reporter(
         {
             "CROSS_OS_RESULT": "skipped",
@@ -3802,13 +4035,14 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
             "WORKFLOW_SHA": "abcdef1234567890",
         },
         [],
+        has_issues=True,
     )
     assert len(actions) == 1
     assert actions[0]["op"] == "create"
     assert "<!-- nightly-link-audit-triage -->" in actions[0]["body"]
     assert "[FAIL] https://broken.test" in actions[0]["body"]
 
-    # 2. Subsequent passing run on main posts recovery comment and closes issue
+    # 2. Subsequent passing run on main posts recovery comment and closes issue when has_issues is true
     actions_recover = _run_reporter(
         {
             "CROSS_OS_RESULT": "skipped",
@@ -3824,7 +4058,51 @@ def test_maintenance_nightly_failure_reporter_and_link_audit_artifact(tmp_path) 
                 "body": "<!-- nightly-link-audit-triage -->\nfailed",
             }
         ],
+        has_issues=True,
     )
     assert [a["op"] for a in actions_recover] == ["comment", "update"]
     assert actions_recover[1]["issue_number"] == 42
     assert actions_recover[1]["state"] == "closed"
+
+    # 3. When has_issues is false, writes failure excerpts for cross-os-tests and link-audit to GITHUB_STEP_SUMMARY without calling issues.create
+    summary_false = tmp_path / "nightly_summary_false.md"
+    actions_disabled = _run_reporter(
+        {
+            "CROSS_OS_RESULT": "failure",
+            "LINK_AUDIT_RESULT": "failure",
+            "WORKFLOW_REF": "refs/heads/main",
+            "WORKFLOW_EVENT": "schedule",
+            "WORKFLOW_SHA": "abcdef1234567890",
+        },
+        [],
+        has_issues=False,
+        summary_file=summary_false,
+    )
+    assert all(a["op"] == "warning" for a in actions_disabled)
+    assert len(actions_disabled) == 2
+    summary_text = summary_false.read_text(encoding="utf-8")
+    assert "Nightly Cross-OS Test Suite Failure" in summary_text
+    assert "FAILED tests/test_core.py::test_windows_path" in summary_text
+    assert "Nightly Live External Link Audit Failure" in summary_text
+    assert "[FAIL] https://broken.test" in summary_text
+    assert (tmp_path / "nightly-triage-reports" / "cross-os-tests-triage.md").is_file()
+    assert (tmp_path / "nightly-triage-reports" / "link-audit-triage.md").is_file()
+
+    # 4. HTTP 410 from GitHub Issues API falls back cleanly to GITHUB_STEP_SUMMARY
+    summary_410 = tmp_path / "nightly_summary_410.md"
+    actions_410 = _run_reporter(
+        {
+            "CROSS_OS_RESULT": "skipped",
+            "LINK_AUDIT_RESULT": "failure",
+            "WORKFLOW_REF": "refs/heads/main",
+            "WORKFLOW_EVENT": "schedule",
+            "WORKFLOW_SHA": "abcdef1234567890",
+        },
+        [],
+        has_issues=True,
+        issues_410=True,
+        summary_file=summary_410,
+    )
+    assert all(a["op"] == "warning" for a in actions_410)
+    assert not any(a["op"] == "create" for a in actions_410)
+    assert "[FAIL] https://broken.test" in summary_410.read_text(encoding="utf-8")

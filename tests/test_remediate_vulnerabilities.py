@@ -1668,6 +1668,8 @@ def test_clean_audit_uses_github_token_without_minting_app_token(
     def fake_get(url: str, **kwargs):
         get_urls.append(url)
         assert kwargs["headers"]["Authorization"] == "Bearer ghp_issue_only_token"
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
         if "/issues?" in url or url.endswith("/issues"):
             return MagicMock(
                 status_code=200,
@@ -1727,6 +1729,8 @@ def test_clean_audit_falls_back_to_issue_only_app_token_when_github_token_absent
     def fake_get(url: str, **kwargs):
         if url.endswith("/installation"):
             return MagicMock(status_code=200, json=lambda: {"id": 222})
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
         if "/issues" in url:
             return MagicMock(
                 status_code=200, json=lambda: [], raise_for_status=lambda: None
@@ -1776,6 +1780,8 @@ def test_failure_only_triage_uses_github_token_without_minting_app_token(
     def fake_get(url: str, **kwargs):
         get_urls.append(url)
         assert kwargs["headers"]["Authorization"] == "Bearer ghp_triage_token"
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
         if "/issues" in url:
             return MagicMock(
                 status_code=200,
@@ -1820,6 +1826,8 @@ def test_failure_only_triage_falls_back_to_issue_only_app_token_when_github_toke
     def fake_get(url: str, **kwargs):
         if url.endswith("/installation"):
             return MagicMock(status_code=200, json=lambda: {"id": 333})
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
         if "/issues" in url:
             return MagicMock(
                 status_code=200,
@@ -2637,6 +2645,8 @@ def test_publish_staged_remediations_rejects_disallowed_base_branch_and_reports_
     (stage_dir / MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
 
     def fake_get(url: str, **kwargs):
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
         if "/issues?" in url:
             return MagicMock(
                 status_code=200, json=lambda: [], raise_for_status=lambda: None
@@ -2664,3 +2674,149 @@ def test_publish_staged_remediations_rejects_disallowed_base_branch_and_reports_
     assert ok is False
     assert len(created_issues) == 1
     assert "base_branch" in created_issues[0]["body"]
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_security_issue_reporting_and_close_fallback_when_has_issues_false(
+    mock_get,
+    mock_post,
+    mock_patch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    summary_file = tmp_path / "step_summary.md"
+    report_file = tmp_path / "reports" / "security-triage.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    monkeypatch.setenv("SECURITY_TRIAGE_REPORT_PATH", str(report_file))
+
+    def fake_get(url: str, **kwargs):
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": False})
+        raise AssertionError(
+            f"Issues endpoint should not be queried when has_issues=false: {url}"
+        )
+
+    mock_get.side_effect = fake_get
+    client = GitHubRemediationClient("tok_secret_123", "fderuiter", "sortify")
+
+    assert (
+        client.report_security_issue(
+            title="[Security] Automated Dependency Audit Alert",
+            body="Unfixable CVE in demo-pkg",
+            labels=["security", "severity:high"],
+        )
+        is True
+    )
+    assert client.close_resolved_security_issues() is True
+
+    mock_post.assert_not_called()
+    mock_patch.assert_not_called()
+    # Preflight repo query should be cached after first call
+    assert mock_get.call_count == 1
+
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "[Security] Automated Dependency Audit Alert" in summary_text
+    assert "Unfixable CVE in demo-pkg" in summary_text
+    assert "Automated Dependency Audit Clean (GitHub Issues Disabled)" in summary_text
+    assert report_file.is_file()
+    assert "Unfixable CVE in demo-pkg" in report_file.read_text(encoding="utf-8")
+
+    captured = capsys.readouterr()
+    assert "::error::" in captured.out
+    assert "::warning::" in captured.out
+    assert "tok_secret_123" not in captured.out
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_security_issue_reporting_and_close_fallback_on_http_410(
+    mock_get,
+    mock_post,
+    mock_patch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    summary_file = tmp_path / "step_summary_410.md"
+    report_file = tmp_path / "reports" / "security-triage-410.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+
+    def fake_get_410(url: str, **kwargs):
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
+        if "/issues" in url:
+            return MagicMock(status_code=410, text="Issues are disabled for this repo")
+        raise AssertionError(f"Unexpected GET {url}")
+
+    mock_get.side_effect = fake_get_410
+
+    client_report = GitHubRemediationClient(
+        "tok", "fderuiter", "sortify", triage_report_path=report_file
+    )
+    assert (
+        client_report.report_security_issue(
+            title="[Security] Automated Dependency Audit Alert",
+            body="410 fallback alert body",
+        )
+        is True
+    )
+    assert client_report._has_issues is False
+    assert "410 fallback alert body" in summary_file.read_text(encoding="utf-8")
+    assert "410 fallback alert body" in report_file.read_text(encoding="utf-8")
+
+    client_close = GitHubRemediationClient(
+        "tok", "fderuiter", "sortify", triage_report_path=report_file
+    )
+    assert client_close.close_resolved_security_issues() is True
+    assert client_close._has_issues is False
+    mock_post.assert_not_called()
+    mock_patch.assert_not_called()
+
+
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_publish_staged_remediations_clean_audit_succeeds_when_issues_disabled(
+    mock_get,
+    mock_post,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    summary_file = tmp_path / "clean_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    stage_dir = tmp_path / "clean_stage_issues_disabled"
+    stage_dir.mkdir()
+    (stage_dir / MANIFEST_FILENAME).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "base_branch": "main",
+                "audit_clean": True,
+                "audit_output": '{"vulnerabilities": []}',
+                "packages": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_get(url: str, **kwargs):
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": False})
+        raise AssertionError(f"Unexpected GET {url}")
+
+    mock_get.side_effect = fake_get
+
+    ok = publish_staged_remediations(
+        stage_dir=stage_dir,
+        repo_full="fderuiter/sortify",
+        token="ghp_clean_token",
+        audit_job_status="success",
+        require_app_token=True,
+    )
+    assert ok is True
+    mock_post.assert_not_called()
+    assert "Automated Dependency Audit Clean" in summary_file.read_text(
+        encoding="utf-8"
+    )

@@ -26,6 +26,7 @@ The canonical ruleset export is stored at `.github/rulesets/main.json` and valid
 uv run python scripts/validate_ruleset.py --check            # verify .github/rulesets/main.json schema and zero bypass_actors
 uv run python scripts/validate_ruleset.py --check-freshness  # verify current branch contains origin/main (--fetch to refresh remote)
 uv run python scripts/validate_ruleset.py --live             # verify active live GitHub ruleset enforcement via REST API (uses GITHUB_TOKEN / GH_TOKEN)
+uv run python scripts/validate_ruleset.py --preflight        # report live ruleset status, repository has_issues status, and admin recovery steps
 uv run python scripts/validate_ruleset.py --apply --dry-run  # preview validated create/update ruleset payload locally without mutating GitHub
 ```
 
@@ -33,8 +34,27 @@ uv run python scripts/validate_ruleset.py --apply --dry-run  # preview validated
 
 `.github/workflows/maintenance.yml` keeps live GitHub protection aligned with `.github/rulesets/main.json` using two privilege-separated jobs:
 
-- **`audit-live-ruleset`**: Runs on a daily schedule (`0 1 * * *`) and on `workflow_dispatch` (when `task` is `all` or `ruleset-audit` and `apply_ruleset` is `false`). Executes `uv run --no-sync python scripts/validate_ruleset.py --live` with `GITHUB_TOKEN`, and opens or updates a single triage issue (`[Governance] Main branch ruleset drift detected`) if live enforcement drifts.
+- **`audit-live-ruleset`**: Runs on a daily schedule (`0 1 * * *`) and on `workflow_dispatch` (when `task` is `all` or `ruleset-audit` and `apply_ruleset` is `false`). Executes `uv run --no-sync python scripts/validate_ruleset.py --live` with `GITHUB_TOKEN`, opens or updates a single triage issue (`[Governance] Main branch ruleset drift detected`) when GitHub Issues is enabled, and fails closed via `core.setFailed` whenever live enforcement is missing or drifted.
 - **`sync-main-ruleset`**: Runs only on `push` to `main` when `.github/rulesets/main.json` changes, or on explicit `workflow_dispatch` from `main` with `task=ruleset-sync` or `apply_ruleset=true` (never on `pull_request` or `pull_request_target`). Mints a short-lived GitHub App installation token (`RULESET_SYNC_APP_ID` / `RULESET_SYNC_APP_PRIVATE_KEY`) scoped to `administration: write` and runs `uv run --no-sync python scripts/validate_ruleset.py --apply --require-app-token` to idempotently create or update `Protect Main Branch` and re-verify with `--live`.
+
+### One-Time Repository Admin Prerequisites
+
+Activating live protection on `main` requires a one-time repository-admin action (code changes alone cannot mutate GitHub repository settings):
+
+1. Create or install a GitHub App on `fderuiter/sortify` with **Repository permissions > Administration: Read and write** (no broader write scopes required).
+2. Add the App ID and PEM private key as repository secrets named `RULESET_SYNC_APP_ID` and `RULESET_SYNC_APP_PRIVATE_KEY`.
+3. Run an initial **Nightly Maintenance** (`.github/workflows/maintenance.yml`) `workflow_dispatch` on `refs/heads/main` with `task=ruleset-sync` (or `apply_ruleset=true`) to create `Protect Main Branch` and verify live enforcement. Alternatively, import `.github/rulesets/main.json` manually in the GitHub UI (see below).
+4. Confirm `uv run python scripts/validate_ruleset.py --preflight` (or `--live`) exits with code `0`.
+
+### Issues-Disabled Triage Fallback Behavior
+
+When GitHub Issues is disabled on the repository (`has_issues: false` or HTTP 410 from the Issues API), automated triage jobs in `.github/workflows/maintenance.yml` (`audit-live-ruleset`, `report-nightly-failures`, and `publish-remediation` via `scripts/remediate_vulnerabilities.py`) detect disabled issues up front and fall back cleanly without crashing:
+
+- Full markdown triage reports (drift details, cross-OS/link-audit failure excerpts, or security audit alerts) are written to `GITHUB_STEP_SUMMARY`.
+- Workflow annotations (`::warning::` / `::error::`) surface the alert directly in the Actions run UI.
+- Retained markdown triage artifacts (`ruleset-drift-triage-report`, `nightly-triage-reports`, and `security-triage-report`, 7-day retention) are uploaded for offline inspection.
+- `audit-live-ruleset` still fails closed via `core.setFailed` until live rulesets match `.github/rulesets/main.json`.
+- If GitHub Issues is re-enabled later (`has_issues: true`), preflight detection automatically resumes deduplicated issue creation, updates, and auto-close with no code changes.
 
 ## Manual Configuration Instructions (GitHub UI)
 

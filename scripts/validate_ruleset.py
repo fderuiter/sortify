@@ -356,6 +356,119 @@ def audit_live_rulesets(
     return candidate_errors
 
 
+def fetch_repository_settings(
+    repo: str,
+    token: str | None,
+    *,
+    session: Any | None = None,
+) -> dict[str, Any]:
+    """Fetch top-level repository settings (including `has_issues`) from GitHub REST API."""
+    owner, repo_name = _parse_repo(repo)
+    repo_url = f"https://api.github.com/repos/{owner}/{repo_name}"
+    headers = _github_headers(token)
+    http = session if session is not None else requests
+    resp = http.get(repo_url, headers=headers, timeout=30)
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected response from GitHub repository endpoint.")
+    return payload
+
+
+def build_sync_recovery_steps(repo: str = DEFAULT_REPOSITORY) -> list[str]:
+    """Return exact repository-admin recovery steps to activate `sync-main-ruleset`."""
+    return [
+        (
+            f"Create or install a GitHub App on `{repo}` with Repository permission "
+            "`Administration: Read and write`, then configure repository secrets "
+            f"`{RULESET_SYNC_APP_ID_ENV}` and `{RULESET_SYNC_APP_PRIVATE_KEY_ENV}`."
+        ),
+        (
+            "Trigger **Nightly Maintenance** (`.github/workflows/maintenance.yml`) via "
+            "`workflow_dispatch` on `refs/heads/main` with `task=ruleset-sync` "
+            "(or `apply_ruleset=true`) to execute `sync-main-ruleset`."
+        ),
+        (
+            "Alternatively, import `.github/rulesets/main.json` manually in GitHub UI "
+            "(**Settings > Rules > Rulesets > New ruleset > Import a ruleset**), set "
+            "Enforcement Status to **Active**, and save."
+        ),
+        (
+            "Verify live enforcement with `uv run python scripts/validate_ruleset.py --live` "
+            "(or `--preflight`)."
+        ),
+    ]
+
+
+def preflight_repository_settings(
+    repo: str,
+    token: str | None,
+    *,
+    session: Any | None = None,
+) -> dict[str, Any]:
+    """Inspect live ruleset enforcement and repository `has_issues` status with admin recovery steps."""
+    has_issues: bool | None = None
+    settings_error: str | None = None
+    try:
+        settings = fetch_repository_settings(repo, token, session=session)
+        if "has_issues" in settings:
+            has_issues = bool(settings["has_issues"])
+    except (OSError, ValueError, requests.RequestException) as exc:
+        settings_error = f"repository preflight ({repo}): failed to query GitHub repository settings ({exc})"
+
+    live_errors = audit_live_rulesets(repo, token, session=session)
+    live_ruleset_ok = len(live_errors) == 0
+    return {
+        "repo": repo,
+        "has_issues": has_issues,
+        "settings_error": settings_error,
+        "live_ruleset_ok": live_ruleset_ok,
+        "live_ruleset_errors": live_errors,
+        "recovery_steps": [] if live_ruleset_ok else build_sync_recovery_steps(repo),
+    }
+
+
+def format_preflight_report(report: dict[str, Any]) -> str:
+    """Format a repository-settings preflight report as readable markdown."""
+    repo = str(report.get("repo", DEFAULT_REPOSITORY))
+    live_ok = bool(report.get("live_ruleset_ok"))
+    has_issues = report.get("has_issues")
+    settings_error = report.get("settings_error")
+    live_errors = report.get("live_ruleset_errors") or []
+    recovery_steps = report.get("recovery_steps") or []
+
+    if has_issues is True:
+        issues_status = "enabled (`has_issues: true`)"
+    elif has_issues is False:
+        issues_status = (
+            "disabled (`has_issues: false` — workflows will use `GITHUB_STEP_SUMMARY`, "
+            "annotations, and retained triage artifacts)"
+        )
+    else:
+        issues_status = f"unknown ({settings_error or 'not reported'})"
+
+    ruleset_status = (
+        "compliant (`Protect Main Branch` active on `refs/heads/main`)"
+        if live_ok
+        else "missing or drifted"
+    )
+    lines = [
+        f"## Repository Governance Preflight (`{repo}`)",
+        "",
+        f"- **Live main ruleset status**: {ruleset_status}",
+        f"- **GitHub Issues status**: {issues_status}",
+    ]
+    if live_errors:
+        lines.extend(["", "### Live Ruleset Drift Details"])
+        for err in live_errors:
+            lines.append(f"- {err}")
+    if recovery_steps:
+        lines.extend(["", "### Admin Recovery Steps (`sync-main-ruleset`)"])
+        for idx, step in enumerate(recovery_steps, start=1):
+            lines.append(f"{idx}. {step}")
+    return "\n".join(lines)
+
+
 def _find_matching_branch_ruleset_id(
     base_url: str,
     headers: dict[str, str],
@@ -611,6 +724,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Audit live GitHub repository ruleset enforcement via REST API.",
     )
     parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Report live ruleset status, repository has_issues status, and admin recovery steps for sync-main-ruleset.",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         help="Validate and idempotently create or update the main branch ruleset via GitHub REST API, then verify with --live.",
@@ -661,12 +779,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     run_file_check = args.check or (
-        not args.live and not args.check_freshness and not args.apply
+        not args.live
+        and not args.check_freshness
+        and not args.apply
+        and not args.preflight
     )
 
     errors: list[str] = []
     apply_action: str | None = None
     apply_payload: dict[str, Any] | None = None
+    preflight_report: dict[str, Any] | None = None
 
     if run_file_check:
         errors.extend(check_ruleset_file(args.ruleset_file))
@@ -681,7 +803,13 @@ def main(argv: list[str] | None = None) -> int:
             require_app_token=args.require_app_token,
         )
         errors.extend(apply_errors)
-    if args.live:
+    if args.preflight:
+        preflight_report = preflight_repository_settings(args.repo, args.token)
+        print(format_preflight_report(preflight_report))
+        if preflight_report.get("settings_error"):
+            errors.append(str(preflight_report["settings_error"]))
+        errors.extend(preflight_report.get("live_ruleset_errors") or [])
+    elif args.live:
         errors.extend(audit_live_rulesets(args.repo, args.token))
     if args.check_freshness:
         errors.extend(
@@ -716,7 +844,9 @@ def main(argv: list[str] | None = None) -> int:
             modes.append(f"ruleset apply dry-run ({args.repo}, {apply_action})")
         else:
             modes.append(f"ruleset apply ({args.repo}, {apply_action}) and live audit")
-    if args.live:
+    if args.preflight:
+        modes.append(f"repository preflight ({args.repo})")
+    elif args.live:
         modes.append(f"live rulesets ({args.repo})")
     if args.check_freshness:
         modes.append("origin/main branch freshness")
