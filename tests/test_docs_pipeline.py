@@ -767,8 +767,8 @@ def test_main_skip_build_flag():
             mock_run.assert_not_called()
 
 
-def test_main_missing_mkdocs_logs_warning_and_skips_build(capsys):
-    """Verify that when --build is requested and mkdocs is missing, main() logs a warning and skips build cleanly."""
+def test_main_missing_mkdocs_fails_closed(capsys):
+    """Verify that when --build is requested and mkdocs is missing, main() logs an error and exits with status 1."""
     with patch("sys.argv", ["generate_docs.py", "--build"]):
         with (
             patch("scripts.generate_docs.compile_diagram_assets"),
@@ -781,15 +781,22 @@ def test_main_missing_mkdocs_logs_warning_and_skips_build(capsys):
             patch("subprocess.run") as mock_run,
             patch.dict("sys.modules", {"mkdocs": None}),
         ):
-            main()
+            with pytest.raises(SystemExit) as exc_info:
+                main()
 
+            assert exc_info.value.code == 1
             mock_run.assert_not_called()
             captured = capsys.readouterr()
             assert (
-                "Warning: 'mkdocs' is not installed in the current environment."
+                "Error: 'mkdocs' is not installed in the current environment"
                 in captured.err
             )
-            assert "Skipping MkDocs HTML site generation." in captured.err
+            assert "--group docs" in captured.err
+            assert "--no-build" in captured.err
+            assert (
+                "Documentation generation and validation completed successfully."
+                not in captured.out
+            )
 
 
 def test_main_detects_unsynced_files_on_check():
