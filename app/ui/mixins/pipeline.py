@@ -1502,6 +1502,42 @@ class SortPipelineMixin:
                 if moved_count == 0 and isinstance(summary, dict):
                     raw_moves = int(summary.get("moves") or summary.get("moved") or 0)
                     moved_count = max(0, raw_moves - len(result.trashed))
+                if moved_count > 0 or len(result.trashed) > 0:
+                    (
+                        exec_keys,
+                        exec_rels,
+                        exec_abs,
+                        exec_locks,
+                        exec_excls,
+                        exec_empty,
+                        moved_relpath_map,
+                        trashed_relpaths,
+                    ) = SortPipelineMixin._collect_executed_plan_identities(
+                        self, exec_plan, result, executed_only=True
+                    )
+                    pending_queue = getattr(self, "_pending_persistence", None)
+                    if pending_queue is not None and pending_queue.has_pending():
+                        pending_queue.flush_to_storage(
+                            self,
+                            executed_keys=exec_keys,
+                            executed_relpaths=exec_rels,
+                            executed_abs_paths=exec_abs,
+                            executed_empty_folders=exec_empty,
+                            moved_relpath_map=moved_relpath_map,
+                            trashed_relpaths=trashed_relpaths,
+                            flush_all=False,
+                        )
+                    SortPipelineMixin._prune_executed_plan_state(
+                        self, exec_plan, result, executed_only=True
+                    )
+                    SortPipelineMixin._prune_executed_files_from_plan(
+                        self,
+                        pruned_relpaths=exec_rels,
+                        pruned_abs_paths=exec_abs,
+                        pruned_lock_keys=exec_locks,
+                        pruned_excl_ids=exec_excls,
+                    )
+                    self.call_from_thread(self.rebuild_tree, run_validation=False)
                 undo_hint = " [Ctrl+Z] Undo available." if moved_count > 0 else ""
                 file_word = "file" if moved_count == 1 else "files"
                 cancel_msg = (
@@ -1620,6 +1656,8 @@ class SortPipelineMixin:
         self: TUIHostProtocol,
         exec_plan: dict[str, Any],
         result: Any,
+        *,
+        executed_only: bool = False,
     ) -> tuple[
         set[str],
         set[str],
@@ -1648,12 +1686,14 @@ class SortPipelineMixin:
                 failed_paths.add(os.path.normpath(src).replace("\\", "/").lstrip("/"))
 
         moved_norm_paths: set[str] = set()
+        moved_norm_case_paths: set[str] = set()
         trashed_norm_paths: set[str] = set()
         for attr in ("moved", "quarantined", "staged", "trashed"):
             for src in getattr(result, attr, None) or []:
                 if isinstance(src, str) and src:
                     norm_src = os.path.normpath(src).replace("\\", "/").lstrip("/")
                     moved_norm_paths.add(norm_src)
+                    moved_norm_case_paths.add(os.path.normcase(norm_src))
                     if attr == "trashed":
                         trashed_norm_paths.add(norm_src)
 
@@ -1689,6 +1729,24 @@ class SortPipelineMixin:
                 norm_abs and norm_abs in failed_paths
             ):
                 continue
+
+            if executed_only:
+                cand_norms: set[str] = set()
+                if norm_rel:
+                    cand_norms.add(norm_rel)
+                if norm_abs:
+                    cand_norms.add(norm_abs)
+                for raw_cand in (fi.get("filepath"), fi.get("source_path")):
+                    if isinstance(raw_cand, str) and raw_cand:
+                        cand_norms.add(
+                            os.path.normpath(raw_cand).replace("\\", "/").lstrip("/")
+                        )
+                if not any(
+                    c in moved_norm_paths
+                    or os.path.normcase(c) in moved_norm_case_paths
+                    for c in cand_norms
+                ):
+                    continue
 
             if doc_relpath:
                 pruned_edit_keys.add(_make_manual_edit_key(db_base, doc_relpath))
@@ -1727,9 +1785,13 @@ class SortPipelineMixin:
                 pruned_excl_ids.add(pid)
 
         executed_empty_folders: set[str] = (
-            set(collect_empty_plan_folders(exec_plan))
-            if isinstance(exec_plan, dict)
-            else set()
+            set()
+            if executed_only
+            else (
+                set(collect_empty_plan_folders(exec_plan))
+                if isinstance(exec_plan, dict)
+                else set()
+            )
         )
         return (
             pruned_edit_keys,
@@ -1742,10 +1804,84 @@ class SortPipelineMixin:
             trashed_relpaths,
         )
 
+    def _prune_executed_files_from_plan(
+        self: TUIHostProtocol,
+        *,
+        pruned_relpaths: set[str],
+        pruned_abs_paths: set[str],
+        pruned_lock_keys: set[str],
+        pruned_excl_ids: set[str],
+    ) -> None:
+        """Remove executed file nodes from ``self.plan`` and ``selected_paths`` while keeping unmoved files."""
+        from app.ui.mixins.selection import _resolve_source_identity
+        from app.ui.mixins.tree_view import resolve_file_selection_id
+
+        plan_dict = getattr(self, "plan", None)
+        if not isinstance(plan_dict, dict):
+            return
+
+        pruned_rel_case = {os.path.normcase(p) for p in pruned_relpaths if p}
+        manual_folders: set[str] = set(getattr(self, "_manual_empty_folders", set()))
+
+        def _prune_subtree(curr: dict[str, Any], prefix: str = "") -> None:
+            for k, v in list(curr.items()):
+                if not isinstance(v, dict):
+                    continue
+                if v.get("__type__") == "file":
+                    file_key = str(v.get("key") or k or "")
+                    folder = str(v.get("folder") or prefix)
+                    _, doc_relpath, abs_fp = _resolve_source_identity(
+                        self,
+                        file_key=file_key,
+                        filepath=v.get("filepath"),
+                        info=v,
+                    )
+                    norm_rel = (
+                        doc_relpath.replace("\\", "/").lstrip("/")
+                        if doc_relpath
+                        else ""
+                    )
+                    norm_abs_case = (
+                        os.path.normcase(os.path.normpath(abs_fp)) if abs_fp else ""
+                    )
+                    pid = resolve_file_selection_id(self, v, file_key, folder)
+                    if (
+                        (norm_rel and os.path.normcase(norm_rel) in pruned_rel_case)
+                        or (norm_abs_case and norm_abs_case in pruned_abs_paths)
+                        or (pid and pid in pruned_excl_ids)
+                        or (
+                            isinstance(v.get("filepath"), str)
+                            and v["filepath"] in pruned_lock_keys
+                        )
+                    ):
+                        curr.pop(k, None)
+                else:
+                    full = f"{prefix}/{k}" if prefix else k
+                    _prune_subtree(v, full)
+                    if not v and full not in manual_folders and k not in manual_folders:
+                        curr.pop(k, None)
+
+        _prune_subtree(plan_dict)
+
+        selected = getattr(self, "selected_paths", None)
+        if isinstance(selected, set):
+            for sp in list(selected):
+                norm_sp = str(sp).replace("\\", "/").lstrip("/")
+                norm_sp_case = os.path.normcase(os.path.normpath(str(sp)))
+                if (
+                    sp in pruned_excl_ids
+                    or sp in pruned_lock_keys
+                    or os.path.normcase(norm_sp) in pruned_rel_case
+                    or norm_sp_case in pruned_abs_paths
+                ):
+                    selected.discard(sp)
+
     def _prune_executed_plan_state(
         self: TUIHostProtocol,
         exec_plan: dict[str, Any],
         result: Any,
+        *,
+        executed_only: bool = False,
     ) -> None:
         """Prune moved files from manual edits, locks, and exclusions after a partial sort."""
         (
@@ -1757,7 +1893,9 @@ class SortPipelineMixin:
             executed_empty_folders,
             _,
             _,
-        ) = SortPipelineMixin._collect_executed_plan_identities(self, exec_plan, result)
+        ) = SortPipelineMixin._collect_executed_plan_identities(
+            self, exec_plan, result, executed_only=executed_only
+        )
 
         edits_map = getattr(self, "_manual_plan_edits", None)
         locked_map = getattr(self, "locked_files", None)

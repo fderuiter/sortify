@@ -252,8 +252,8 @@ def execute_undo_command(
     from app.core.session_catalog import (
         can_undo_session,
         get_session_moves,
-        has_remaining_undo_moves,
         preview_session_rollback,
+        select_latest_undoable_session,
     )
 
     if apply_overrides_fn is not None:
@@ -400,28 +400,11 @@ def execute_undo_command(
                 extra={"session_id": resolved_sid},
             )
     elif latest_flag:
-        # Include completed/partially_rolled_back sessions with remaining moves as well as trash-only completed sessions.
-        undoable = [
-            s
-            for s in all_sessions
-            if can_undo_session(s)
-            and (
-                (
-                    str(s.get("status", "")).lower()
-                    in ("completed", "partially_rolled_back")
-                    and has_remaining_undo_moves(s)
-                )
-                or (
-                    str(s.get("status", "")).lower() == "completed"
-                    and int(s.get("trashed_count") or 0) > 0
-                )
-            )
-        ]
-        if not undoable:
-            undoable = [s for s in all_sessions if can_undo_session(s)]
-        if undoable:
-            target_session = undoable[0]
-        else:
+        target_session = select_latest_undoable_session(
+            all_sessions,
+            include_fallback_undoable=True,
+        )
+        if target_session is None:
             emit_cli_error(
                 "Error: No historical sorting sessions available to undo.",
                 json_mode=json_output,

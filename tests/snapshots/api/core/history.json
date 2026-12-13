@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "64e9142ec55ff258e7022c90b5ed2ee4f53363e38625144802994926d78553e5"
+    "checksum": "fb70d0e41abd2ce71a13707e52e27f15fe81a8de073c261545fea0dd8415a095"
   },
   "classes": [
     {
@@ -39,6 +39,29 @@
             }
           ],
           "returns": null
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "cancel_session",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "session_id"
+            },
+            {
+              "annotation": "dict[str, Any] | None",
+              "default": "None",
+              "name": "metadata"
+            }
+          ],
+          "returns": "None"
         },
         {
           "async": false,

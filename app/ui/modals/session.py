@@ -2381,6 +2381,7 @@ class HistoryModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         [
                             ("All Statuses", "ALL"),
                             ("Completed", "completed"),
+                            ("Cancelled", "cancelled"),
                             ("Partially Rolled Back", "partially_rolled_back"),
                             ("Rolled Back", "rolled_back"),
                             ("Abandoned", "abandoned"),

@@ -2762,13 +2762,26 @@ class DropBatchCoordinator:
                 final_session_id = shared_session_id
                 if shared_session_id and history_manager is not None:
                     if total_recorded > 0:
-                        try:
-                            history_manager.complete_session(
-                                shared_session_id,
-                                metadata={"batch_roots": batch_roots},
-                            )
-                        except TypeError:
-                            history_manager.complete_session(shared_session_id)
+                        if cancelled and hasattr(history_manager, "cancel_session"):
+                            try:
+                                history_manager.cancel_session(
+                                    shared_session_id,
+                                    metadata={
+                                        "batch_roots": batch_roots,
+                                        "reason": "user_cancelled",
+                                        "moved_count": total_recorded,
+                                    },
+                                )
+                            except TypeError:
+                                history_manager.cancel_session(shared_session_id)
+                        else:
+                            try:
+                                history_manager.complete_session(
+                                    shared_session_id,
+                                    metadata={"batch_roots": batch_roots},
+                                )
+                            except TypeError:
+                                history_manager.complete_session(shared_session_id)
                     else:
                         try:
                             hm_db = getattr(history_manager, "db", None)
