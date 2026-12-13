@@ -732,8 +732,15 @@ def test_rename_modal_batch_preview_collision_parity_and_same_file_detection(
     asyncio.run(_run())
 
 
-def test_rename_modal_large_batch_debounce_and_confirm_flush(tmp_path):
+def test_rename_modal_large_batch_debounce_and_confirm_flush(tmp_path, monkeypatch):
     """Verify batches > 50 files debounce keystrokes and flush validation synchronously on confirm."""
+    import app.ui.modals.edit as edit_modals
+
+    assert edit_modals._BATCH_PREVIEW_DEBOUNCE_SECONDS > 0
+    # Use a wide debounce window so CPU load under parallel xdist + coverage
+    # cannot fire the real Textual timer before action_confirm() cancels it.
+    monkeypatch.setattr(edit_modals, "_BATCH_PREVIEW_DEBOUNCE_SECONDS", 5.0)
+
     files, folder_plan = _build_batch_entries(
         tmp_path, 60, folder="Bulk", create_on_disk=False
     )
@@ -763,12 +770,13 @@ def test_rename_modal_large_batch_debounce_and_confirm_flush(tmp_path):
 
             # Typing an invalid locked-extension change schedules debounce timer (> 50 files)
             name_inp.value = "Changed_{seq}.txt"
-            await pilot.pause(0.02)
+            await pilot.pause()
             assert modal._batch_refresh_timer is not None
+            assert not warn_lbl.has_class("modal-error")
 
-            # Confirming before the 150ms timer fires cancels timer and synchronously blocks
+            # Confirming before the debounce timer fires cancels timer and synchronously blocks
             modal.action_confirm()
-            await pilot.pause(0.02)
+            await pilot.pause()
             assert modal._batch_refresh_timer is None
             assert app.screen is modal
             assert not dismissed
@@ -777,11 +785,11 @@ def test_rename_modal_large_batch_debounce_and_confirm_flush(tmp_path):
 
             # Typing a valid pattern and confirming immediately cancels timer and succeeds
             name_inp.value = "Valid_{seq}"
-            await pilot.pause(0.02)
+            await pilot.pause()
             assert modal._batch_refresh_timer is not None
 
             modal.action_confirm()
-            await pilot.pause(0.02)
+            await pilot.pause()
             assert modal._batch_refresh_timer is None
             assert len(dismissed) == 1
             res = dismissed[0]
@@ -879,7 +887,12 @@ def test_rename_modal_500_files_500_siblings_keystroke_latency_under_50ms(
             )
 
             # Wait for debounce timer to fire and confirm OptionList updated in bulk
-            await pilot.pause(0.2)
+            deadline = time.monotonic() + 2.0
+            while (
+                modal._batch_refresh_timer is not None and time.monotonic() < deadline
+            ):
+                await pilot.pause(0.05)
+            await pilot.pause()
             assert modal._batch_refresh_timer is None
             from textual.widgets import OptionList
 

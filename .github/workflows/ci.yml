@@ -423,6 +423,7 @@ jobs:
         path: |
           tests/snapshots/tui_svg/*.actual
           tests/snapshots/*.actual
+        if-no-files-found: ignore
         retention-days: 7
 
   cross-os-smoke:
