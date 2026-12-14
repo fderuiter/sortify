@@ -260,7 +260,7 @@ def test_plain_undo_with_unmounted_missing_folder_keeps_partially_rolled_back_un
     )
     with pytest.raises(SystemExit) as exc_plain1:
         execute_undo_command(ns_plain, settings)
-    assert exc_plain1.value.code == 0
+    assert exc_plain1.value.code == 3
 
     # Local file is restored; session stays partially_rolled_back with 1 remaining step!
     assert (ws / "local.txt").read_bytes() == b"local content"

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,8 +24,11 @@ from app.cli.batch_outcome import (
     resolve_batch_outcome,
 )
 from app.cli.quarantine_cli import handle_quarantine_command
+from app.cli.undo_cli import execute_undo_command
 from app.config import AppSettings
 from app.core.pipeline import DropBatchCoordinator, DropBatchResult, SortResult
+from app.core.services import acquire_services
+from app.core.store import open_store
 from tests.cli_harness import invoke_cli as _invoke_cli
 
 
@@ -509,3 +514,321 @@ def test_admin_guide_documents_uniform_exit_code_3_contract() -> None:
         "`'partial_success'`: At least one job succeeded and at least one job failed (`exit code 3`)."
         in admin_guide
     )
+
+
+def _seed_verified_undo_session(
+    workspace: Path,
+    app_dir: Path,
+    file_names: list[str],
+) -> tuple[str, list[int]]:
+    """Seed a completed session with verified moves for undo contract integration tests."""
+    store = open_store(app_dir)
+    seqs: list[int] = []
+    with acquire_services(store) as services:
+        history = services.history
+        session_id = history.start_session(str(workspace))
+        for name in file_names:
+            payload = f"content-{name}".encode()
+            src_path = workspace / name
+            dst_path = workspace / "Sorted" / name
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            dst_path.write_bytes(payload)
+            seq = history.moves.record_intent(
+                session_id,
+                str(src_path),
+                str(dst_path),
+                src_sha256=hashlib.sha256(payload).hexdigest(),
+                size=len(payload),
+            )
+            history.moves.mark_done(session_id, seq, str(dst_path))
+            history.moves.mark_verified(session_id, seq)
+            seqs.append(seq)
+        history.complete_session(session_id)
+    return session_id, seqs
+
+
+def test_undo_command_complete_partial_total_and_trash_only_unit_contract(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """execute_undo_command routes complete, partial, total-failure, and trash-only outcomes through resolve_batch_outcome."""
+    settings = AppSettings()
+
+    def _run_undo_unit(
+        outcome: SortResult,
+        *,
+        session_id: str = "sess_undo_unit",
+        force: bool = False,
+        json_mode: bool = True,
+        quiet: bool = False,
+    ) -> tuple[int, str, str]:
+        args = argparse.Namespace(
+            list=False,
+            list_moves=False,
+            dry_run=False,
+            latest=False,
+            export=None,
+            format=None,
+            ledger_db=None,
+            session_id=session_id,
+            json=json_mode,
+            quiet=quiet,
+            step_ids=None,
+            files=None,
+            force=force,
+            yes=True,
+            non_interactive=True,
+        )
+        sessions: list[dict[str, Any]] = [
+            {
+                "session_id": session_id,
+                "status": "completed",
+                "base_dir": "/tmp/ws",
+                "step_count": 11,
+            }
+        ]
+        with patch("app.core.pipeline.SortPipeline.undo", return_value=outcome):
+            with pytest.raises(SystemExit) as exc:
+                execute_undo_command(args, settings, list_sessions_fn=lambda: sessions)
+        captured = capsys.readouterr()
+        assert isinstance(exc.value.code, int)
+        return exc.value.code, captured.out, captured.err
+
+    # 1. Complete rollback -> exit 0, status success
+    complete_outcome = SortResult(
+        moved=["a.txt", "b.txt", "c.txt"],
+        session_id="sess_complete",
+        summary={"restored": 3, "missing_count": 0, "session_status": "rolled_back"},
+    )
+    code_ok, out_ok, _ = _run_undo_unit(complete_outcome, session_id="sess_complete")
+    assert code_ok == 0
+    payload_ok = json.loads(out_ok)
+    assert payload_ok["status"] == "success"
+    assert payload_ok["session_id"] == "sess_complete"
+    assert payload_ok["session_status"] == "rolled_back"
+    assert payload_ok["restored_count"] == 3
+    assert payload_ok["missing_count"] == 0
+    assert payload_ok["failed_count"] == 0
+    assert payload_ok["trashed_remaining"] == 0
+    assert payload_ok["restored"] == 3
+    assert "message" in payload_ok
+    assert "missing_targets" not in payload_ok
+    assert "recovery_hint" not in payload_ok
+
+    # 2. Partial rollback (10 restored, 1 missing, no --force) -> exit 3, partial_success
+    partial_outcome = SortResult(
+        moved=[f"doc_{i}.txt" for i in range(1, 11)],
+        skipped=["doc_11.txt"],
+        session_id="sess_partial",
+        summary={
+            "restored": 10,
+            "missing_count": 1,
+            "missing_targets": ["doc_11.txt"],
+            "session_status": "partially_rolled_back",
+        },
+    )
+    code_part, out_part, _ = _run_undo_unit(partial_outcome, session_id="sess_partial")
+    assert code_part == 3
+    payload_part = json.loads(out_part)
+    assert payload_part["status"] == "partial_success"
+    assert payload_part["session_status"] == "partially_rolled_back"
+    assert payload_part["restored_count"] == 10
+    assert payload_part["missing_count"] == 1
+    assert payload_part["failed_count"] == 1
+    assert payload_part["missing_targets"] == ["doc_11.txt"]
+    assert "sess_partial" in payload_part["recovery_hint"]
+    assert "--force" in payload_part["recovery_hint"]
+    assert payload_part["warnings"]
+
+    # 3. Total failure (0 restored, 11 missing, no --force) -> exit 1, failed
+    all_missing = [f"doc_{i}.txt" for i in range(1, 12)]
+    total_fail_outcome = SortResult(
+        moved=[],
+        skipped=all_missing,
+        session_id="sess_all_missing",
+        summary={
+            "restored": 0,
+            "missing_count": 11,
+            "missing_targets": all_missing,
+            "session_status": "partially_rolled_back",
+        },
+    )
+    code_fail, out_fail, _ = _run_undo_unit(
+        total_fail_outcome, session_id="sess_all_missing"
+    )
+    assert code_fail == 1
+    payload_fail = json.loads(out_fail)
+    assert payload_fail["status"] == "failed"
+    assert payload_fail["session_status"] == "partially_rolled_back"
+    assert payload_fail["restored_count"] == 0
+    assert payload_fail["missing_count"] == 11
+    assert payload_fail["failed_count"] == 11
+    assert payload_fail["missing_targets"] == all_missing
+    assert "sess_all_missing" in payload_fail["recovery_hint"]
+    assert payload_fail["warnings"]
+
+    # 4. Trash-only rollback (0 restored, 0 missing, trashed_remaining > 0) -> exit 0, success
+    trash_only_outcome = SortResult(
+        moved=[],
+        trashed=["dup_a.txt", "dup_b.txt"],
+        session_id="sess_trash_only",
+        summary={
+            "restored": 0,
+            "missing_count": 0,
+            "trashed_unrestorable": 2,
+            "session_status": "rolled_back",
+        },
+    )
+    code_trash, out_trash, _ = _run_undo_unit(
+        trash_only_outcome, session_id="sess_trash_only"
+    )
+    assert code_trash == 0
+    payload_trash = json.loads(out_trash)
+    assert payload_trash["status"] == "success"
+    assert payload_trash["restored_count"] == 0
+    assert payload_trash["missing_count"] == 0
+    assert payload_trash["failed_count"] == 0
+    assert payload_trash["trashed_remaining"] == 2
+    assert payload_trash["warnings"]
+
+    # 5. Quiet mode on partial & total failure -> emits failure summary to stderr, suppresses Warning:
+    code_pq, _out_pq, err_pq = _run_undo_unit(
+        partial_outcome, session_id="sess_partial", json_mode=False, quiet=True
+    )
+    assert code_pq == 3
+    assert "Partially undid sorting session 'sess_partial'" in err_pq
+    assert "1 missing target(s)" in err_pq
+    assert "Warning:" not in err_pq
+
+    code_fq, _out_fq, err_fq = _run_undo_unit(
+        total_fail_outcome, session_id="sess_all_missing", json_mode=False, quiet=True
+    )
+    assert code_fq == 1
+    assert "Failed to undo sorting session 'sess_all_missing'" in err_fq
+    assert "11 missing target(s)" in err_fq
+    assert "Warning:" not in err_fq
+
+
+def test_undo_command_end_to_end_partial_total_force_selective_and_quiet(
+    isolated_app_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end undo CLI enforces 3 (partial), 1 (all missing), 0 (--force / selective / complete), and --quiet stderr."""
+    app_dir = isolated_app_dir
+    keys_dir = tmp_path / "keys"
+
+    # Case A: 1 of 11 targets missing -> exit 3, status partial_success
+    ws_partial = tmp_path / "ws_partial"
+    ws_partial.mkdir()
+    names_11 = [f"file_{i:02d}.txt" for i in range(1, 12)]
+    sid_partial, _ = _seed_verified_undo_session(ws_partial, app_dir, names_11)
+    (ws_partial / "Sorted" / "file_11.txt").unlink()
+
+    code_p, out_p, _ = _invoke_cli(
+        ["undo", "--latest", "--yes", "--non-interactive", "--json"],
+        cwd=ws_partial,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_p == 3
+    payload_p = json.loads(out_p)
+    assert payload_p["status"] == "partial_success"
+    assert payload_p["session_id"] == sid_partial
+    assert payload_p["session_status"] == "partially_rolled_back"
+    assert payload_p["restored_count"] == 10
+    assert payload_p["missing_count"] == 1
+    assert payload_p["failed_count"] == 1
+    assert payload_p["missing_targets"] == ["file_11.txt"]
+    assert sid_partial in payload_p["recovery_hint"]
+
+    # Case B: Re-run --quiet on remaining missing target -> exit 1, stderr has summary even with --quiet
+    code_q, _out_q, err_q = _invoke_cli(
+        ["undo", "--session-id", sid_partial, "--yes", "--non-interactive", "--quiet"],
+        cwd=ws_partial,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_q == 1
+    assert "Failed to undo sorting session" in err_q
+    assert "1 missing target(s)" in err_q
+    assert "Warning:" not in err_q
+
+    # Case C: --force skips missing target and finalizes rolled_back with exit 0
+    code_force, out_force, _ = _invoke_cli(
+        [
+            "undo",
+            "--session-id",
+            sid_partial,
+            "--force",
+            "--yes",
+            "--non-interactive",
+            "--json",
+        ],
+        cwd=ws_partial,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_force == 0
+    payload_force = json.loads(out_force)
+    assert payload_force["status"] == "success"
+    assert payload_force["session_status"] == "rolled_back"
+    assert payload_force["failed_count"] == 0
+    assert "recovery_hint" not in payload_force
+
+    # Case D: 11 of 11 targets missing -> exit 1, status failed
+    ws_all_missing = tmp_path / "ws_all_missing"
+    ws_all_missing.mkdir()
+    sid_missing, _ = _seed_verified_undo_session(ws_all_missing, app_dir, names_11)
+    for name in names_11:
+        (ws_all_missing / "Sorted" / name).unlink()
+
+    code_m, out_m, _ = _invoke_cli(
+        ["undo", "--session-id", sid_missing, "--yes", "--non-interactive", "--json"],
+        cwd=ws_all_missing,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_m == 1
+    payload_m = json.loads(out_m)
+    assert payload_m["status"] == "failed"
+    assert payload_m["session_status"] == "partially_rolled_back"
+    assert payload_m["restored_count"] == 0
+    assert payload_m["missing_count"] == 11
+    assert payload_m["failed_count"] == 11
+    assert len(payload_m["missing_targets"]) == 11
+    assert sid_missing in payload_m["recovery_hint"]
+
+    # Case E: Clean selective rollback (--step-id) -> exit 0, status success, session partially_rolled_back
+    ws_selective = tmp_path / "ws_selective"
+    ws_selective.mkdir()
+    sid_sel, seqs_sel = _seed_verified_undo_session(
+        ws_selective, app_dir, ["alpha.txt", "beta.txt"]
+    )
+    code_sel, out_sel, _ = _invoke_cli(
+        [
+            "undo",
+            "--session-id",
+            sid_sel,
+            "--step-id",
+            str(seqs_sel[0]),
+            "--yes",
+            "--non-interactive",
+            "--json",
+        ],
+        cwd=ws_selective,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_sel == 0
+    payload_sel = json.loads(out_sel)
+    assert payload_sel["status"] == "success"
+    assert payload_sel["session_status"] == "partially_rolled_back"
+    assert payload_sel["restored_count"] == 1
+    assert payload_sel["missing_count"] == 0
+    assert payload_sel["failed_count"] == 0
+    assert payload_sel["selected_step_ids"] == [seqs_sel[0]]
