@@ -1518,6 +1518,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         desired = bool(event.value)
         if desired == self._applied_autostart:
             return
+        prev_autostart = self._applied_autostart
         self._set_error("")
         self._set_warning("")
         self._set_status("")
@@ -1538,7 +1539,6 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     res = await asyncio.to_thread(enable_autostart, self.settings)
                 else:
                     res = await asyncio.to_thread(disable_autostart)
-                self._applied_autostart = bool(res.get("enabled", desired))
         except (OSError, ValueError, RuntimeError) as err:
             self._set_error(f"Failed to update autostart: {err}")
             with contextlib.suppress(NoMatches, LookupError, AttributeError):
@@ -1550,20 +1550,30 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if self.is_mounted:
                 self._sync_lifecycle_buttons()
 
+        if not self.is_mounted:
+            return
+
         warnings = [
             str(w).strip() for w in (res.get("warnings") or []) if str(w).strip()
         ]
         registered = res.get("registered", not warnings)
-        if warnings or registered is False:
+        failed = desired and (res.get("status") == "failed" or registered is False)
+        if failed or warnings or registered is False:
             detail = (
                 "; ".join(warnings) if warnings else "OS registration did not complete"
             )
             if desired:
+                self._applied_autostart = prev_autostart
+                with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                    chk = self.query_one("#chk-daemon-autostart", Checkbox)
+                    if chk.value != prev_autostart:
+                        chk.value = prev_autostart
                 warn_msg = (
-                    f"Warning: OS login autostart file written, but OS registration failed ({detail}). "
-                    "Automation will not run until OS registration succeeds."
+                    f"Warning: OS login autostart registration failed ({detail}). "
+                    "Changes were rolled back."
                 )
             else:
+                self._applied_autostart = bool(res.get("enabled", False))
                 warn_msg = (
                     f"Warning: OS login autostart disabled with notices ({detail})."
                 )
@@ -1572,6 +1582,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._set_warning(warn_msg)
             return
 
+        self._applied_autostart = bool(res.get("enabled", desired))
         msg = (
             f"Enabled OS login autostart ({res.get('backend', 'os')})."
             if self._applied_autostart
@@ -1591,6 +1602,7 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         val = str(event.value) if event.value is not None else "off"
         if val == self._applied_schedule:
             return
+        prev_schedule = self._applied_schedule
         self._set_error("")
         self._set_warning("")
         self._set_status("")
@@ -1609,12 +1621,11 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             ):
                 if val == "off":
                     res = await asyncio.to_thread(clear_schedule)
-                    self._applied_schedule = "off"
                     msg = "Cleared OS scheduled sweep."
                 else:
                     res = await asyncio.to_thread(set_schedule, val, self.settings)
-                    self._applied_schedule = str(res.get("interval", val))
-                    msg = f"Scheduled OS sweep: {self._applied_schedule} ({res.get('backend', 'os')})."
+                    applied_interval = str(res.get("interval", val))
+                    msg = f"Scheduled OS sweep: {applied_interval} ({res.get('backend', 'os')})."
         except (OSError, ValueError, RuntimeError) as err:
             self._set_error(f"Failed to update schedule: {err}")
             with contextlib.suppress(NoMatches, LookupError, AttributeError):
@@ -1626,20 +1637,36 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             if self.is_mounted:
                 self._sync_lifecycle_buttons()
 
+        if not self.is_mounted:
+            return
+
         warnings = [
             str(w).strip() for w in (res.get("warnings") or []) if str(w).strip()
         ]
         registered = res.get("registered", not warnings)
-        if warnings or registered is False:
+        failed = val != "off" and (res.get("status") == "failed" or registered is False)
+        if failed or warnings or registered is False:
             detail = (
                 "; ".join(warnings) if warnings else "OS registration did not complete"
             )
             if val != "off":
-                warn_msg = (
-                    f"Warning: Scheduled sweep file written, but OS registration failed ({detail}). "
-                    "Automation will not run until OS registration succeeds."
-                )
+                self._applied_schedule = prev_schedule
+                with contextlib.suppress(NoMatches, LookupError, AttributeError):
+                    sel = self.query_one("#select-daemon-schedule", Select)
+                    if sel.value != prev_schedule:
+                        sel.value = prev_schedule
+                if prev_schedule != "off":
+                    warn_msg = (
+                        f"Warning: Scheduled sweep registration failed ({detail}). "
+                        "Previous schedule restored."
+                    )
+                else:
+                    warn_msg = (
+                        f"Warning: Scheduled sweep registration failed ({detail}). "
+                        "Changes were rolled back."
+                    )
             else:
+                self._applied_schedule = "off"
                 warn_msg = (
                     f"Warning: OS scheduled sweep cleared with notices ({detail})."
                 )
@@ -1648,6 +1675,9 @@ class DaemonWatchManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._set_warning(warn_msg)
             return
 
+        self._applied_schedule = (
+            "off" if val == "off" else str(res.get("interval", val))
+        )
         if empty_watch_list:
             self._set_warning(f"Warning: {msg} {self._empty_watch_list_notice()}")
             return

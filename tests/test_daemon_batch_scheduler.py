@@ -846,11 +846,8 @@ def test_start_and_control_all_empty_watch_dirs(isolated_app_dir: Path) -> None:
 def test_os_scheduler_registered_flag_reflects_warnings(
     tmp_path: Path, isolated_app_dir: Path
 ) -> None:
-    """enable_autostart and set_schedule set registered=True when warnings is empty and False when non-empty."""
+    """enable_autostart and set_schedule roll back newly written files and report failed on registration errors."""
     _ = isolated_app_dir
-    home = tmp_path / "sched_home"
-    xdg_cfg = home / ".config"
-    home.mkdir()
 
     def _ok(_cmd: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(_cmd, 0, stdout="", stderr="")
@@ -861,19 +858,11 @@ def test_os_scheduler_registered_flag_reflects_warnings(
         )
 
     for plat in ("darwin", "win32", "linux"):
-        ok_auto = enable_autostart(
-            platform=plat,
-            backend="systemd" if plat == "linux" else "auto",
-            home_dir=home,
-            xdg_config_home=xdg_cfg,
-            runner=_ok,
-            packaged=True,
-            executable="/usr/local/bin/smart-autosorter",
-        )
-        assert ok_auto["enabled"] is True
-        assert ok_auto["warnings"] == []
-        assert ok_auto["registered"] is True
+        home = tmp_path / f"sched_home_{plat}"
+        xdg_cfg = home / ".config"
+        home.mkdir()
 
+        # First-time autostart failure removes newly written definition file
         fail_auto = enable_autostart(
             platform=plat,
             backend="systemd" if plat == "linux" else "auto",
@@ -883,9 +872,57 @@ def test_os_scheduler_registered_flag_reflects_warnings(
             packaged=True,
             executable="/usr/local/bin/smart-autosorter",
         )
-        assert fail_auto["enabled"] is True
-        assert fail_auto["warnings"]
+        assert fail_auto["status"] == "failed"
+        assert fail_auto["enabled"] is False
         assert fail_auto["registered"] is False
+        assert fail_auto["warnings"]
+        assert not Path(fail_auto["path"]).exists()
+        assert (
+            get_autostart_status(platform=plat, home_dir=home, xdg_config_home=xdg_cfg)[
+                "enabled"
+            ]
+            is False
+        )
+
+        # First-time schedule failure removes newly written definition file(s)
+        fail_sched = set_schedule(
+            "daily",
+            platform=plat,
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_fail,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+        assert fail_sched["status"] == "failed"
+        assert fail_sched["enabled"] is False
+        assert fail_sched["registered"] is False
+        assert fail_sched["warnings"]
+        assert not Path(fail_sched["path"]).exists()
+        if "service_path" in fail_sched:
+            assert not Path(fail_sched["service_path"]).exists()
+        assert (
+            get_schedule_status(platform=plat, home_dir=home, xdg_config_home=xdg_cfg)[
+                "enabled"
+            ]
+            is False
+        )
+
+        # Successful registration succeeds with registered=True and enabled=True
+        ok_auto = enable_autostart(
+            platform=plat,
+            backend="systemd" if plat == "linux" else "auto",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_ok,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+        assert ok_auto["status"] == "enabled"
+        assert ok_auto["enabled"] is True
+        assert ok_auto["warnings"] == []
+        assert ok_auto["registered"] is True
+        assert Path(ok_auto["path"]).is_file()
 
         ok_sched = set_schedule(
             "daily",
@@ -896,42 +933,260 @@ def test_os_scheduler_registered_flag_reflects_warnings(
             packaged=True,
             executable="/usr/local/bin/smart-autosorter",
         )
+        assert ok_sched["status"] == "scheduled"
         assert ok_sched["enabled"] is True
         assert ok_sched["warnings"] == []
         assert ok_sched["registered"] is True
+        assert Path(ok_sched["path"]).is_file()
 
-        fail_sched = set_schedule(
-            "daily",
-            platform=plat,
-            home_dir=home,
-            xdg_config_home=xdg_cfg,
-            runner=_fail,
-            packaged=True,
-            executable="/usr/local/bin/smart-autosorter",
-        )
-        assert fail_sched["enabled"] is True
-        assert fail_sched["warnings"]
-        assert fail_sched["registered"] is False
-
-    # Linux XDG backend has no external registration command -> registered=True
+    # Linux XDG backend has no external registration command -> enabled=True, registered=True
+    xdg_home = tmp_path / "xdg_home"
+    xdg_cfg = xdg_home / ".config"
+    xdg_home.mkdir()
     xdg_res = enable_autostart(
         platform="linux",
         backend="xdg",
-        home_dir=home,
+        home_dir=xdg_home,
         xdg_config_home=xdg_cfg,
         runner=_fail,
         packaged=True,
         executable="/usr/local/bin/smart-autosorter",
     )
+    assert xdg_res["status"] == "enabled"
     assert xdg_res["backend"] == "xdg"
+    assert xdg_res["enabled"] is True
     assert xdg_res["warnings"] == []
     assert xdg_res["registered"] is True
+    assert Path(xdg_res["path"]).is_file()
+
+
+def test_os_scheduler_restores_prior_files_and_reloads_on_failure(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """Overwriting an existing autostart or schedule restores prior files and reloads prior schedule on failure."""
+    _ = isolated_app_dir
+
+    def _ok(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    for plat in ("darwin", "win32", "linux"):
+        home = tmp_path / f"restore_home_{plat}"
+        xdg_cfg = home / ".config"
+        home.mkdir()
+
+        # 1. Existing autostart entry is restored on failed overwrite
+        prior_auto = enable_autostart(
+            platform=plat,
+            backend="systemd" if plat == "linux" else "auto",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_ok,
+            packaged=True,
+            executable="/usr/local/bin/sortify-v1",
+        )
+        auto_path = Path(prior_auto["path"])
+        prior_auto_bytes = auto_path.read_bytes()
+
+        def _always_fail(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="scheduler rejected update"
+            )
+
+        failed_auto = enable_autostart(
+            platform=plat,
+            backend="systemd" if plat == "linux" else "auto",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_always_fail,
+            packaged=True,
+            executable="/usr/local/bin/sortify-v2",
+        )
+        assert failed_auto["status"] == "failed"
+        assert failed_auto["enabled"] is False
+        assert failed_auto["registered"] is False
+        assert failed_auto["warnings"]
+        assert auto_path.read_bytes() == prior_auto_bytes
+
+        # 2. Existing daily schedule is restored and reloaded when weekly update fails
+        prior_sched = set_schedule(
+            "daily",
+            time_str="02:00",
+            platform=plat,
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_ok,
+            packaged=True,
+            executable="/usr/local/bin/sortify-v1",
+        )
+        sched_path = Path(prior_sched["path"])
+        prior_sched_bytes = sched_path.read_bytes()
+        prior_svc_path = (
+            Path(prior_sched["service_path"]) if "service_path" in prior_sched else None
+        )
+        prior_svc_bytes = prior_svc_path.read_bytes() if prior_svc_path else None
+
+        recorded_cmds: list[list[str]] = []
+        fail_first_register = {"failed_once": False}
+
+        def _fail_new_then_reload(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            recorded_cmds.append(list(cmd))
+            is_register = (
+                (plat == "darwin" and cmd[:2] == ["launchctl", "load"])
+                or (plat == "win32" and cmd[:2] == ["schtasks", "/Create"])
+                or (plat == "linux" and "enable" in cmd)
+            )
+            if is_register and not fail_first_register["failed_once"]:
+                fail_first_register["failed_once"] = True
+                return subprocess.CompletedProcess(
+                    cmd, 1, stdout="", stderr="rejected weekly schedule"
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        failed_sched = set_schedule(
+            "weekly",
+            time_str="05:30",
+            day="fri",
+            platform=plat,
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_fail_new_then_reload,
+            packaged=True,
+            executable="/usr/local/bin/sortify-v2",
+        )
+        assert failed_sched["status"] == "failed"
+        assert failed_sched["registered"] is False
+        assert failed_sched["enabled"] is True
+        assert failed_sched["warnings"]
+        assert sched_path.read_bytes() == prior_sched_bytes
+        if prior_svc_path is not None:
+            assert prior_svc_path.read_bytes() == prior_svc_bytes
+
+        # Prior registration reload was attempted after restoring files
+        if plat == "darwin":
+            load_cmds = [c for c in recorded_cmds if c[:2] == ["launchctl", "load"]]
+            assert len(load_cmds) == 2
+        elif plat == "win32":
+            create_cmds = [c for c in recorded_cmds if c[:2] == ["schtasks", "/Create"]]
+            assert len(create_cmds) == 2
+        else:
+            enable_cmds = [c for c in recorded_cmds if "enable" in c]
+            assert len(enable_cmds) == 2
+
+        status = get_schedule_status(
+            platform=plat, home_dir=home, xdg_config_home=xdg_cfg
+        )
+        assert status["enabled"] is True
+        assert status["interval"] == "daily"
+        assert status["time"] == "02:00"
+
+
+def test_cli_daemon_autostart_and_schedule_failure_exit_codes_and_output(
+    capsys: pytest.CaptureFixture[str], isolated_app_dir: Path
+) -> None:
+    """CLI exits with code 1 on OS registration failure, omits stdout confirmation in text mode, and emits registered=false in JSON mode."""
+    import argparse
+
+    from app.main import handle_daemon_command
+
+    _ = isolated_app_dir
+    settings = AppSettings()
+
+    failed_auto_res = {
+        "status": "failed",
+        "enabled": False,
+        "registered": False,
+        "platform": "linux",
+        "backend": "systemd",
+        "path": "/tmp/sortify-autostart.service",
+        "command": ["smart-autosorter", "daemon", "start", "--all"],
+        "warnings": ["systemctl notice: Failed to connect to bus"],
+    }
+    failed_sched_res = {
+        "status": "failed",
+        "enabled": False,
+        "registered": False,
+        "interval": "daily",
+        "time": "02:00",
+        "day": "sun",
+        "platform": "linux",
+        "backend": "systemd",
+        "path": "/tmp/sortify-schedule.timer",
+        "command": ["smart-autosorter", "daemon", "run-all"],
+        "warnings": ["systemctl notice: Failed to connect to bus"],
+    }
+
+    with (
+        patch("app.core.os_scheduler.enable_autostart", return_value=failed_auto_res),
+        patch("app.core.os_scheduler.set_schedule", return_value=failed_sched_res),
+    ):
+        # 1. autostart enable (text mode) -> exit 1, empty stdout, failure on stderr
+        args_auto_text = argparse.Namespace(
+            action="autostart",
+            directory="enable",
+            value=None,
+            target=None,
+            all=False,
+            json=False,
+            backend="systemd",
+            settings_file=None,
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            handle_daemon_command(args_auto_text, settings)
+        assert exc_info.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Failed to enable" in captured.err
+        assert "Failed to connect to bus" in captured.err
+
+        # 2. autostart enable (--json mode) -> exit 1, JSON with enabled=false, registered=false
+        args_auto_json = argparse.Namespace(**vars(args_auto_text))
+        args_auto_json.json = True
+        with pytest.raises(SystemExit) as exc_info:
+            handle_daemon_command(args_auto_json, settings)
+        assert exc_info.value.code == 1
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert payload["status"] == "failed"
+        assert payload["enabled"] is False
+        assert payload["registered"] is False
+
+        # 3. schedule set (text mode) -> exit 1, empty stdout, failure on stderr
+        args_sched_text = argparse.Namespace(
+            action="schedule",
+            directory="set",
+            value="daily",
+            target=None,
+            all=False,
+            json=False,
+            time="02:00",
+            day="sun",
+            settings_file=None,
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            handle_daemon_command(args_sched_text, settings)
+        assert exc_info.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Failed to schedule" in captured.err
+        assert "Failed to connect to bus" in captured.err
+
+        # 4. schedule set (--json mode) -> exit 1, JSON with enabled=false, registered=false
+        args_sched_json = argparse.Namespace(**vars(args_sched_text))
+        args_sched_json.json = True
+        with pytest.raises(SystemExit) as exc_info:
+            handle_daemon_command(args_sched_json, settings)
+        assert exc_info.value.code == 1
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert payload["status"] == "failed"
+        assert payload["enabled"] is False
+        assert payload["registered"] is False
 
 
 def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
     tmp_path: Path, isolated_app_dir: Path
 ) -> None:
-    """DaemonWatchManagerModal shows amber #lbl-daemon-warning (never green status) on scheduler warnings or empty watch list."""
+    """DaemonWatchManagerModal reverts failed controls and shows amber #lbl-daemon-warning on scheduler failures or empty watch list."""
     _ = isolated_app_dir
     d1 = tmp_path / "watched_one"
     d1.mkdir()
@@ -944,7 +1199,8 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
 
     def _warn_enable_auto(_settings: Any = None, **_kw: Any) -> dict[str, Any]:
         return {
-            "enabled": True,
+            "status": "failed",
+            "enabled": False,
             "registered": False,
             "backend": "systemd",
             "warnings": ["systemctl notice: Failed to connect to bus"],
@@ -954,7 +1210,8 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
         interval: str, _settings: Any = None, **_kw: Any
     ) -> dict[str, Any]:
         return {
-            "enabled": True,
+            "status": "failed",
+            "enabled": False,
             "registered": False,
             "interval": interval,
             "backend": "systemd",
@@ -963,6 +1220,7 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
 
     def _ok_enable_auto(_settings: Any = None, **_kw: Any) -> dict[str, Any]:
         return {
+            "status": "enabled",
             "enabled": True,
             "registered": True,
             "backend": "systemd",
@@ -973,6 +1231,7 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
         interval: str, _settings: Any = None, **_kw: Any
     ) -> dict[str, Any]:
         return {
+            "status": "scheduled",
             "enabled": True,
             "registered": True,
             "interval": interval,
@@ -1004,27 +1263,41 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
                 await pilot.pause()
                 await _wait_idle(pilot, modal)
 
-                # Toggle autostart -> amber warning banner visible, green status hidden
-                modal.query_one("#chk-daemon-autostart", Checkbox).value = True
+                # Toggle autostart -> reverts checkbox & _applied_autostart, warning banner visible
+                chk = modal.query_one("#chk-daemon-autostart", Checkbox)
+                chk.value = True
                 await pilot.pause(0.1)
                 await _wait_idle(pilot, modal)
 
                 warn_lbl = modal.query_one("#lbl-daemon-warning", Static)
                 status_lbl = modal.query_one("#lbl-daemon-status", Static)
+                assert chk.value is False
+                assert modal._applied_autostart is False
                 assert not warn_lbl.has_class("hidden")
                 assert status_lbl.has_class("hidden")
                 assert "Failed to connect to bus" in str(warn_lbl.render())
 
-                # Select schedule -> amber warning banner visible, green status hidden
-                modal.query_one("#select-daemon-schedule", Select).value = "daily"
+                # Select schedule -> reverts selector & _applied_schedule, warning banner visible
+                sel = modal.query_one("#select-daemon-schedule", Select)
+                sel.value = "daily"
                 await pilot.pause(0.1)
                 await _wait_idle(pilot, modal)
 
+                assert sel.value == "off"
+                assert modal._applied_schedule == "off"
                 assert not warn_lbl.has_class("hidden")
                 assert status_lbl.has_class("hidden")
                 assert "Failed to connect to bus" in str(warn_lbl.render())
                 assert modal.has_class("compact")
                 assert modal.region.width <= 80
+
+                # _sync_automation_controls keeps controls reverted
+                await modal._sync_automation_controls()
+                await pilot.pause()
+                assert chk.value is False
+                assert modal._applied_autostart is False
+                assert sel.value == "off"
+                assert modal._applied_schedule == "off"
 
                 # Resize to narrow 58x24 viewport -> warning banner stays visible and modal fits
                 await pilot.resize_terminal(58, 24)
@@ -1084,3 +1357,143 @@ def test_tui_modal_warning_banner_on_scheduler_warnings_and_empty_watch_list(
 
     asyncio.run(_run_warnings_with_folders())
     asyncio.run(_run_empty_watch_list())
+
+
+def test_tui_modal_rollback_stays_consistent_after_refresh_and_reopen(
+    tmp_path: Path, isolated_app_dir: Path
+) -> None:
+    """Real file-backed rollback keeps DaemonWatchManagerModal consistent across refresh and reopen."""
+    _ = isolated_app_dir
+    d1 = tmp_path / "watched_dir"
+    home = tmp_path / "tui_home"
+    xdg_cfg = home / ".config"
+    d1.mkdir()
+    home.mkdir()
+
+    def _ok(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    def _fail(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="systemctl unavailable"
+        )
+
+    # Seed an active daily schedule on disk before opening the modal
+    seed = set_schedule(
+        "daily",
+        platform="linux",
+        home_dir=home,
+        xdg_config_home=xdg_cfg,
+        runner=_ok,
+        packaged=True,
+        executable="/usr/local/bin/smart-autosorter",
+    )
+    assert seed["enabled"] is True
+    assert seed["registered"] is True
+
+    def _bound_enable(settings: Any = None, **_kw: Any) -> dict[str, Any]:
+        return enable_autostart(
+            settings,
+            backend="systemd",
+            platform="linux",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_fail,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+
+    def _bound_set(interval: str, settings: Any = None, **_kw: Any) -> dict[str, Any]:
+        return set_schedule(
+            interval,
+            settings,
+            platform="linux",
+            home_dir=home,
+            xdg_config_home=xdg_cfg,
+            runner=_fail,
+            packaged=True,
+            executable="/usr/local/bin/smart-autosorter",
+        )
+
+    def _bound_get_auto(**_kw: Any) -> dict[str, Any]:
+        return get_autostart_status(
+            platform="linux", home_dir=home, xdg_config_home=xdg_cfg
+        )
+
+    def _bound_get_sched(**_kw: Any) -> dict[str, Any]:
+        return get_schedule_status(
+            platform="linux", home_dir=home, xdg_config_home=xdg_cfg
+        )
+
+    async def _run() -> None:
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = False
+        settings._settings_model.WATCH_DIRECTORIES = [str(d1)]
+
+        with (
+            patch("app.core.os_scheduler.enable_autostart", side_effect=_bound_enable),
+            patch("app.core.os_scheduler.set_schedule", side_effect=_bound_set),
+            patch(
+                "app.core.os_scheduler.get_autostart_status",
+                side_effect=_bound_get_auto,
+            ),
+            patch(
+                "app.core.os_scheduler.get_schedule_status",
+                side_effect=_bound_get_sched,
+            ),
+        ):
+            app = AutoSorterTUI(settings=settings, base_dir=str(d1), skip_wizard=True)
+            async with app.run_test(size=(80, 24)) as pilot:
+                modal = DaemonWatchManagerModal(settings=settings, current_dir=str(d1))
+                app.push_screen(modal)
+                await pilot.pause()
+                await _wait_idle(pilot, modal)
+
+                chk = modal.query_one("#chk-daemon-autostart", Checkbox)
+                sel = modal.query_one("#select-daemon-schedule", Select)
+                warn_lbl = modal.query_one("#lbl-daemon-warning", Static)
+                assert chk.value is False
+                assert sel.value == "daily"
+
+                # Failed autostart enable reverts to False and removes unit file
+                chk.value = True
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+                assert chk.value is False
+                assert modal._applied_autostart is False
+                assert not warn_lbl.has_class("hidden")
+                assert "systemctl unavailable" in str(warn_lbl.render())
+                assert not (
+                    xdg_cfg / "systemd" / "user" / SYSTEMD_AUTOSTART_SERVICE
+                ).exists()
+
+                # Failed schedule change (daily -> weekly) reverts to daily and restores files
+                sel.value = "weekly"
+                await pilot.pause(0.1)
+                await _wait_idle(pilot, modal)
+                assert sel.value == "daily"
+                assert modal._applied_schedule == "daily"
+                assert not warn_lbl.has_class("hidden")
+                assert "systemctl unavailable" in str(warn_lbl.render())
+
+                # Refresh keeps controls consistent with clean disk state
+                await modal._sync_automation_controls()
+                await pilot.pause()
+                assert chk.value is False
+                assert sel.value == "daily"
+
+                # Reopen modal -> clean disk state shows autostart False and schedule daily
+                modal.action_cancel()
+                await pilot.pause()
+                modal2 = DaemonWatchManagerModal(settings=settings, current_dir=str(d1))
+                app.push_screen(modal2)
+                await pilot.pause()
+                await _wait_idle(pilot, modal2)
+                assert (
+                    modal2.query_one("#chk-daemon-autostart", Checkbox).value is False
+                )
+                assert (
+                    modal2.query_one("#select-daemon-schedule", Select).value == "daily"
+                )
+
+    asyncio.run(_run())
