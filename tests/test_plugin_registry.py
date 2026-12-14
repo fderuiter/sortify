@@ -162,3 +162,203 @@ def test_app_settings_graceful_handling_of_invalid_plugins_config(tmp_path, capl
         "Invalid PLUGINS in config" in caplog.text
         or "Forbidden plugin module path" in caplog.text
     )
+
+
+def test_load_plugins_from_settings_defers_heavy_clinical_imports():
+    """Verify load_plugins_from_settings leaves heavy clinical/analyzer modules unloaded."""
+    import json
+    import subprocess
+    import sys
+
+    probe = """
+import json
+import sys
+from app.core.plugin_registry import PluginRegistry
+
+reg = PluginRegistry.get_instance()
+reg.load_plugins_from_settings()
+
+heavy_modules = [
+    "app.core.analyzer",
+    "app.core.analyzer_strategies",
+    "app.plugins.clinical_compliance.clinical_strategy",
+    "app.plugins.clinical_compliance.tui_views",
+]
+payload = {
+    "loaded": {m: (m in sys.modules) for m in heavy_modules},
+    "options": reg.get_tui_strategy_options(),
+    "switches": [sw.get("key") for sw in reg.get_tui_switches()],
+}
+print(json.dumps(payload))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    data = json.loads(proc.stdout)
+    assert data["loaded"] == {
+        "app.core.analyzer": False,
+        "app.core.analyzer_strategies": False,
+        "app.plugins.clinical_compliance.clinical_strategy": False,
+        "app.plugins.clinical_compliance.tui_views": False,
+    }
+    assert ["Clinical TMF", "clinical_tmf"] in data["options"]
+    assert ["Clinical ISF", "clinical_isf"] in data["options"]
+    assert "CLINICAL_SMART_RENAMING" in data["switches"]
+
+
+def test_lazy_clinical_strategies_and_view_resolve_and_cache_on_first_access():
+    """Verify clinical strategies and CRO modal resolve lazily and cache on first access."""
+    from app.core.plugin_registry import _LazyPluginFactory
+    from app.plugins.clinical_compliance.clinical_strategy import ClinicalTMFStrategy
+    from app.plugins.clinical_compliance.tui_views import CROForensicModal
+
+    clustering_registry.reset()
+    registry = PluginRegistry.get_instance()
+    assert registry.load_plugin("clinical_compliance") is True
+
+    assert isinstance(
+        registry._clustering_strategies["clinical_tmf"], _LazyPluginFactory
+    )
+    assert isinstance(
+        registry._clustering_strategies["clinical_isf"], _LazyPluginFactory
+    )
+    assert isinstance(registry._tui_views["cro_forensic"], _LazyPluginFactory)
+
+    tmf_first = clustering_registry.get_strategy("clinical_tmf")
+    tmf_second = clustering_registry.get_strategy("clinical_tmf")
+    assert isinstance(tmf_first, ClinicalTMFStrategy)
+    assert tmf_first.mode == "tmf"
+    assert tmf_first is tmf_second
+    assert registry.get_clustering_strategy("clinical_tmf") is tmf_first
+
+    isf_first = clustering_registry.get_strategy("clinical_isf")
+    isf_second = clustering_registry.get_strategy("clinical_isf")
+    assert isinstance(isf_first, ClinicalTMFStrategy)
+    assert isf_first.mode == "isf"
+    assert isf_first is isf_second
+    assert registry.get_clustering_strategy("clinical_isf") is isf_first
+
+    view_first = registry.get_tui_view("cro_forensic")
+    view_second = registry.get_tui_view("cro_forensic")
+    assert view_first is CROForensicModal
+    assert view_first is view_second
+
+
+def test_lazy_factory_thread_safe_single_instantiation():
+    """Verify concurrent threads resolving a lazy factory instantiate it exactly once."""
+    import threading
+    import time
+
+    from app.core.plugin_registry import _LazyPluginFactory
+
+    registry = PluginRegistry.get_instance()
+    strat_calls = 0
+    view_calls = 0
+    num_threads = 6
+    barrier = threading.Barrier(num_threads)
+
+    def make_strategy():
+        nonlocal strat_calls
+        strat_calls += 1
+        time.sleep(0.02)
+        return object()
+
+    def make_view():
+        nonlocal view_calls
+        view_calls += 1
+        time.sleep(0.02)
+        return type("LazyModal", (), {})
+
+    registry.register_clustering_strategy(
+        "lazy_concurrent_strat", _LazyPluginFactory(make_strategy)
+    )
+    registry.register_tui_view("lazy_concurrent_view", _LazyPluginFactory(make_view))
+
+    strat_results: list[object | None] = [None] * num_threads
+    view_results: list[object | None] = [None] * num_threads
+
+    def worker(idx: int) -> None:
+        barrier.wait()
+        strat_results[idx] = registry.get_clustering_strategy("lazy_concurrent_strat")
+        view_results[idx] = registry.get_tui_view("lazy_concurrent_view")
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(num_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert strat_calls == 1
+    assert view_calls == 1
+    assert all(r is strat_results[0] and r is not None for r in strat_results)
+    assert all(r is view_results[0] and r is not None for r in view_results)
+
+
+def test_lazy_factory_error_isolation_does_not_cache_broken_sentinel(caplog):
+    """Verify a failing lazy factory logs an error, returns None, and does not cache a sentinel."""
+    from app.core.plugin_registry import _LazyPluginFactory
+
+    registry = PluginRegistry.get_instance()
+    strat_attempts = 0
+    view_attempts = 0
+    resolved_strat = object()
+    resolved_view = type("RecoveredModal", (), {})
+
+    def flaky_strategy():
+        nonlocal strat_attempts
+        strat_attempts += 1
+        if strat_attempts == 1:
+            raise RuntimeError("transient strategy import failure")
+        return resolved_strat
+
+    def flaky_view():
+        nonlocal view_attempts
+        view_attempts += 1
+        if view_attempts == 1:
+            raise ImportError("transient modal import failure")
+        return resolved_view
+
+    registry.register_clustering_strategy(
+        "flaky_strat", _LazyPluginFactory(flaky_strategy)
+    )
+    registry.register_tui_view("flaky_view", _LazyPluginFactory(flaky_view))
+
+    with caplog.at_level(logging.ERROR):
+        assert registry.get_clustering_strategy("flaky_strat") is None
+        assert registry.get_tui_view("flaky_view") is None
+
+    assert "Failed resolving lazy clustering strategy 'flaky_strat'" in caplog.text
+    assert "Failed resolving lazy TUI view 'flaky_view'" in caplog.text
+
+    # Because no broken sentinel was cached, a subsequent call retries and caches the result
+    assert registry.get_clustering_strategy("flaky_strat") is resolved_strat
+    assert registry.get_clustering_strategy("flaky_strat") is resolved_strat
+    assert strat_attempts == 2
+
+    assert registry.get_tui_view("flaky_view") is resolved_view
+    assert registry.get_tui_view("flaky_view") is resolved_view
+    assert view_attempts == 2
+
+
+def test_concrete_registration_passthrough_without_invoking():
+    """Verify concrete classes and callable instances are returned unchanged without calling them."""
+    registry = PluginRegistry.get_instance()
+
+    class ConcreteModal:
+        def __init__(self):
+            raise AssertionError("ConcreteModal must not be instantiated by registry")
+
+    class CallableStrategy:
+        def __call__(self):
+            raise AssertionError("CallableStrategy must not be invoked as a factory")
+
+    concrete_strategy = CallableStrategy()
+    registry.register_tui_view("third_party_modal", ConcreteModal)
+    registry.register_clustering_strategy("third_party_strat", concrete_strategy)
+
+    assert registry.get_tui_view("third_party_modal") is ConcreteModal
+    assert registry.get_clustering_strategy("third_party_strat") is concrete_strategy
