@@ -551,8 +551,10 @@ def test_catalog_modals_never_focus_destructive_buttons_and_keep_cancel_left() -
                         if (
                             "cancel" in (b.id or "").lower()
                             or "close" in (b.id or "").lower()
+                            or "keep-editing" in (b.id or "").lower()
                         )
                         and "cancel-dl" not in (b.id or "").lower()
+                        and "save-and-close" not in (b.id or "").lower()
                     ]
                     primary_indices = [
                         i
