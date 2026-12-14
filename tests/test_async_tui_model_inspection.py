@@ -550,3 +550,68 @@ def test_poll_ai_provisioning_status_transitions_badge_off_thread(tmp_path: Path
             assert app._last_ai_badge == "[AI: Active]"
 
     asyncio.run(_run())
+
+
+def test_poll_ai_provisioning_token_change_mid_flight_does_not_cancel_worker(
+    tmp_path: Path,
+):
+    """Overlapping AI poll token changes must not cancel in-flight workers during wait_for_complete."""
+
+    async def _run() -> None:
+        from app.core.shared_registry import SharedModelRegistry
+
+        first_started = threading.Event()
+        release_first = threading.Event()
+        call_count = 0
+
+        def _slow_state(settings=None, model_dir=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                SharedModelRegistry.get_instance()
+                DownloadManager.get_instance()
+                first_started.set()
+                release_first.wait(timeout=2.0)
+                return {
+                    "state": "fallback",
+                    "badge": "[AI: Fallback]",
+                    "consent_granted": True,
+                    "onnxruntime_available": False,
+                    "verified": False,
+                }
+            return {
+                "state": "active",
+                "badge": "[AI: Active]",
+                "consent_granted": True,
+                "onnxruntime_available": True,
+                "verified": True,
+            }
+
+        prev_dm = DownloadManager._instance
+        prev_reg = SharedModelRegistry._instance
+        DownloadManager._instance = None
+        SharedModelRegistry._instance = None
+        try:
+            settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+            settings._settings_model.AI_CONSENT_GRANTED = True
+            app = AutoSorterTUI(
+                settings=settings, base_dir=str(tmp_path), skip_wizard=True
+            )
+            with patch(
+                "app.core.downloader.get_ai_runtime_state", side_effect=_slow_state
+            ):
+                async with app.run_test(size=(100, 34)) as pilot:
+                    assert await asyncio.to_thread(first_started.wait, 2.0)
+                    # Trigger a second poll while the first worker is still running
+                    # (token changed because DownloadManager._instance was lazily created).
+                    app._poll_ai_provisioning_status()
+                    release_first.set()
+                    # Must not raise textual.worker.WorkerCancelled
+                    await app.workers.wait_for_complete()
+                    await pilot.pause(0.05)
+                    assert app._last_ai_badge == "[AI: Active]"
+        finally:
+            DownloadManager._instance = prev_dm
+            SharedModelRegistry._instance = prev_reg
+
+    asyncio.run(_run())

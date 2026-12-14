@@ -1592,7 +1592,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 partial(self._load_ai_readiness_async, generation, force=force),
                 name="settings_ai_readiness",
                 group="settings_ai_readiness",
-                exclusive=True,
+                exclusive=False,
             )
         except (RuntimeError, LookupError, AttributeError):
             return

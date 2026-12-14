@@ -1678,7 +1678,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 ),
                 name="model_manager_refresh",
                 group="model_manager_refresh",
-                exclusive=True,
+                exclusive=False,
             )
         except (RuntimeError, LookupError, AttributeError):
             return

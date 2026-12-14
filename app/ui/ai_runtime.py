@@ -118,6 +118,8 @@ class ModelInspectionCoordinator:
             if reg is not None
             else ""
         )
+        if onnx_health == "UNINITIALIZED":
+            onnx_health = ""
         dm = _downloader.DownloadManager._instance
         dm_sig: tuple[Any, ...]
         if dm is None:
@@ -354,6 +356,8 @@ def compute_ai_poll_token(host: Any) -> tuple[Any, ...]:
         if reg is not None
         else ""
     )
+    if onnx_health == "UNINITIALIZED":
+        onnx_health = ""
     dm = _downloader.DownloadManager._instance
     if dm is None:
         return (0, consent, onnx_ready, onnx_health, "IDLE", False, 0, "")
@@ -684,7 +688,7 @@ def poll_ai_provisioning_status(host: Any) -> None:
                     ),
                     name="poll_ai_provisioning",
                     group="poll_ai_provisioning",
-                    exclusive=True,
+                    exclusive=False,
                 )
             except (RuntimeError, LookupError, AttributeError):
                 if getattr(host, "_pending_ai_poll_token", None) == poll_token:

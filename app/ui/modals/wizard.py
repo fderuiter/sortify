@@ -784,7 +784,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                 ),
                 name="wizard_model_status",
                 group="wizard_model_status",
-                exclusive=True,
+                exclusive=False,
             )
         except (RuntimeError, LookupError, AttributeError):
             return
