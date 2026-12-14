@@ -723,7 +723,7 @@ class SelectionActionsMixin:
             else:
                 self.selected_paths.discard(pid)
 
-        self.rebuild_tree(run_validation=False)
+        self.refresh_tree_selection_markers()
         status_str = "selected [●]" if new_selected else "unselected [ ]"
         self.announce(
             f"Toggled {len(file_infos_to_toggle)} document item(s) to {status_str}."
@@ -1253,7 +1253,7 @@ class SelectionActionsMixin:
             else:
                 self.selected_paths.discard(pid)
 
-        self.rebuild_tree(run_validation=False)
+        self.refresh_tree_selection_markers()
 
         if query:
             hidden_count = len(all_files) - len(target_files)
@@ -1313,7 +1313,7 @@ class SelectionActionsMixin:
                 f["is_selected"] = True
                 now_selected += 1
 
-        self.rebuild_tree(run_validation=False)
+        self.refresh_tree_selection_markers()
         self.announce(
             f"Inverted selection: {now_selected} of {len(target_files)} visible file item(s) selected."
         )

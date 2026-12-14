@@ -2226,7 +2226,38 @@ class TreeViewMixin:
         tree = tree_matches.first(Tree)
         selected_set: set[str] = set(getattr(self, "selected_paths", None) or set())
         excluded_set: set[str] = set(getattr(self, "excluded_paths", None) or set())
-        visual_ids = _collect_visual_selected_file_ids(self)
+        raw_query = self._get_current_search_query()
+        query = raw_query.strip().lower() if raw_query else ""
+        plan_dict = getattr(self, "plan", None)
+        file_selection_ids: dict[int, str] = {}
+        matching_ids: set[int] | None = None
+        if query and isinstance(plan_dict, dict) and plan_dict:
+            matching_ids = TreeViewMixin._build_matching_node_ids(
+                self,
+                plan_dict,
+                query,
+                current_folder="",
+                file_selection_ids=file_selection_ids,
+            )
+        visual_ids = _collect_visual_selected_file_ids(
+            self, matching_ids=matching_ids, query=query
+        )
+        if isinstance(plan_dict, dict) and plan_dict:
+            folder_counts, root_counts, visible_counts, _all_files = (
+                TreeViewMixin._precompute_tree_render_stats(
+                    self,
+                    plan_dict,
+                    current_folder="",
+                    query=query,
+                    matching_ids=matching_ids,
+                    visual_file_ids=visual_ids,
+                    file_selection_ids=file_selection_ids,
+                )
+            )
+        else:
+            folder_counts = {}
+            root_counts = (0, 0, 0)
+            visible_counts = (0, 0)
 
         def _refresh_node(node: TreeNode[Any]) -> None:
             data = getattr(node, "data", None)
@@ -2236,19 +2267,18 @@ class TreeViewMixin:
                     if isinstance(node.label, Text)
                     else str(node.label)
                 )
-                styles = (
-                    list(node.label.spans) if isinstance(node.label, Text) else None
-                )
-                base_style = node.label.style if isinstance(node.label, Text) else ""
                 if data.get("is_file"):
                     info = data.get("info")
                     info_dict = info if isinstance(info, dict) else {}
-                    pid = resolve_file_selection_id(
-                        self,
-                        info_dict,
-                        str(data.get("key") or ""),
-                        str(data.get("folder") or ""),
-                    )
+                    info_id = id(info_dict)
+                    pid = file_selection_ids.get(info_id)
+                    if pid is None:
+                        pid = resolve_file_selection_id(
+                            self,
+                            info_dict,
+                            str(data.get("key") or ""),
+                            str(data.get("folder") or ""),
+                        )
                     is_excl = (
                         bool(data.get("is_excluded", False))
                         or bool(info_dict.get("is_excluded", False))
@@ -2259,7 +2289,7 @@ class TreeViewMixin:
                         False if is_excl else bool(info_dict.get("is_checked", True))
                     )
                     is_inc = is_chk and not is_excl
-                    is_sel = pid in selected_set or id(info_dict) in visual_ids
+                    is_sel = pid in selected_set or info_id in visual_ids
                     data["is_selected"] = is_sel
                     data["is_excluded"] = is_excl
                     data["is_checked"] = is_chk
@@ -2269,45 +2299,34 @@ class TreeViewMixin:
                         f"{'[✓]' if is_inc else '[EXCLUDED]'} "
                     )
                     updated_txt = _ROW_PREFIX_RE.sub(new_prefix, plain_txt, count=1)
-                    new_label = Text(updated_txt, style=base_style)
-                    if styles and len(updated_txt) == len(plain_txt):
-                        for sp in styles:
-                            new_label.stylize(sp.style, sp.start, sp.end)
-                    node.label = new_label
+                    if updated_txt != plain_txt:
+                        styles = (
+                            list(node.label.spans)
+                            if isinstance(node.label, Text)
+                            else None
+                        )
+                        base_style = (
+                            node.label.style if isinstance(node.label, Text) else ""
+                        )
+                        new_label = Text(updated_txt, style=base_style)
+                        if styles and len(updated_txt) == len(plain_txt):
+                            for sp in styles:
+                                new_label.stylize(sp.style, sp.start, sp.end)
+                        node.label = new_label
                 else:
-                    folder_path = str(data.get("folder") or "")
                     info_dict = (
                         data.get("info") if isinstance(data.get("info"), dict) else {}
                     )
-                    child_files = TreeViewMixin._collect_file_nodes_from_dict(
-                        self, info_dict, current_folder=folder_path
+                    total_files, sel_c, inc_c = folder_counts.get(
+                        id(info_dict), (0, 0, 0)
                     )
-                    if child_files:
-                        sel_c = 0
-                        inc_c = 0
-                        for cf in child_files:
-                            cf_id = resolve_file_selection_id(
-                                self,
-                                cf,
-                                str(cf.get("key") or ""),
-                                str(cf.get("folder") or folder_path),
-                            )
-                            cf_excl = (
-                                bool(cf.get("is_excluded", False))
-                                or cf.get("is_checked") is False
-                                or (cf_id in excluded_set and "is_excluded" not in cf)
-                                or str(cf.get("rating") or "").lower() == "negative"
-                            )
-                            if not cf_excl:
-                                inc_c += 1
-                            if cf_id in selected_set or id(cf) in visual_ids:
-                                sel_c += 1
+                    if total_files > 0:
                         f_sel = (
                             "[●]"
-                            if sel_c == len(child_files)
+                            if sel_c == total_files
                             else ("[◐]" if sel_c > 0 else "[ ]")
                         )
-                        if inc_c == len(child_files):
+                        if inc_c == total_files:
                             f_inc = "[✓]"
                         elif inc_c > 0:
                             f_inc = "[~]"
@@ -2316,13 +2335,23 @@ class TreeViewMixin:
                         updated_txt = _ROW_PREFIX_RE.sub(
                             f"{f_sel} {f_inc} ", plain_txt, count=1
                         )
-                        node.label = Text(updated_txt, style=base_style)
+                        if updated_txt != plain_txt:
+                            base_style = (
+                                node.label.style if isinstance(node.label, Text) else ""
+                            )
+                            node.label = Text(updated_txt, style=base_style)
             for ch in node.children:
                 _refresh_node(ch)
 
         _refresh_node(tree.root)
         tree.refresh()
-        self._update_tree_summary_strip()
+        TreeViewMixin._update_tree_summary_strip(
+            self,
+            root_counts=root_counts,
+            visual_file_ids=visual_ids,
+            visible_counts=visible_counts,
+            query=query,
+        )
 
     def _set_all_folders_expanded(self: TUIHostProtocol, expanded: bool) -> int:
         """Expand or collapse every destination folder node and persist in ``_tree_expansion_memory``."""

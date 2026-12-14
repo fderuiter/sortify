@@ -816,3 +816,333 @@ def test_ac6_ctrl_e_filtered_execution_confirm_modal_visible_only_vs_full_plan(
                 app.app_session.close()
 
     asyncio.run(_run_full_plan())
+
+
+def _collect_all_tree_nodes(root: Any) -> list[Any]:
+    nodes: list[Any] = []
+    stack = list(reversed(list(getattr(root, "children", []))))
+    while stack:
+        node = stack.pop()
+        nodes.append(node)
+        stack.extend(reversed(list(getattr(node, "children", []))))
+    return nodes
+
+
+def _build_depth4_plan(ws: Path, count: int = 32) -> dict[str, Any]:
+    plan: dict[str, Any] = {}
+    for idx in range(count):
+        d1 = f"L1_{idx % 2}"
+        d2 = f"L2_{(idx // 2) % 2}"
+        d3 = f"L3_{(idx // 4) % 2}"
+        d4 = f"L4_{(idx // 8) % 2}"
+        folder = f"{d1}/{d2}/{d3}/{d4}"
+        fname = f"doc_{idx:04d}.pdf"
+        fpath = ws / fname
+        plan.setdefault(d1, {}).setdefault(d2, {}).setdefault(d3, {}).setdefault(
+            d4, {}
+        )[fname] = {
+            "__type__": "file",
+            "filepath": str(fpath),
+            "source_path": fname,
+            "target_filename": fname,
+            "folder": folder,
+            "is_checked": True,
+            "is_excluded": False,
+        }
+    return plan
+
+
+def test_selection_actions_preserve_tree_nodes_and_skip_rebuild(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Space, A, and invert preserve TreeNode identities, skip rebuild/render, and guard unchanged labels."""
+    from rich.text import Text
+
+    ws = tmp_path / "ws_inplace"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        try:
+            app.plan = _build_seven_file_plan(ws)
+            crit_path = str(ws / "inv_01.pdf")
+            warn_path = str(ws / "inv_02.pdf")
+            app.critical_error_paths = {crit_path}
+            app.warning_paths = {warn_path}
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                app.rebuild_tree(run_validation=False)
+                await pilot.pause(0.05)
+                tree = app.query_one("#plan-tree", VimTree)
+                tree.focus()
+
+                initial_nodes = _collect_all_tree_nodes(tree.root)
+                initial_node_ids = [id(n) for n in initial_nodes]
+
+                inv1_node = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "inv_01.pdf"
+                    ),
+                )
+                inv2_node = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "inv_02.pdf"
+                    ),
+                )
+                photo_node = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "photo.jpg"
+                    ),
+                )
+                media_folder = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict)
+                        and not n.data.get("is_file")
+                        and n.data.get("key") == "Media"
+                    ),
+                )
+                assert inv1_node is not None
+                assert inv2_node is not None
+                assert photo_node is not None
+                assert media_folder is not None
+
+                assert isinstance(inv1_node.label, Text)
+                inv1_initial_style = inv1_node.label.style
+                inv1_initial_spans = list(inv1_node.label.spans)
+                photo_initial_label = photo_node.label
+                media_initial_label = media_folder.label
+
+                def _forbid_rebuild(*_args: Any, **_kwargs: Any) -> None:
+                    raise AssertionError("rebuild_tree must not be called")
+
+                def _forbid_render(*_args: Any, **_kwargs: Any) -> None:
+                    raise AssertionError("render_tree must not be called")
+
+                monkeypatch.setattr(app, "rebuild_tree", _forbid_rebuild)
+                monkeypatch.setattr(app, "render_tree", _forbid_render)
+
+                # 1. Space (action_toggle_selection) on critical file preserves node identities,
+                #    unchanged sibling/folder label instances, and Rich Text style/spans.
+                app.active_tree_node = inv1_node
+                app.action_toggle_selection()
+                await pilot.pause(0.02)
+
+                assert [id(n) for n in _collect_all_tree_nodes(tree.root)] == (
+                    initial_node_ids
+                )
+                assert inv1_node.data["is_selected"] is True
+                assert isinstance(inv1_node.label, Text)
+                assert inv1_node.label.plain.startswith("[●] [✓] ")
+                assert inv1_node.label.style == inv1_initial_style
+                assert list(inv1_node.label.spans) == inv1_initial_spans
+                assert photo_node.label is photo_initial_label
+                assert media_folder.label is media_initial_label
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 1 selected · Plan: 7 of 7 included"
+                )
+
+                # 2. Invert selection -> 6 of 7 selected, no rebuild
+                app.action_invert_selection()
+                await pilot.pause(0.02)
+                assert [id(n) for n in _collect_all_tree_nodes(tree.root)] == (
+                    initial_node_ids
+                )
+                assert inv1_node.data["is_selected"] is False
+                assert inv2_node.data["is_selected"] is True
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 6 selected · Plan: 7 of 7 included"
+                )
+
+                # 3. Select all (A) -> 7 of 7, then Deselect all (A) -> 0 of 7, no rebuild
+                app.action_toggle_select_all()
+                await pilot.pause(0.02)
+                assert [id(n) for n in _collect_all_tree_nodes(tree.root)] == (
+                    initial_node_ids
+                )
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 7 selected · Plan: 7 of 7 included"
+                )
+
+                app.action_toggle_select_all()
+                await pilot.pause(0.02)
+                assert [id(n) for n in _collect_all_tree_nodes(tree.root)] == (
+                    initial_node_ids
+                )
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 0 selected · Plan: 7 of 7 included"
+                )
+
+                # 4. Shift range selection & clear selection update summary strip in place
+                app.extend_shift_range_selection(inv1_node, inv2_node)
+                await pilot.pause(0.02)
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 2 selected · Plan: 7 of 7 included"
+                )
+                app.action_clear_selection()
+                await pilot.pause(0.02)
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == "Selection: 0 selected · Plan: 7 of 7 included"
+                )
+        finally:
+            if app.app_session is not None:
+                app.app_session.close()
+
+    asyncio.run(_run())
+
+
+def test_refresh_tree_selection_markers_single_pass_depth4_and_filtered_summary(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """refresh_tree_selection_markers performs 0 _collect_file_nodes_from_dict calls and 1.0x N visits."""
+    from app.ui.mixins.tree_view import TreeViewMixin
+
+    ws = tmp_path / "ws_depth4"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    num_files = 32
+
+    async def _run() -> None:
+        app = AutoSorterTUI(base_dir=str(ws), settings=settings, skip_wizard=True)
+        try:
+            app.plan = _build_depth4_plan(ws, count=num_files)
+
+            async with app.run_test(size=(120, 36)) as pilot:
+                app.rebuild_tree(run_validation=False)
+                await pilot.pause(0.05)
+                tree = app.query_one("#plan-tree", VimTree)
+                tree.focus()
+
+                orig_collect = TreeViewMixin._collect_file_nodes_from_dict
+                orig_enrich = TreeViewMixin._enrich_file_info_in_place
+                collect_calls = 0
+                enrich_visits = 0
+
+                def _counting_collect(
+                    host: Any, *args: Any, **kwargs: Any
+                ) -> list[dict[str, Any]]:
+                    nonlocal collect_calls
+                    collect_calls += 1
+                    return orig_collect(host, *args, **kwargs)
+
+                def _counting_enrich(host: Any, *args: Any, **kwargs: Any) -> None:
+                    nonlocal enrich_visits
+                    enrich_visits += 1
+                    orig_enrich(host, *args, **kwargs)
+
+                monkeypatch.setattr(
+                    TreeViewMixin, "_collect_file_nodes_from_dict", _counting_collect
+                )
+                monkeypatch.setattr(
+                    TreeViewMixin, "_enrich_file_info_in_place", _counting_enrich
+                )
+
+                # Select first file via Space and verify 0 collect calls and 1.0x N file visits
+                first_file = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict) and n.data.get("key") == "doc_0000.pdf"
+                    ),
+                )
+                assert first_file is not None
+                app.active_tree_node = first_file
+                collect_calls = 0
+                enrich_visits = 0
+
+                app.action_toggle_selection()
+                await pilot.pause(0.02)
+
+                assert collect_calls == 0
+                assert enrich_visits == num_files
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Selection: 1 selected · Plan: {num_files} of {num_files} included"
+                )
+
+                # Verify folder badge propagation at top level (partial selection [◐])
+                l1_0 = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict)
+                        and not n.data.get("is_file")
+                        and n.data.get("key") == "L1_0"
+                    ),
+                )
+                l1_1 = _find_node(
+                    tree.root,
+                    lambda n: (
+                        isinstance(n.data, dict)
+                        and not n.data.get("is_file")
+                        and n.data.get("key") == "L1_1"
+                    ),
+                )
+                assert l1_0 is not None and str(l1_0.label).startswith("[◐] [✓] ")
+                assert l1_1 is not None and str(l1_1.label).startswith("[ ] [✓] ")
+
+                # Now filter the tree with a search query ('doc_000' matches doc_0000..doc_0009 = 10 files)
+                await _set_search_query(app, pilot, "doc_000")
+                for _ in range(20):
+                    if not getattr(app, "_tree_filter_pending", False):
+                        break
+                    await pilot.pause(0.05)
+                filtered_nodes = _collect_all_tree_nodes(tree.root)
+                filtered_node_ids = [id(n) for n in filtered_nodes]
+
+                def _forbid_rebuild(*_args: Any, **_kwargs: Any) -> None:
+                    raise AssertionError("rebuild_tree must not be called")
+
+                def _forbid_render(*_args: Any, **_kwargs: Any) -> None:
+                    raise AssertionError("render_tree must not be called")
+
+                monkeypatch.setattr(app, "rebuild_tree", _forbid_rebuild)
+                monkeypatch.setattr(app, "render_tree", _forbid_render)
+
+                # Measure refresh_tree_selection_markers directly under active query
+                collect_calls = 0
+                enrich_visits = 0
+                app.refresh_tree_selection_markers()
+                await pilot.pause(0.02)
+
+                assert collect_calls == 0
+                assert enrich_visits == num_files
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Sel: 1 · Visible: 10/{num_files} (10 inc) · Plan: {num_files}/{num_files} inc"
+                )
+
+                # Select all visible under query (A): 10 visible selected, TreeNodes preserved
+                app.action_toggle_select_all()
+                await pilot.pause(0.02)
+                assert [id(n) for n in _collect_all_tree_nodes(tree.root)] == (
+                    filtered_node_ids
+                )
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Sel: 10 · Visible: 10/{num_files} (10 inc) · Plan: {num_files}/{num_files} inc"
+                )
+
+                # Invert visible under query: 0 visible selected, TreeNodes preserved
+                app.action_invert_selection()
+                await pilot.pause(0.02)
+                assert [id(n) for n in _collect_all_tree_nodes(tree.root)] == (
+                    filtered_node_ids
+                )
+                assert (
+                    str(app.query_one("#tree-summary-label", Static).render())
+                    == f"Sel: 0 · Visible: 10/{num_files} (10 inc) · Plan: {num_files}/{num_files} inc"
+                )
+        finally:
+            if app.app_session is not None:
+                app.app_session.close()
+
+    asyncio.run(_run())
