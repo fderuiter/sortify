@@ -81,3 +81,9 @@ Press `?` or `F1` in the app to see these shortcuts.
 |---|---|
 | `Slash` | Filter shortcuts |
 
+### Troubleshooting Help
+
+| Keys | Action |
+|---|---|
+| `Slash` | Search topics |
+

@@ -3187,6 +3187,7 @@ def _main_impl():
         "scan",
         "config",
         "daemon",
+        "diagnostics",
         "ledger",
         "model",
         "quarantine",

@@ -1,6 +1,7 @@
 """Keyboard shortcut cheat sheet and offline troubleshooting help dialogs."""
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -8,13 +9,14 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Input, Label
+from textual.widgets import Button, Input, Label, Select
 
 from app.core.path_utils import get_base_path
 from app.ui.command_registry import CheatSheetEntry, build_cheat_sheet_sections
 from app.ui.heading import Heading
 from app.ui.layout import ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import literal_content
+from app.ui.notifications import notify
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\([^)]+\)\s*$")
@@ -37,6 +39,79 @@ def _fallback_section(anchor: str) -> tuple[str, str, bool]:
         "- Select **Open in Browser** below if you want to view the online guide."
     )
     return title, body, False
+
+
+@dataclass(frozen=True)
+class TroubleshootingTopic:
+    """Offline troubleshooting heading entry parsed from bundled ``docs/troubleshooting.md``."""
+
+    title: str
+    anchor: str
+    level: int
+    markdown: str
+    search_text: str
+
+
+def list_troubleshooting_topics(
+    docs_path: Path | str | None = None,
+) -> list[TroubleshootingTopic]:
+    """Parse all ``##`` and ``###`` topics from bundled ``docs/troubleshooting.md`` offline."""
+    resolved_path = (
+        Path(docs_path)
+        if docs_path is not None
+        else Path(get_base_path()) / "docs" / "troubleshooting.md"
+    )
+    try:
+        raw_text = resolved_path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+
+    lines = [line for line in raw_text.splitlines() if not _IMAGE_LINE_RE.match(line)]
+    if not lines:
+        return []
+
+    headings: list[tuple[int, int, str]] = []
+    in_fence = False
+    for idx, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = _HEADING_RE.match(line)
+        if match:
+            level = len(match.group(1))
+            if level in (2, 3):
+                headings.append((idx, level, match.group(2).strip()))
+
+    topics: list[TroubleshootingTopic] = []
+    for start_idx, level, heading_text in headings:
+        captured: list[str] = [lines[start_idx]]
+        fence_open = False
+        for next_line in lines[start_idx + 1 :]:
+            if next_line.lstrip().startswith("```"):
+                fence_open = not fence_open
+                captured.append(next_line)
+                continue
+            if not fence_open:
+                next_match = _HEADING_RE.match(next_line)
+                if next_match and len(next_match.group(1)) <= level:
+                    break
+            captured.append(next_line)
+
+        clean_title = heading_text.strip('"')
+        anchor = slugify_heading(heading_text)
+        section_md = "\n".join(captured).strip()
+        topics.append(
+            TroubleshootingTopic(
+                title=clean_title,
+                anchor=anchor,
+                level=level,
+                markdown=section_md,
+                search_text=f"{clean_title}\n{anchor}\n{section_md}".lower(),
+            )
+        )
+    return topics
 
 
 def extract_troubleshooting_section(
@@ -307,17 +382,31 @@ class ShortcutCheatSheetModal(ResponsiveModalScreen[None]):
 class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     """Offline contextual troubleshooting viewer backed by bundled ``docs/`` guides."""
 
+    CHARACTER_ONLY_ACTIONS: ClassVar[frozenset[str]] = frozenset({"focus_search"})
     CHARACTER_TRIGGERED_ACTIONS: ClassVar[frozenset[str]] = frozenset({"close"})
 
     BINDINGS = [
         Binding("escape", "close(False)", "Close dialog", show=True),
         Binding("question_mark", "close(True)", "Close dialog", show=False),
         Binding("f1", "close(False)", "Close dialog", show=False),
+        Binding("slash", "focus_search", "Search topics", show=False),
     ]
 
     MODAL_CSS = """
     .modal-box {
-        max-width: 84;
+        max-width: 88;
+    }
+    .help-controls {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+    }
+    #help-search-input {
+        width: 1fr;
+        margin-right: 1;
+    }
+    #help-topic-select {
+        width: 34;
     }
     .button-row {
         min-height: 3;
@@ -328,7 +417,7 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
     #btn-back.hidden {
         display: none;
     }
-    Button:focus {
+    Button:focus, Input:focus, Select:focus {
         border: heavy $accent;
         text-style: bold;
     }
@@ -337,18 +426,27 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         &.compact .modal-box, &.narrow .modal-box {
             max-height: 96%;
         }
-        &.narrow .button-row {
+        &.compact .help-controls, &.narrow .help-controls {
+            margin-bottom: 0;
+        }
+        &.narrow #help-topic-select {
+            width: 22;
+        }
+        &.compact .button-row, &.narrow .button-row {
             layout: grid;
             grid-size: 2;
             grid-columns: 1fr 1fr;
             grid-gutter: 0 1;
             height: auto;
         }
-        &.narrow .button-row Button {
+        &.compact .button-row Button, &.narrow .button-row Button {
             width: 100%;
             min-width: 0;
             margin-left: 0;
             padding: 0 1;
+            height: 1;
+            min-height: 1;
+            border: none;
         }
     }
     """
@@ -388,9 +486,32 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
             self.section_markdown,
             self.section_found,
         ) = extract_troubleshooting_section(self.help_url, docs_path=docs_path)
+        self._all_topics: list[TroubleshootingTopic] = list_troubleshooting_topics(
+            docs_path=self._current_doc_path
+        )
+        self._filtered_topics: list[TroubleshootingTopic] = list(self._all_topics)
+        self._last_search_query: str | None = None
+        self._syncing_topic_select: bool = False
+        self.last_exported_diagnostics_path: str | None = None
+
+    @staticmethod
+    def _topic_option_label(topic: TroubleshootingTopic) -> str:
+        """Format a topic option label distinguishing ``##`` and ``###`` headings."""
+        if topic.level >= 3:
+            return f"  - {topic.title}"
+        return topic.title
+
+    def _build_topic_options(
+        self, topics: list[TroubleshootingTopic]
+    ) -> list[tuple[Any, str]]:
+        """Build Textual ``Select`` options for a list of troubleshooting topics."""
+        return [
+            (literal_content(self._topic_option_label(topic)), topic.anchor)
+            for topic in topics
+        ]
 
     def compose(self) -> ComposeResult:
-        """Compose local troubleshooting section viewer and navigation controls."""
+        """Compose local troubleshooting section viewer, search filter, and navigation controls."""
         with ModalBox(classes="modal-box"):
             yield Heading(
                 f"Troubleshooting: {self.section_title}",
@@ -398,6 +519,38 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 classes="modal-title",
                 id="modal-title",
             )
+            with Horizontal(classes="help-controls"):
+                search_input = Input(
+                    placeholder="Search topics (/)...",
+                    id="help-search-input",
+                    classes="help-search-input",
+                )
+                search_input.tooltip = (
+                    "Filter offline troubleshooting topics by title or keyword (/)"
+                )
+                self.watch(
+                    search_input, "value", self._on_watched_search_value, init=False
+                )
+                yield search_input
+
+                topic_options = self._build_topic_options(self._filtered_topics)
+                valid_anchors = {t.anchor for t in self._filtered_topics}
+                initial_topic: Any = (
+                    self.section_anchor
+                    if self.section_anchor in valid_anchors
+                    else Select.NULL
+                )
+                topic_select = Select(
+                    topic_options,
+                    value=initial_topic,
+                    prompt="Jump to topic...",
+                    allow_blank=True,
+                    id="help-topic-select",
+                    classes="help-topic-select",
+                )
+                topic_select.tooltip = "Jump to a troubleshooting section or subsection"
+                yield topic_select
+
             with Vertical(classes="modal-body"):
                 from textual.widgets import Markdown
 
@@ -422,6 +575,13 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
                 )
                 btn_shortcuts.tooltip = "Open the keyboard shortcuts cheat sheet"
                 yield btn_shortcuts
+                btn_export = Button(
+                    "Export Diagnostics",
+                    id="btn-export-diagnostics",
+                    variant="warning",
+                )
+                btn_export.tooltip = "Export scrubbed diagnostic log report"
+                yield btn_export
                 if self.help_url and self.help_url.startswith(("http:", "https:")):
                     btn_browser = Button(
                         "Open in Browser",
@@ -545,6 +705,133 @@ class TroubleshootingHelpModal(ResponsiveModalScreen[None]):
         ) = self._history.pop()
         self._render_current_section()
         self.announce(f"Returned to troubleshooting help: {self.section_title}.")
+
+    def _apply_search_query(self, raw_query: str, *, announce: bool = False) -> None:
+        """Filter offline troubleshooting topics live and update topic selector and viewer."""
+        query = raw_query.strip().lower()
+        if self._last_search_query == query:
+            if announce:
+                self.announce(
+                    f"{len(self._filtered_topics)} matching troubleshooting topic(s) found.",
+                    priority="polite",
+                )
+            return
+        self._last_search_query = query
+
+        if not query:
+            matching = list(self._all_topics)
+        else:
+            matching = [
+                topic for topic in self._all_topics if query in topic.search_text
+            ]
+        self._filtered_topics = matching
+
+        if self.is_mounted:
+            select_matches = self.query("#help-topic-select")
+            if select_matches:
+                topic_select = select_matches.first(Select)
+                self._syncing_topic_select = True
+                try:
+                    topic_select.set_options(self._build_topic_options(matching))
+                    matching_anchors = {t.anchor for t in matching}
+                    if matching:
+                        if self.section_anchor in matching_anchors:
+                            topic_select.value = self.section_anchor
+                        else:
+                            first_topic = matching[0]
+                            self.section_title = first_topic.title
+                            self.section_markdown = first_topic.markdown
+                            self.section_anchor = first_topic.anchor
+                            self.section_found = True
+                            self.help_url = self._build_online_doc_url(
+                                self._current_doc_path, first_topic.anchor
+                            )
+                            topic_select.value = first_topic.anchor
+                            self._render_current_section()
+                    else:
+                        topic_select.value = Select.NULL
+                        from textual.widgets import Markdown
+
+                        safe_q = raw_query.strip()
+                        self.query_one("#help-markdown", Markdown).update(
+                            f"## No Matching Topics\n\n"
+                            f"No offline troubleshooting topics matched `{safe_q}`.\n\n"
+                            "Clear the search filter to view all topics."
+                        )
+                finally:
+                    self._syncing_topic_select = False
+
+        if announce:
+            self.announce(
+                f"{len(matching)} matching troubleshooting topic(s) found.",
+                priority="polite",
+            )
+
+    def _on_watched_search_value(self, value: str) -> None:
+        """Update filtered troubleshooting topics synchronously when input value changes."""
+        self._apply_search_query(value, announce=False)
+
+    @on(Input.Changed, "#help-search-input")
+    def _on_search_changed(self, event: Input.Changed) -> None:
+        """Filter troubleshooting topics live as the user types."""
+        self._apply_search_query(event.value, announce=True)
+
+    @on(Select.Changed, "#help-topic-select")
+    def _on_topic_selected(self, event: Select.Changed) -> None:
+        """Switch displayed troubleshooting section when a topic is chosen."""
+        if self._syncing_topic_select:
+            return
+        if event.value == Select.NULL or not isinstance(event.value, str):
+            return
+        chosen_anchor = event.value.strip().lower()
+        if not chosen_anchor or chosen_anchor == self.section_anchor:
+            return
+        topic = next(
+            (t for t in self._all_topics if t.anchor == chosen_anchor),
+            None,
+        )
+        if topic is None:
+            return
+        self._history.append(
+            (
+                self._current_doc_path,
+                self.section_title,
+                self.section_markdown,
+                self.help_url,
+                self.section_anchor,
+                self.section_found,
+            )
+        )
+        self.section_title = topic.title
+        self.section_markdown = topic.markdown
+        self.section_anchor = topic.anchor
+        self.section_found = True
+        self.help_url = self._build_online_doc_url(self._current_doc_path, topic.anchor)
+        self._render_current_section()
+        self.announce(f"Opened troubleshooting topic: {self.section_title}.")
+
+    def action_focus_search(self) -> None:
+        """Focus the troubleshooting search input when / is pressed outside a text input."""
+        if self._is_character_input_focused():
+            return
+        self.query_one("#help-search-input", Input).focus()
+
+    @on(Button.Pressed, "#btn-export-diagnostics")
+    def action_export_diagnostics(self) -> str:
+        """Export scrubbed diagnostic log report with ``0o600`` permissions."""
+        from app.core.diagnostics import export_scrubbed_diagnostics
+
+        app_obj = self._resolve_app_instance()
+        settings_obj = getattr(app_obj, "settings", None)
+        result = export_scrubbed_diagnostics(
+            settings=settings_obj,
+            event_title=f"Troubleshooting: {self.section_title}",
+        )
+        self.last_exported_diagnostics_path = result.output_path
+        msg = f"Exported scrubbed diagnostics: {result.output_path}"
+        notify(msg, type="positive")
+        self.announce(msg)
+        return result.output_path
 
     @on(Button.Pressed, "#btn-shortcuts")
     def action_open_shortcuts(self) -> None:

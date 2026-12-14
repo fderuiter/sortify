@@ -1,0 +1,87 @@
+{
+  "_metadata": {
+    "checksum": "eaf141fb8a87bb8f3f3790a0e5c162e7da52a15dbda0d2ad4bc219dcc38b33d2"
+  },
+  "classes": [],
+  "cli": [
+    {
+      "args": [
+        "diagnostics"
+      ],
+      "caller": "subparsers",
+      "keywords": {
+        "help": "Export scrubbed diagnostic logs or inspect local environment health",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "export"
+      ],
+      "caller": "diag_subparsers",
+      "keywords": {
+        "help": "Export a redacted 0o600 diagnostic log report",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    },
+    {
+      "args": [
+        "--output",
+        "-o"
+      ],
+      "caller": "p_export",
+      "keywords": {
+        "default": null,
+        "help": "Optional explicit destination file path for the scrubbed diagnostics report",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "doctor"
+      ],
+      "caller": "diag_subparsers",
+      "keywords": {
+        "help": "Check local log, config, database, and AI model status without leaking secrets",
+        "parents": "[build_global_subparser_parent()]"
+      },
+      "method": "add_parser"
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "handle_diagnostics_command",
+      "parameters": [
+        {
+          "annotation": "argparse.Namespace",
+          "default": null,
+          "name": "args"
+        },
+        {
+          "annotation": "AppSettings",
+          "default": null,
+          "name": "settings"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "register_subparser",
+      "parameters": [
+        {
+          "annotation": "argparse._SubParsersAction",
+          "default": null,
+          "name": "subparsers"
+        }
+      ],
+      "returns": "None"
+    }
+  ]
+}

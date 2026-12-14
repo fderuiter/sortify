@@ -1,0 +1,173 @@
+{
+  "_metadata": {
+    "checksum": "e2097d423888ad5e45d22ce19bf83d2b18fb7eb07b9c3689e9c37da203fbc497"
+  },
+  "classes": [
+    {
+      "class_name": "DiagnosticExportResult",
+      "decorators": [
+        "@dataclass(frozen=True)"
+      ],
+      "methods": []
+    }
+  ],
+  "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "build_scrubbed_diagnostics_payload",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str",
+          "default": "'Sortify Diagnostic Report'",
+          "name": "report_title"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "event_title"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "error_summary"
+        },
+        {
+          "annotation": "dict[str, int] | None",
+          "default": "None",
+          "name": "audit_failure_counts"
+        },
+        {
+          "annotation": "dict[str, Any] | None",
+          "default": "None",
+          "name": "extra_context"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "log_file"
+        },
+        {
+          "annotation": "int",
+          "default": "500",
+          "name": "max_log_lines"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "home_dir"
+        }
+      ],
+      "returns": "tuple[str, bool]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "collect_doctor_report",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "home_dir"
+        }
+      ],
+      "returns": "dict[str, Any]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "export_scrubbed_diagnostics",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "settings"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "output_path"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "app_dir"
+        },
+        {
+          "annotation": "str",
+          "default": "'Sortify Diagnostic Report'",
+          "name": "report_title"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "event_title"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "error_summary"
+        },
+        {
+          "annotation": "dict[str, int] | None",
+          "default": "None",
+          "name": "audit_failure_counts"
+        },
+        {
+          "annotation": "dict[str, Any] | None",
+          "default": "None",
+          "name": "extra_context"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "log_file"
+        },
+        {
+          "annotation": "int",
+          "default": "500",
+          "name": "max_log_lines"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "home_dir"
+        }
+      ],
+      "returns": "DiagnosticExportResult"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "write_secure_diagnostic_file",
+      "parameters": [
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "payload"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "output_path"
+        },
+        {
+          "annotation": "str | Path | None",
+          "default": "None",
+          "name": "app_dir"
+        }
+      ],
+      "returns": "str"
+    }
+  ]
+}
