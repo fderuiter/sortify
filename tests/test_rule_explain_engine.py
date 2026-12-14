@@ -18,7 +18,10 @@ from app.core.policy_engine import MAX_CONDITION_CLAUSES, PolicyEngine
 from app.core.sample_corpus import simulate_corpus_classification
 from app.ui.modals.rules import (
     ActiveRuleManagerModal,
+    DeleteRuleConfirmModal,
     RuleEditModal,
+    RuleImportModal,
+    TemplateGalleryModal,
     _PolicyClauseRow,
 )
 from app.ui.tui import AutoSorterTUI
@@ -590,3 +593,492 @@ def test_cli_rules_test_single_file_and_directory_json_and_human(
     # Files remain untouched on disk
     assert sample_file.exists()
     assert other_file.exists()
+
+
+# ---------------------------------------------------------------------------
+# 7. ActiveRuleManagerModal: reactive auto-retest, strict winner, scope switch
+# ---------------------------------------------------------------------------
+
+
+def _table_star_rows(table: DataTable) -> list[int]:
+    """Return row indices in ``table`` whose first column displays the ★ winner badge."""
+    return [
+        idx
+        for idx in range(table.row_count)
+        if "★" in str(table.get_cell_at(Coordinate(idx, 0)))
+    ]
+
+
+@pytest.mark.anyio
+async def test_active_rule_manager_disable_and_delete_clear_winner_and_retest_off_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Disabling or deleting a winning policy clears ★ immediately, retests off UI thread, and never marks disabled or shifted rows."""
+    import threading
+
+    import app.core.metadata as metadata_mod
+
+    ws = tmp_path / "arm_disable_delete_ws"
+    ws.mkdir()
+    (ws / "receipt_april.pdf").write_text("April vendor receipt", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "*.pdf",
+            "target_path": "Docs/PDFs",
+            "priority": 100,
+            "enabled": True,
+        },
+        {
+            "type": "pattern",
+            "expression": "*.docx",
+            "target_path": "Docs/Word",
+            "priority": 90,
+            "enabled": True,
+        },
+    ]
+    settings.KEYWORD_RULES = {"receipt": "Finance/Receipts"}
+
+    main_thread_id = threading.get_ident()
+    worker_threads: list[int] = []
+    gate_next = {"enabled": False}
+    started_event = threading.Event()
+    release_event = threading.Event()
+    orig_explain = metadata_mod.explain_file_routing
+
+    def _spied_explain(*args, **kwargs):
+        worker_threads.append(threading.get_ident())
+        if gate_next["enabled"]:
+            started_event.set()
+            release_event.wait(timeout=5.0)
+        return orig_explain(*args, **kwargs)
+
+    monkeypatch.setattr(metadata_mod, "explain_file_routing", _spied_explain)
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+    modal = ActiveRuleManagerModal(settings)
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # Verify no extra widgets were added to #rule-test-bar
+        test_bar = modal.query_one("#rule-test-bar")
+        assert [c.id for c in test_bar.children] == [
+            "lbl-rule-test-file",
+            "select-test-file",
+        ]
+
+        # Strict winner check rejects disabled rows even if policy_idx matches
+        modal._winning_rule_identity = ("policy", 0)
+        assert (
+            modal._row_matches_winner(
+                {"kind": "policy", "policy_idx": 0, "enabled": False}
+            )
+            is False
+        )
+        assert (
+            modal._row_matches_winner(
+                {"kind": "policy", "policy_idx": 0, "enabled": True}
+            )
+            is True
+        )
+        modal._winning_rule_identity = None
+
+        sel_test = modal.query_one("#select-test-file", Select)
+        sel_test.value = "receipt_april.pdf"
+        await pilot.pause(0.1)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        table = modal.query_one("#rules-table", DataTable)
+        assert table.cursor_row == 0
+        assert _table_star_rows(table) == [0]
+        trace_widget = modal.query_one("#rule-detail-trace", Static)
+        assert "Docs/PDFs" in str(trace_widget.render())
+
+        # Gate the post-disable retest so we can inspect immediate state before worker finishes
+        gate_next["enabled"] = True
+        started_event.clear()
+        release_event.clear()
+
+        modal.action_toggle_rule()
+        await pilot.pause()
+        assert modal._winning_rule_identity is None
+        assert _table_star_rows(table) == []
+        assert started_event.wait(timeout=3.0)
+
+        # Release worker -> fallback keyword rule wins without stealing cursor row
+        gate_next["enabled"] = False
+        release_event.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert "Finance/Receipts" in str(trace_widget.render())
+        assert "Docs/PDFs" not in str(trace_widget.render())
+        star_rows = _table_star_rows(table)
+        assert len(star_rows) == 1
+        winner_row = modal._filtered_rules_data[star_rows[0]]
+        assert winner_row["kind"] == "keyword"
+        assert winner_row["enabled"] is True
+
+        # Re-enable the disabled *.pdf policy (last row) and verify it wins again, then delete it
+        pdf_row_idx = next(
+            i
+            for i, r in enumerate(modal._filtered_rules_data)
+            if r.get("pattern") == "*.pdf"
+        )
+        table.move_cursor(row=pdf_row_idx)
+        await pilot.pause()
+        modal.action_toggle_rule()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Docs/PDFs" in str(trace_widget.render())
+        # Cursor stayed at pdf_row_idx instead of jumping to row 0 during post-mutation retest
+        assert table.cursor_row == pdf_row_idx
+
+        # Remove fallback keyword rule so deleting policy 0 leaves only policy 1 (*.docx) shifted to index 0
+        settings.KEYWORD_RULES = {}
+        modal._on_rules_mutated(preserve_focus=True)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Docs/PDFs" in str(trace_widget.render())
+        assert _table_star_rows(table) == [0]
+
+        # Delete policy 0 (*.pdf) with gated worker to verify shifted *.docx at index 0 NEVER gets ★
+        table.move_cursor(row=0)
+        await pilot.pause()
+        gate_next["enabled"] = True
+        started_event.clear()
+        release_event.clear()
+
+        modal.action_delete_rule()
+        await pilot.pause()
+        assert isinstance(app.screen, DeleteRuleConfirmModal)
+        app.screen.dismiss(True)
+        await pilot.pause()
+
+        assert modal._winning_rule_identity is None
+        assert _table_star_rows(table) == []
+        assert started_event.wait(timeout=3.0)
+
+        gate_next["enabled"] = False
+        release_event.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert _table_star_rows(table) == []
+        assert "No active rule matched." in str(trace_widget.render())
+        assert worker_threads and all(tid != main_thread_id for tid in worker_threads)
+        assert modal.audit_a11y_compliance()["violations"] == []
+
+
+@pytest.mark.anyio
+async def test_active_rule_manager_add_edit_enable_all_import_and_templates_auto_retest(
+    tmp_path: Path,
+) -> None:
+    """Enable-all, edit, add, import, and template apply all auto-retest the active file without stealing cursor."""
+    ws = tmp_path / "arm_all_mutations_ws"
+    ws.mkdir()
+    (ws / "receipt_april.pdf").write_text("April vendor receipt", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "*.pdf",
+            "target_path": "Docs/PDFs",
+            "priority": 100,
+            "enabled": False,
+        }
+    ]
+    settings.KEYWORD_RULES = {"receipt": "Finance/Receipts"}
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+    modal = ActiveRuleManagerModal(settings)
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        sel_test = modal.query_one("#select-test-file", Select)
+        sel_test.value = "receipt_april.pdf"
+        await pilot.pause(0.1)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        table = modal.query_one("#rules-table", DataTable)
+        trace_widget = modal.query_one("#rule-detail-trace", Static)
+        assert "Finance/Receipts" in str(trace_widget.render())
+
+        # 1. action_enable_all_disabled -> disabled *.pdf policy activates and wins
+        modal.action_enable_all_disabled()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Docs/PDFs" in str(trace_widget.render())
+        assert _table_star_rows(table) == [0]
+
+        # 2. action_edit_rule -> edit target_path of winning policy, preserving cursor
+        table.move_cursor(row=0)
+        await pilot.pause()
+        modal.action_edit_rule()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        editor = app.screen
+        editor.query_one("#input-rule-target", Input).value = "Docs/UpdatedPDFs"
+        editor.action_save()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Docs/UpdatedPDFs" in str(trace_widget.render())
+
+        # 3. action_add_rule -> add higher-priority policy; verify trace updates and cursor stays on row 1
+        table.move_cursor(row=1)
+        await pilot.pause()
+        modal.action_add_rule()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleEditModal)
+        add_editor = app.screen
+        add_editor.query_one("#select-rule-kind", Select).value = "policy"
+        await pilot.pause()
+        add_editor.query_one("#select-policy-type", Select).value = "pattern"
+        add_editor.query_one("#input-rule-pattern", Input).value = "*.pdf"
+        add_editor.query_one("#input-rule-target", Input).value = "Docs/TopPriority"
+        add_editor.query_one("#input-policy-priority", Input).value = "200"
+        add_editor.action_save()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Docs/TopPriority" in str(trace_widget.render())
+        assert table.cursor_row == 1
+
+        # 4. action_import_rules -> imported higher-priority policy triggers auto-retest
+        modal.action_import_rules()
+        await pilot.pause()
+        assert isinstance(app.screen, RuleImportModal)
+        settings.POLICIES = [
+            *settings.POLICIES,
+            {
+                "type": "pattern",
+                "expression": "receipt_*.pdf",
+                "target_path": "Imported/Receipts",
+                "priority": 300,
+                "enabled": True,
+            },
+        ]
+        app.screen.dismiss({"imported": 1})
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Imported/Receipts" in str(trace_widget.render())
+
+        # 5. action_browse_templates -> template mutation triggers auto-retest
+        modal.action_browse_templates()
+        await pilot.pause()
+        assert isinstance(app.screen, TemplateGalleryModal)
+        settings.POLICIES = [
+            *settings.POLICIES,
+            {
+                "type": "pattern",
+                "expression": "receipt_april.pdf",
+                "target_path": "Templates/AprilReceipt",
+                "priority": 400,
+                "enabled": True,
+            },
+        ]
+        app.screen.dismiss(True)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Templates/AprilReceipt" in str(trace_widget.render())
+        assert modal.audit_a11y_compliance()["violations"] == []
+
+
+@pytest.mark.anyio
+async def test_active_rule_manager_scope_switch_resets_tester_and_rediscovers_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Switching Target Scope clears prior test state, reloads scoped files, and resolves scoped eff_base."""
+    import app.core.metadata as metadata_mod
+
+    ws_a = tmp_path / "scope_a"
+    ws_b = tmp_path / "scope_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    (ws_a / "alpha_invoice.txt").write_text("Alpha invoice text", encoding="utf-8")
+    (ws_b / "beta_contract.txt").write_text("Beta legal contract", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.KEYWORD_RULES = {"invoice": "Global/Invoices"}
+    scoped_b = settings.for_folder(str(ws_b), fallback_to_global=False)
+    scoped_b.KEYWORD_RULES = {"contract": "ScopeB/Contracts"}
+    settings.flush()
+
+    observed_base_dirs: list[str | None] = []
+    orig_explain = metadata_mod.explain_file_routing
+
+    def _spy_explain(*args, **kwargs):
+        observed_base_dirs.append(kwargs.get("base_dir"))
+        return orig_explain(*args, **kwargs)
+
+    monkeypatch.setattr(metadata_mod, "explain_file_routing", _spy_explain)
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws_a))
+    modal = ActiveRuleManagerModal(settings)
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        sel_test = modal.query_one("#select-test-file", Select)
+        assert [rel for _iid, _sr, rel in modal._test_workspace_items] == [
+            "alpha_invoice.txt"
+        ]
+        sel_test.value = "alpha_invoice.txt"
+        await pilot.pause(0.1)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        trace_widget = modal.query_one("#rule-detail-trace", Static)
+        assert trace_widget.display is True
+        assert "Global/Invoices" in str(trace_widget.render())
+
+        # Switch scope to ws_b via #select-rule-scope
+        sel_scope = modal.query_one("#select-rule-scope", Select)
+        sel_scope.value = str(ws_b)
+        await pilot.pause()
+
+        # Prior test state and trace are immediately cleared
+        assert modal._selected_test_item is None
+        assert modal._last_test_explanation is None
+        assert modal._winning_rule_identity is None
+        assert trace_widget.display is False
+        table = modal.query_one("#rules-table", DataTable)
+        assert _table_star_rows(table) == []
+
+        # Wait for discovery of ws_b files
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert sel_test.disabled is False
+        assert [rel for _iid, _sr, rel in modal._test_workspace_items] == [
+            "beta_contract.txt"
+        ]
+
+        # Select beta_contract.txt and verify scoped rule wins with ws_b base_dir
+        observed_base_dirs.clear()
+        sel_test.value = modal._test_workspace_items[0][0]
+        await pilot.pause(0.1)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert trace_widget.display is True
+        assert "ScopeB/Contracts" in str(trace_widget.render())
+        assert observed_base_dirs and observed_base_dirs[-1] == str(ws_b)
+
+
+@pytest.mark.anyio
+async def test_active_rule_manager_discards_stale_worker_results_via_generation_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outdated file-test and discovery worker callbacks are dropped when generation counters advance."""
+    import threading
+
+    import app.core.metadata as metadata_mod
+
+    ws = tmp_path / "arm_stale_ws"
+    ws.mkdir()
+    (ws / "receipt_april.pdf").write_text("April vendor receipt", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "*.pdf",
+            "target_path": "Docs/PDFs",
+            "priority": 100,
+            "enabled": True,
+        }
+    ]
+    settings.KEYWORD_RULES = {"receipt": "Finance/Receipts"}
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    call_count = {"n": 0}
+    orig_explain = metadata_mod.explain_file_routing
+
+    def _racy_explain(*args, **kwargs):
+        call_count["n"] += 1
+        idx = call_count["n"]
+        res = orig_explain(*args, **kwargs)
+        if idx == 1:
+            first_started.set()
+            release_first.wait(timeout=5.0)
+        return res
+
+    monkeypatch.setattr(metadata_mod, "explain_file_routing", _racy_explain)
+
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+    modal = ActiveRuleManagerModal(settings)
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await pilot.pause()
+        app.push_screen(modal)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # Start file test generation 1 (blocks inside _racy_explain)
+        sel_test = modal.query_one("#select-test-file", Select)
+        sel_test.value = "receipt_april.pdf"
+        await pilot.pause()
+        assert first_started.wait(timeout=3.0)
+        stale_test_gen = modal._test_generation
+
+        # Disable winning policy before generation 1 finishes -> advances generation and starts gen 2
+        modal.action_toggle_rule()
+        await pilot.pause()
+        assert modal._test_generation > stale_test_gen
+
+        # Release stale gen 1 worker and wait for all workers to settle
+        release_first.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # Final UI state must reflect gen 2 (Finance/Receipts), never stale gen 1 (Docs/PDFs)
+        trace_widget = modal.query_one("#rule-detail-trace", Static)
+        assert "Finance/Receipts" in str(trace_widget.render())
+        assert "Docs/PDFs" not in str(trace_widget.render())
+
+        # Direct stale generation calls to _apply_file_test_result and _apply_discovered_test_files are ignored
+        stale_exp = orig_explain(
+            "receipt_april.pdf",
+            settings,
+            abs_file_path=str(ws / "receipt_april.pdf"),
+            base_dir=str(ws),
+        )
+        prev_exp = modal._last_test_explanation
+        modal._apply_file_test_result(
+            "receipt_april.pdf", stale_exp, stale_test_gen, jump_to_winner=True
+        )
+        assert modal._last_test_explanation is prev_exp
+
+        prev_items = list(modal._test_workspace_items)
+        stale_disc_gen = modal._discovery_generation - 1
+        modal._apply_discovered_test_files(
+            [("bogus.txt", str(ws), "bogus.txt")], stale_disc_gen
+        )
+        assert modal._test_workspace_items == prev_items
