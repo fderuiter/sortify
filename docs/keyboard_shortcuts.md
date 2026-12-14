@@ -81,6 +81,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 |---|---|
 | `Space` | Cycle conflict resolution |
 
+### Settings
+
+| Keys | Action |
+|---|---|
+| `Ctrl+S` | Save settings |
+
 ### Shortcut Cheat Sheet
 
 | Keys | Action |
