@@ -1628,9 +1628,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 whisper_state,
                 dir_meta,
             ) = await asyncio.gather(
-                coordinator.get_ai_runtime_state(
-                    self.settings, model_dir=model_dir, force=force
-                ),
+                coordinator.get_ai_runtime_state(self.settings, force=force),
                 coordinator.inspect_generative_runtime_state(
                     self.settings, force=force
                 ),

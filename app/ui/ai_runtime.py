@@ -123,12 +123,11 @@ class ModelInspectionCoordinator:
         dm = _downloader.DownloadManager._instance
         dm_sig: tuple[Any, ...]
         if dm is None:
-            dm_sig = (0, "IDLE", False, 0, "")
+            dm_sig = ("IDLE", False, 0, "")
         else:
             raw_progress = float(dm.state.get("progress", 0.0) or 0.0)
             pct = int(round(min(100.0, max(0.0, raw_progress * 100.0))))
             dm_sig = (
-                id(dm),
                 str(dm.status),
                 bool(dm.state.get("is_downloading", False)),
                 pct,
@@ -149,12 +148,11 @@ class ModelInspectionCoordinator:
         dm = _downloader.DownloadManager._instance
         dm_sig: tuple[Any, ...]
         if dm is None:
-            dm_sig = (0, "IDLE", False, 0, "")
+            dm_sig = ("IDLE", False, 0, "")
         else:
             raw_progress = float(dm.state.get("progress", 0.0) or 0.0)
             pct = int(round(min(100.0, max(0.0, raw_progress * 100.0))))
             dm_sig = (
-                id(dm),
                 str(dm.status),
                 bool(dm.state.get("is_downloading", False)),
                 pct,
@@ -360,13 +358,12 @@ def compute_ai_poll_token(host: Any) -> tuple[Any, ...]:
         onnx_health = ""
     dm = _downloader.DownloadManager._instance
     if dm is None:
-        return (0, consent, onnx_ready, onnx_health, "IDLE", False, 0, "")
+        return (consent, onnx_ready, onnx_health, "IDLE", False, 0, "")
     is_downloading = bool(dm.state.get("is_downloading", False))
     raw_progress = float(dm.state.get("progress", 0.0) or 0.0)
     pct = int(round(min(100.0, max(0.0, raw_progress * 100.0))))
     err = str(dm.state.get("error") or "")
     return (
-        id(dm),
         consent,
         onnx_ready,
         onnx_health,
@@ -615,7 +612,7 @@ async def poll_ai_provisioning_status_async(
             host._ai_poll_generation = generation
         prev_badge = getattr(host, "_last_ai_badge", None)
         prev_state = getattr(host, "_last_ai_state", None)
-        runtime = await coordinator.get_ai_runtime_state(host.settings, force=True)
+        runtime = await coordinator.get_ai_runtime_state(host.settings, force=False)
         if generation != getattr(host, "_ai_poll_generation", generation):
             return
         if hasattr(host, "is_running") and not getattr(host, "is_running", True):

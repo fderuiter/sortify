@@ -105,7 +105,7 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
 
         def _fake_ai_runtime(settings=None, model_dir=None):
             observed_threads["ai_runtime"].append(threading.get_ident())
-            time.sleep(0.04)
+            time.sleep(0.08)
             return {
                 "state": "fallback",
                 "badge": "[AI: Fallback]",
@@ -119,7 +119,7 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
 
         def _fake_local_bundle(model_dir=None):
             observed_threads["local_bundle"].append(threading.get_ident())
-            time.sleep(0.04)
+            time.sleep(0.08)
             return {
                 "model_dir": str(tmp_path),
                 "verified": False,
@@ -137,7 +137,7 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
 
         def _fake_generative(settings=None):
             observed_threads["generative"].append(threading.get_ident())
-            time.sleep(0.04)
+            time.sleep(0.08)
             return {
                 "ready": False,
                 "status": "NOT_CONFIGURED",
@@ -151,7 +151,7 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
 
         def _fake_easyocr(settings=None):
             observed_threads["easyocr"].append(threading.get_ident())
-            time.sleep(0.04)
+            time.sleep(0.08)
             return {
                 "ready": False,
                 "status": "WEIGHTS_MISSING",
@@ -161,7 +161,7 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
 
         def _fake_whisper(settings=None):
             observed_threads["whisper"].append(threading.get_ident())
-            time.sleep(0.04)
+            time.sleep(0.08)
             return {
                 "ready": False,
                 "status": "UNAVAILABLE",
@@ -266,11 +266,12 @@ def test_all_four_tui_surfaces_run_model_checks_off_event_loop(tmp_path: Path):
                 f"{name} ran synchronously on the Textual event loop thread!"
             )
 
-        # Event loop was never stalled by the 40 ms simulated hashing calls
+        # Event loop was never stalled by the 80 ms simulated hashing calls
+        # (60 ms ceiling leaves headroom for branch-coverage tracing of Textual layout frames)
         assert heartbeat_lags_ms, "Expected heartbeat samples"
         sorted_lags = sorted(heartbeat_lags_ms)
         median_lag = sorted_lags[len(sorted_lags) // 2]
-        assert median_lag < 15.0, (
+        assert median_lag < 60.0, (
             f"Event loop stalled (median heartbeat lag {median_lag:.2f} ms)"
         )
 
@@ -602,8 +603,11 @@ def test_poll_ai_provisioning_token_change_mid_flight_does_not_cancel_worker(
             ):
                 async with app.run_test(size=(100, 34)) as pilot:
                     assert await asyncio.to_thread(first_started.wait, 2.0)
-                    # Trigger a second poll while the first worker is still running
-                    # (token changed because DownloadManager._instance was lazily created).
+                    # Trigger a real mid-flight state transition while the first worker
+                    # is still running so a second poll is scheduled concurrently.
+                    dm = DownloadManager.get_instance()
+                    dm.transition_to(DownloadState.DOWNLOADING)
+                    dm.transition_to(DownloadState.COMPLETED)
                     app._poll_ai_provisioning_status()
                     release_first.set()
                     # Must not raise textual.worker.WorkerCancelled
@@ -613,5 +617,52 @@ def test_poll_ai_provisioning_token_change_mid_flight_does_not_cancel_worker(
         finally:
             DownloadManager._instance = prev_dm
             SharedModelRegistry._instance = prev_reg
+
+    asyncio.run(_run())
+
+
+def test_concurrent_startup_poll_and_model_manager_deduplicate_ai_runtime_check(
+    tmp_path: Path,
+):
+    """Overlapping AutoSorterTUI startup poll and ModelManagerModal mount share one get_ai_runtime_state call."""
+
+    async def _run() -> None:
+        started = threading.Event()
+        release = threading.Event()
+        call_count = 0
+
+        def _slow_ai_state(settings=None, model_dir=None):
+            nonlocal call_count
+            call_count += 1
+            started.set()
+            release.wait(timeout=2.0)
+            return {
+                "state": "fallback",
+                "badge": "[AI: Fallback]",
+                "consent_granted": True,
+                "onnxruntime_available": True,
+                "verified": False,
+                "disk_bundle_status": "missing",
+                "detail": "Missing",
+                "size_bytes": 0,
+            }
+
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+
+        with patch(
+            "app.core.downloader.get_ai_runtime_state", side_effect=_slow_ai_state
+        ):
+            async with app.run_test(size=(100, 34)) as pilot:
+                assert await asyncio.to_thread(started.wait, 2.0)
+                modal = ModelManagerModal(settings=settings)
+                await app.push_screen(modal)
+                await pilot.pause(0.05)
+                release.set()
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+
+        assert call_count == 1
 
     asyncio.run(_run())

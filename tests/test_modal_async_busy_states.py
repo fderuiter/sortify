@@ -204,6 +204,7 @@ def test_model_manager_uses_cached_verification_and_gates_idle_polls(
             modal = ModelManagerModal(settings=settings)
             await app.push_screen(modal)
             await pilot.pause(0.1)
+            await app.workers.wait_for_complete()
 
             initial_hash_count = len(hash_calls)
             assert initial_hash_count == len(expected_hashes)

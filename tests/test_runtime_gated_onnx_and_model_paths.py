@@ -340,6 +340,7 @@ def test_model_manager_initial_focus_consent_toggle_and_download_gating(
                 assert rt["badge"] == "[AI: Active]"
                 modal._refresh_ui_state()
                 modal._refresh_app_status()
+                await app.workers.wait_for_complete()
                 await pilot.pause(0.05)
                 assert "[AI: Active]" in str(
                     app.query_one("#status-bar", Static).render()
