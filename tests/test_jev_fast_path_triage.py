@@ -520,3 +520,200 @@ def test_jev_fast_snippet_extraction_encrypted_and_corrupt(tmp_path):
     assert isinstance(res_corrupt_docx, JevClassificationResult)
     assert res_corrupt_docx.confidence < 0.50
     assert res_corrupt_docx.is_classified is False
+
+
+def test_build_jev_results_lookup_matching_and_precedence():
+    """Verify _build_jev_results_lookup handles normalization, boundaries, precedence, and explicit None."""
+    from app.core.analyzer import _build_jev_results_lookup
+
+    # Empty / None / empty-string-only maps
+    assert _build_jev_results_lookup(None)("any/file.txt") == (False, None)
+    assert _build_jev_results_lookup({})("any/file.txt") == (False, None)
+    assert _build_jev_results_lookup({"": "ignored"})("any/file.txt") == (False, None)
+
+    # Exact, Windows backslash, basename, and absolute-to-relative suffix matches
+    lookup = _build_jev_results_lookup(
+        {
+            "": "empty_key_ignored",
+            "docs/exact.txt": "exact_val",
+            r"win\sub\report.csv": "win_val",
+            "base_only.pdf": "base_val",
+            "/abs/root/nested/invoice.pdf": "abs_val",
+            "bar.txt": "bar_val",
+            "foo/target.txt": "foo_target_val",
+            "explicit_none.csv": None,
+        }
+    )
+
+    # Exact match
+    assert lookup("docs/exact.txt") == (True, "exact_val")
+    # Windows backslash normalization (query with POSIX or Windows separators)
+    assert lookup("win/sub/report.csv") == (True, "win_val")
+    assert lookup(r"win\sub\report.csv") == (True, "win_val")
+    assert lookup("/mnt/data/win/sub/report.csv") == (True, "win_val")
+    # Basename match (including Windows-style query path on POSIX)
+    assert lookup(r"folder\sub\base_only.pdf") == (True, "base_val")
+    assert lookup("folder/sub/base_only.pdf") == (True, "base_val")
+    # Absolute-to-relative suffix matches
+    assert lookup("nested/invoice.pdf") == (True, "abs_val")
+    assert lookup("invoice.pdf") == (True, "abs_val")
+    # Relative-to-absolute suffix match
+    assert lookup("/other/prefix/docs/exact.txt") == (True, "exact_val")
+
+    # Slash-boundary non-matches: partial filename or directory name fragments must NOT match
+    assert lookup("foobar.txt") == (False, None)
+    assert lookup("dir/foobar.txt") == (False, None)
+    assert lookup("myfoo/target.txt") == (False, None)
+    assert lookup("other/nested/different.pdf") == (False, None)
+    assert lookup("") == (False, None)
+
+    # Explicit None entry returns (True, None)
+    assert lookup("explicit_none.csv") == (True, None)
+    assert lookup(r"sub\explicit_none.csv") == (True, None)
+
+    # First-match precedence: lowest insertion index wins across exact, basename, and suffix matches
+    precedence_base_first = _build_jev_results_lookup(
+        {
+            "shared.csv": "first_basename",
+            "sub/shared.csv": "second_exact",
+        }
+    )
+    assert precedence_base_first("sub/shared.csv") == (True, "first_basename")
+
+    precedence_exact_first = _build_jev_results_lookup(
+        {
+            "sub/shared.csv": "first_exact",
+            "shared.csv": "second_basename",
+        }
+    )
+    assert precedence_exact_first("sub/shared.csv") == (True, "first_exact")
+
+    precedence_suffix_first = _build_jev_results_lookup(
+        {
+            "/abs/dir/sub/shared.csv": "first_suffix",
+            "sub/shared.csv": "second_exact",
+        }
+    )
+    assert precedence_suffix_first("sub/shared.csv") == (True, "first_suffix")
+
+
+def test_generate_sorting_plan_jev_lookup_edge_cases_and_explicit_none(
+    tmp_path, monkeypatch
+):
+    """Verify generate_sorting_plan preserves JEV matching semantics, boundaries, precedence, and explicit None suppression."""
+    from unittest.mock import Mock
+
+    classify_calls: list[str] = []
+
+    def _spy_classify(self, file_path, text_content=None):
+        classify_calls.append(str(file_path))
+        return JevClassificationResult(
+            category="Financial Reports",
+            sensitivity_rating="LOW",
+            confidence=0.95,
+            is_classified=True,
+        )
+
+    monkeypatch.setattr(JevClassifierEngine, "classify", _spy_classify)
+
+    mock_db = Mock()
+    mock_db.get_model_metadata.return_value = None
+    mock_db.get_all_documents.return_value = [
+        (r"win\sub\tax_doc.txt", "generic text", "h1", None),
+        ("nested/abs_match.txt", "generic text", "h2", None),
+        ("deep/base_match.txt", "generic text", "h3", None),
+        ("foobar.txt", "generic text", "h4", None),
+        ("sub/precedence.txt", "generic text", "h5", None),
+        ("invoice_suppressed.csv", "Invoice ID, Amount, Total", "h6", None),
+        (r"raw\archive_blob.xyzblob", None, "h7", None),
+    ]
+
+    analyzer = IncrementalAnalyzer(max_folders=5, stop_words=set(), db=mock_db)
+
+    jev_results = {
+        "": JevClassificationResult(
+            category="Should Not Match", is_classified=True, confidence=0.9
+        ),
+        "win/sub/tax_doc.txt": JevClassificationResult(
+            category="Tax Records", is_classified=True, confidence=0.9
+        ),
+        f"{tmp_path}/nested/abs_match.txt": JevClassificationResult(
+            category="Legal Documents", is_classified=True, confidence=0.9
+        ),
+        "base_match.txt": JevClassificationResult(
+            category="HR Records", is_classified=True, confidence=0.9
+        ),
+        "bar.txt": JevClassificationResult(
+            category="Wrong Boundary", is_classified=True, confidence=0.9
+        ),
+        "precedence.txt": JevClassificationResult(
+            category="First Inserted", is_classified=True, confidence=0.9
+        ),
+        "sub/precedence.txt": JevClassificationResult(
+            category="Second Inserted", is_classified=True, confidence=0.9
+        ),
+        "invoice_suppressed.csv": None,
+        "/external/root/raw/archive_blob.xyzblob": JevClassificationResult(
+            category="Binary Archives", is_classified=True, confidence=0.9
+        ),
+    }
+
+    plan = analyzer.generate_sorting_plan(
+        str(tmp_path), fast_path_only=True, jev_results=jev_results
+    )
+
+    assert isinstance(plan, SortingPlan)
+    assert r"win\sub\tax_doc.txt" in plan.get("Tax Records", {})
+    assert "nested/abs_match.txt" in plan.get("Legal Documents", {})
+    assert "deep/base_match.txt" in plan.get("HR Records", {})
+    # Boundary non-match: bar.txt must NOT match foobar.txt
+    assert "foobar.txt" not in plan.get("Wrong Boundary", {})
+    # First-match precedence: basename inserted before exact path wins
+    assert "sub/precedence.txt" in plan.get("First Inserted", {})
+    assert "sub/precedence.txt" not in plan.get("Second Inserted", {})
+    # Unsupported file loop matches via indexed lookup
+    assert r"raw\archive_blob.xyzblob" in plan.get("Binary Archives", {})
+    # Explicit None suppresses internal JEV fallback for invoice_suppressed.csv
+    assert not any("invoice_suppressed.csv" in call for call in classify_calls)
+    assert "invoice_suppressed.csv" not in plan.get("Financial Reports", {})
+
+
+def test_generate_sorting_plan_jev_lookup_scaling_regression(tmp_path):
+    """Verify generate_sorting_plan scales linearly with large jev_results without quadratic slowdown."""
+    from unittest.mock import Mock
+
+    num_files = 2500
+    docs = [
+        (f"dir_{i % 25}/doc_{i:05d}.txt", f"plain document {i}", f"hash_{i}", None)
+        for i in range(num_files)
+    ]
+    jev_results = {
+        f"{tmp_path}/dir_{i % 25}/doc_{i:05d}.txt": JevClassificationResult(
+            category="Financial Reports",
+            sensitivity_rating="LOW",
+            confidence=0.9,
+            is_classified=True,
+        )
+        for i in range(num_files)
+    }
+
+    mock_db = Mock()
+    mock_db.get_model_metadata.return_value = None
+    mock_db.get_all_documents.return_value = docs
+
+    analyzer = IncrementalAnalyzer(max_folders=5, stop_words=set(), db=mock_db)
+
+    t0 = time.perf_counter()
+    plan = analyzer.generate_sorting_plan(
+        str(tmp_path), fast_path_only=True, jev_results=jev_results
+    )
+    elapsed_s = time.perf_counter() - t0
+
+    routed = plan.get("Financial Reports", {})
+    assert len(routed) == num_files
+    # Indexed O(N + M) lookup runs in well under 1s locally (vs multi-second O(N * M) scans)
+    max_allowed_s = 10.0 if _is_ci_or_parallel() else 4.0
+    assert elapsed_s < max_allowed_s, (
+        f"generate_sorting_plan took {elapsed_s:.2f}s for {num_files} files "
+        f"(limit {max_allowed_s:.1f}s)"
+    )

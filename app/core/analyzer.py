@@ -9,7 +9,7 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -33,6 +33,77 @@ class _Unspecified:
 _UNSPECIFIED = _Unspecified()
 
 _SortingPlanNodeSchema = SortingPlanNodeModel
+
+
+def _build_jev_results_lookup(
+    jev_results: Mapping[Any, Any] | None,
+) -> Callable[[str], tuple[bool, Any]]:
+    """Build an O(depth) lookup helper from caller-supplied ``jev_results``.
+
+    Normalizes keys once into an exact-match map and a slash-aligned suffix map,
+    recording the first insertion index for each key/suffix so lookups preserve
+    first-match precedence while reducing per-file lookups from O(M) to O(depth).
+    """
+    if not jev_results:
+
+        def _empty_lookup(_file_path: str) -> tuple[bool, Any]:
+            return False, None
+
+        return _empty_lookup
+
+    exact_map: dict[str, tuple[int, Any]] = {}
+    suffix_map: dict[str, tuple[int, Any]] = {}
+
+    for idx, (k_jev, v_jev) in enumerate(jev_results.items()):
+        norm_k = str(k_jev).replace("\\", "/")
+        if not norm_k:
+            continue
+        exact_map.setdefault(norm_k, (idx, v_jev))
+        slash_idx = norm_k.find("/")
+        while slash_idx != -1:
+            suffix = norm_k[slash_idx + 1 :]
+            if suffix:
+                suffix_map.setdefault(suffix, (idx, v_jev))
+            slash_idx = norm_k.find("/", slash_idx + 1)
+
+    if not exact_map:
+
+        def _no_valid_keys_lookup(_file_path: str) -> tuple[bool, Any]:
+            return False, None
+
+        return _no_valid_keys_lookup
+
+    def _lookup(file_path: str) -> tuple[bool, Any]:
+        norm_f = str(file_path).replace("\\", "/")
+        if not norm_f:
+            return False, None
+
+        best_match: tuple[int, Any] | None = exact_map.get(norm_f)
+
+        base_fn = os.path.basename(norm_f)
+        if base_fn and base_fn != norm_f:
+            cand = exact_map.get(base_fn)
+            if cand is not None and (best_match is None or cand[0] < best_match[0]):
+                best_match = cand
+
+        cand = suffix_map.get(norm_f)
+        if cand is not None and (best_match is None or cand[0] < best_match[0]):
+            best_match = cand
+
+        slash_idx = norm_f.find("/")
+        while slash_idx != -1:
+            suffix = norm_f[slash_idx + 1 :]
+            if suffix and suffix != base_fn:
+                cand = exact_map.get(suffix)
+                if cand is not None and (best_match is None or cand[0] < best_match[0]):
+                    best_match = cand
+            slash_idx = norm_f.find("/", slash_idx + 1)
+
+        if best_match is None:
+            return False, None
+        return True, best_match[1]
+
+    return _lookup
 
 
 def _extract_policy_priority(matched_pol: Any) -> int | None:
@@ -1697,6 +1768,8 @@ class IncrementalAnalyzer:
                 except (*DB_ERRORS, OSError, RuntimeError, ValueError, TypeError):
                     verified_target_names = {}
 
+            _lookup_jev_result = _build_jev_results_lookup(jev_results)
+
             for d in docs:
                 if cancel_check and cancel_check():
                     return SortingPlan()
@@ -1960,20 +2033,7 @@ class IncrementalAnalyzer:
                     continue
 
                 matched = False
-                jev_res = None
-                if jev_results:
-                    norm_f = f.replace("\\", "/")
-                    base_fn = os.path.basename(f)
-                    for k_jev, v_jev in jev_results.items():
-                        norm_k = str(k_jev).replace("\\", "/")
-                        if (
-                            norm_k == norm_f
-                            or norm_k == base_fn
-                            or norm_f.endswith(norm_k)
-                            or norm_k.endswith(norm_f)
-                        ):
-                            jev_res = v_jev
-                            break
+                _, jev_res = _lookup_jev_result(f)
 
                 if jev_res:
                     jev_model = validate_jev_classification_result(jev_res)
@@ -2187,21 +2247,10 @@ class IncrementalAnalyzer:
                 }
                 for uf, u_status in unsupported_files:
                     norm_uf = uf.replace("\\", "/")
-                    base_uf = os.path.basename(norm_uf)
                     if uf in historical_overrides or norm_uf in historical_overrides:
                         remaining_unsupported.append((uf, u_status))
                         continue
-                    matched_u_jev = None
-                    for k_jev, v_jev in jev_results.items():
-                        norm_k = str(k_jev).replace("\\", "/")
-                        if (
-                            norm_k == norm_uf
-                            or norm_k == base_uf
-                            or norm_uf.endswith(norm_k)
-                            or norm_k.endswith(norm_uf)
-                        ):
-                            matched_u_jev = v_jev
-                            break
+                    _, matched_u_jev = _lookup_jev_result(uf)
                     if matched_u_jev is not None and norm_uf not in processed_unsup_jev:
                         u_jev_model = validate_jev_classification_result(matched_u_jev)
                         if (
@@ -2240,7 +2289,6 @@ class IncrementalAnalyzer:
 
                 for idx, f in enumerate(ai_filenames):
                     norm_f = f.replace("\\", "/")
-                    base_fn = os.path.basename(norm_f)
 
                     # Historical user assignments take precedence over Jev category routing
                     if f in historical_overrides or norm_f in historical_overrides:
@@ -2248,20 +2296,7 @@ class IncrementalAnalyzer:
                         remaining_ai_docs.append(ai_documents[idx])
                         continue
 
-                    caller_jev_raw = None
-                    is_in_caller_jev = False
-                    if jev_results:
-                        for k_jev, v_jev in jev_results.items():
-                            norm_k = str(k_jev).replace("\\", "/")
-                            if (
-                                norm_k == norm_f
-                                or norm_k == base_fn
-                                or norm_f.endswith(norm_k)
-                                or norm_k.endswith(norm_f)
-                            ):
-                                is_in_caller_jev = True
-                                caller_jev_raw = v_jev
-                                break
+                    is_in_caller_jev, caller_jev_raw = _lookup_jev_result(f)
 
                     if is_in_caller_jev:
                         if (
