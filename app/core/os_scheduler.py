@@ -524,6 +524,31 @@ def _run_best_effort(
     return None
 
 
+def _snapshot_files(paths: Sequence[Path]) -> dict[Path, bytes | None]:
+    """Capture existing file bytes in memory (or None if absent) before writing."""
+    snapshots: dict[Path, bytes | None] = {}
+    for path in paths:
+        try:
+            snapshots[path] = path.read_bytes()
+        except FileNotFoundError:
+            snapshots[path] = None
+        except OSError:
+            snapshots[path] = None
+    return snapshots
+
+
+def _restore_files(snapshots: dict[Path, bytes | None]) -> None:
+    """Restore previously snapshotted files or remove newly created ones."""
+    for path, content in snapshots.items():
+        if content is None:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+        else:
+            with contextlib.suppress(OSError):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+
+
 # ---------------------------------------------------------------------------
 # Autostart API: enable / disable / status
 # ---------------------------------------------------------------------------
@@ -556,6 +581,7 @@ def enable_autostart(
 
     if plat == "darwin":
         plist_path, _ = _launchd_paths(home)
+        snapshots = _snapshot_files([plist_path])
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         log_dir = get_daemons_dir(create=True)
         content = render_launchd_autostart_plist(
@@ -565,10 +591,21 @@ def enable_autostart(
         warn = _run_best_effort(run_cmd, ["launchctl", "load", "-w", str(plist_path)])
         if warn:
             warnings.append(f"launchctl load notice: {warn}")
+            _restore_files(snapshots)
+            return {
+                "status": "failed",
+                "enabled": False,
+                "registered": False,
+                "platform": plat,
+                "backend": "launchd",
+                "path": str(plist_path),
+                "command": command,
+                "warnings": warnings,
+            }
         return {
             "status": "enabled",
             "enabled": True,
-            "registered": not warnings,
+            "registered": True,
             "platform": plat,
             "backend": "launchd",
             "path": str(plist_path),
@@ -578,6 +615,7 @@ def enable_autostart(
 
     if plat == "win32":
         xml_path, _ = _windows_xml_paths()
+        snapshots = _snapshot_files([xml_path])
         xml_path.parent.mkdir(parents=True, exist_ok=True)
         xml_content = render_windows_autostart_xml(command, working_dir=str(home))
         xml_path.write_text(xml_content, encoding="utf-16")
@@ -595,10 +633,22 @@ def enable_autostart(
         )
         if warn:
             warnings.append(f"schtasks notice: {warn}")
+            _restore_files(snapshots)
+            return {
+                "status": "failed",
+                "enabled": False,
+                "registered": False,
+                "platform": plat,
+                "backend": "task_scheduler",
+                "task_name": WINDOWS_AUTOSTART_TASK,
+                "path": str(xml_path),
+                "command": command,
+                "warnings": warnings,
+            }
         return {
             "status": "enabled",
             "enabled": True,
-            "registered": not warnings,
+            "registered": True,
             "platform": plat,
             "backend": "task_scheduler",
             "task_name": WINDOWS_AUTOSTART_TASK,
@@ -612,6 +662,7 @@ def enable_autostart(
     chosen = _select_linux_autostart_backend(backend)
     if chosen == "systemd":
         unit_path = paths["systemd_autostart"]
+        snapshots = _snapshot_files([unit_path])
         unit_path.parent.mkdir(parents=True, exist_ok=True)
         unit_path.write_text(
             render_systemd_autostart_service(command, working_dir=str(home)),
@@ -624,10 +675,22 @@ def enable_autostart(
             warn = _run_best_effort(run_cmd, sysctl_args)
             if warn:
                 warnings.append(f"systemctl notice: {warn}")
+        if warnings:
+            _restore_files(snapshots)
+            return {
+                "status": "failed",
+                "enabled": False,
+                "registered": False,
+                "platform": plat,
+                "backend": "systemd",
+                "path": str(unit_path),
+                "command": command,
+                "warnings": warnings,
+            }
         return {
             "status": "enabled",
             "enabled": True,
-            "registered": not warnings,
+            "registered": True,
             "platform": plat,
             "backend": "systemd",
             "path": str(unit_path),
@@ -868,9 +931,11 @@ def set_schedule(
 
     if plat == "darwin":
         _, plist_path = _launchd_paths(home)
+        snapshots = _snapshot_files([plist_path])
+        had_prior = snapshots[plist_path] is not None
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         log_dir = get_daemons_dir(create=True)
-        if plist_path.exists():
+        if had_prior:
             _run_best_effort(run_cmd, ["launchctl", "unload", "-w", str(plist_path)])
         content = render_launchd_schedule_plist(
             command,
@@ -885,10 +950,38 @@ def set_schedule(
         warn = _run_best_effort(run_cmd, ["launchctl", "load", "-w", str(plist_path)])
         if warn:
             warnings.append(f"launchctl load notice: {warn}")
+            _restore_files(snapshots)
+            if had_prior:
+                reload_warn = _run_best_effort(
+                    run_cmd, ["launchctl", "load", "-w", str(plist_path)]
+                )
+                if reload_warn:
+                    logger.debug(
+                        "Best-effort launchd schedule rollback reload failed: %s",
+                        reload_warn,
+                    )
+            actual_enabled = bool(
+                get_schedule_status(
+                    platform=plat, home_dir=home, xdg_config_home=xdg_config_home
+                ).get("enabled", False)
+            )
+            return {
+                "status": "failed",
+                "enabled": actual_enabled,
+                "registered": False,
+                "interval": norm_interval,
+                "time": norm_time,
+                "day": norm_day,
+                "platform": plat,
+                "backend": "launchd",
+                "path": str(plist_path),
+                "command": command,
+                "warnings": warnings,
+            }
         return {
             "status": "scheduled",
             "enabled": True,
-            "registered": not warnings,
+            "registered": True,
             "interval": norm_interval,
             "time": norm_time,
             "day": norm_day,
@@ -901,6 +994,8 @@ def set_schedule(
 
     if plat == "win32":
         _, xml_path = _windows_xml_paths()
+        snapshots = _snapshot_files([xml_path])
+        had_prior = snapshots[xml_path] is not None
         xml_path.parent.mkdir(parents=True, exist_ok=True)
         xml_content = render_windows_schedule_xml(
             command,
@@ -925,10 +1020,48 @@ def set_schedule(
         )
         if warn:
             warnings.append(f"schtasks notice: {warn}")
+            _restore_files(snapshots)
+            if had_prior:
+                reload_warn = _run_best_effort(
+                    run_cmd,
+                    [
+                        "schtasks",
+                        "/Create",
+                        "/TN",
+                        WINDOWS_SCHEDULE_TASK,
+                        "/XML",
+                        str(xml_path),
+                        "/F",
+                    ],
+                )
+                if reload_warn:
+                    logger.debug(
+                        "Best-effort Task Scheduler rollback reload failed: %s",
+                        reload_warn,
+                    )
+            actual_enabled = bool(
+                get_schedule_status(
+                    platform=plat, home_dir=home, xdg_config_home=xdg_config_home
+                ).get("enabled", False)
+            )
+            return {
+                "status": "failed",
+                "enabled": actual_enabled,
+                "registered": False,
+                "interval": norm_interval,
+                "time": norm_time,
+                "day": norm_day,
+                "platform": plat,
+                "backend": "task_scheduler",
+                "task_name": WINDOWS_SCHEDULE_TASK,
+                "path": str(xml_path),
+                "command": command,
+                "warnings": warnings,
+            }
         return {
             "status": "scheduled",
             "enabled": True,
-            "registered": not warnings,
+            "registered": True,
             "interval": norm_interval,
             "time": norm_time,
             "day": norm_day,
@@ -944,6 +1077,8 @@ def set_schedule(
     paths = _linux_paths(home, xdg_config_home)
     service_path = paths["systemd_schedule_service"]
     timer_path = paths["systemd_schedule_timer"]
+    snapshots = _snapshot_files([service_path, timer_path])
+    had_prior = any(data is not None for data in snapshots.values())
     service_path.parent.mkdir(parents=True, exist_ok=True)
     service_path.write_text(
         render_systemd_schedule_service(command, working_dir=str(home)),
@@ -963,10 +1098,43 @@ def set_schedule(
         if warn:
             warnings.append(f"systemctl notice: {warn}")
 
+    if warnings:
+        _restore_files(snapshots)
+        if had_prior:
+            for reload_args in (
+                ["systemctl", "--user", "daemon-reload"],
+                ["systemctl", "--user", "enable", "--now", SYSTEMD_SCHEDULE_TIMER],
+            ):
+                reload_warn = _run_best_effort(run_cmd, reload_args)
+                if reload_warn:
+                    logger.debug(
+                        "Best-effort systemd schedule rollback reload failed: %s",
+                        reload_warn,
+                    )
+        actual_enabled = bool(
+            get_schedule_status(
+                platform=plat, home_dir=home, xdg_config_home=xdg_config_home
+            ).get("enabled", False)
+        )
+        return {
+            "status": "failed",
+            "enabled": actual_enabled,
+            "registered": False,
+            "interval": norm_interval,
+            "time": norm_time,
+            "day": norm_day,
+            "platform": plat,
+            "backend": "systemd",
+            "path": str(timer_path),
+            "service_path": str(service_path),
+            "command": command,
+            "warnings": warnings,
+        }
+
     return {
         "status": "scheduled",
         "enabled": True,
-        "registered": not warnings,
+        "registered": True,
         "interval": norm_interval,
         "time": norm_time,
         "day": norm_day,

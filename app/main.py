@@ -1766,6 +1766,9 @@ def _print_autostart_result(subaction: str, res: dict[str, Any]) -> None:
     enabled = bool(res.get("enabled", False))
     backend = res.get("backend", "unknown")
     path = res.get("path")
+    failed = subaction == "enable" and (
+        res.get("status") == "failed" or res.get("registered") is False
+    )
     if subaction == "status":
         state = "ENABLED" if enabled else "DISABLED"
         print(f"Daemon Login Autostart: {state} (backend: {backend})")
@@ -1774,9 +1777,15 @@ def _print_autostart_result(subaction: str, res: dict[str, Any]) -> None:
         if enabled and res.get("command"):
             print(f"  Command: {' '.join(str(x) for x in res['command'])}")
     elif subaction == "enable":
-        print(f"Enabled user-level daemon login autostart ({backend}).")
-        if path:
-            print(f"  Definition: {path}")
+        if failed:
+            print(
+                f"Failed to enable user-level daemon login autostart ({backend}).",
+                file=sys.stderr,
+            )
+        else:
+            print(f"Enabled user-level daemon login autostart ({backend}).")
+            if path:
+                print(f"  Definition: {path}")
     else:
         print(f"Disabled user-level daemon login autostart ({backend}).")
     for warn in res.get("warnings") or []:
@@ -1788,6 +1797,9 @@ def _print_schedule_result(subaction: str, res: dict[str, Any]) -> None:
     enabled = bool(res.get("enabled", False))
     backend = res.get("backend", "unknown")
     path = res.get("path")
+    failed = subaction == "set" and (
+        res.get("status") == "failed" or res.get("registered") is False
+    )
     if subaction == "status":
         state = "ENABLED" if enabled else "DISABLED"
         print(f"Daemon Scheduled Sweep: {state} (backend: {backend})")
@@ -1798,12 +1810,18 @@ def _print_schedule_result(subaction: str, res: dict[str, Any]) -> None:
             if path:
                 print(f"  Definition: {path}")
     elif subaction == "set":
-        print(
-            f"Scheduled user-level daemon sweep: {res.get('interval')} "
-            f"(time: {res.get('time')}, day: {res.get('day')}, backend: {backend})."
-        )
-        if path:
-            print(f"  Definition: {path}")
+        if failed:
+            print(
+                f"Failed to schedule user-level daemon sweep ({backend}).",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"Scheduled user-level daemon sweep: {res.get('interval')} "
+                f"(time: {res.get('time')}, day: {res.get('day')}, backend: {backend})."
+            )
+            if path:
+                print(f"  Definition: {path}")
     else:
         print(f"Cleared user-level daemon scheduled sweep ({backend}).")
     for warn in res.get("warnings") or []:
@@ -2046,11 +2064,18 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         except (OSError, ValueError, RuntimeError) as err:
             emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
             return
+        failed = subaction == "enable" and (
+            res.get("status") == "failed" or res.get("registered") is False
+        )
         if json_output:
             sys.stdout.write(json.dumps(_serialize_json_payload(res), indent=2) + "\n")
             sys.stdout.flush()
+            if failed:
+                sys.exit(1)
             return
         _print_autostart_result(subaction, res)
+        if failed:
+            sys.exit(1)
         return
 
     if action == "schedule":
@@ -2087,11 +2112,18 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         except (OSError, ValueError, RuntimeError) as err:
             emit_cli_error(f"Error: {err}", json_mode=json_output, exit_code=1)
             return
+        failed = subaction == "set" and (
+            res.get("status") == "failed" or res.get("registered") is False
+        )
         if json_output:
             sys.stdout.write(json.dumps(_serialize_json_payload(res), indent=2) + "\n")
             sys.stdout.flush()
+            if failed:
+                sys.exit(1)
             return
         _print_schedule_result(subaction, res)
+        if failed:
+            sys.exit(1)
         return
 
     if action == "run-all":
