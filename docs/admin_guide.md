@@ -49,7 +49,7 @@ Maximum number of category folders generated per clustering level (integer from 
 - **Default**: `4`
 - **Allowed**: > 0, <= 64
 
-Maximum number of concurrent worker threads or processes used for file extraction and move operations (integer from 1 to 64 workers).
+Maximum number of concurrent worker threads or processes used for file extraction and move operations (integer from 1 to 64 workers). Requires restarting a running daemon for changes to resize its worker pool.
 
 ### `MAX_DEPTH`
 - **Type**: `int`
@@ -369,7 +369,7 @@ Maximum ceiling in seconds (> 0.0 and must be >= DEBOUNCE_DELAY) that bursty fil
 - **Default**: `1000`
 - **Allowed**: > 0
 
-Maximum number of pending filesystem events (> 0 items) buffered in the background daemon priority queue before backpressure applies.
+Maximum number of pending filesystem events (> 0 items) buffered in the background daemon priority queue before backpressure applies. Requires restarting a running daemon for changes to resize its event queue.
 
 ### `DEDUP_WINDOW`
 - **Type**: `float`

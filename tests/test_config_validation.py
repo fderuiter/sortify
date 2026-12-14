@@ -1435,3 +1435,15 @@ def test_network_guard_validate_proxy_url_and_build_opener_reexport():
     assert "Invalid proxy configuration" in str(exc_info.value)
     assert "hiddenpass" not in str(exc_info.value)
     assert "user" not in str(exc_info.value)
+
+
+def test_daemon_restart_required_keys_and_field_descriptions():
+    """DAEMON_RESTART_REQUIRED_KEYS lists startup-only daemon keys and both field descriptions document restart."""
+    from app.config import DAEMON_RESTART_REQUIRED_KEYS
+
+    assert DAEMON_RESTART_REQUIRED_KEYS == frozenset(
+        {"MAX_QUEUE_CAPACITY", "MAX_WORKERS"}
+    )
+    for key in DAEMON_RESTART_REQUIRED_KEYS:
+        desc = Settings.model_fields[key].description or ""
+        assert "restart" in desc.lower()

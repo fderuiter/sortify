@@ -3056,7 +3056,22 @@ class AutoSorterTUI(
             if hasattr(self.settings, "_save"):
                 self.settings._save()
             self.update_status()
-            self.announce("Settings updated and saved.")
+            from app.config import DAEMON_RESTART_REQUIRED_KEYS
+
+            restart_keys = [
+                key
+                for key in applied_keys
+                if key in DAEMON_RESTART_REQUIRED_KEYS
+                and key in prior_values
+                and getattr(self.settings, key, None) != prior_values[key]
+            ]
+            if restart_keys:
+                keys_str = ", ".join(restart_keys)
+                self.announce(
+                    f"Settings updated and saved. Restart any running daemon for {keys_str} changes to take effect."
+                )
+            else:
+                self.announce("Settings updated and saved.")
             if self.base_dir:
                 self.action_scan_directory()
 

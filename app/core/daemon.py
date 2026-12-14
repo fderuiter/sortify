@@ -311,6 +311,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         self._deferred_requeue_handles: dict[str, asyncio.TimerHandle] = {}
         self._deferred_requeue_tasks: set[asyncio.Task[Any]] = set()
         self._last_settings_stat: tuple[int, int] | None = None
+        self._last_warned_startup_overrides: dict[str, Any] = {}
         self._worker_tasks: list[asyncio.Task] = []
         self._reconciliation_task: asyncio.Task | None = None
         self._app_session: AppSession | None = None
@@ -1710,6 +1711,32 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             for k, val in transient_snapshot.items():
                 if hasattr(self.settings, "override"):
                     self.settings.override(k, val)
+            with self._lock:
+                self.dedup_window = getattr(
+                    self.settings, "DEDUP_WINDOW", self.dedup_window
+                )
+                self.reconciliation_interval = getattr(
+                    self.settings,
+                    "RECONCILIATION_INTERVAL",
+                    self.reconciliation_interval,
+                )
+                for key, active_val in (
+                    ("MAX_QUEUE_CAPACITY", self.max_queue_capacity),
+                    ("MAX_WORKERS", self.num_workers),
+                ):
+                    reloaded_val = getattr(self.settings, key, active_val)
+                    if reloaded_val != active_val:
+                        if self._last_warned_startup_overrides.get(key) != reloaded_val:
+                            self._last_warned_startup_overrides[key] = reloaded_val
+                            logger.warning(
+                                "Setting %s changed to %r, but active daemon uses startup value %r; "
+                                "restart the daemon for this change to take effect.",
+                                key,
+                                reloaded_val,
+                                active_val,
+                            )
+                    else:
+                        self._last_warned_startup_overrides.pop(key, None)
         except Exception as e:
             if log_error:
                 logger.error(f"Error loading settings dynamically: {e}", exc_info=True)
@@ -2087,6 +2114,11 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 await asyncio.sleep(self.reconciliation_interval)
             except asyncio.CancelledError:
                 break
+
+            if self._is_cancelled(token):
+                break
+
+            await asyncio.to_thread(self._reload_settings_if_needed)
 
             if self._is_cancelled(token):
                 break

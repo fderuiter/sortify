@@ -3758,3 +3758,66 @@ def test_tui_model_manager_download_error_includes_help_url(temp_workspace):
         DownloadManager.reset_instance()
 
     asyncio.run(_test())
+
+
+def test_tui_settings_modal_max_workers_tooltip_and_restart_announcement(
+    temp_workspace, monkeypatch
+):
+    """SettingsModal MAX_WORKERS tooltip mentions daemon restart and saving a new MAX_WORKERS appends a restart note."""
+    from textual.widgets import Input
+
+    from app.ui.modals.settings import SettingsModal
+
+    settings = AppSettings()
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    orig_workers = settings.MAX_WORKERS
+
+    async def _test():
+        app = AutoSorterTUI(
+            settings=settings, base_dir=temp_workspace, skip_wizard=True
+        )
+        announcements: list[str] = []
+        orig_announce = app.announce
+
+        def record_announce(msg: str, **kwargs):
+            announcements.append(msg)
+            return orig_announce(msg, **kwargs)
+
+        monkeypatch.setattr(app, "announce", record_announce)
+        monkeypatch.setattr(app, "action_scan_directory", lambda: None)
+
+        with patch.object(AppSettings, "_save"):
+            async with app.run_test(size=(100, 50)) as pilot:
+                app.action_open_settings()
+                await pilot.pause(0.05)
+                modal = app.screen
+                assert isinstance(modal, SettingsModal)
+
+                conc_input = modal.query_one("#input-concurrency", Input)
+                assert conc_input.tooltip is not None
+                assert "restart" in str(conc_input.tooltip).lower()
+
+                # Saving without changing MAX_WORKERS keeps the standard announcement.
+                announcements.clear()
+                modal.dismiss({"MAX_WORKERS": orig_workers})
+                await pilot.pause(0.05)
+                assert "Settings updated and saved." in announcements
+                assert not any("restart" in m.lower() for m in announcements)
+
+                # Saving with a changed MAX_WORKERS appends the daemon restart reminder.
+                app.action_open_settings()
+                await pilot.pause(0.05)
+                modal2 = app.screen
+                assert isinstance(modal2, SettingsModal)
+                new_workers = 8 if orig_workers != 8 else 6
+                announcements.clear()
+                modal2.dismiss({"MAX_WORKERS": new_workers})
+                await pilot.pause(0.05)
+                assert any(
+                    "Settings updated and saved." in m
+                    and "MAX_WORKERS" in m
+                    and "restart" in m.lower()
+                    for m in announcements
+                )
+
+    asyncio.run(_test())

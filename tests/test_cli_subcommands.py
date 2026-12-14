@@ -1405,3 +1405,48 @@ def test_drop_dry_run_text_output_warnings_counts_and_export_report(tmp_path):
     ren_exported = json.loads(report_ren.read_text(encoding="utf-8"))
     assert ren_exported["summary"]["conflict_policy"] == "rename"
     assert ren_exported["summary"]["safety_status"] == "WARNINGS_DETECTED"
+
+
+@pytest.mark.xdist_group(name="cli_subcommands")
+def test_config_set_restart_notice_on_stderr_preserves_json_stdout(
+    tmp_path, monkeypatch
+):
+    """config --set emits a daemon restart notice on stderr for startup-only keys without altering --json stdout."""
+    app_dir = tmp_path / "app_dir"
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    code, stdout, stderr = run_cli(
+        ["config", "--set", "MAX_QUEUE_CAPACITY", "2048", "--json"]
+    )
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert payload["MAX_QUEUE_CAPACITY"] == 2048
+    assert "MAX_QUEUE_CAPACITY" in stderr
+    assert "restart" in stderr.lower()
+
+    code_w, stdout_w, stderr_w = run_cli(
+        ["config", "--set", "MAX_WORKERS", "8", "--json"]
+    )
+    assert code_w == 0, stderr_w
+    payload_w = json.loads(stdout_w)
+    assert payload_w["MAX_WORKERS"] == 8
+    assert "MAX_WORKERS" in stderr_w
+    assert "restart" in stderr_w.lower()
+
+    # --quiet suppresses the restart notice while keeping --json stdout intact.
+    code_q, stdout_q, stderr_q = run_cli(
+        ["config", "--set", "MAX_WORKERS", "6", "--quiet", "--json"]
+    )
+    assert code_q == 0, stderr_q
+    payload_q = json.loads(stdout_q)
+    assert payload_q["MAX_WORKERS"] == 6
+    assert "restart" not in stderr_q.lower()
+
+    # Hot-reloaded keys do not emit a daemon restart notice.
+    code_h, stdout_h, stderr_h = run_cli(
+        ["config", "--set", "DEDUP_WINDOW", "1.25", "--json"]
+    )
+    assert code_h == 0, stderr_h
+    payload_h = json.loads(stdout_h)
+    assert payload_h["DEDUP_WINDOW"] == 1.25
+    assert "restart" not in stderr_h.lower()

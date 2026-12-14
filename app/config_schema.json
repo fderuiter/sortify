@@ -282,7 +282,7 @@
     },
     "MAX_WORKERS": {
       "default": 4,
-      "description": "Maximum number of concurrent worker threads or processes used for file extraction and move operations (integer from 1 to 64 workers).",
+      "description": "Maximum number of concurrent worker threads or processes used for file extraction and move operations (integer from 1 to 64 workers). Requires restarting a running daemon for changes to resize its worker pool.",
       "exclusiveMinimum": 0,
       "maximum": 64,
       "title": "Max Workers",
@@ -651,7 +651,7 @@
     },
     "MAX_QUEUE_CAPACITY": {
       "default": 1000,
-      "description": "Maximum number of pending filesystem events (> 0 items) buffered in the background daemon priority queue before backpressure applies.",
+      "description": "Maximum number of pending filesystem events (> 0 items) buffered in the background daemon priority queue before backpressure applies. Requires restarting a running daemon for changes to resize its event queue.",
       "exclusiveMinimum": 0,
       "title": "Max Queue Capacity",
       "type": "integer"
