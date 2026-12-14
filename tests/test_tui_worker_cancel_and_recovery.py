@@ -527,3 +527,183 @@ def test_narrow_80x24_progress_row_and_recovery_banner_compact_layout(
             assert btn_dismiss.region.right <= 80
 
     asyncio.run(_run())
+
+
+def test_cancel_execute_partial_prunes_moved_files_and_preserves_unmoved_edits(
+    tmp_path: Path,
+) -> None:
+    """Partial cancellation flushes/prunes only moved paths, keeps unmoved files + edits, and skips _start_scan."""
+
+    async def _run() -> None:
+        app = _make_app(tmp_path)
+        file_a = tmp_path / "a.txt"
+        file_b = tmp_path / "b.txt"
+        file_a.write_text("alpha", encoding="utf-8")
+        file_b.write_text("beta", encoding="utf-8")
+
+        app.plan = {
+            "Docs": {
+                "a.txt": {
+                    "__type__": "file",
+                    "filepath": str(file_a),
+                    "target_filename": "a.txt",
+                    "folder": "Docs",
+                },
+                "b.txt": {
+                    "__type__": "file",
+                    "filepath": str(file_b),
+                    "target_filename": "b.txt",
+                    "folder": "Docs",
+                },
+            }
+        }
+        edit_key_a = f"{str(tmp_path)}::a.txt"
+        edit_key_b = f"{str(tmp_path)}::b.txt"
+        app._manual_plan_edits = {
+            edit_key_a: {
+                "doc_relpath": "a.txt",
+                "abs_filepath": str(file_a),
+                "target_folder": "Docs",
+                "target_filename": "a.txt",
+            },
+            edit_key_b: {
+                "doc_relpath": "b.txt",
+                "abs_filepath": str(file_b),
+                "target_folder": "Docs",
+                "target_filename": "b.txt",
+            },
+        }
+        app.locked_files = {"a.txt": "Docs", "b.txt": "Docs"}
+        app.selected_paths = {str(file_a), str(file_b)}
+
+        def fake_execute_moves(
+            plan: dict[str, Any],
+            progress_callback: Any = None,
+            cancel_check: Any = None,
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            return {
+                "moves": 1,
+                "cancelled": True,
+                "audit_report": {
+                    "records": [
+                        {
+                            "relative_source": "a.txt",
+                            "source_path": str(file_a),
+                            "relative_destination": "Docs/a.txt",
+                            "status": "VERIFIED",
+                        }
+                    ]
+                },
+            }
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            app.rebuild_tree(run_validation=False)
+            await pilot.pause()
+
+            mock_session = MagicMock()
+            mock_session.base_dir = str(tmp_path)
+            mock_session.execute_moves.side_effect = fake_execute_moves
+            app.app_session = mock_session
+
+            start_scan_mock = MagicMock()
+            app._start_scan = start_scan_mock  # type: ignore[method-assign]
+
+            flush_calls: list[dict[str, Any]] = []
+            pending_mock = MagicMock()
+            pending_mock.has_pending.return_value = True
+            pending_mock.flush_to_storage.side_effect = lambda host, **kw: (
+                flush_calls.append(kw)
+            )
+            app._pending_persistence = pending_mock
+
+            worker = app.run_execute_worker()
+            await worker.wait()
+            await pilot.pause()
+
+            assert not start_scan_mock.called
+            assert len(flush_calls) == 1
+            assert flush_calls[0]["flush_all"] is False
+            assert "a.txt" in flush_calls[0]["executed_relpaths"]
+            assert "b.txt" not in flush_calls[0]["executed_relpaths"]
+
+            assert "a.txt" not in app.plan.get("Docs", {})
+            assert "b.txt" in app.plan.get("Docs", {})
+            assert edit_key_a not in app._manual_plan_edits
+            assert edit_key_b in app._manual_plan_edits
+            assert "a.txt" not in app.locked_files
+            assert "b.txt" in app.locked_files
+            assert str(file_a) not in app.selected_paths
+            assert str(file_b) in app.selected_paths
+
+            messages = [a["message"] for a in app.announcements]
+            assert any(
+                "Execution cancelled." in m
+                and "1 file moved" in m
+                and "[Ctrl+Z] Undo available." in m
+                for m in messages
+            )
+
+    asyncio.run(_run())
+
+
+def test_cancel_execute_zero_moves_omits_undo_hint_and_keeps_full_plan(
+    tmp_path: Path,
+) -> None:
+    """Cancelling execution with 0 moves omits [Ctrl+Z] Undo available and preserves full plan + edits."""
+
+    async def _run() -> None:
+        app = _make_app(tmp_path)
+        file_a = tmp_path / "a.txt"
+        file_a.write_text("alpha", encoding="utf-8")
+        app.plan = {
+            "Docs": {
+                "a.txt": {
+                    "__type__": "file",
+                    "filepath": str(file_a),
+                    "target_filename": "a.txt",
+                    "folder": "Docs",
+                }
+            }
+        }
+        edit_key_a = f"{str(tmp_path)}::a.txt"
+        app._manual_plan_edits = {
+            edit_key_a: {
+                "doc_relpath": "a.txt",
+                "abs_filepath": str(file_a),
+                "target_folder": "Docs",
+                "target_filename": "a.txt",
+            }
+        }
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            app.rebuild_tree(run_validation=False)
+            await pilot.pause()
+
+            mock_session = MagicMock()
+            mock_session.base_dir = str(tmp_path)
+            mock_session.execute_moves.return_value = {
+                "moves": 0,
+                "cancelled": True,
+                "audit_report": {"records": []},
+            }
+            app.app_session = mock_session
+
+            start_scan_mock = MagicMock()
+            app._start_scan = start_scan_mock  # type: ignore[method-assign]
+
+            worker = app.run_execute_worker()
+            await worker.wait()
+            await pilot.pause()
+
+            assert not start_scan_mock.called
+            assert "a.txt" in app.plan.get("Docs", {})
+            assert edit_key_a in app._manual_plan_edits
+            messages = [a["message"] for a in app.announcements]
+            assert any(
+                "Execution cancelled. 0 files moved before stopping." in m
+                and "[Ctrl+Z]" not in m
+                for m in messages
+            )
+
+    asyncio.run(_run())

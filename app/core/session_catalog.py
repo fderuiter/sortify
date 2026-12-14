@@ -18,6 +18,7 @@ UNFINISHED_STATUSES = ("active", "uncommitted", "failed")
 UNDOABLE_SESSION_STATUSES = (
     "completed",
     "partially_rolled_back",
+    "cancelled",
     "active",
     "failed",
     "uncommitted",
@@ -440,9 +441,9 @@ def find_abandoned_sessions(store=None) -> list:
 
 
 def has_remaining_undo_moves(session_entry: dict[str, Any], store: Any = None) -> bool:
-    """Return True when ``session_entry`` is completed or partially reverted and still has undoable moves."""
+    """Return True when ``session_entry`` is completed, cancelled, or partially reverted and still has undoable moves."""
     status = str(session_entry.get("status", "")).lower()
-    if status not in ("completed", "partially_rolled_back"):
+    if status not in ("completed", "partially_rolled_back", "cancelled"):
         return False
     if int(session_entry.get("step_count") or 0) <= 0:
         return False
@@ -459,6 +460,65 @@ def has_remaining_undo_moves(session_entry: dict[str, Any], store: Any = None) -
         store=store,
         catch_all_errors=True,
     )
+
+
+def select_latest_undoable_session(
+    sessions: Sequence[dict[str, Any]] | None = None,
+    *,
+    store: Any = None,
+    base_dir: str | None = None,
+    preferred_session_id: str | None = None,
+    include_fallback_undoable: bool = False,
+) -> dict[str, Any] | None:
+    """Return the newest eligible session for ``Ctrl+Z`` / CLI ``undo --latest``.
+
+    Prefers the newest ``completed``, ``partially_rolled_back``, or ``cancelled``
+    session with remaining undoable moves (or trash-only completed entries).
+    When ``base_dir`` is provided, restricts matches to that workspace unless
+    ``preferred_session_id`` matches. When ``include_fallback_undoable`` is True,
+    falls back to the newest session passing :func:`can_undo_session`.
+    """
+    catalog = list_sessions(store=store) if sessions is None else sessions
+    normalized_base = (
+        os.path.normcase(os.path.normpath(os.path.abspath(base_dir)))
+        if base_dir
+        else ""
+    )
+
+    def _matches_scope(entry: dict[str, Any]) -> bool:
+        if preferred_session_id and entry.get("session_id") == preferred_session_id:
+            return True
+        if not normalized_base:
+            return True
+        sess_base_raw = str(entry.get("base_dir", "") or "")
+        if not sess_base_raw:
+            return False
+        sess_base = os.path.normcase(os.path.normpath(os.path.abspath(sess_base_raw)))
+        return sess_base == normalized_base
+
+    for entry in catalog:
+        status = str(entry.get("status", "")).strip().lower()
+        is_trash_only_completed = (
+            status == "completed" and int(entry.get("trashed_count") or 0) > 0
+        )
+        if (
+            not has_remaining_undo_moves(entry, store=store)
+            and not is_trash_only_completed
+        ):
+            continue
+        if not _matches_scope(entry):
+            continue
+        return entry
+
+    if include_fallback_undoable:
+        for entry in catalog:
+            if not can_undo_session(entry, store=store):
+                continue
+            if not _matches_scope(entry):
+                continue
+            return entry
+
+    return None
 
 
 def mark_session_abandoned(session_id: str, store=None) -> None:

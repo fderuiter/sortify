@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "fb99ef94e61b87cd2f4e0ba3d3efd9f20660760ef1749a7cf200e6a314b8b86f"
+    "checksum": "a68de4f1d60f853bb6eadc1a9fc05fa429051194606d6666b81468e20457c564"
   },
   "classes": [
     {
@@ -284,6 +284,39 @@
         }
       ],
       "returns": "dict[str, list[dict[str, Any]]]"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "select_latest_undoable_session",
+      "parameters": [
+        {
+          "annotation": "Sequence[dict[str, Any]] | None",
+          "default": "None",
+          "name": "sessions"
+        },
+        {
+          "annotation": "Any",
+          "default": "None",
+          "name": "store"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "base_dir"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "preferred_session_id"
+        },
+        {
+          "annotation": "bool",
+          "default": "False",
+          "name": "include_fallback_undoable"
+        }
+      ],
+      "returns": "dict[str, Any] | None"
     },
     {
       "async": false,

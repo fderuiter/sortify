@@ -3801,36 +3801,22 @@ class AutoSorterTUI(
         active_base: str,
         last_drop_sid: str | None,
     ) -> None:
-        """Resolve the latest undoable completed sort session off the UI thread."""
+        """Resolve the latest undoable sort session off the UI thread."""
         from app.core.db_conn import DB_ERRORS
-        from app.core.session_catalog import has_remaining_undo_moves, list_sessions
+        from app.core.session_catalog import (
+            list_sessions,
+            select_latest_undoable_session,
+        )
 
         target_sess: dict[str, Any] | None = None
         error_msg: str | None = None
         try:
             sessions = list_sessions()
-            for s in sessions:
-                is_trash_only_completed = (
-                    str(s.get("status", "")).lower() == "completed"
-                    and int(s.get("step_count") or 0) <= 0
-                    and int(s.get("trashed_count") or 0) > 0
-                )
-                if not has_remaining_undo_moves(s) and not is_trash_only_completed:
-                    continue
-                if last_drop_sid and s.get("session_id") == last_drop_sid:
-                    target_sess = s
-                    break
-                if active_base:
-                    sess_base_raw = str(s.get("base_dir", "") or "")
-                    if not sess_base_raw:
-                        continue
-                    sess_base = os.path.normcase(
-                        os.path.normpath(os.path.abspath(sess_base_raw))
-                    )
-                    if sess_base != active_base:
-                        continue
-                target_sess = s
-                break
+            target_sess = select_latest_undoable_session(
+                sessions,
+                base_dir=active_base or None,
+                preferred_session_id=last_drop_sid,
+            )
         except (*DB_ERRORS, OSError, RuntimeError, ValueError, TypeError) as err:
             logger.error("Error looking up undoable sort session: %s", err)
             error_msg = str(err)

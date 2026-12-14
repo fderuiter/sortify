@@ -4393,11 +4393,91 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     summary.cancelled = True
                     break
 
+            def _count_recorded_moves() -> int:
+                count = sum(
+                    1
+                    for r in audit_records
+                    if r.get("status")
+                    not in (
+                        MoveVerificationStatus.MOVE_FAIL.value,
+                        MoveVerificationStatus.MISMATCH_FAIL.value,
+                    )
+                    and not r.get("error")
+                )
+                if session_id and history_manager:
+                    ledger = getattr(history_manager, "moves", None)
+                    if ledger is not None and hasattr(ledger, "list_moves"):
+                        try:
+                            from app.core.moves import DONE, VERIFIED
+
+                            recorded_moves = ledger.list_moves(session_id)
+                            count = sum(
+                                1
+                                for m in recorded_moves
+                                if getattr(m, "state", None) in (DONE, VERIFIED)
+                            )
+                        except Exception:
+                            pass
+                return count
+
+            def _transition_empty_session(target_empty_status: str) -> None:
+                try:
+                    if hasattr(history_manager, "_transition_session_status"):
+                        hm_db = getattr(history_manager, "db", None)
+                        hm_worker = getattr(hm_db, "worker", None)
+                        if hm_worker is not None and hasattr(
+                            hm_worker, "execute_write"
+                        ):
+                            hm_worker.execute_write(
+                                lambda: history_manager._transition_session_status(
+                                    session_id, target_empty_status
+                                )
+                            )
+                        else:
+                            history_manager._transition_session_status(
+                                session_id, target_empty_status
+                            )
+                except Exception as empty_err:
+                    logging.debug(
+                        f"Could not mark session {session_id} {target_empty_status}: {empty_err}"
+                    )
+
+            def _cancel_recorded_session(moved_count: int) -> None:
+                from app.core.db_conn import DB_ERRORS
+
+                try:
+                    try:
+                        history_manager.cancel_session(
+                            session_id,
+                            metadata={
+                                "reason": "user_cancelled",
+                                "moved_count": moved_count,
+                            },
+                        )
+                    except TypeError:
+                        history_manager.cancel_session(session_id)
+                except (*DB_ERRORS, OSError, RuntimeError, ValueError) as cancel_err:
+                    logging.warning(
+                        f"Failed to mark session {session_id} cancelled: {cancel_err}"
+                    )
+
             if summary.cancelled or self.state == MoveEngineState.CANCELLING:
                 with db_lock:
                     if db_updates_batch and hasattr(db, "execute_batch_updates"):
                         db.execute_batch_updates(list(db_updates_batch))
                         db_updates_batch.clear()
+                real_move_count = _count_recorded_moves()
+                summary["real_move_count"] = real_move_count
+                if not is_child_session and session_id and history_manager:
+                    if real_move_count > 0 and hasattr(
+                        history_manager, "cancel_session"
+                    ):
+                        _cancel_recorded_session(real_move_count)
+                    elif real_move_count == 0 and registered_session:
+                        _transition_empty_session("abandoned")
+                        if not resume:
+                            session_id = None
+                            summary["session_id"] = None
                 self.transition_to(MoveEngineState.CANCELLED)
                 summary.state = self.state
             else:
@@ -4573,30 +4653,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     or bool(r.get("error"))
                     for r in audit_records
                 )
-                real_move_count = sum(
-                    1
-                    for r in audit_records
-                    if r.get("status")
-                    not in (
-                        MoveVerificationStatus.MOVE_FAIL.value,
-                        MoveVerificationStatus.MISMATCH_FAIL.value,
-                    )
-                    and not r.get("error")
-                )
-                if session_id and history_manager:
-                    ledger = getattr(history_manager, "moves", None)
-                    if ledger is not None and hasattr(ledger, "list_moves"):
-                        try:
-                            from app.core.moves import DONE, VERIFIED
-
-                            recorded_moves = ledger.list_moves(session_id)
-                            real_move_count = sum(
-                                1
-                                for m in recorded_moves
-                                if getattr(m, "state", None) in (DONE, VERIFIED)
-                            )
-                        except Exception:
-                            pass
+                real_move_count = _count_recorded_moves()
 
                 summary["real_move_count"] = real_move_count
                 if (
@@ -4604,14 +4661,16 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     and session_id
                     and history_manager
                     and real_move_count > 0
-                    and hasattr(history_manager, "complete_session")
                 ):
-                    try:
-                        history_manager.complete_session(session_id)
-                    except Exception as complete_err:
-                        logging.warning(
-                            f"Failed to mark session {session_id} completed: {complete_err}"
-                        )
+                    if summary.cancelled and hasattr(history_manager, "cancel_session"):
+                        _cancel_recorded_session(real_move_count)
+                    elif hasattr(history_manager, "complete_session"):
+                        try:
+                            history_manager.complete_session(session_id)
+                        except Exception as complete_err:
+                            logging.warning(
+                                f"Failed to mark session {session_id} completed: {complete_err}"
+                            )
                 elif (
                     not is_child_session
                     and session_id
@@ -4621,34 +4680,22 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                 ):
                     target_empty_status = (
                         "failed"
-                        if (is_partial_commit and has_failed_audit)
+                        if (
+                            is_partial_commit
+                            and has_failed_audit
+                            and not summary.cancelled
+                        )
                         else "abandoned"
                     )
-                    try:
-                        if hasattr(history_manager, "_transition_session_status"):
-                            hm_db = getattr(history_manager, "db", None)
-                            hm_worker = getattr(hm_db, "worker", None)
-                            if hm_worker is not None and hasattr(
-                                hm_worker, "execute_write"
-                            ):
-                                hm_worker.execute_write(
-                                    lambda: history_manager._transition_session_status(
-                                        session_id, target_empty_status
-                                    )
-                                )
-                            else:
-                                history_manager._transition_session_status(
-                                    session_id, target_empty_status
-                                )
-                    except Exception as empty_err:
-                        logging.debug(
-                            f"Could not mark session {session_id} {target_empty_status}: {empty_err}"
-                        )
+                    _transition_empty_session(target_empty_status)
                     if target_empty_status == "abandoned" and not resume:
                         session_id = None
                         summary["session_id"] = None
 
-                self.transition_to(MoveEngineState.COMPLETED)
+                if summary.cancelled:
+                    self.transition_to(MoveEngineState.CANCELLED)
+                else:
+                    self.transition_to(MoveEngineState.COMPLETED)
                 summary.state = self.state
 
             from app.core.audit_reporter import generate_audit_report

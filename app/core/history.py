@@ -43,6 +43,7 @@ _ACTIVE_RUNTIME_SETTINGS: ContextVar[Any] = ContextVar(
 # Valid session lifecycle statuses
 ACTIVE = "active"
 COMPLETED = "completed"
+CANCELLED = "cancelled"
 ROLLED_BACK = "rolled_back"
 PARTIALLY_ROLLED_BACK = "partially_rolled_back"
 FAILED_STATUS = "failed"
@@ -54,6 +55,7 @@ TRANSITION_MATRIX: dict[str, set[str]] = {
     ACTIVE: {
         ACTIVE,
         COMPLETED,
+        CANCELLED,
         ROLLED_BACK,
         PARTIALLY_ROLLED_BACK,
         FAILED_STATUS,
@@ -61,6 +63,13 @@ TRANSITION_MATRIX: dict[str, set[str]] = {
     },
     COMPLETED: {
         COMPLETED,
+        ROLLED_BACK,
+        PARTIALLY_ROLLED_BACK,
+        FAILED_STATUS,
+        ABANDONED,
+    },
+    CANCELLED: {
+        CANCELLED,
         ROLLED_BACK,
         PARTIALLY_ROLLED_BACK,
         FAILED_STATUS,
@@ -121,6 +130,8 @@ def _ensure_lifecycle_audit_schema(conn) -> None:
 
 class SessionStateMachine(LifecycleTelemetryMixin):
     """Enforces lifecycle transition rules and records structured audit and telemetry events."""
+
+    CANCELLED = CANCELLED
 
     def __init__(self, db_path: str | None = None):
         self.db_path = db_path
@@ -748,6 +759,22 @@ class HistoryManager:
             with conn:
                 self._transition_session_status(
                     session_id, COMPLETED, conn=conn, metadata=metadata
+                )
+
+        self.db.worker.execute_write(_write)
+
+    def cancel_session(
+        self, session_id: str, metadata: dict[str, Any] | None = None
+    ) -> None:
+        """Mark ``session_id`` as ``cancelled`` while keeping its ``moves`` ledger intact."""
+        if not session_id:
+            return
+
+        def _write() -> None:
+            conn = get_db_connection(self.db_path)
+            with conn:
+                self._transition_session_status(
+                    session_id, CANCELLED, conn=conn, metadata=metadata
                 )
 
         self.db.worker.execute_write(_write)
