@@ -1056,3 +1056,53 @@ def test_quarantine_vault_modal_uncaught_batch_exception_reports_visible_alert(
                 )
 
     asyncio.run(_test())
+
+
+def test_quarantine_vault_release_real_directory_modal_with_base_dir(
+    staged_quarantine_item, tmp_path
+):
+    """Pressing Release with a non-empty base_dir opens single-select DirectorySelectModal and releases into the chosen destination."""
+    from app.ui.modals.edit import DirectorySelectModal
+
+    staged, db, base_dir = staged_quarantine_item
+    job_id = str(staged["job_id"])
+    os.makedirs(base_dir, exist_ok=True)
+    dest_dir = tmp_path / "chosen_release_dest"
+    dest_dir.mkdir()
+
+    async def _test() -> None:
+        modal = QuarantineVaultModal(db=db, base_dir=base_dir)
+        settings = AppSettings()
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        app = AutoSorterTUI(settings=settings, base_dir=base_dir, skip_wizard=True)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.push_screen(modal)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            modal.selected_job_id = job_id
+            modal.query_one("#btn-quarantine-release", Button).press()
+            await pilot.pause(0.1)
+
+            picker = app.screen
+            assert isinstance(picker, DirectorySelectModal)
+            assert picker.multi_select is False
+            assert list(picker.query("#btn-add-dir")) == []
+            assert list(picker.query("#btn-clear-sources")) == []
+            assert list(picker.query(".btn-remove-source")) == []
+
+            picker.query_one("#input-dir", Input).value = str(dest_dir)
+            picker.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.1)
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)
+
+            rec = db.get_quarantine_record(job_id)
+            assert rec is not None
+            assert rec["status"] == "RELEASED"
+            assert (dest_dir / "confidential_record.pdf").exists()
+            assert not os.path.exists(os.path.join(base_dir, "confidential_record.pdf"))
+
+    asyncio.run(_test())
