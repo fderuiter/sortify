@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from app.cli.batch_outcome import resolve_batch_outcome
 from app.cli.confirmation import add_confirmation_args, require_confirmation
 from app.cli.error_emitter import emit_cli_error
 from app.cli.settings_args import build_global_subparser_parent
@@ -575,28 +576,63 @@ def execute_undo_command(
         restored_count = len(undo_result.moved)
         restored_cnt = undo_result.summary.get("restored")
         missing_count = int(undo_result.summary.get("missing_count") or 0)
+        raw_missing_targets = undo_result.summary.get("missing_targets")
+        missing_targets = (
+            [str(p) for p in raw_missing_targets]
+            if isinstance(raw_missing_targets, (list, tuple))
+            else []
+        )
         session_status = str(undo_result.summary.get("session_status") or "")
         trashed_remaining = int(
             undo_result.summary.get("trashed_unrestorable")
             or len(undo_result.trashed)
             or 0
         )
+        unresolved_missing_count = missing_count if not force_flag else 0
+        unresolved_count = len(undo_result.failed) + unresolved_missing_count
+        batch_outcome = resolve_batch_outcome(
+            succeeded_count=restored_count,
+            failed_count=unresolved_count,
+        )
         trash_warning = format_trashed_unrestorable_warning(
             trashed_remaining, session_id=target_session_id
         )
         missing_warning: str | None = None
+        recovery_hint: str | None = None
         if missing_count > 0 and not force_flag:
             missing_warning = (
                 f"{missing_count} missing target file(s) were kept in 'partially_rolled_back' "
                 f"for session '{target_session_id}'. Remount the target folder and re-run 'undo', "
                 "or pass '--force' to skip missing targets and finalize rollback."
             )
+            recovery_hint = (
+                f"Remount the target folder and re-run "
+                f"'smart-autosorter undo --session-id {target_session_id}', "
+                "or pass '--force' to skip missing targets and finalize rollback."
+            )
         is_selective = selected_step_ids is not None
         if missing_count > 0 and not force_flag:
-            msg = (
-                f"Partially undid sorting session '{target_session_id}': "
-                f"restored {restored_count} move(s); {missing_count} missing target(s) kept in 'partially_rolled_back'."
-            )
+            if restored_count > 0:
+                msg = (
+                    f"Partially undid sorting session '{target_session_id}': "
+                    f"restored {restored_count} move(s); {missing_count} missing target(s) kept in 'partially_rolled_back'."
+                )
+            else:
+                msg = (
+                    f"Failed to undo sorting session '{target_session_id}': "
+                    f"restored 0 move(s); {missing_count} missing target(s) kept in 'partially_rolled_back'."
+                )
+        elif undo_result.failed:
+            if restored_count > 0:
+                msg = (
+                    f"Partially undid sorting session '{target_session_id}': "
+                    f"restored {restored_count} move(s); {len(undo_result.failed)} move(s) failed."
+                )
+            else:
+                msg = (
+                    f"Failed to undo sorting session '{target_session_id}': "
+                    f"restored 0 move(s); {len(undo_result.failed)} move(s) failed."
+                )
         elif is_selective and selected_step_ids is not None:
             msg = f"Successfully undid {len(selected_step_ids)} selected move(s) in session '{target_session_id}'."
         elif restored_count == 0 and trashed_remaining > 0 and missing_count == 0:
@@ -609,12 +645,18 @@ def execute_undo_command(
         else:
             msg = f"Successfully undid sorting session '{target_session_id}'."
 
+        default_session_status = (
+            "partially_rolled_back"
+            if (missing_count > 0 and not force_flag)
+            else "rolled_back"
+        )
         result: dict[str, Any] = {
-            "status": "success",
+            "status": batch_outcome.status,
             "session_id": target_session_id,
-            "session_status": session_status or "rolled_back",
+            "session_status": session_status or default_session_status,
             "restored_count": restored_count,
             "missing_count": missing_count,
+            "failed_count": batch_outcome.failed_count,
             "trashed_remaining": trashed_remaining,
             "message": msg,
         }
@@ -622,6 +664,10 @@ def execute_undo_command(
             result["restored"] = restored_cnt
         if selected_step_ids is not None:
             result["selected_step_ids"] = selected_step_ids
+        if missing_count > 0 and not force_flag:
+            result["missing_targets"] = missing_targets
+            if recovery_hint:
+                result["recovery_hint"] = recovery_hint
         warnings_list = [w for w in (missing_warning, trash_warning) if w]
         if warnings_list:
             result["warnings"] = warnings_list
@@ -630,15 +676,17 @@ def execute_undo_command(
             sys.stdout.write(json.dumps(result, indent=2) + "\n")
             sys.stdout.flush()
         else:
-            if (
+            if batch_outcome.exit_code != 0:
+                print(msg, file=sys.stderr)
+                for src_path, fail_reason in undo_result.failed:
+                    print(f"  Failed: {src_path}: {fail_reason}", file=sys.stderr)
+            elif (
                 not (
                     restored_count == 0 and trashed_remaining > 0 and missing_count == 0
                 )
                 and not quiet
             ):
-                if missing_count > 0 and not force_flag:
-                    print(msg, file=sys.stderr)
-                elif is_selective and selected_step_ids is not None:
+                if is_selective and selected_step_ids is not None:
                     print(
                         f"Undo completed successfully for {len(selected_step_ids)} selected move(s) in session '{target_session_id}'.",
                         file=sys.stderr,
@@ -653,7 +701,7 @@ def execute_undo_command(
             if trash_warning:
                 print(trash_warning, file=sys.stderr)
 
-        sys.exit(0)
+        sys.exit(batch_outcome.exit_code)
     except (OSError, RuntimeError, ValueError, LookupError, TypeError) as ex:
         emit_cli_error(
             f"Undo failed for session '{target_session_id}': {ex}",
