@@ -749,3 +749,334 @@ rules:
             assert any(p.get("target_path") == "Docs/PDFs" for p in settings.POLICIES)
 
     asyncio.run(_run())
+
+
+def test_rule_import_modal_row_cursor_space_cycling_and_cursor_preservation(
+    tmp_path: Path,
+) -> None:
+    """Verify row cursor mode, Space cycling on conflicts, non-leakage on other controls, and cursor preservation."""
+    import asyncio
+
+    from textual.widgets import (
+        Button,
+        Checkbox,
+        DataTable,
+        Input,
+        Select,
+        TabbedContent,
+    )
+
+    from app.core.rule_importers import conflict_resolution_key
+    from app.ui.tui import AutoSorterTUI
+
+    settings = AppSettings(filepath=str(tmp_path / "space_cycle_settings.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = True
+    settings.KEYWORD_RULES = {
+        "alpha": "Old/Alpha",
+        "beta": "Old/Beta",
+        "gamma": "Old/Gamma",
+    }
+
+    three_conflicts_json = tmp_path / "three_conflicts.json"
+    three_conflicts_json.write_text(
+        json.dumps(
+            {
+                "source": "Sortify",
+                "keyword_rules": {
+                    "alpha": "New/Alpha",
+                    "beta": "New/Beta",
+                    "gamma": "New/Gamma",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    one_conflict_json = tmp_path / "one_conflict.json"
+    one_conflict_json.write_text(
+        json.dumps(
+            {
+                "source": "Sortify",
+                "keyword_rules": {
+                    "alpha": "New/Alpha",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    no_conflict_json = tmp_path / "no_conflict.json"
+    no_conflict_json.write_text(
+        json.dumps(
+            {
+                "source": "Sortify",
+                "keyword_rules": {
+                    "delta": "New/Delta",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    alpha_key = conflict_resolution_key("keyword", "alpha")
+    beta_key = conflict_resolution_key("keyword", "beta")
+    gamma_key = conflict_resolution_key("keyword", "gamma")
+
+    async def _run() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(120, 36)) as pilot:
+            modal = RuleImportModal(settings)
+            await app.push_screen(modal)
+            await pilot.pause()
+
+            # All five preview DataTables use row cursor mode
+            for dt_id in (
+                "#dt-imported-keywords",
+                "#dt-imported-policies",
+                "#dt-imported-extensions",
+                "#dt-imported-scopes",
+                "#dt-rule-conflicts",
+            ):
+                assert modal.query_one(dt_id, DataTable).cursor_type == "row"
+
+            inp = modal.query_one("#input-rule-file-path", Input)
+            inp.value = str(three_conflicts_json)
+            modal.action_parse_file()
+            await pilot.pause()
+
+            dt_conf = modal.query_one("#dt-rule-conflicts", DataTable)
+            assert dt_conf.row_count == 3
+
+            # Focus conflicts table, move to row 1 (beta), and cycle via Space
+            dt_conf.focus()
+            dt_conf.move_cursor(row=1, animate=False)
+            await pilot.pause()
+            assert dt_conf.cursor_row == 1
+
+            await pilot.press("space")
+            await pilot.pause()
+            assert modal.conflict_resolutions[beta_key] == "overwrite"
+            assert modal.conflict_resolutions[alpha_key] == "keep_existing"
+            assert modal.conflict_resolutions[gamma_key] == "keep_existing"
+            assert dt_conf.cursor_row == 1
+
+            await pilot.press("space")
+            await pilot.pause()
+            assert modal.conflict_resolutions[beta_key] == "skip_conflicting"
+            assert dt_conf.cursor_row == 1
+
+            await pilot.press("space")
+            await pilot.pause()
+            assert modal.conflict_resolutions[beta_key] == "keep_existing"
+            assert dt_conf.cursor_row == 1
+
+            # Move to row 2 (gamma) and cycle via Enter; cursor stays on row 2
+            dt_conf.move_cursor(row=2, animate=False)
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert modal.conflict_resolutions[gamma_key] == "overwrite"
+            assert dt_conf.cursor_row == 2
+
+            # Non-leakage: Space on Input types a space and does not cycle conflicts
+            snapshot_resolutions = dict(modal.conflict_resolutions)
+            inp.focus()
+            await pilot.pause()
+            inp.value = "test"
+            inp.cursor_position = len(inp.value)
+            await pilot.press("space")
+            await pilot.pause()
+            assert inp.value == "test "
+            assert modal.conflict_resolutions == snapshot_resolutions
+
+            # Non-leakage: Space on Checkbox toggles checkbox and does not cycle conflicts
+            chk = modal.query_one("#chk-import-disabled", Checkbox)
+            before_chk = chk.value
+            chk.focus()
+            await pilot.pause()
+            await pilot.press("space")
+            await pilot.pause()
+            assert chk.value is (not before_chk)
+            assert modal.conflict_resolutions == snapshot_resolutions
+
+            # Non-leakage: Space on Select keeps native behavior and does not cycle conflicts
+            sel = modal.query_one("#select-bulk-conflict-strategy", Select)
+            sel.focus()
+            await pilot.pause()
+            await pilot.press("space")
+            await pilot.pause()
+            assert modal.conflict_resolutions == snapshot_resolutions
+            if sel.expanded:
+                sel.expanded = False
+                await pilot.pause()
+
+            # Non-leakage: Space on another preview DataTable does not cycle conflicts
+            tabs = modal.query_one("#tabs-rule-preview", TabbedContent)
+            tabs.active = "tab-import-keywords"
+            await pilot.pause()
+            dt_kw = modal.query_one("#dt-imported-keywords", DataTable)
+            dt_kw.focus()
+            await pilot.pause()
+            await pilot.press("space")
+            await pilot.pause()
+            assert modal.conflict_resolutions == snapshot_resolutions
+
+            # Shrinking conflict table clamps cursor safely without error
+            tabs.active = "tab-import-conflicts"
+            await pilot.pause()
+            dt_conf.focus()
+            dt_conf.move_cursor(row=2, animate=False)
+            await pilot.pause()
+            inp.value = str(one_conflict_json)
+            modal.action_parse_file()
+            await pilot.pause()
+            assert dt_conf.row_count == 1
+            assert dt_conf.cursor_row == 0
+
+            # Emptying conflict table handles 0 rows cleanly without error
+            inp.value = str(no_conflict_json)
+            modal.action_parse_file()
+            await pilot.pause()
+            assert dt_conf.row_count == 0
+
+            # Non-leakage: Space on Button does not cycle conflicts
+            inp.value = str(three_conflicts_json)
+            modal.action_parse_file()
+            await pilot.pause()
+            before_close_resolutions = dict(modal.conflict_resolutions)
+            btn_close = modal.query_one("#btn-close-importer", Button)
+            btn_close.focus()
+            await pilot.pause()
+            modal.action_cycle_conflict_resolution()
+            assert modal.conflict_resolutions == before_close_resolutions
+            await pilot.press("space")
+            await pilot.pause()
+            assert modal.conflict_resolutions == before_close_resolutions
+            assert app.screen is modal
+
+    asyncio.run(_run())
+
+
+def test_rule_import_modal_tilde_path_expansion(tmp_path: Path, monkeypatch) -> None:
+    """Verify action_parse_file expands tilde (~) paths via expanduser()."""
+    import asyncio
+
+    from textual.widgets import DataTable, Input
+
+    from app.ui.tui import AutoSorterTUI
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    rules_json = tmp_path / "tilde_rules.json"
+    rules_json.write_text(
+        json.dumps(
+            {
+                "source": "Sortify",
+                "keyword_rules": {"receipt": "Finance/Receipts"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    settings = AppSettings(filepath=str(tmp_path / "tilde_settings.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    async def _run() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(120, 36)) as pilot:
+            modal = RuleImportModal(settings)
+            await app.push_screen(modal)
+            await pilot.pause()
+
+            modal.query_one("#input-rule-file-path", Input).value = "~/tilde_rules.json"
+            modal.action_parse_file()
+            await pilot.pause()
+
+            assert modal.current_result is not None
+            assert modal.current_result.keyword_rules == {"receipt": "Finance/Receipts"}
+            assert modal.query_one("#dt-imported-keywords", DataTable).row_count == 1
+
+    asyncio.run(_run())
+
+
+def test_rule_import_modal_initial_tab_selection_priority(tmp_path: Path) -> None:
+    """Verify action_parse_file activates the first populated preview tab or falls back to Keywords."""
+    import asyncio
+
+    from textual.widgets import Input, TabbedContent
+
+    from app.ui.tui import AutoSorterTUI
+
+    settings = AppSettings(filepath=str(tmp_path / "tab_priority_settings.json"))
+    settings._settings_model.AI_CONSENT_GRANTED = True
+
+    cases: list[tuple[str, dict[str, object], str]] = [
+        (
+            "policies_only.json",
+            {
+                "format": "sortify",
+                "source": "Sortify",
+                "policies": [
+                    {
+                        "type": "pattern",
+                        "expression": "*.zip",
+                        "target_path": "Archives",
+                        "priority": 80,
+                    }
+                ],
+            },
+            "tab-import-policies",
+        ),
+        (
+            "extensions_only.json",
+            {
+                "format": "sortify",
+                "source": "Sortify",
+                "extension_categories": {"Documents": [".pdf"]},
+            },
+            "tab-import-extensions",
+        ),
+        (
+            "scopes_only.json",
+            {
+                "format": "sortify",
+                "source": "Sortify",
+                "folder_rule_scopes": {
+                    str((tmp_path / "Projects").resolve()): {
+                        "KEYWORD_RULES": {"spec": "Projects/Specs"},
+                        "POLICIES": [],
+                    }
+                },
+            },
+            "tab-import-scopes",
+        ),
+        (
+            "empty_rules.json",
+            {"format": "sortify", "source": "Sortify"},
+            "tab-import-keywords",
+        ),
+    ]
+
+    files: list[tuple[Path, str]] = []
+    for filename, payload, expected_tab in cases:
+        file_path = tmp_path / filename
+        file_path.write_text(json.dumps(payload), encoding="utf-8")
+        files.append((file_path, expected_tab))
+
+    async def _run() -> None:
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(120, 36)) as pilot:
+            modal = RuleImportModal(settings)
+            await app.push_screen(modal)
+            await pilot.pause()
+
+            inp = modal.query_one("#input-rule-file-path", Input)
+            tabs = modal.query_one("#tabs-rule-preview", TabbedContent)
+            for file_path, expected_tab in files:
+                inp.value = str(file_path)
+                modal.action_parse_file()
+                await pilot.pause()
+                assert tabs.active == expected_tab
+
+    asyncio.run(_run())
