@@ -470,7 +470,7 @@ def test_cli_daemon_batch_all_lifecycle_idempotent(tmp_path: Path) -> None:
         )
         assert start_all.returncode == 0, start_all.stderr
         payload = json.loads(start_all.stdout)
-        assert payload["status"] == "ok"
+        assert payload["status"] == "success"
         assert payload["succeeded"] == 1
         assert payload["skipped"] == 1
         assert payload["failed"] == 0
@@ -835,11 +835,11 @@ def test_start_and_control_all_empty_watch_dirs(isolated_app_dir: Path) -> None:
     assert list_active_daemons(prune_stale=True) == []
 
     start_res = start_all_daemons(settings)
-    assert start_res["status"] == "empty"
+    assert start_res["status"] == "success"
     assert start_res["total"] == 0
 
     stop_res = control_all_daemons("stop", settings)
-    assert stop_res["status"] == "empty"
+    assert stop_res["status"] == "success"
     assert stop_res["total"] == 0
 
 

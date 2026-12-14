@@ -507,7 +507,7 @@ def test_admin_guide_documents_uniform_exit_code_3_contract() -> None:
     admin_guide = Path("docs/admin_guide.md").read_text(encoding="utf-8")
     assert "`3`: Partial success across batch commands" in admin_guide
     assert (
-        "`sort`, `drop`, `quarantine process`, `quarantine release`, `quarantine dismiss`, `ledger retry`, and `--demo`"
+        "`sort`, `drop`, `quarantine process`, `quarantine release`, `quarantine dismiss`, `ledger retry`, `daemon run-all`, `daemon start --all`, `daemon stop|pause|resume --all`, and `--demo`"
         in admin_guide
     )
     assert (
@@ -832,3 +832,320 @@ def test_undo_command_end_to_end_partial_total_force_selective_and_quiet(
     assert payload_sel["missing_count"] == 0
     assert payload_sel["failed_count"] == 0
     assert payload_sel["selected_step_ids"] == [seqs_sel[0]]
+
+
+def test_daemon_run_all_partial_full_failure_empty_and_recovery_hints(
+    tmp_path: Path,
+    isolated_app_dir: Path,
+) -> None:
+    """run_all_watch_directories enforces canonical statuses and attaches per-folder and top-level recovery_hint."""
+    from app.core.daemon import run_all_watch_directories
+    from app.core.pipeline import SortPipeline
+
+    _ = isolated_app_dir
+    d1 = tmp_path / "watch_one"
+    d2 = tmp_path / "watch_two"
+    d1.mkdir()
+    d2.mkdir()
+
+    # Empty WATCH_DIRECTORIES -> status "success", no recovery_hint
+    empty_settings = AppSettings()
+    empty_settings._settings_model.WATCH_DIRECTORIES = []
+    empty_res = run_all_watch_directories(empty_settings)
+    assert empty_res["status"] == STATUS_SUCCESS
+    assert empty_res["total"] == 0
+    assert "recovery_hint" not in empty_res
+
+    # Single-folder partial move -> status "partial_success" + session-scoped recovery_hint
+    single_settings = AppSettings()
+    single_settings._settings_model.WATCH_DIRECTORIES = [str(d1)]
+    partial_outcome = SortResult(
+        moved=["a.txt"],
+        failed=[(str(d1 / "b.txt"), "PermissionError: locked")],
+        session_id="sess-daemon-partial",
+    )
+    with (
+        patch.object(SortPipeline, "plan", return_value={"Docs": ["a.txt", "b.txt"]}),
+        patch.object(SortPipeline, "execute", return_value=partial_outcome),
+    ):
+        partial_res = run_all_watch_directories(single_settings)
+
+    assert partial_res["status"] == STATUS_PARTIAL_SUCCESS
+    assert partial_res["total"] == 1
+    assert partial_res["succeeded"] == 0
+    assert partial_res["failed"] == 1
+    expected_partial_hint = build_ledger_retry_hint("sess-daemon-partial")
+    assert partial_res["recovery_hint"] == expected_partial_hint
+    assert partial_res["results"][0]["status"] == "partial"
+    assert partial_res["results"][0]["recovery_hint"] == expected_partial_hint
+
+    # Single-folder full failure -> status "failed" + session-scoped recovery_hint
+    full_fail_outcome = SortResult(
+        moved=[],
+        failed=[(str(d1 / "b.txt"), "PermissionError: locked")],
+        session_id="sess-daemon-failed",
+    )
+    with (
+        patch.object(SortPipeline, "plan", return_value={"Docs": ["b.txt"]}),
+        patch.object(SortPipeline, "execute", return_value=full_fail_outcome),
+    ):
+        failed_res = run_all_watch_directories(single_settings)
+
+    assert failed_res["status"] == STATUS_FAILED
+    assert failed_res["succeeded"] == 0
+    assert failed_res["failed"] == 1
+    expected_failed_hint = build_ledger_retry_hint("sess-daemon-failed")
+    assert failed_res["recovery_hint"] == expected_failed_hint
+    assert failed_res["results"][0]["status"] == "failed"
+    assert failed_res["results"][0]["recovery_hint"] == expected_failed_hint
+
+    # Multi-folder failed moves with distinct session_id values -> per-folder hints + top-level --latest fallback
+    multi_settings = AppSettings()
+    multi_settings._settings_model.WATCH_DIRECTORIES = [str(d1), str(d2)]
+    outcomes = iter(
+        [
+            SortResult(
+                moved=["a.txt"],
+                failed=[(str(d1 / "x.txt"), "OSError")],
+                session_id="sess-folder-1",
+            ),
+            SortResult(
+                moved=[],
+                failed=[(str(d2 / "y.txt"), "OSError")],
+                session_id="sess-folder-2",
+            ),
+        ]
+    )
+    with (
+        patch.object(SortPipeline, "plan", return_value={"Docs": ["a.txt"]}),
+        patch.object(
+            SortPipeline, "execute", side_effect=lambda *_a, **_kw: next(outcomes)
+        ),
+    ):
+        multi_res = run_all_watch_directories(multi_settings)
+
+    assert multi_res["status"] == STATUS_PARTIAL_SUCCESS
+    assert multi_res["total"] == 2
+    assert multi_res["failed"] == 2
+    assert multi_res["recovery_hint"] == build_ledger_retry_hint(None)
+    assert multi_res["results"][0]["recovery_hint"] == build_ledger_retry_hint(
+        "sess-folder-1"
+    )
+    assert multi_res["results"][1]["recovery_hint"] == build_ledger_retry_hint(
+        "sess-folder-2"
+    )
+
+
+def test_daemon_batch_cli_exit_codes_and_stderr_recovery_hint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """daemon run-all, daemon start --all, and daemon stop|pause|resume --all honor 0 / 3 / 1 exit codes and stderr hints."""
+    app_dir = tmp_path / "app_state"
+    keys_dir = tmp_path / "keys"
+    d1 = tmp_path / "d1"
+    d2 = tmp_path / "d2"
+    d1.mkdir()
+    d2.mkdir()
+
+    # Empty watch list for daemon run-all -> exit 0, status success
+    empty_payload = {
+        "action": "run-all",
+        "dry_run": False,
+        "status": STATUS_SUCCESS,
+        "total": 0,
+        "succeeded": 0,
+        "skipped": 0,
+        "failed": 0,
+        "results": [],
+    }
+    with patch("app.core.daemon.run_all_watch_directories", return_value=empty_payload):
+        code, out, _err = _invoke_cli(
+            ["daemon", "run-all", "--json"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    assert code == EXIT_SUCCESS
+    assert json.loads(out)["status"] == STATUS_SUCCESS
+
+    # Single-folder partial move in daemon run-all -> exit 3 in JSON & human modes, hint on stderr in human mode
+    hint = build_ledger_retry_hint("sess-cli-partial")
+    single_partial_payload = {
+        "action": "run-all",
+        "dry_run": False,
+        "status": STATUS_PARTIAL_SUCCESS,
+        "total": 1,
+        "succeeded": 0,
+        "skipped": 0,
+        "failed": 1,
+        "recovery_hint": hint,
+        "results": [
+            {
+                "base_dir": str(d1),
+                "status": "partial",
+                "session_id": "sess-cli-partial",
+                "moved_count": 2,
+                "quarantined_count": 0,
+                "staged_count": 0,
+                "trashed_count": 0,
+                "failed_count": 1,
+                "recovery_hint": hint,
+            }
+        ],
+    }
+    with patch(
+        "app.core.daemon.run_all_watch_directories", return_value=single_partial_payload
+    ):
+        code_j, out_j, _err_j = _invoke_cli(
+            ["daemon", "run-all", "--json"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+        code_h, out_h, err_h = _invoke_cli(
+            ["daemon", "run-all"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    assert code_j == EXIT_PARTIAL_SUCCESS
+    parsed_j = json.loads(out_j)
+    assert parsed_j["status"] == STATUS_PARTIAL_SUCCESS
+    assert parsed_j["recovery_hint"] == hint
+    assert code_h == EXIT_PARTIAL_SUCCESS
+    assert "[PARTIAL]" in out_h
+    assert hint in err_h
+
+    # Full failure in daemon run-all -> exit 1
+    full_fail_payload = {
+        "action": "run-all",
+        "dry_run": False,
+        "status": STATUS_FAILED,
+        "total": 1,
+        "succeeded": 0,
+        "skipped": 0,
+        "failed": 1,
+        "recovery_hint": build_ledger_retry_hint("sess-cli-fail"),
+        "results": [
+            {
+                "base_dir": str(d1),
+                "status": "failed",
+                "session_id": "sess-cli-fail",
+                "moved_count": 0,
+                "quarantined_count": 0,
+                "staged_count": 0,
+                "trashed_count": 0,
+                "failed_count": 2,
+                "recovery_hint": build_ledger_retry_hint("sess-cli-fail"),
+            }
+        ],
+    }
+    with patch(
+        "app.core.daemon.run_all_watch_directories", return_value=full_fail_payload
+    ):
+        code_f, out_f, _err_f = _invoke_cli(
+            ["daemon", "run-all", "--json"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    assert code_f == EXIT_FAILURE
+    assert json.loads(out_f)["status"] == STATUS_FAILED
+
+    # daemon start --all: skipped + failed -> exit 3 (partial_success), all failed -> exit 1 (failed), empty -> exit 0
+    start_partial = {
+        "action": "start",
+        "status": STATUS_PARTIAL_SUCCESS,
+        "total": 2,
+        "succeeded": 0,
+        "skipped": 1,
+        "failed": 1,
+        "results": [
+            {"base_dir": str(d1), "status": "skipped", "reason": "already_running"},
+            {"base_dir": str(d2), "status": "failed", "error": "Invalid directory"},
+        ],
+    }
+    with patch("app.core.daemon.start_all_daemons", return_value=start_partial):
+        code_sp, out_sp, _ = _invoke_cli(
+            ["daemon", "start", "--all", "--json"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    assert code_sp == EXIT_PARTIAL_SUCCESS
+    assert json.loads(out_sp)["status"] == STATUS_PARTIAL_SUCCESS
+
+    start_failed = {
+        "action": "start",
+        "status": STATUS_FAILED,
+        "total": 1,
+        "succeeded": 0,
+        "skipped": 0,
+        "failed": 1,
+        "results": [
+            {"base_dir": str(d2), "status": "failed", "error": "Invalid directory"},
+        ],
+    }
+    with patch("app.core.daemon.start_all_daemons", return_value=start_failed):
+        code_sf, out_sf, _ = _invoke_cli(
+            ["daemon", "start", "--all", "--json"],
+            cwd=tmp_path,
+            app_dir=app_dir,
+            keys_dir=keys_dir,
+            monkeypatch=monkeypatch,
+        )
+    assert code_sf == EXIT_FAILURE
+    assert json.loads(out_sf)["status"] == STATUS_FAILED
+
+    # daemon stop/pause/resume --all: partial_success -> exit 3, failed -> exit 1
+    for action in ("stop", "pause", "resume"):
+        ctrl_partial = {
+            "action": action,
+            "status": STATUS_PARTIAL_SUCCESS,
+            "total": 2,
+            "succeeded": 1,
+            "skipped": 0,
+            "failed": 1,
+            "results": [
+                {"base_dir": str(d1), "status": "ok", "pid": 1001},
+                {"base_dir": str(d2), "status": "failed", "error": "timeout"},
+            ],
+        }
+        with patch("app.core.daemon.control_all_daemons", return_value=ctrl_partial):
+            code_cp, out_cp, _ = _invoke_cli(
+                ["daemon", action, "--all", "--json"],
+                cwd=tmp_path,
+                app_dir=app_dir,
+                keys_dir=keys_dir,
+                monkeypatch=monkeypatch,
+            )
+        assert code_cp == EXIT_PARTIAL_SUCCESS
+        assert json.loads(out_cp)["status"] == STATUS_PARTIAL_SUCCESS
+
+        ctrl_failed = {
+            "action": action,
+            "status": STATUS_FAILED,
+            "total": 1,
+            "succeeded": 0,
+            "skipped": 0,
+            "failed": 1,
+            "results": [
+                {"base_dir": str(d2), "status": "failed", "error": "timeout"},
+            ],
+        }
+        with patch("app.core.daemon.control_all_daemons", return_value=ctrl_failed):
+            code_cf, out_cf, _ = _invoke_cli(
+                ["daemon", action, "--all", "--json"],
+                cwd=tmp_path,
+                app_dir=app_dir,
+                keys_dir=keys_dir,
+                monkeypatch=monkeypatch,
+            )
+        assert code_cf == EXIT_FAILURE
+        assert json.loads(out_cf)["status"] == STATUS_FAILED

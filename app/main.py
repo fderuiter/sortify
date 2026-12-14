@@ -1773,6 +1773,52 @@ def _print_daemon_batch_result(result: dict[str, Any]) -> None:
             details.append(f"error: {error}")
         suffix = f" ({', '.join(details)})" if details else ""
         print(f"  [{status}] {folder}{suffix}")
+    recovery_hint = result.get("recovery_hint")
+    if isinstance(recovery_hint, str) and recovery_hint:
+        print(f"Hint: {recovery_hint}", file=sys.stderr)
+
+
+def _emit_daemon_batch_result(
+    batch_res: dict[str, Any],
+    *,
+    json_output: bool,
+) -> None:
+    """Emit a daemon batch result payload and exit according to the shared batch outcome contract."""
+    succeeded = max(0, int(batch_res.get("succeeded", 0) or 0))
+    skipped = max(0, int(batch_res.get("skipped", 0) or 0))
+    failed = max(0, int(batch_res.get("failed", 0) or 0))
+    items = batch_res.get("results") or []
+    partial_folders = sum(
+        1
+        for item in items
+        if isinstance(item, dict)
+        and (
+            item.get("status") == "partial"
+            or (
+                int(item.get("failed_count", 0) or 0) > 0
+                and (
+                    int(item.get("moved_count", 0) or 0)
+                    + int(item.get("quarantined_count", 0) or 0)
+                    + int(item.get("staged_count", 0) or 0)
+                    + int(item.get("trashed_count", 0) or 0)
+                )
+                > 0
+            )
+        )
+    )
+    batch_outcome = resolve_batch_outcome(
+        succeeded_count=succeeded + skipped + partial_folders,
+        failed_count=failed,
+    )
+    payload = dict(batch_res)
+    payload["status"] = batch_outcome.status
+    if json_output:
+        sys.stdout.write(json.dumps(_serialize_json_payload(payload), indent=2) + "\n")
+        sys.stdout.flush()
+    else:
+        _print_daemon_batch_result(payload)
+    if batch_outcome.exit_code != EXIT_SUCCESS:
+        sys.exit(batch_outcome.exit_code)
 
 
 def _print_autostart_result(subaction: str, res: dict[str, Any]) -> None:
@@ -2149,15 +2195,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             dry_run=dry_run,
             flush_trash=flush_trash,
         )
-        if json_output:
-            sys.stdout.write(
-                json.dumps(_serialize_json_payload(batch_res), indent=2) + "\n"
-            )
-            sys.stdout.flush()
-        else:
-            _print_daemon_batch_result(batch_res)
-        if int(batch_res.get("failed", 0)) > 0:
-            sys.exit(1)
+        _emit_daemon_batch_result(batch_res, json_output=json_output)
         return
 
     explicit_dir: str | None = None
@@ -2204,27 +2242,11 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 )
             forwarded = _collect_daemon_forward_args(args)
             batch_res = start_all_daemons(settings, extra_args=forwarded)
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(_serialize_json_payload(batch_res), indent=2) + "\n"
-                )
-                sys.stdout.flush()
-            else:
-                _print_daemon_batch_result(batch_res)
-            if int(batch_res.get("failed", 0)) > 0:
-                sys.exit(1)
+            _emit_daemon_batch_result(batch_res, json_output=json_output)
             return
         if action in {"stop", "pause", "resume"}:
             batch_res = control_all_daemons(action, settings)
-            if json_output:
-                sys.stdout.write(
-                    json.dumps(_serialize_json_payload(batch_res), indent=2) + "\n"
-                )
-                sys.stdout.flush()
-            else:
-                _print_daemon_batch_result(batch_res)
-            if int(batch_res.get("failed", 0)) > 0:
-                sys.exit(1)
+            _emit_daemon_batch_result(batch_res, json_output=json_output)
             return
         emit_cli_error(
             f"Error: '--all' is only supported with start, stop, pause, or resume (not '{action}').",

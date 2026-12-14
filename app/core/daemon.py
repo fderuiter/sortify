@@ -3285,16 +3285,30 @@ def resolve_watch_directories(settings: Any | None) -> list[str]:
     return resolved
 
 
+_BATCH_STATUS_SUCCESS: str = "success"
+_BATCH_STATUS_PARTIAL_SUCCESS: str = "partial_success"
+_BATCH_STATUS_FAILED: str = "failed"
+
+
 def _summarize_batch_status(
-    succeeded: int, skipped: int, failed: int, total: int
+    succeeded: int,
+    skipped: int,
+    failed: int,
+    total: int,
+    *,
+    partial_progress: int = 0,
 ) -> str:
-    if total == 0:
-        return "empty"
-    if failed == 0:
-        return "ok"
-    if succeeded > 0 or skipped > 0:
-        return "partial"
-    return "failed"
+    if total == 0 or failed <= 0:
+        return _BATCH_STATUS_SUCCESS
+    if succeeded > 0 or skipped > 0 or partial_progress > 0:
+        return _BATCH_STATUS_PARTIAL_SUCCESS
+    return _BATCH_STATUS_FAILED
+
+
+def _format_ledger_retry_hint(session_id: str | None = None) -> str:
+    """Format a ledger retry recovery hint matching the CLI batch outcome contract."""
+    target = f"--session-id {session_id}" if session_id else "--latest"
+    return f"Run 'smart-autosorter ledger retry {target}' to retry failed moves."
 
 
 def start_all_daemons(
@@ -3487,6 +3501,8 @@ def run_all_watch_directories(
     succeeded = 0
     skipped = 0
     failed = 0
+    partial_progress = 0
+    failed_move_session_ids: list[str | None] = []
 
     for raw_dir in watch_dirs:
         try:
@@ -3553,32 +3569,34 @@ def run_all_watch_directories(
                     )
                     if failed_count > 0:
                         failed += 1
-                        folder_status = (
-                            "partial"
-                            if (
-                                moved_count
-                                + quarantined_count
-                                + staged_count
-                                + trashed_count
-                            )
-                            > 0
-                            else "failed"
-                        )
+                        has_progress = (
+                            moved_count
+                            + quarantined_count
+                            + staged_count
+                            + trashed_count
+                        ) > 0
+                        if has_progress:
+                            partial_progress += 1
+                        folder_status = "partial" if has_progress else "failed"
+                        failed_move_session_ids.append(session_id)
                     else:
                         succeeded += 1
                         folder_status = "ok"
-                    results.append(
-                        {
-                            "base_dir": validated_dir,
-                            "status": folder_status,
-                            "session_id": session_id,
-                            "moved_count": moved_count,
-                            "quarantined_count": quarantined_count,
-                            "staged_count": staged_count,
-                            "trashed_count": trashed_count,
-                            "failed_count": failed_count,
-                        }
-                    )
+                    folder_entry: dict[str, Any] = {
+                        "base_dir": validated_dir,
+                        "status": folder_status,
+                        "session_id": session_id,
+                        "moved_count": moved_count,
+                        "quarantined_count": quarantined_count,
+                        "staged_count": staged_count,
+                        "trashed_count": trashed_count,
+                        "failed_count": failed_count,
+                    }
+                    if failed_count > 0:
+                        folder_entry["recovery_hint"] = _format_ledger_retry_hint(
+                            session_id
+                        )
+                    results.append(folder_entry)
         except FolderBusyError as err:
             skipped += 1
             results.append(
@@ -3602,13 +3620,29 @@ def run_all_watch_directories(
             if app_session is not None:
                 app_session.close()
 
-    return {
+    payload: dict[str, Any] = {
         "action": "run-all",
         "dry_run": dry_run,
-        "status": _summarize_batch_status(succeeded, skipped, failed, len(results)),
+        "status": _summarize_batch_status(
+            succeeded,
+            skipped,
+            failed,
+            len(results),
+            partial_progress=partial_progress,
+        ),
         "total": len(results),
         "succeeded": succeeded,
         "skipped": skipped,
         "failed": failed,
         "results": results,
     }
+    if failed_move_session_ids:
+        unique_failed_sessions = {sid for sid in failed_move_session_ids if sid}
+        top_session_id = (
+            next(iter(unique_failed_sessions))
+            if len(unique_failed_sessions) == 1
+            and all(bool(sid) for sid in failed_move_session_ids)
+            else None
+        )
+        payload["recovery_hint"] = _format_ledger_retry_hint(top_session_id)
+    return payload
