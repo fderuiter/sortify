@@ -5338,10 +5338,14 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self.dispatch_to_ui(self._apply_discovered_test_files, discovered, generation)
 
     def _apply_discovered_test_files(
-        self, discovered: list[tuple[str, str, str]], generation: int
+        self,
+        discovered: list[tuple[str, str, str]],
+        generation: int | None = None,
     ) -> None:
         """Populate `#select-test-file` on the UI thread."""
-        if not self.is_attached or generation != self._discovery_generation:
+        if not self.is_attached or (
+            generation is not None and generation != self._discovery_generation
+        ):
             return
         self._test_workspace_items = list(discovered)
         with contextlib.suppress(NoMatches):
@@ -5496,7 +5500,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self,
         item_id: str,
         exp: Any,
-        generation: int,
+        generation: int | None = None,
         jump_to_winner: bool = True,
     ) -> None:
         """Highlight the winning rule row in `#rules-table` and display trace in `#rule-detail-pane`."""
@@ -5504,7 +5508,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
 
         if (
             not self.is_attached
-            or generation != self._test_generation
+            or (generation is not None and generation != self._test_generation)
             or item_id != self._selected_test_item
         ):
             return
