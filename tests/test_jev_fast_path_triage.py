@@ -1,6 +1,7 @@
 """Tests for Jev Fast-Path Triage Engine, SharedModelRegistry integration, and Watchdog Daemon triage pipeline."""
 
 import os
+import sys
 import threading
 import time
 
@@ -21,6 +22,17 @@ def _is_ci_or_parallel() -> bool:
         or "CI" in os.environ
         or os.environ.get("GITHUB_ACTIONS") == "true"
     )
+
+
+def _is_coverage_or_tracing_active() -> bool:
+    if sys.gettrace() is not None:
+        return True
+    monitoring = getattr(sys, "monitoring", None)
+    if monitoring is not None:
+        coverage_id = getattr(monitoring, "COVERAGE_ID", None)
+        if coverage_id is not None and monitoring.get_tool(coverage_id) is not None:
+            return True
+    return bool(os.environ.get("COVERAGE_RUN") or os.environ.get("COV_CORE_SOURCE"))
 
 
 def test_shared_model_registry_jev_classifier():
@@ -682,20 +694,44 @@ def test_generate_sorting_plan_jev_lookup_scaling_regression(tmp_path):
     """Verify generate_sorting_plan scales linearly with large jev_results without quadratic slowdown."""
     from unittest.mock import Mock
 
-    num_files = 2500
+    class _CountingJevResults(dict[str, JevClassificationResult]):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.scan_count = 0
+
+        def items(self):
+            self.scan_count += 1
+            return super().items()
+
+        def __iter__(self):
+            self.scan_count += 1
+            return super().__iter__()
+
+        def keys(self):
+            self.scan_count += 1
+            return super().keys()
+
+        def values(self):
+            self.scan_count += 1
+            return super().values()
+
+    tracing_active = _is_coverage_or_tracing_active()
+    num_files = 500 if tracing_active else 2500
     docs = [
         (f"dir_{i % 25}/doc_{i:05d}.txt", f"plain document {i}", f"hash_{i}", None)
         for i in range(num_files)
     ]
-    jev_results = {
-        f"{tmp_path}/dir_{i % 25}/doc_{i:05d}.txt": JevClassificationResult(
-            category="Financial Reports",
-            sensitivity_rating="LOW",
-            confidence=0.9,
-            is_classified=True,
-        )
-        for i in range(num_files)
-    }
+    jev_results = _CountingJevResults(
+        {
+            f"{tmp_path}/dir_{i % 25}/doc_{i:05d}.txt": JevClassificationResult(
+                category="Financial Reports",
+                sensitivity_rating="LOW",
+                confidence=0.9,
+                is_classified=True,
+            )
+            for i in range(num_files)
+        }
+    )
 
     mock_db = Mock()
     mock_db.get_model_metadata.return_value = None
@@ -711,8 +747,18 @@ def test_generate_sorting_plan_jev_lookup_scaling_regression(tmp_path):
 
     routed = plan.get("Financial Reports", {})
     assert len(routed) == num_files
-    # Indexed O(N + M) lookup runs in well under 1s locally (vs multi-second O(N * M) scans)
-    max_allowed_s = 10.0 if _is_ci_or_parallel() else 4.0
+    # Deterministic O(N + M) invariant: jev_results must be scanned a constant number
+    # of times (index build + unmatched pass), never once per file.
+    assert jev_results.scan_count <= 2, (
+        f"Expected O(1) scans of jev_results, observed {jev_results.scan_count} "
+        f"for {num_files} files"
+    )
+    # Indexed O(N + M) lookup runs in well under 1s locally (vs multi-second O(N * M) scans).
+    # Branch coverage instrumentation adds ~20-50x Python loop overhead in CI shards.
+    if tracing_active:
+        max_allowed_s = 20.0
+    else:
+        max_allowed_s = 10.0 if _is_ci_or_parallel() else 4.0
     assert elapsed_s < max_allowed_s, (
         f"generate_sorting_plan took {elapsed_s:.2f}s for {num_files} files "
         f"(limit {max_allowed_s:.1f}s)"
