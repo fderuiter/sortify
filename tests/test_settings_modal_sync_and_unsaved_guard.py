@@ -111,10 +111,12 @@ def test_enable_consent_in_model_manager_syncs_and_saves_without_purge(
                     modal.query_one("#lbl-model-manager-sync", Label).display is False
                 )
 
-                # Open ModelManagerModal and enable AI consent there
+                # Open ModelManagerModal, enable AI consent, and save
                 modal.query_one("#btn-model-mgr", Button).press()
                 mm_modal = await _wait_for_screen(app, pilot, ModelManagerModal)
                 mm_modal.query_one("#switch-ai-consent", Switch).value = True
+                await pilot.pause(0.05)
+                mm_modal.action_save_all_settings()
                 await pilot.pause(0.1)
                 assert settings.AI_CONSENT_GRANTED is True
 
@@ -198,6 +200,8 @@ def test_revoke_consent_in_model_manager_syncs_without_duplicate_modal_or_revers
                 )
                 confirm_modal.action_confirm()
                 mm_modal = await _wait_for_screen(app, pilot, ModelManagerModal)
+                mm_modal.action_save_all_settings()
+                await pilot.pause(0.1)
 
                 assert settings.AI_CONSENT_GRANTED is False
                 assert settings.AI_ASSISTED_NAMING is False

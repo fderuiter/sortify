@@ -162,6 +162,15 @@ def test_model_manager_consent_toggle_off_confirm_revokes_cancels_scrubs_purges_
                     modal = await _wait_for_screen(app, ModelManagerModal, pilot=pilot)
                     assert isinstance(modal, ModelManagerModal)
 
+                    # Revocation is staged in memory until Save Settings is triggered
+                    assert settings.AI_CONSENT_GRANTED is True
+                    assert settings.AI_ASSISTED_NAMING is True
+                    assert db.get_document_vectors_count() == 1
+                    assert tracked_file.exists()
+
+                    modal.query_one("#btn-save-settings", Button).press()
+                    await pilot.pause(0.05)
+
                     for _ in range(30):
                         if not tracked_file.exists():
                             break
@@ -180,6 +189,74 @@ def test_model_manager_consent_toggle_off_confirm_revokes_cancels_scrubs_purges_
                     modal.action_close()
                     await pilot.pause(0.1)
                     mock_scan.assert_called_once()
+
+        asyncio.run(_run())
+    finally:
+        worker.stop()
+
+
+def test_model_manager_consent_revocation_discard_leaves_settings_vectors_and_weights_intact(
+    tmp_path: Path,
+) -> None:
+    """Confirming ConsentRevocationModal and clicking Discard Changes leaves consent, vectors, and weights untouched."""
+    from app.ui.modals.models import UnsavedModelManagerModal
+
+    settings_path = str(tmp_path / "settings.json")
+    settings = AppSettings(filepath=settings_path)
+    settings.AI_CONSENT_GRANTED = True
+    settings.AI_ASSISTED_NAMING = True
+
+    model_dir = tmp_path / "model"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    tracked_file = model_dir / "model.onnx"
+    tracked_file.write_bytes(b"onnx-weights" * 1024)
+
+    db_path = tmp_path / "autosorter.db"
+    worker = DBWorker()
+    try:
+        db = Database(db_path, worker)
+        db.upsert_document_vectors(str(tmp_path), [("doc_keep.txt", [0.4] * 64)])
+        assert db.get_document_vectors_count() == 1
+
+        async def _run() -> None:
+            app = AutoSorterTUI(
+                settings=settings, base_dir=str(tmp_path), skip_wizard=True, db=db
+            )
+            async with app.run_test(size=(100, 34)) as pilot:
+                with (
+                    patch.object(app, "action_scan_directory") as mock_scan,
+                    patch.object(DownloadManager, "cancel_download") as mock_cancel,
+                    patch.object(DownloadManager, "delete_model_async") as mock_delete,
+                ):
+                    app.action_open_model_manager()
+                    modal = await _wait_for_screen(app, ModelManagerModal, pilot=pilot)
+                    assert isinstance(modal, ModelManagerModal)
+
+                    modal.query_one("#switch-ai-consent", Switch).value = False
+                    revoke_modal = await _wait_for_screen(
+                        app, ConsentRevocationModal, pilot=pilot
+                    )
+                    assert isinstance(revoke_modal, ConsentRevocationModal)
+                    revoke_modal.query_one("#btn-confirm-revoke", Button).press()
+                    modal = await _wait_for_screen(app, ModelManagerModal, pilot=pilot)
+                    assert isinstance(modal, ModelManagerModal)
+
+                    # Close without saving -> Discard Changes
+                    modal.action_close()
+                    unsaved_modal = await _wait_for_screen(
+                        app, UnsavedModelManagerModal, pilot=pilot
+                    )
+                    assert isinstance(unsaved_modal, UnsavedModelManagerModal)
+                    unsaved_modal.query_one("#btn-discard-changes", Button).press()
+                    await pilot.pause(0.1)
+
+                    assert settings.AI_CONSENT_GRANTED is True
+                    assert settings.AI_ASSISTED_NAMING is True
+                    assert db.get_document_vectors_count() == 1
+                    assert tracked_file.exists()
+                    mock_cancel.assert_not_called()
+                    mock_delete.assert_not_called()
+                    mock_scan.assert_not_called()
 
         asyncio.run(_run())
     finally:
@@ -227,7 +304,12 @@ def test_model_manager_consent_revocation_readonly_bundle_notifies_and_skips_del
                     )
                     assert isinstance(revoke_modal, ConsentRevocationModal)
                     revoke_modal.query_one("#btn-confirm-revoke", Button).press()
-                    await _wait_for_screen(app, ModelManagerModal, pilot=pilot)
+                    modal = await _wait_for_screen(app, ModelManagerModal, pilot=pilot)
+                    assert isinstance(modal, ModelManagerModal)
+
+                    # Commit staged revocation via unified save
+                    modal.action_save_all_settings()
+                    await pilot.pause(0.05)
 
                     assert settings.AI_CONSENT_GRANTED is False
                     assert settings.AI_ASSISTED_NAMING is False
@@ -297,7 +379,7 @@ def test_model_manager_save_paths_invalidates_registry_and_rescans_on_close(
 
                 modal.query_one("#input-gguf-path", Input).value = str(gguf_file)
                 modal.query_one("#input-easyocr-dir", Input).value = str(ocr_dir)
-                modal.action_save_model_paths()
+                modal.action_save_all_settings()
                 await pilot.pause(0.05)
 
                 assert not registry.is_model_loaded("easyocr")

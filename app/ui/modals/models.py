@@ -2,6 +2,7 @@
 
 import contextlib
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 from textual import on, work
@@ -48,8 +49,52 @@ _PROVISIONING_FIELD_SELECTORS: dict[str, str] = {
 }
 
 _TRACKED_CONFIG_SELECTORS: dict[str, str] = {
+    "AI_CONSENT_GRANTED": "#switch-ai-consent",
     **_PATH_FIELD_SELECTORS,
     **_PROVISIONING_FIELD_SELECTORS,
+}
+
+_BROWSE_PATH_CONFIGS: dict[str, dict[str, Any]] = {
+    "btn-browse-gguf": {
+        "input_id": "#input-gguf-path",
+        "label_id": "#lbl-gguf-validation",
+        "mode": "file",
+        "title": "Select Local GGUF Model File",
+        "extensions": (".gguf",),
+        "item_label": "GGUF model file",
+    },
+    "btn-browse-easyocr": {
+        "input_id": "#input-easyocr-dir",
+        "label_id": "#lbl-easyocr-validation",
+        "mode": "directory",
+        "title": "Select EasyOCR Weights Directory",
+        "extensions": (),
+        "item_label": "EasyOCR weights directory",
+    },
+    "btn-browse-whisper": {
+        "input_id": "#input-whisper-cmd",
+        "label_id": "#lbl-whisper-validation",
+        "mode": "file",
+        "title": "Select Whisper CLI Binary",
+        "extensions": (),
+        "item_label": "Whisper binary",
+    },
+    "btn-browse-ffmpeg": {
+        "input_id": "#input-ffmpeg-path",
+        "label_id": "#lbl-ffmpeg-validation",
+        "mode": "file",
+        "title": "Select FFmpeg Binary",
+        "extensions": (),
+        "item_label": "FFmpeg binary",
+    },
+    "btn-browse-offline-zip": {
+        "input_id": "#input-offline-zip",
+        "label_id": "#lbl-offline-zip-validation",
+        "mode": "file",
+        "title": "Select Offline Model Zip Archive",
+        "extensions": (".zip",),
+        "item_label": "offline model zip",
+    },
 }
 
 
@@ -142,7 +187,7 @@ class UnsavedModelManagerModal(ResponsiveModalScreen[str]):
                     classes="modal-title",
                 )
                 yield Static(
-                    "You have unsaved model path or provisioning edits in Model Manager.",
+                    "You have unsaved model path, provisioning, or AI consent edits in Model Manager.",
                     classes="unsaved-info-label",
                     id="lbl-unsaved-model-info",
                     markup=False,
@@ -236,6 +281,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     HELP_URL = f"{TROUBLESHOOTING_URL}#model-download-failures"
 
     BINDINGS = [
+        Binding("ctrl+s", "save_all_settings", "Save settings", show=True),
         Binding("escape", "cancel", "Close dialog", show=True),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
@@ -316,9 +362,18 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     .validation-warn {
         color: $warning;
     }
-    .path-save-btn {
-        margin-top: 1;
+    .path-input-row {
+        layout: horizontal;
+        height: auto;
         width: 100%;
+    }
+    .path-input-row Input {
+        width: 1fr;
+    }
+    .path-browse-btn {
+        width: auto;
+        min-width: 10;
+        margin-left: 1;
     }
     #row-ai-consent {
         margin-top: 0;
@@ -371,6 +426,13 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             grid-size: 2;
             grid-columns: 1fr 1fr;
         }
+        &.narrow .path-input-row {
+            layout: vertical;
+        }
+        &.narrow .path-browse-btn {
+            width: 100%;
+            margin-left: 0;
+        }
         &.compact .button-row Button {
             height: 1;
             min-height: 1;
@@ -396,6 +458,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._runtime_config_changed = False
         self._changed_fields: set[str] = set()
         self._pending_consent_switch_reverts = 0
+        self._staged_consent_revocation = False
         self._last_poll_snapshot: tuple[Any, ...] | None = None
         self._last_lifecycle_snapshot: tuple[Any, ...] | None = None
         self._active_busy_token: dict[str, Any] | None = None
@@ -595,13 +658,22 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             classes="input-caption",
                             markup=False,
                         )
-                        inp_gguf = Input(
-                            value=gguf_path_val,
-                            placeholder="/path/to/model.gguf (overrides GENERATIVE_NAMING_PATH)",
-                            id="input-gguf-path",
-                        )
-                        inp_gguf.tooltip = "Persisted local .gguf file or directory path for generative folder naming"
-                        yield inp_gguf
+                        with Horizontal(classes="path-input-row"):
+                            inp_gguf = Input(
+                                value=gguf_path_val,
+                                placeholder="/path/to/model.gguf (overrides GENERATIVE_NAMING_PATH)",
+                                id="input-gguf-path",
+                            )
+                            inp_gguf.tooltip = "Persisted local .gguf file or directory path for generative folder naming"
+                            yield inp_gguf
+                            btn_browse_gguf = Button(
+                                "Browse",
+                                id="btn-browse-gguf",
+                                variant="default",
+                                classes="path-browse-btn",
+                            )
+                            btn_browse_gguf.tooltip = "Browse for a local .gguf model file using the native file dialog"
+                            yield btn_browse_gguf
                         yield Label(
                             "",
                             id="lbl-gguf-validation",
@@ -631,13 +703,22 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             classes="input-caption",
                             markup=False,
                         )
-                        inp_ocr = Input(
-                            value=easyocr_dir_val,
-                            placeholder="/path/to/easyocr/model (overrides EASYOCR_MODULE_PATH)",
-                            id="input-easyocr-dir",
-                        )
-                        inp_ocr.tooltip = "Persisted local directory containing pre-downloaded EasyOCR .pth weights"
-                        yield inp_ocr
+                        with Horizontal(classes="path-input-row"):
+                            inp_ocr = Input(
+                                value=easyocr_dir_val,
+                                placeholder="/path/to/easyocr/model (overrides EASYOCR_MODULE_PATH)",
+                                id="input-easyocr-dir",
+                            )
+                            inp_ocr.tooltip = "Persisted local directory containing pre-downloaded EasyOCR .pth weights"
+                            yield inp_ocr
+                            btn_browse_ocr = Button(
+                                "Browse",
+                                id="btn-browse-easyocr",
+                                variant="default",
+                                classes="path-browse-btn",
+                            )
+                            btn_browse_ocr.tooltip = "Browse for a local EasyOCR weights directory using the native folder dialog"
+                            yield btn_browse_ocr
                         yield Label(
                             "",
                             id="lbl-easyocr-validation",
@@ -661,13 +742,22 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             classes="input-caption",
                             markup=False,
                         )
-                        inp_whisper = Input(
-                            value=whisper_cmd_val,
-                            placeholder="whisper or /usr/local/bin/whisper",
-                            id="input-whisper-cmd",
-                        )
-                        inp_whisper.tooltip = "Persisted Whisper CLI command or executable path (defaults to 'whisper' on PATH)"
-                        yield inp_whisper
+                        with Horizontal(classes="path-input-row"):
+                            inp_whisper = Input(
+                                value=whisper_cmd_val,
+                                placeholder="whisper or /usr/local/bin/whisper",
+                                id="input-whisper-cmd",
+                            )
+                            inp_whisper.tooltip = "Persisted Whisper CLI command or executable path (defaults to 'whisper' on PATH)"
+                            yield inp_whisper
+                            btn_browse_whisper = Button(
+                                "Browse",
+                                id="btn-browse-whisper",
+                                variant="default",
+                                classes="path-browse-btn",
+                            )
+                            btn_browse_whisper.tooltip = "Browse for the Whisper CLI binary using the native file dialog"
+                            yield btn_browse_whisper
                         yield Label(
                             "",
                             id="lbl-whisper-validation",
@@ -679,27 +769,28 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             classes="input-caption",
                             markup=False,
                         )
-                        inp_ffmpeg = Input(
-                            value=ffmpeg_path_val,
-                            placeholder="ffmpeg or /usr/local/bin/ffmpeg",
-                            id="input-ffmpeg-path",
-                        )
-                        inp_ffmpeg.tooltip = "Persisted FFmpeg binary path for audio transcoding (defaults to 'ffmpeg' on PATH)"
-                        yield inp_ffmpeg
+                        with Horizontal(classes="path-input-row"):
+                            inp_ffmpeg = Input(
+                                value=ffmpeg_path_val,
+                                placeholder="ffmpeg or /usr/local/bin/ffmpeg",
+                                id="input-ffmpeg-path",
+                            )
+                            inp_ffmpeg.tooltip = "Persisted FFmpeg binary path for audio transcoding (defaults to 'ffmpeg' on PATH)"
+                            yield inp_ffmpeg
+                            btn_browse_ffmpeg = Button(
+                                "Browse",
+                                id="btn-browse-ffmpeg",
+                                variant="default",
+                                classes="path-browse-btn",
+                            )
+                            btn_browse_ffmpeg.tooltip = "Browse for the FFmpeg binary using the native file dialog"
+                            yield btn_browse_ffmpeg
                         yield Label(
                             "",
                             id="lbl-ffmpeg-validation",
                             classes="validation-label",
                             markup=False,
                         )
-                        btn_save_paths = Button(
-                            "Save Model Paths",
-                            id="btn-save-paths",
-                            variant="primary",
-                            classes="path-save-btn",
-                        )
-                        btn_save_paths.tooltip = "Validate and persist GGUF, EasyOCR, Whisper, and FFmpeg paths to settings.json"
-                        yield btn_save_paths
 
                         yield Heading(
                             "Download Progress & Throughput:",
@@ -833,17 +924,6 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             classes="validation-label",
                             markup=False,
                         )
-                        btn_save_provisioning = Button(
-                            "Save Provisioning Settings",
-                            id="btn-save-provisioning",
-                            variant="primary",
-                            classes="path-save-btn",
-                        )
-                        btn_save_provisioning.tooltip = (
-                            "Validate and persist model URL, trusted hosts, advisory endpoint, "
-                            "policy, and proxy to settings.json"
-                        )
-                        yield btn_save_provisioning
                         yield Label(
                             "",
                             id="lbl-provisioning-status",
@@ -856,13 +936,28 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                             classes="input-caption",
                             markup=False,
                         )
-                        inp_zip = Input(
-                            value="",
-                            placeholder="/path/to/offline_bundle.zip or smart-autosorter-models.zip",
-                            id="input-offline-zip",
+                        with Horizontal(classes="path-input-row"):
+                            inp_zip = Input(
+                                value="",
+                                placeholder="/path/to/offline_bundle.zip or smart-autosorter-models.zip",
+                                id="input-offline-zip",
+                            )
+                            inp_zip.tooltip = "Optional path to offline_bundle.zip or smart-autosorter-models.zip to hydrate"
+                            yield inp_zip
+                            btn_browse_zip = Button(
+                                "Browse",
+                                id="btn-browse-offline-zip",
+                                variant="default",
+                                classes="path-browse-btn",
+                            )
+                            btn_browse_zip.tooltip = "Browse for an offline model zip archive using the native file dialog"
+                            yield btn_browse_zip
+                        yield Label(
+                            "",
+                            id="lbl-offline-zip-validation",
+                            classes="validation-label",
+                            markup=False,
                         )
-                        inp_zip.tooltip = "Optional path to offline_bundle.zip or smart-autosorter-models.zip to hydrate"
-                        yield inp_zip
 
             btn_close = Button("Close", id="btn-close", variant="default")
             btn_close.tooltip = "Close Model Management dialog"
@@ -872,13 +967,18 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "Open offline troubleshooting guide for model download failures"
             )
 
+            btn_save_settings = Button(
+                "Save Settings", id="btn-save-settings", variant="primary"
+            )
+            btn_save_settings.tooltip = "Validate and persist model paths, provisioning settings, and AI consent (Ctrl+S)"
+
             btn_hydrate = Button(
                 "Hydrate Offline Zip", id="btn-hydrate", variant="default"
             )
             btn_hydrate.tooltip = "Extract and verify ONNX weights from an offline zip into canonical storage"
 
-            btn_cancel = Button("Cancel", id="btn-cancel-dl", variant="warning")
-            btn_cancel.tooltip = "Cancel active model download thread"
+            btn_cancel = Button("Stop Download", id="btn-cancel-dl", variant="warning")
+            btn_cancel.tooltip = "Stop active model download thread"
 
             btn_delete = Button(
                 "Delete Tracked Weights", id="btn-delete", variant="error"
@@ -893,7 +993,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
             yield ModalActionBar(
                 left=[btn_close, btn_help],
-                center=[btn_hydrate, btn_cancel, btn_delete],
+                center=[btn_save_settings, btn_hydrate, btn_cancel, btn_delete],
                 right=[btn_retry, btn_start],
                 grid=True,
             )
@@ -911,6 +1011,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "#lbl-advisory-endpoint-validation",
             "#lbl-proxy-validation",
             "#lbl-provisioning-status",
+            "#lbl-offline-zip-validation",
         ):
             self.query_one(val_id, Label).display = False
         self._refresh_ui_state()
@@ -945,7 +1046,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
     @on(Switch.Changed, "#switch-ai-consent")
     def _on_ai_consent_toggled(self, event: Switch.Changed) -> None:
-        """Handle AI consent toggle changes with confirmation and full revocation when turning off."""
+        """Stage AI consent changes in memory until saved (or download starts)."""
         enabled = bool(event.value)
         if enabled and self._pending_consent_switch_reverts > 0:
             self._pending_consent_switch_reverts -= 1
@@ -953,39 +1054,23 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._last_block_reason = ""
 
         if enabled:
-            if self.settings is not None:
-                setattr(self.settings, "AI_CONSENT_GRANTED", True)
-                self._persist_settings_now()
-            self._runtime_config_changed = True
-            self._changed_fields.add("AI_CONSENT_GRANTED")
-            self._refresh_ui_state(force=True)
-            self._refresh_app_status()
-            self.announce("AI consent enabled.", priority="polite")
+            self._staged_consent_revocation = False
+            self.announce(
+                "AI consent enabled; save settings to apply.", priority="polite"
+            )
             return
 
-        from app.ui.modals.consent_coordinator import (
-            prompt_consent_revocation,
-            revoke_ai_consent,
-        )
+        from app.ui.modals.consent_coordinator import prompt_consent_revocation
 
         def _on_confirm_revoke() -> None:
-            def _on_purge_done(_success: bool, _err: Exception | None) -> None:
-                with contextlib.suppress(AttributeError, RuntimeError):
-                    self._refresh_app_status()
-
-            revoke_ai_consent(
-                self,
-                self.settings,
-                persist_settings=self._persist_settings_now,
-                on_purge_done=_on_purge_done,
+            self._staged_consent_revocation = True
+            self.announce(
+                "AI consent revocation staged; save settings to apply.",
+                priority="polite",
             )
-            self._runtime_config_changed = True
-            self._changed_fields.add("AI_CONSENT_GRANTED")
-            self._changed_fields.add("AI_ASSISTED_NAMING")
-            self._refresh_ui_state(force=True)
-            self._refresh_app_status()
 
         def _on_cancel_revoke() -> None:
+            self._staged_consent_revocation = False
             self._pending_consent_switch_reverts += 1
             event.switch.value = True
 
@@ -996,6 +1081,148 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
         if not pushed:
             _on_cancel_revoke()
+
+    def _commit_staged_ai_consent(self) -> bool:
+        """Commit staged AI consent enablement or revocation to settings and artifacts."""
+        try:
+            switch_consent = bool(self.query_one("#switch-ai-consent", Switch).value)
+        except (NoMatches, LookupError, AttributeError):
+            return False
+
+        prior_consent = (
+            getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
+            if self.settings is not None
+            else bool(self._baseline_snapshot.get("AI_CONSENT_GRANTED", False))
+        )
+
+        if not switch_consent and (self._staged_consent_revocation or prior_consent):
+            from app.ui.modals.consent_coordinator import revoke_ai_consent
+
+            def _on_purge_done(_success: bool, _err: Exception | None) -> None:
+                with contextlib.suppress(AttributeError, RuntimeError):
+                    self._refresh_app_status()
+
+            revoke_ai_consent(
+                self,
+                self.settings,
+                persist_settings=self._persist_settings_now,
+                on_purge_done=_on_purge_done,
+            )
+            self._staged_consent_revocation = False
+            self._runtime_config_changed = True
+            self._changed_fields.add("AI_CONSENT_GRANTED")
+            self._changed_fields.add("AI_ASSISTED_NAMING")
+            if self._baseline_snapshot:
+                self._baseline_snapshot["AI_CONSENT_GRANTED"] = False
+            return True
+
+        if switch_consent and not prior_consent:
+            if self.settings is not None:
+                setattr(self.settings, "AI_CONSENT_GRANTED", True)
+                self._persist_settings_now()
+            self._staged_consent_revocation = False
+            self._runtime_config_changed = True
+            self._changed_fields.add("AI_CONSENT_GRANTED")
+            if self._baseline_snapshot:
+                self._baseline_snapshot["AI_CONSENT_GRANTED"] = True
+            return True
+
+        self._staged_consent_revocation = False
+        return False
+
+    @on(
+        Button.Pressed,
+        "#btn-browse-gguf, #btn-browse-easyocr, #btn-browse-whisper, "
+        "#btn-browse-ffmpeg, #btn-browse-offline-zip",
+    )
+    def action_browse_local_path(self, event: Button.Pressed) -> None:
+        """Launch native file or directory picker for a local path input."""
+        btn_id = event.button.id or ""
+        cfg = _BROWSE_PATH_CONFIGS.get(btn_id)
+        if cfg is None:
+            return
+        initial_dir: str | None = None
+        with contextlib.suppress(NoMatches, LookupError, AttributeError, OSError):
+            raw_val = self.query_one(cfg["input_id"], Input).value.strip()
+            if raw_val:
+                cand = Path(raw_val).expanduser()
+                parent = cand if cand.is_dir() else cand.parent
+                if parent.exists():
+                    initial_dir = str(parent)
+        if not initial_dir:
+            with contextlib.suppress(
+                RuntimeError, AttributeError, LookupError, OSError
+            ):
+                base_dir = getattr(self.app, "base_dir", None)
+                if base_dir and Path(str(base_dir)).exists():
+                    initial_dir = str(base_dir)
+        self._browse_local_path_worker(btn_id, initial_dir)
+
+    @work(thread=True)
+    def _browse_local_path_worker(self, btn_id: str, initial_dir: str | None) -> None:
+        """Run native file or directory selection off the Textual main thread."""
+        from app.core.native_dialog import (
+            NativeDialogError,
+            select_native_directory,
+            select_native_file,
+        )
+
+        cfg = _BROWSE_PATH_CONFIGS.get(btn_id)
+        if cfg is None:
+            return
+        try:
+            if cfg["mode"] == "directory":
+                selected = select_native_directory(initial_dir)
+            else:
+                selected = select_native_file(
+                    initial_dir=initial_dir,
+                    title=cfg["title"],
+                    extensions=cfg["extensions"],
+                )
+        except (NativeDialogError, OSError, RuntimeError, ValueError) as exc:
+            self.dispatch_to_ui(self._on_local_path_browse_failed, btn_id, str(exc))
+            return
+
+        if selected:
+            self.dispatch_to_ui(self._on_local_path_selected, btn_id, selected)
+        else:
+            item_label = str(cfg["item_label"])
+            self.dispatch_to_ui(
+                self.announce,
+                f"{item_label[0].upper()}{item_label[1:]} selection cancelled.",
+                priority="polite",
+            )
+
+    def _on_local_path_selected(self, btn_id: str, selected_path: str) -> None:
+        """Populate the target input with the path chosen in the native dialog."""
+        if not self.is_mounted:
+            return
+        cfg = _BROWSE_PATH_CONFIGS.get(btn_id)
+        if cfg is None:
+            return
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self.query_one(cfg["input_id"], Input).value = selected_path
+            self._set_validation_label(cfg["label_id"], "", level="ok")
+        self.announce(
+            f"Selected {cfg['item_label']}: {selected_path}",
+            priority="polite",
+        )
+
+    def _on_local_path_browse_failed(self, btn_id: str, reason: str) -> None:
+        """Show an inline warning and focus the manual input when native picker fails."""
+        if not self.is_mounted:
+            return
+        cfg = _BROWSE_PATH_CONFIGS.get(btn_id)
+        if cfg is None:
+            return
+        msg = (
+            f"Native picker unavailable ({reason}); "
+            f"enter {cfg['item_label']} path manually."
+        )
+        with contextlib.suppress(NoMatches, LookupError, AttributeError):
+            self._set_validation_label(cfg["label_id"], msg, level="warn")
+            self.query_one(cfg["input_id"], Input).focus()
+        self.announce(msg, priority="assertive")
 
     @on(Checkbox.Changed, "#chk-prefetch-without-runtime")
     def _on_prefetch_toggled(self, _event: Checkbox.Changed) -> None:
@@ -1018,6 +1245,8 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     def _snapshot_widget_value(self, selector: str) -> Any:
         """Read a normalized snapshot value for a tracked persisted control."""
         widget = self.query_one(selector)
+        if isinstance(widget, Switch):
+            return bool(widget.value)
         if isinstance(widget, Select):
             raw = widget.value
             return "" if (raw is Select.BLANK or raw is None) else str(raw)
@@ -1061,17 +1290,20 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
     @on(Input.Submitted, "#input-easyocr-dir")
     @on(Input.Submitted, "#input-whisper-cmd")
     @on(Input.Submitted, "#input-ffmpeg-path")
-    @on(Button.Pressed, "#btn-save-paths")
-    def action_save_model_paths(self) -> None:
-        """Validate, persist, and refresh local GGUF, EasyOCR, Whisper, and FFmpeg paths."""
-        self._save_model_paths()
+    @on(Input.Submitted, "#input-model-url")
+    @on(Input.Submitted, "#input-trusted-hosts")
+    @on(Input.Submitted, "#input-advisory-endpoint")
+    @on(Input.Submitted, "#input-proxy")
+    @on(Button.Pressed, "#btn-save-settings")
+    def action_save_all_settings(self) -> None:
+        """Validate and persist local model paths, provisioning fields, and staged AI consent."""
+        self._save_all_settings()
 
-    def _save_model_paths(self) -> bool:
-        """Validate, persist, and refresh local GGUF, EasyOCR, Whisper, and FFmpeg paths."""
+    def _validate_model_paths(self) -> tuple[dict[str, str], list[str]]:
+        """Validate local GGUF, EasyOCR, Whisper, and FFmpeg path inputs and update inline labels."""
         from pydantic import ValidationError
 
         from app.config import Settings
-        from app.ui.notifications import notify
 
         field_specs = (
             ("GENERATIVE_MODEL_PATH", "#input-gguf-path", "#lbl-gguf-validation"),
@@ -1098,81 +1330,20 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 )
                 errors.append(f"{field_name}: {err_msg}")
 
-        if errors:
-            summary = f"Invalid model path setting(s): {'; '.join(errors)}"
-            notify(summary, type="error")
-            self.announce(summary, priority="assertive")
-            return False
+        return validated, errors
 
-        changed_path_fields: set[str] = set()
-        if self.settings is not None:
-            for field_name, cleaned_val in validated.items():
-                prior_val = getattr(self.settings, field_name, None)
-                prior_str = (
-                    str(prior_val or "")
-                    if not isinstance(prior_val, list)
-                    else str(prior_val)
-                )
-                if prior_str != cleaned_val:
-                    changed_path_fields.add(field_name)
-                setattr(self.settings, field_name, cleaned_val)
-            self._persist_settings_now()
-        else:
-            changed_path_fields.update(k for k, v in validated.items() if v)
-
-        if changed_path_fields:
-            self._runtime_config_changed = True
-            self._changed_fields.update(changed_path_fields)
-            from app.core.model_registry import SharedModelRegistry
-
-            registry = SharedModelRegistry.get_instance()
-            if "EASYOCR_MODEL_DIR" in changed_path_fields:
-                registry.clear_cached_settings()
-                registry.unload_model("easyocr")
-            if "GENERATIVE_MODEL_PATH" in changed_path_fields:
-                registry.clear_cached_settings()
-                registry.unload_model("generative_naming")
-
-        self._refresh_ui_state(force=True, post_save_validated=validated)
-        self._refresh_app_status()
-
-        if self._baseline_snapshot:
-            self._baseline_snapshot.update(
-                self._capture_config_snapshot(tuple(_PATH_FIELD_SELECTORS.keys()))
-            )
-
-        msg = "Saved local model path settings."
-        notify(msg, type="info")
-        self.announce(msg, priority="polite")
-        return True
-
-    @on(Input.Submitted, "#input-model-url")
-    @on(Input.Submitted, "#input-trusted-hosts")
-    @on(Input.Submitted, "#input-advisory-endpoint")
-    @on(Input.Submitted, "#input-proxy")
-    @on(Button.Pressed, "#btn-save-provisioning")
-    def action_save_provisioning_settings(self) -> None:
-        """Validate, persist, and apply mirror, advisory, proxy, and model URL settings."""
-        self._apply_provisioning_settings(announce_success=True)
-
-    def _apply_provisioning_settings(
-        self, *, announce_success: bool = False
-    ) -> tuple[str, str] | None:
-        """Validate, persist, and apply mirror, advisory, proxy, and model URL controls."""
+    def _validate_provisioning_settings(self) -> tuple[dict[str, Any], list[str]]:
+        """Validate mirror URL, trusted hosts, advisory endpoint, policy, and proxy inputs."""
         from app.core.downloader import (
             DEFAULT_MODEL_URL,
             DownloadError,
-            DownloadManager,
             _validate_url,
         )
         from app.core.exceptions import ModelVerificationError
         from app.core.security_advisory import (
             DEFAULT_ADVISORY_ENDPOINT,
-            SecurityAdvisoryClient,
             _validate_advisory_url,
         )
-        from app.core.text_utils import redact_proxy_url, sanitize_secret_patterns
-        from app.ui.notifications import notify
 
         self._set_validation_label("#lbl-provisioning-status", "", level="ok")
 
@@ -1251,15 +1422,6 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             )
             errors.append(f"PROXY: {err_msg}")
 
-        if errors:
-            summary = f"Invalid provisioning setting(s): {'; '.join(errors)}"
-            self._set_validation_label(
-                "#lbl-provisioning-status", summary, level="error"
-            )
-            notify(summary, type="error")
-            self.announce(summary, priority="assertive")
-            return None
-
         new_values: dict[str, Any] = {
             "MODEL_URL": model_url,
             "TRUSTED_MODEL_HOSTS": trusted_hosts,
@@ -1267,6 +1429,20 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             "SECURITY_ADVISORY_FALLBACK_POLICY": policy_val,
             "PROXY": proxy_val,
         }
+        return new_values, errors
+
+    def _persist_provisioning_values(
+        self,
+        new_values: dict[str, Any],
+        *,
+        announce_success: bool = False,
+    ) -> tuple[str, str] | None:
+        """Persist already-validated provisioning values with rollback on save error."""
+        from app.core.downloader import DownloadManager
+        from app.core.security_advisory import SecurityAdvisoryClient
+        from app.core.text_utils import redact_proxy_url, sanitize_secret_patterns
+        from app.ui.notifications import notify
+
         changed_provisioning_fields: set[str] = set()
         prior_values: dict[str, Any] = {}
 
@@ -1317,6 +1493,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         dm = DownloadManager.get_instance()
         if self.settings is not None:
             dm._settings = self.settings
+        proxy_val = str(new_values["PROXY"])
         dm.update_proxy(proxy_val)
 
         if self._baseline_snapshot:
@@ -1332,7 +1509,99 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             notify(msg, type="info")
             self.announce(msg, priority="polite")
 
-        return model_url, proxy_val
+        return str(new_values["MODEL_URL"]), proxy_val
+
+    def _apply_provisioning_settings(
+        self, *, announce_success: bool = False
+    ) -> tuple[str, str] | None:
+        """Validate, persist, and apply mirror, advisory, proxy, and model URL controls."""
+        from app.ui.notifications import notify
+
+        new_values, errors = self._validate_provisioning_settings()
+        if errors:
+            summary = f"Invalid provisioning setting(s): {'; '.join(errors)}"
+            self._set_validation_label(
+                "#lbl-provisioning-status", summary, level="error"
+            )
+            notify(summary, type="error")
+            self.announce(summary, priority="assertive")
+            return None
+        return self._persist_provisioning_values(
+            new_values, announce_success=announce_success
+        )
+
+    def _save_all_settings(self) -> bool:
+        """Validate and persist local paths, provisioning settings, and staged AI consent together."""
+        from app.ui.notifications import notify
+
+        validated_paths, path_errors = self._validate_model_paths()
+        provisioning_values, provisioning_errors = (
+            self._validate_provisioning_settings()
+        )
+
+        if provisioning_errors:
+            prov_summary = (
+                f"Invalid provisioning setting(s): {'; '.join(provisioning_errors)}"
+            )
+            self._set_validation_label(
+                "#lbl-provisioning-status", prov_summary, level="error"
+            )
+
+        all_errors = [*path_errors, *provisioning_errors]
+        if all_errors:
+            summary = f"Invalid model manager setting(s): {'; '.join(all_errors)}"
+            notify(summary, type="error")
+            self.announce(summary, priority="assertive")
+            return False
+
+        persisted_prov = self._persist_provisioning_values(
+            provisioning_values, announce_success=False
+        )
+        if persisted_prov is None:
+            return False
+
+        changed_path_fields: set[str] = set()
+        if self.settings is not None:
+            for field_name, cleaned_val in validated_paths.items():
+                prior_val = getattr(self.settings, field_name, None)
+                prior_str = (
+                    str(prior_val or "")
+                    if not isinstance(prior_val, list)
+                    else str(prior_val)
+                )
+                if prior_str != cleaned_val:
+                    changed_path_fields.add(field_name)
+                setattr(self.settings, field_name, cleaned_val)
+            self._persist_settings_now()
+        else:
+            changed_path_fields.update(k for k, v in validated_paths.items() if v)
+
+        if changed_path_fields:
+            self._runtime_config_changed = True
+            self._changed_fields.update(changed_path_fields)
+            from app.core.model_registry import SharedModelRegistry
+
+            registry = SharedModelRegistry.get_instance()
+            if "EASYOCR_MODEL_DIR" in changed_path_fields:
+                registry.clear_cached_settings()
+                registry.unload_model("easyocr")
+            if "GENERATIVE_MODEL_PATH" in changed_path_fields:
+                registry.clear_cached_settings()
+                registry.unload_model("generative_naming")
+
+        self._commit_staged_ai_consent()
+
+        self._refresh_ui_state(force=True, post_save_validated=validated_paths)
+        self._refresh_app_status()
+
+        if self._baseline_snapshot:
+            self._baseline_snapshot.update(self._capture_config_snapshot())
+
+        msg = "Saved model manager settings."
+        self._set_validation_label("#lbl-provisioning-status", msg, level="ok")
+        notify(msg, type="info")
+        self.announce(msg, priority="polite")
+        return True
 
     def _apply_post_save_path_validation_labels(
         self,
@@ -1816,11 +2085,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         """Verify AI consent and ONNX runtime (or explicit prefetch override) before downloading."""
         from app.core.downloader import is_onnxruntime_available
 
-        consent_granted = (
-            getattr(self.settings, "AI_CONSENT_GRANTED", None) is True
-            if self.settings is not None
-            else bool(self.query_one("#switch-ai-consent", Switch).value)
-        )
+        consent_granted = bool(self.query_one("#switch-ai-consent", Switch).value)
         if not consent_granted:
             return (
                 False,
@@ -1837,6 +2102,9 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 "'smart-autosorter[ml]' (uv sync --extra ml) or check 'Prefetch ONNX weights "
                 "without onnxruntime' to pre-stage weights.",
             )
+        if self._commit_staged_ai_consent():
+            self._refresh_ui_state(force=True)
+            self._refresh_app_status()
         return True, ""
 
     @on(Button.Pressed, "#btn-start")
@@ -1913,6 +2181,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 f"Download error: {e}", priority="assertive", help_url=self.HELP_URL
             )
 
+    @on(Input.Submitted, "#input-offline-zip")
     @on(Button.Pressed, "#btn-hydrate")
     def action_hydrate_offline_zip(self) -> None:
         """Hydrate verified ONNX weights from an offline bundle or sidecar zip archive."""
@@ -2087,19 +2356,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self._dismiss_modal()
                 return
             if decision == "save":
-                paths_dirty = self._has_unsaved_changes(
-                    tuple(_PATH_FIELD_SELECTORS.keys())
-                )
-                provisioning_dirty = self._has_unsaved_changes(
-                    tuple(_PROVISIONING_FIELD_SELECTORS.keys())
-                )
-                paths_ok = self._save_model_paths() if paths_dirty else True
-                provisioning_ok = (
-                    self._apply_provisioning_settings(announce_success=True) is not None
-                    if provisioning_dirty
-                    else True
-                )
-                if paths_ok and provisioning_ok:
+                if self._save_all_settings():
                     self._dismiss_modal()
                 return
             if hasattr(self, "announce"):

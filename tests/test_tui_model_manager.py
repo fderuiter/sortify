@@ -424,6 +424,8 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
     temp_workspace, monkeypatch
 ):
     """Verify ModelManagerModal shows ml install hint when onnxruntime is absent and wraps all 5 buttons inside the modal border on 80x24 terminals."""
+    from textual.widgets import Button
+
     app_dir = os.path.join(temp_workspace, "autosorter_app")
     monkeypatch.setenv("AUTOSORTER_APP_DIR", app_dir)
 
@@ -456,6 +458,7 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
                     "#btn-cancel-dl",
                     "#btn-retry",
                     "#btn-delete",
+                    "#btn-save-settings",
                     "#btn-close",
                 ):
                     btn = modal.query_one(btn_id)
@@ -473,6 +476,10 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
                     assert btn_region.bottom <= box_region.bottom, (
                         f"{btn_id} bottom {btn_region.bottom} overflows modal {box_region.bottom}"
                     )
+                assert (
+                    str(modal.query_one("#btn-cancel-dl", Button).label)
+                    == "Stop Download"
+                )
 
                 # Populate verified weights without onnxruntime -> literal ([AI: Fallback]) suffix renders intact
                 import hashlib
@@ -577,7 +584,7 @@ def test_model_manager_save_provisioning_persists_all_fields_without_download(
             app.push_screen(modal, dismissed_results.append)
             await pilot.pause(0.1)
 
-            btn_save = modal.query_one("#btn-save-provisioning", Button)
+            btn_save = modal.query_one("#btn-save-settings", Button)
             assert btn_save.display is True
 
             modal.query_one("#input-model-url", Input).value = mirror_url
@@ -589,7 +596,7 @@ def test_model_manager_save_provisioning_persists_all_fields_without_download(
             modal.query_one("#input-proxy", Input).value = proxy_url
 
             with patch.object(DownloadManager, "start_download") as mock_start:
-                modal.action_save_provisioning_settings()
+                modal.action_save_all_settings()
                 await pilot.pause(0.05)
 
                 mock_start.assert_not_called()
@@ -741,7 +748,7 @@ def test_model_manager_provisioning_validation_rejects_invalid_and_redacts_proxy
                     (msg, type)
                 ),
             ):
-                modal.action_save_provisioning_settings()
+                modal.action_save_all_settings()
                 await pilot.pause(0.05)
 
             assert modal.query_one("#lbl-trusted-hosts-validation", Label).display
@@ -816,7 +823,7 @@ def test_model_manager_provisioning_save_oserror_reports_failure(tmp_path) -> No
                     ),
                 ),
             ):
-                modal.action_save_provisioning_settings()
+                modal.action_save_all_settings()
                 await pilot.pause(0.05)
 
             assert isinstance(app.screen, ModelManagerModal)
@@ -1033,8 +1040,8 @@ def test_unsaved_model_manager_modal_accessibility_audit() -> None:
 def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
     tmp_path,
 ) -> None:
-    """Clean close and edits to excluded controls dismiss directly without prompting."""
-    from textual.widgets import Button, Checkbox, Switch
+    """Clean close and edits to excluded ephemeral controls dismiss directly without prompting."""
+    from textual.widgets import Button, Checkbox
 
     from app.ui.modals.models import UnsavedModelManagerModal
 
@@ -1053,7 +1060,7 @@ def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
             # 1) Clean close via Escape
             app.action_open_model_manager()
             modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
-            assert len(modal._baseline_snapshot) == 9
+            assert len(modal._baseline_snapshot) == 10
             assert modal._has_unsaved_changes() is False
 
             await pilot.press("escape")
@@ -1064,7 +1071,7 @@ def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
             assert not isinstance(app.screen, ModelManagerModal)
             assert not isinstance(app.screen, UnsavedModelManagerModal)
 
-            # 2) Excluded controls (#switch-ai-consent, #chk-prefetch-without-runtime, #input-offline-zip)
+            # 2) Excluded ephemeral controls (#chk-prefetch-without-runtime, #input-offline-zip)
             dismissed: list[object] = []
             app.push_screen(
                 ModelManagerModal(settings),
@@ -1072,7 +1079,6 @@ def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
             )
             modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
 
-            modal.query_one("#switch-ai-consent", Switch).value = True
             modal.query_one("#chk-prefetch-without-runtime", Checkbox).value = True
             modal.query_one("#input-offline-zip", Input).value = str(
                 tmp_path / "offline_bundle.zip"
@@ -1087,15 +1093,15 @@ def test_model_manager_clean_close_skips_prompt_and_excludes_ephemeral_controls(
                     break
             assert not isinstance(app.screen, ModelManagerModal)
             assert not isinstance(app.screen, UnsavedModelManagerModal)
-            assert dismissed == [{"changed": True, "fields": ["AI_CONSENT_GRANTED"]}]
+            assert dismissed == [{"changed": False, "fields": []}]
 
     asyncio.run(_test())
 
 
-def test_model_manager_dirty_close_prompts_keep_editing_and_discard_preserves_consent(
+def test_model_manager_dirty_close_prompts_keep_editing_and_discard_reverts_staged_consent(
     tmp_path,
 ) -> None:
-    """Dirty close prompts on Escape/#btn-close; Keep Editing preserves edits; Discard preserves AI_CONSENT_GRANTED."""
+    """Dirty close prompts on Escape/#btn-close; Keep Editing preserves edits; Discard leaves staged AI consent unchanged."""
     from textual.widgets import Button, Switch
 
     from app.ui.modals.models import UnsavedModelManagerModal
@@ -1119,10 +1125,11 @@ def test_model_manager_dirty_close_prompts_keep_editing_and_discard_preserves_co
             )
             modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
 
-            # Toggle AI consent (persisted immediately), then make an unsaved path edit
+            # Toggle AI consent (staged in memory, NOT persisted yet) and edit a path
             modal.query_one("#switch-ai-consent", Switch).value = True
             await pilot.pause(0.05)
-            assert settings.AI_CONSENT_GRANTED is True
+            assert settings.AI_CONSENT_GRANTED is False
+            assert modal._has_unsaved_changes() is True
 
             unsaved_gguf = str(tmp_path / "unsaved.gguf")
             modal.query_one("#input-gguf-path", Input).value = unsaved_gguf
@@ -1137,6 +1144,7 @@ def test_model_manager_dirty_close_prompts_keep_editing_and_discard_preserves_co
             confirm.query_one("#btn-keep-editing", Button).press()
             modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
             assert modal.query_one("#input-gguf-path", Input).value == unsaved_gguf
+            assert modal.query_one("#switch-ai-consent", Switch).value is True
             assert dismissed == []
 
             # Pressing Escape on UnsavedModelManagerModal also keeps editing
@@ -1146,7 +1154,7 @@ def test_model_manager_dirty_close_prompts_keep_editing_and_discard_preserves_co
             modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
             assert modal.query_one("#input-gguf-path", Input).value == unsaved_gguf
 
-            # Clicking #btn-close opens prompt; Discard Changes dismisses while keeping AI_CONSENT_GRANTED
+            # Clicking #btn-close opens prompt; Discard Changes leaves AI_CONSENT_GRANTED and paths unchanged
             modal.query_one("#btn-close", Button).press()
             confirm = await _wait_for_screen_type(app, pilot, UnsavedModelManagerModal)
             confirm.query_one("#btn-discard-changes", Button).press()
@@ -1157,7 +1165,8 @@ def test_model_manager_dirty_close_prompts_keep_editing_and_discard_preserves_co
 
             assert not isinstance(app.screen, ModelManagerModal)
             assert not isinstance(app.screen, UnsavedModelManagerModal)
-            assert dismissed == [{"changed": True, "fields": ["AI_CONSENT_GRANTED"]}]
+            assert dismissed == [{"changed": False, "fields": []}]
+            assert settings.AI_CONSENT_GRANTED is False
             assert settings.GENERATIVE_MODEL_PATH == ""
 
     asyncio.run(_test())
@@ -1387,5 +1396,208 @@ def test_unsaved_settings_modal_copy_clarifies_saved_model_manager_changes(
             assert (
                 "Saved changes made in Model Manager are already applied." in info_text
             )
+
+    asyncio.run(_test())
+
+
+def test_model_manager_ctrl_s_saves_paths_provisioning_and_staged_consent(
+    tmp_path,
+) -> None:
+    """Pressing Ctrl+S validates and persists local paths, provisioning settings, and staged AI consent together."""
+    from textual.widgets import Select, Switch
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    gguf_file = tmp_path / "model.gguf"
+    gguf_file.write_bytes(b"GGUF")
+    mirror_url = "https://models.corp.internal/onnx/model.onnx"
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = False
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.action_open_model_manager()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            modal.query_one("#switch-ai-consent", Switch).value = True
+            modal.query_one("#input-gguf-path", Input).value = str(gguf_file)
+            modal.query_one(
+                "#input-trusted-hosts", Input
+            ).value = "models.corp.internal"
+            modal.query_one("#input-model-url", Input).value = mirror_url
+            modal.query_one("#select-advisory-policy", Select).value = "permissive"
+            await pilot.pause(0.05)
+
+            assert settings.AI_CONSENT_GRANTED is False
+            assert modal._has_unsaved_changes() is True
+
+            await pilot.press("ctrl+s")
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
+
+            assert modal._has_unsaved_changes() is False
+            assert settings.AI_CONSENT_GRANTED is True
+            assert settings.GENERATIVE_MODEL_PATH == str(gguf_file)
+            assert settings.MODEL_URL == mirror_url
+            assert settings.TRUSTED_MODEL_HOSTS == ["models.corp.internal"]
+            assert settings.SECURITY_ADVISORY_FALLBACK_POLICY == "permissive"
+
+            reloaded = AppSettings(filepath=settings_path)
+            assert reloaded.AI_CONSENT_GRANTED is True
+            assert reloaded.GENERATIVE_MODEL_PATH == str(gguf_file)
+            assert reloaded.MODEL_URL == mirror_url
+
+    asyncio.run(_test())
+
+
+def test_model_manager_browse_buttons_populate_inputs_and_fallback_on_error(
+    tmp_path,
+) -> None:
+    """Native Browse buttons populate all 5 local path inputs and fall back to manual input on NativeDialogError."""
+    from textual.widgets import Button
+
+    from app.core.native_dialog import NativeDialogError
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    chosen_gguf = str(tmp_path / "picked.gguf")
+    chosen_ocr = str(tmp_path / "picked_ocr_dir")
+    chosen_whisper = str(tmp_path / "bin" / "whisper")
+    chosen_ffmpeg = str(tmp_path / "bin" / "ffmpeg")
+    chosen_zip = str(tmp_path / "offline_bundle.zip")
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.action_open_model_manager()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            # 1) Directory picker for EasyOCR
+            with patch(
+                "app.core.native_dialog.select_native_directory",
+                return_value=chosen_ocr,
+            ) as mock_dir:
+                modal.query_one("#btn-browse-easyocr", Button).press()
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+                mock_dir.assert_called_once()
+                assert modal.query_one("#input-easyocr-dir", Input).value == chosen_ocr
+
+            # 2) File pickers for GGUF, Whisper, FFmpeg, and Offline Zip with expected extensions
+            file_cases = (
+                ("#btn-browse-gguf", "#input-gguf-path", chosen_gguf, (".gguf",)),
+                ("#btn-browse-whisper", "#input-whisper-cmd", chosen_whisper, ()),
+                ("#btn-browse-ffmpeg", "#input-ffmpeg-path", chosen_ffmpeg, ()),
+                (
+                    "#btn-browse-offline-zip",
+                    "#input-offline-zip",
+                    chosen_zip,
+                    (".zip",),
+                ),
+            )
+            for btn_id, inp_id, picked_path, expected_exts in file_cases:
+                with patch(
+                    "app.core.native_dialog.select_native_file",
+                    return_value=picked_path,
+                ) as mock_file:
+                    modal.query_one(btn_id, Button).press()
+                    await app.workers.wait_for_complete()
+                    await pilot.pause(0.05)
+                    mock_file.assert_called_once()
+                    assert mock_file.call_args.kwargs["extensions"] == expected_exts
+                    assert modal.query_one(inp_id, Input).value == picked_path
+
+            # 3) NativeDialogError shows inline warning and focuses manual input without crashing
+            with patch(
+                "app.core.native_dialog.select_native_file",
+                side_effect=NativeDialogError("No display"),
+            ):
+                modal.query_one("#btn-browse-offline-zip", Button).press()
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+                lbl_warn = modal.query_one("#lbl-offline-zip-validation", Label)
+                assert lbl_warn.display is True
+                assert "no display" in str(lbl_warn.content).lower()
+                assert modal.focused is modal.query_one("#input-offline-zip", Input)
+
+    asyncio.run(_test())
+
+
+def test_model_manager_offline_zip_enter_submits_hydration(tmp_path) -> None:
+    """Pressing Enter inside #input-offline-zip triggers offline zip hydration."""
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    zip_path = str(tmp_path / "offline_bundle.zip")
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.action_open_model_manager()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            inp_zip = modal.query_one("#input-offline-zip", Input)
+            inp_zip.value = zip_path
+            inp_zip.focus()
+            await pilot.pause(0.05)
+
+            with patch(
+                "app.core.offline_loader.OfflineModelLoader.hydrate_sidecar_models",
+                return_value=True,
+            ) as mock_hydrate:
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
+                mock_hydrate.assert_called_once()
+                assert mock_hydrate.call_args.kwargs["sidecar_zip_path"] == zip_path
+
+    asyncio.run(_test())
+
+
+def test_model_manager_retry_download_commits_staged_ai_consent(tmp_path) -> None:
+    """Clicking Retry Download after toggling AI consent on commits staged consent before downloading."""
+    from textual.widgets import Checkbox, Switch
+
+    settings_path = str(tmp_path / "settings.json")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=settings_path)
+        settings.AI_CONSENT_GRANTED = False
+        app = AutoSorterTUI(
+            settings=settings, base_dir=str(workspace), skip_wizard=True
+        )
+
+        async with app.run_test(size=(100, 36)) as pilot:
+            app.action_open_model_manager()
+            modal = await _wait_for_screen_type(app, pilot, ModelManagerModal)
+
+            modal.query_one("#switch-ai-consent", Switch).value = True
+            modal.query_one("#chk-prefetch-without-runtime", Checkbox).value = True
+            await pilot.pause(0.05)
+            assert settings.AI_CONSENT_GRANTED is False
+
+            with patch.object(DownloadManager, "start_download") as mock_start:
+                modal.action_retry_download()
+                await pilot.pause(0.05)
+                mock_start.assert_called_once()
+                assert settings.AI_CONSENT_GRANTED is True
+                assert AppSettings(filepath=settings_path).AI_CONSENT_GRANTED is True
 
     asyncio.run(_test())
