@@ -32,25 +32,38 @@ def quarantine_scan_hook(
             )
 
 
+def _load_clinical_strategy(mode: str) -> Any:
+    """Lazily import and instantiate a ClinicalTMFStrategy for the requested mode."""
+    from app.plugins.clinical_compliance.clinical_strategy import (
+        ClinicalTMFStrategy,
+    )
+
+    return ClinicalTMFStrategy(mode=mode)
+
+
+def _load_cro_forensic_modal() -> Any:
+    """Lazily import the CROForensicModal TUI screen class."""
+    from app.plugins.clinical_compliance.tui_views import CROForensicModal
+
+    return CROForensicModal
+
+
 def register_plugin(registry: Any) -> None:
     """Register clinical compliance plugin hooks, strategies, and UI components with PluginRegistry."""
+    from app.core.plugin_registry import _LazyPluginFactory
+
     # 1. Register quarantine lifecycle scan hook
     registry.register_quarantine_scan_hook(quarantine_scan_hook)
 
-    # 2. Register clustering strategies
-    try:
-        from app.plugins.clinical_compliance.clinical_strategy import (
-            ClinicalTMFStrategy,
-        )
-
-        registry.register_clustering_strategy(
-            "clinical_tmf", ClinicalTMFStrategy(mode="tmf")
-        )
-        registry.register_clustering_strategy(
-            "clinical_isf", ClinicalTMFStrategy(mode="isf")
-        )
-    except Exception as e:
-        logger.exception(f"Failed registering clinical clustering strategies: {e}")
+    # 2. Register clustering strategies lazily to avoid importing heavy analyzer modules at plugin load
+    registry.register_clustering_strategy(
+        "clinical_tmf",
+        _LazyPluginFactory(lambda: _load_clinical_strategy("tmf")),
+    )
+    registry.register_clustering_strategy(
+        "clinical_isf",
+        _LazyPluginFactory(lambda: _load_clinical_strategy("isf")),
+    )
 
     # 3. Register TUI strategy dropdown options
     registry.register_tui_strategy_options(
@@ -60,13 +73,11 @@ def register_plugin(registry: Any) -> None:
         ]
     )
 
-    # 4. Register TUI modal views
-    try:
-        from app.plugins.clinical_compliance.tui_views import CROForensicModal
-
-        registry.register_tui_view("cro_forensic", CROForensicModal)
-    except Exception as e:
-        logger.exception(f"Failed registering clinical TUI views: {e}")
+    # 4. Register TUI modal views lazily
+    registry.register_tui_view(
+        "cro_forensic",
+        _LazyPluginFactory(_load_cro_forensic_modal),
+    )
 
     # 5. Register TUI settings switches
     registry.register_tui_switch(
