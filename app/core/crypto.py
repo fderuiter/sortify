@@ -20,15 +20,17 @@ logger = logging.getLogger(__name__)
 _key_mgmt_lock = threading.RLock()
 _audit_thread_local = threading.local()
 
+_KeyringToken = tuple[int, int, int, int, str, str, bool]
+
 _KEYRING_PROBE_TIMEOUT_SECONDS = 2.0
 _keyring_probe_lock = threading.RLock()
-_keyring_probe_token: tuple[int, int, int, int, str] | None = None
+_keyring_probe_token: _KeyringToken | None = None
 _keyring_read_available: bool | None = None
 _keyring_write_available: bool | None = None
 
 _session_crypto_cache_lock = threading.RLock()
 _session_crypto_cache: dict[tuple[str, str], "SessionCrypto"] = {}
-_session_crypto_cache_token: tuple[int, int, int, int, str] | None = None
+_session_crypto_cache_token: _KeyringToken | None = None
 
 _DISABLED_KEYRING_BACKENDS = frozenset(
     {
@@ -46,8 +48,42 @@ def _get_loaded_numpy() -> Any:
     return np_mod
 
 
+def _is_headless_linux_without_keyring() -> bool:
+    """Return True on Linux when neither D-Bus nor a keyringrc.cfg backend config is present."""
+    if not sys.platform.startswith("linux"):
+        return False
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip():
+        return False
+    xdg_runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg_runtime_dir:
+        with contextlib.suppress(OSError):
+            if (Path(xdg_runtime_dir) / "bus").exists():
+                return False
+    config_candidates: list[Path] = []
+    xdg_config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg_config_home:
+        config_candidates.append(
+            Path(xdg_config_home) / "python_keyring" / "keyringrc.cfg"
+        )
+    home_dir = os.environ.get("HOME", "").strip()
+    if home_dir:
+        config_candidates.append(
+            Path(home_dir) / ".config" / "python_keyring" / "keyringrc.cfg"
+        )
+    else:
+        with contextlib.suppress(RuntimeError, OSError):
+            config_candidates.append(
+                Path.home() / ".config" / "python_keyring" / "keyringrc.cfg"
+            )
+    for cfg_path in config_candidates:
+        with contextlib.suppress(OSError):
+            if cfg_path.is_file():
+                return False
+    return True
+
+
 def _get_keyring() -> Any:
-    """Lazily load keyring, short-circuiting fail/null backends when not already loaded."""
+    """Lazily load keyring, short-circuiting disabled or headless Linux environments."""
     if "keyring" in globals():
         return globals()["keyring"]
     loaded = sys.modules.get("keyring")
@@ -55,6 +91,8 @@ def _get_keyring() -> Any:
         return loaded
     backend = os.environ.get("PYTHON_KEYRING_BACKEND", "").strip()
     if backend in _DISABLED_KEYRING_BACKENDS:
+        return None
+    if not backend and _is_headless_linux_without_keyring():
         return None
     import keyring as _keyring
 
@@ -161,12 +199,14 @@ def _norm_cache_path(path: Path | str) -> str:
     return os.path.normcase(str(Path(os.path.abspath(os.fspath(path)))))
 
 
-def _current_keyring_token() -> tuple[int, int, int, int, str]:
+def _current_keyring_token() -> _KeyringToken:
     """Build a token identifying the active keyring callables and backend env."""
     backend_env = os.environ.get("PYTHON_KEYRING_BACKEND", "")
+    dbus_env = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
+    headless_no_keyring = _is_headless_linux_without_keyring()
     kr = _get_keyring()
     if kr is None:
-        return (0, 0, 0, 0, backend_env)
+        return (0, 0, 0, 0, backend_env, dbus_env, headless_no_keyring)
     core_mod = getattr(kr, "core", None)
     backend_obj = getattr(core_mod, "_keyring_backend", None)
     return (
@@ -175,6 +215,8 @@ def _current_keyring_token() -> tuple[int, int, int, int, str]:
         id(getattr(kr, "set_password", None)),
         id(getattr(kr, "delete_password", None)),
         backend_env,
+        dbus_env,
+        headless_no_keyring,
     )
 
 

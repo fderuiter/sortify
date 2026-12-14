@@ -709,3 +709,134 @@ def test_lazy_crypto_attributes_and_sys_modules_keyring_precedence(
     monkeypatch.setenv("AUTOSORTER_APP_DIR", str(tmp_path / "custom_app"))
     assert path_utils.get_app_dir() == (tmp_path / "custom_app").resolve()
     assert app.config._resolve_app_dir is path_utils._resolve_app_dir
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Headless Linux D-Bus short-circuit applies only on Linux",
+)
+def test_cold_db_connection_skips_keyring_on_headless_linux(tmp_path: Path) -> None:
+    """Headless Linux without D-Bus or keyringrc.cfg must not import keyring on cold DB open."""
+    db_path = tmp_path / "headless_cold_open.db"
+    runner = textwrap.dedent(
+        f"""
+        import sys
+        from app.core.db_conn import get_db_connection
+
+        conn = get_db_connection({str(db_path)!r})
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+        assert "keyring" not in sys.modules, "Unexpected keyring import on headless Linux"
+        """
+    )
+
+    env = dict(os.environ)
+    env.pop("PYTHON_KEYRING_BACKEND", None)
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    env["XDG_RUNTIME_DIR"] = str(tmp_path / "empty_runtime")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "empty_xdg_config")
+    env["HOME"] = str(tmp_path / "empty_home")
+    env["AUTOSORTER_APP_DIR"] = str(tmp_path / "app_state")
+    env["SORTIFY_KEYS_DIR"] = str(tmp_path / "app_keys")
+    existing_py_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{existing_py_path}"
+        if existing_py_path
+        else str(REPO_ROOT)
+    )
+
+    proc = subprocess.run(
+        [sys.executable, "-c", runner],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, (
+        f"Headless Linux cold DB open failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+
+
+def test_headless_linux_get_keyring_loads_when_dbus_or_keyringrc_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_get_keyring() short-circuits only when D-Bus and keyringrc.cfg are absent, and token tracks state."""
+    import builtins
+    import types
+    from typing import Any
+
+    from app.core import crypto as crypto_mod
+
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir()
+    xdg_config_dir = tmp_path / "xdg_config"
+    xdg_config_dir.mkdir()
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("PYTHON_KEYRING_BACKEND", raising=False)
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config_dir))
+    monkeypatch.setenv("HOME", str(home_dir))
+
+    fake_keyring = types.SimpleNamespace(
+        core=types.SimpleNamespace(_keyring_backend=object()),
+        get_password=lambda *_a: None,
+        set_password=lambda *_a: None,
+        delete_password=lambda *_a: None,
+    )
+    real_import = builtins.__import__
+    import_attempts: list[str] = []
+
+    def tracking_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "keyring":
+            import_attempts.append(name)
+            return fake_keyring
+        return real_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.delitem(sys.modules, "keyring", raising=False)
+        mp.setattr(builtins, "__import__", tracking_import)
+
+        # 1. Headless Linux without D-Bus or keyringrc.cfg skips importing keyring
+        assert crypto_mod._get_keyring() is None
+        assert import_attempts == []
+        headless_token = crypto_mod._current_keyring_token()
+
+        # 2. Setting DBUS_SESSION_BUS_ADDRESS loads keyring and invalidates token
+        mp.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/fake-dbus")
+        assert crypto_mod._get_keyring() is fake_keyring
+        assert import_attempts == ["keyring"]
+        assert crypto_mod._current_keyring_token() != headless_token
+        mp.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        import_attempts.clear()
+
+        # 3. Presence of $XDG_RUNTIME_DIR/bus loads keyring and invalidates token
+        bus_path = runtime_dir / "bus"
+        bus_path.write_text("", encoding="utf-8")
+        assert crypto_mod._get_keyring() is fake_keyring
+        assert import_attempts == ["keyring"]
+        assert crypto_mod._current_keyring_token() != headless_token
+        bus_path.unlink()
+        import_attempts.clear()
+
+        # 4. Presence of $XDG_CONFIG_HOME/python_keyring/keyringrc.cfg loads keyring
+        xdg_cfg = xdg_config_dir / "python_keyring" / "keyringrc.cfg"
+        xdg_cfg.parent.mkdir(parents=True, exist_ok=True)
+        xdg_cfg.write_text("[backend]\n", encoding="utf-8")
+        assert crypto_mod._get_keyring() is fake_keyring
+        assert import_attempts == ["keyring"]
+        assert crypto_mod._current_keyring_token() != headless_token
+        xdg_cfg.unlink()
+        import_attempts.clear()
+
+        # 5. Presence of ~/.config/python_keyring/keyringrc.cfg loads keyring
+        home_cfg = home_dir / ".config" / "python_keyring" / "keyringrc.cfg"
+        home_cfg.parent.mkdir(parents=True, exist_ok=True)
+        home_cfg.write_text("[backend]\n", encoding="utf-8")
+        assert crypto_mod._get_keyring() is fake_keyring
+        assert import_attempts == ["keyring"]
+        assert crypto_mod._current_keyring_token() != headless_token
+        home_cfg.unlink()
