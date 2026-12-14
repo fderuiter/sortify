@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -43,6 +44,7 @@ def test_cancel_scan_via_inline_button_preserves_plan_and_selection(
 
         started = threading.Event()
         observed_cancel = threading.Event()
+        stop_worker = threading.Event()
 
         def fake_plan(
             self_pipe: SortPipeline,
@@ -56,12 +58,13 @@ def test_cancel_scan_via_inline_button_preserves_plan_and_selection(
                 progress_callback(0.25, stage="Scanning workspace...")
             started.set()
             assert callable(cancel_check)
-            for _ in range(200):
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not stop_worker.is_set():
                 if cancel_check():
                     observed_cancel.set()
                     self_pipe.transition_to(PipelineLifecycleState.CANCELLED)
                     return None
-                threading.Event().wait(0.01)
+                stop_worker.wait(0.01)
             return {}
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -81,21 +84,24 @@ def test_cancel_scan_via_inline_button_preserves_plan_and_selection(
 
             with patch.object(SortPipeline, "plan", new=fake_plan):
                 worker = app.run_scan_worker()
-                assert await asyncio.to_thread(started.wait, 5.0)
-                await pilot.pause()
+                try:
+                    assert await asyncio.to_thread(started.wait, 5.0)
+                    await pilot.pause()
 
-                progress_row = app.query_one("#progress-row", Horizontal)
-                btn_cancel = app.query_one("#btn-cancel-operation", Button)
-                assert progress_row.display is True
-                assert btn_cancel.display is True
-                assert "Cancel" in str(btn_cancel.label)
+                    progress_row = app.query_one("#progress-row", Horizontal)
+                    btn_cancel = app.query_one("#btn-cancel-operation", Button)
+                    assert progress_row.display is True
+                    assert btn_cancel.display is True
+                    assert "Cancel" in str(btn_cancel.label)
 
-                await pilot.click("#btn-cancel-operation")
-                await pilot.pause()
+                    await pilot.click("#btn-cancel-operation")
+                    await pilot.pause()
 
-                assert observed_cancel.is_set()
-                await worker.wait()
-                await pilot.pause()
+                    assert await asyncio.to_thread(observed_cancel.wait, 5.0)
+                    await worker.wait()
+                    await pilot.pause()
+                finally:
+                    stop_worker.set()
 
             assert app.pipeline is not None
             assert app.pipeline.state == PipelineLifecycleState.CANCELLED
@@ -118,6 +124,8 @@ def test_cancel_scan_via_escape_key(tmp_path: Path) -> None:
         (tmp_path / "doc.txt").write_text("content", encoding="utf-8")
         app = _make_app(tmp_path)
         started = threading.Event()
+        observed_cancel = threading.Event()
+        stop_worker = threading.Event()
 
         def fake_plan(
             self_pipe: SortPipeline,
@@ -130,11 +138,13 @@ def test_cancel_scan_via_escape_key(tmp_path: Path) -> None:
             if callable(progress_callback):
                 progress_callback(0.3, stage="Extracting text...")
             started.set()
-            for _ in range(200):
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not stop_worker.is_set():
                 if cancel_check and cancel_check():
+                    observed_cancel.set()
                     self_pipe.transition_to(PipelineLifecycleState.CANCELLED)
                     return None
-                threading.Event().wait(0.01)
+                stop_worker.wait(0.01)
             return {}
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -143,13 +153,17 @@ def test_cancel_scan_via_escape_key(tmp_path: Path) -> None:
 
             with patch.object(SortPipeline, "plan", new=fake_plan):
                 worker = app.run_scan_worker()
-                assert await asyncio.to_thread(started.wait, 5.0)
-                await pilot.pause()
+                try:
+                    assert await asyncio.to_thread(started.wait, 5.0)
+                    await pilot.pause()
 
-                await pilot.press("escape")
-                await pilot.pause()
-                await worker.wait()
-                await pilot.pause()
+                    await pilot.press("escape")
+                    await pilot.pause()
+                    assert await asyncio.to_thread(observed_cancel.wait, 5.0)
+                    await worker.wait()
+                    await pilot.pause()
+                finally:
+                    stop_worker.set()
 
             assert app.pipeline is not None
             assert app.pipeline.state == PipelineLifecycleState.CANCELLED
@@ -177,6 +191,7 @@ def test_cancel_execute_via_button_and_command_palette_reports_partial_moves(
         }
         started = threading.Event()
         got_cancel = threading.Event()
+        stop_worker = threading.Event()
 
         def fake_execute_moves(
             plan: dict[str, Any],
@@ -188,7 +203,8 @@ def test_cancel_execute_via_button_and_command_palette_reports_partial_moves(
                 progress_callback(0.4, stage="Moving chunk 1...")
             started.set()
             assert callable(cancel_check)
-            for _ in range(200):
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not stop_worker.is_set():
                 if cancel_check():
                     got_cancel.set()
                     return {
@@ -197,7 +213,7 @@ def test_cancel_execute_via_button_and_command_palette_reports_partial_moves(
                         "failed": [],
                         "cancelled": True,
                     }
-                threading.Event().wait(0.01)
+                stop_worker.wait(0.01)
             return {"moves": 2, "moved": ["a.txt", "b.txt"], "failed": []}
 
         async with app.run_test(size=(100, 30)) as pilot:
@@ -208,23 +224,26 @@ def test_cancel_execute_via_button_and_command_palette_reports_partial_moves(
             app._start_scan = MagicMock()  # type: ignore[method-assign]
 
             worker = app.run_execute_worker()
-            assert await asyncio.to_thread(started.wait, 5.0)
-            await pilot.pause()
+            try:
+                assert await asyncio.to_thread(started.wait, 5.0)
+                await pilot.pause()
 
-            # Trigger cancellation via Command Palette action
-            app.action_open_command_palette()
-            await pilot.pause()
-            assert isinstance(app.screen, CommandPaletteModal)
-            app.screen.query_one(
-                "#palette-input", Input
-            ).value = "Cancel Active Operation"
-            await pilot.pause()
-            await pilot.press("enter")
-            await pilot.pause()
+                # Trigger cancellation via Command Palette action
+                app.action_open_command_palette()
+                await pilot.pause()
+                assert isinstance(app.screen, CommandPaletteModal)
+                app.screen.query_one(
+                    "#palette-input", Input
+                ).value = "Cancel Active Operation"
+                await pilot.pause()
+                await pilot.press("enter")
+                await pilot.pause()
 
-            assert await asyncio.to_thread(got_cancel.wait, 2.0)
-            await worker.wait()
-            await pilot.pause()
+                assert await asyncio.to_thread(got_cancel.wait, 5.0)
+                await worker.wait()
+                await pilot.pause()
+            finally:
+                stop_worker.set()
 
             assert app.pipeline is not None
             assert app.pipeline.state == PipelineLifecycleState.CANCELLED

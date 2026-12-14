@@ -11,9 +11,10 @@ import logging
 import os
 import re
 from collections import Counter
+from pathlib import Path
 
 from app.core.mover import is_subpath_or_equal
-from app.core.path_utils import sanitize_name
+from app.core.path_utils import RunScopedPathResolver, sanitize_name
 
 logger = logging.getLogger(__name__)
 
@@ -467,6 +468,74 @@ class ContextExtractor:
         return selected_terms
 
 
+def _prepare_protected_roots(
+    protected_paths: list | None,
+    resolver: RunScopedPathResolver,
+) -> list[tuple[str | None, str | None, str, str]]:
+    """Pre-normalize and pre-resolve non-empty protected paths once per plan pass."""
+    if not protected_paths:
+        return []
+
+    seen_abs: set[str] = set()
+    resolved_roots: list[tuple[str | None, str | None, str, str]] = []
+    for raw_path in protected_paths:
+        if not raw_path:
+            continue
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            abs_p = os.path.abspath(raw_path)
+            if abs_p in seen_abs:
+                continue
+            seen_abs.add(abs_p)
+            clean_parent = abs_p.replace("\\", "/")
+            fallback_parent = (
+                os.path.abspath(clean_parent).replace("\\", "/").rstrip("/").lower()
+            )
+            fallback_prefix = fallback_parent + "/"
+            s_parent: str | None = None
+            s_parent_prefix: str | None = None
+            with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError):
+                p_parent = resolver.resolve_path(Path(clean_parent), expand_user=True)
+                s_parent = str(p_parent).replace("\\", "/").rstrip("/").lower()
+                s_parent_prefix = s_parent + "/"
+            resolved_roots.append(
+                (s_parent, s_parent_prefix, fallback_parent, fallback_prefix)
+            )
+    return resolved_roots
+
+
+def _is_path_in_protected_roots(
+    abs_candidate: str,
+    resolved_roots: list[tuple[str | None, str | None, str, str]],
+    resolver: RunScopedPathResolver,
+) -> bool:
+    """Resolve a candidate path once and compare it against pre-resolved protected roots."""
+    clean_child = abs_candidate.replace("\\", "/")
+    s_child: str | None = None
+    with contextlib.suppress(OSError, RuntimeError, ValueError, TypeError):
+        p_child = resolver.resolve_path(Path(clean_child), expand_user=True)
+        s_child = str(p_child).replace("\\", "/").rstrip("/").lower()
+
+    fallback_child: str | None = None
+    for s_parent, s_parent_prefix, fallback_parent, fallback_prefix in resolved_roots:
+        if s_child is not None and s_parent is not None and s_parent_prefix is not None:
+            if s_child == s_parent or s_child.startswith(s_parent_prefix):
+                return True
+            continue
+
+        if fallback_child is None:
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                fallback_child = (
+                    os.path.abspath(clean_child).replace("\\", "/").rstrip("/").lower()
+                )
+        if fallback_child is not None and (
+            fallback_child == fallback_parent
+            or fallback_child.startswith(fallback_prefix)
+        ):
+            return True
+
+    return False
+
+
 def is_file_protected_or_locked(
     filepath: str,
     locked_files: dict | None = None,
@@ -480,11 +549,17 @@ def is_file_protected_or_locked(
     # 2. Protected paths check
     if protected_paths:
         abs_fp = os.path.abspath(filepath)
+        resolver = RunScopedPathResolver.current()
+        subpath_check = (
+            resolver.is_subpath_or_equal
+            if resolver is not None
+            else is_subpath_or_equal
+        )
         for p in protected_paths:
             if p:
                 # A path that cannot be resolved protects nothing.
                 with contextlib.suppress(OSError, TypeError, ValueError):
-                    if is_subpath_or_equal(abs_fp, os.path.abspath(p)):
+                    if subpath_check(abs_fp, os.path.abspath(p)):
                         return True
 
     return False
@@ -897,189 +972,242 @@ class FileRenamerEngine:
                 )
             )
 
-        def _process_folder(curr_node: dict, folder_chain: str = "") -> None:
-            if not isinstance(curr_node, dict):
-                return
+        active_resolver = RunScopedPathResolver.current()
+        resolver_cm = (
+            contextlib.nullcontext(active_resolver)
+            if active_resolver is not None
+            else RunScopedPathResolver(base_dir)
+        )
 
-            leaf_cat = (
-                folder_chain.replace("\\", "/").strip("/").split("/")[-1]
-                if folder_chain
-                else "uncategorized"
+        with resolver_cm as path_resolver:
+            resolved_protected_roots = _prepare_protected_roots(
+                protected_paths, path_resolver
             )
-            dest_folder_disk: str | None = None
-            if folder_chain and _is_absolute_path(folder_chain):
-                dest_folder_disk = folder_chain
-            elif base_dir:
-                dest_folder_disk = (
-                    os.path.join(base_dir, folder_chain) if folder_chain else base_dir
-                )
 
-            occupied_lower: set[str] = set()
-            pending_proposals: list[tuple[str, object, str, str, str | None, str]] = []
-            folder_seq = 0
-
-            for k, v in list(curr_node.items()):
-                if not _is_file_leaf(v):
-                    if isinstance(v, dict):
-                        next_chain = f"{folder_chain}/{k}" if folder_chain else k
-                        _process_folder(v, next_chain)
-                    continue
-
-                v_dict = v if isinstance(v, dict) else {}
-                src_root = str(v_dict.get("source_root") or base_dir or "")
-                src_rel = str(v_dict.get("source_path") or k)
-                if "::" in src_rel:
-                    parsed_root, src_rel = src_rel.split("::", 1)
-                    if not v_dict.get("source_root") and parsed_root:
-                        src_root = parsed_root
-
-                abs_candidate = (
-                    os.path.join(src_root, src_rel)
-                    if src_root and not os.path.isabs(src_rel)
-                    else src_rel
-                )
-                orig_basename = os.path.basename(src_rel or k)
-                existing_target = v_dict.get("target_filename")
-
-                is_locked_or_protected = (
-                    is_file_protected_or_locked(k, locked_files, protected_paths)
-                    or is_file_protected_or_locked(
-                        src_rel, locked_files, protected_paths
-                    )
+            def _is_leaf_locked_or_protected(
+                key_str: str,
+                src_rel_str: str,
+                abs_cand_str: str,
+            ) -> bool:
+                if locked_files and (
+                    (key_str in locked_files and locked_files[key_str])
+                    or (src_rel_str in locked_files and locked_files[src_rel_str])
                     or (
-                        bool(abs_candidate)
-                        and is_file_protected_or_locked(
-                            abs_candidate, locked_files, protected_paths
-                        )
-                    )
-                )
-                is_ineligible = (
-                    is_locked_or_protected
-                    or bool(v_dict.get("is_excluded"))
-                    or bool(v_dict.get("is_locked") or v_dict.get("confirmed"))
-                    or v_dict.get("duplicate_action") in ("stage", "trash", "skip")
-                    or v_dict.get("policy_action")
-                    in ("trash", "quarantine", "unarchive")
-                    or (bool(existing_target) and str(existing_target) != orig_basename)
-                )
-                if is_ineligible:
-                    if isinstance(v, dict) and not v.get("keywords"):
-                        in_mem_txt = _lookup_doc_text(
-                            k, src_rel, src_root, abs_candidate
-                        )
-                        if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
-                            in_mem_kw, _ = self._extract_contextual_keywords(
-                                in_mem_txt, stop_words=stop_words
-                            )
-                            if in_mem_kw:
-                                v["keywords"] = in_mem_kw
-                    eff_existing = str(existing_target or os.path.basename(k))
-                    occupied_lower.add(eff_existing.lower())
-                    continue
-
-                if not (
-                    bool(configured_template)
-                    or (
-                        contextual_enabled
-                        and HeuristicEvaluator.is_poorly_named(orig_basename)
+                        bool(abs_cand_str)
+                        and abs_cand_str in locked_files
+                        and locked_files[abs_cand_str]
                     )
                 ):
-                    if isinstance(v, dict) and not v.get("keywords"):
-                        in_mem_txt = _lookup_doc_text(
-                            k, src_rel, src_root, abs_candidate
-                        )
-                        if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
-                            in_mem_kw, _ = self._extract_contextual_keywords(
-                                in_mem_txt, stop_words=stop_words
-                            )
-                            if in_mem_kw:
-                                v["keywords"] = in_mem_kw
-                    eff_existing = str(existing_target or os.path.basename(k))
-                    occupied_lower.add(eff_existing.lower())
-                    continue
+                    return True
 
-                folder_seq += 1
-                doc_text = _lookup_doc_text(k, src_rel, src_root, abs_candidate)
-                f_date = (
-                    str(v_dict.get("file_date"))
-                    if v_dict.get("file_date")
-                    else resolve_disk_file_date(abs_candidate, base_dir=src_root)
-                )
-                proposed_fn, rename_source, extracted_kw = (
-                    self._generate_rename_proposal_with_keywords(
-                        original_filename=orig_basename,
-                        text=doc_text,
-                        stop_words=stop_words,
-                        file_date=f_date,
-                        category=leaf_cat,
-                        seq=folder_seq,
-                        file_path=abs_candidate,
-                        allow_lazy_read=True,
-                        base_dir=src_root or base_dir,
-                    )
-                )
+                if not resolved_protected_roots:
+                    return False
+
+                raw_candidates = [key_str]
+                if src_rel_str != key_str:
+                    raw_candidates.append(src_rel_str)
                 if (
-                    not extracted_kw
-                    and doc_text
-                    and not doc_text.startswith("[STATUS:")
+                    abs_cand_str
+                    and abs_cand_str != key_str
+                    and abs_cand_str != src_rel_str
                 ):
-                    extracted_kw, _ = self._extract_contextual_keywords(
-                        doc_text, stop_words=stop_words
+                    raw_candidates.append(abs_cand_str)
+
+                seen_abs_candidates: set[str] = set()
+                for cand in raw_candidates:
+                    with contextlib.suppress(OSError, TypeError, ValueError):
+                        abs_cand = os.path.abspath(cand)
+                        if abs_cand in seen_abs_candidates:
+                            continue
+                        seen_abs_candidates.add(abs_cand)
+                        if _is_path_in_protected_roots(
+                            abs_cand, resolved_protected_roots, path_resolver
+                        ):
+                            return True
+
+                return False
+
+            def _process_folder(curr_node: dict, folder_chain: str = "") -> None:
+                if not isinstance(curr_node, dict):
+                    return
+
+                leaf_cat = (
+                    folder_chain.replace("\\", "/").strip("/").split("/")[-1]
+                    if folder_chain
+                    else "uncategorized"
+                )
+                dest_folder_disk: str | None = None
+                if folder_chain and _is_absolute_path(folder_chain):
+                    dest_folder_disk = folder_chain
+                elif base_dir:
+                    dest_folder_disk = (
+                        os.path.join(base_dir, folder_chain)
+                        if folder_chain
+                        else base_dir
                     )
-                if extracted_kw and isinstance(v, dict):
-                    v["keywords"] = extracted_kw
-                if proposed_fn and proposed_fn != orig_basename:
-                    pending_proposals.append(
-                        (
-                            k,
-                            v,
-                            abs_candidate,
-                            proposed_fn,
-                            rename_source,
-                            extracted_kw,
+
+                occupied_lower: set[str] = set()
+                pending_proposals: list[
+                    tuple[str, object, str, str, str | None, str]
+                ] = []
+                folder_seq = 0
+
+                for k, v in list(curr_node.items()):
+                    if not _is_file_leaf(v):
+                        if isinstance(v, dict):
+                            next_chain = f"{folder_chain}/{k}" if folder_chain else k
+                            _process_folder(v, next_chain)
+                        continue
+
+                    v_dict = v if isinstance(v, dict) else {}
+                    src_root = str(v_dict.get("source_root") or base_dir or "")
+                    src_rel = str(v_dict.get("source_path") or k)
+                    if "::" in src_rel:
+                        parsed_root, src_rel = src_rel.split("::", 1)
+                        if not v_dict.get("source_root") and parsed_root:
+                            src_root = parsed_root
+
+                    abs_candidate = (
+                        os.path.join(src_root, src_rel)
+                        if src_root and not os.path.isabs(src_rel)
+                        else src_rel
+                    )
+                    orig_basename = os.path.basename(src_rel or k)
+                    existing_target = v_dict.get("target_filename")
+
+                    is_locked_or_protected = _is_leaf_locked_or_protected(
+                        k, src_rel, abs_candidate
+                    )
+                    is_ineligible = (
+                        is_locked_or_protected
+                        or bool(v_dict.get("is_excluded"))
+                        or bool(v_dict.get("is_locked") or v_dict.get("confirmed"))
+                        or v_dict.get("duplicate_action") in ("stage", "trash", "skip")
+                        or v_dict.get("policy_action")
+                        in ("trash", "quarantine", "unarchive")
+                        or (
+                            bool(existing_target)
+                            and str(existing_target) != orig_basename
                         )
                     )
-                else:
-                    occupied_lower.add(os.path.basename(k).lower())
+                    if is_ineligible:
+                        if isinstance(v, dict) and not v.get("keywords"):
+                            in_mem_txt = _lookup_doc_text(
+                                k, src_rel, src_root, abs_candidate
+                            )
+                            if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
+                                in_mem_kw, _ = self._extract_contextual_keywords(
+                                    in_mem_txt, stop_words=stop_words
+                                )
+                                if in_mem_kw:
+                                    v["keywords"] = in_mem_kw
+                        eff_existing = str(existing_target or os.path.basename(k))
+                        occupied_lower.add(eff_existing.lower())
+                        continue
 
-            for (
-                k,
-                v,
-                abs_candidate,
-                proposed_fn,
-                rename_source,
-                extracted_kw,
-            ) in pending_proposals:
-                final_fn = self._disambiguate_folder_target(
-                    proposed_fn=proposed_fn,
-                    occupied_lower=occupied_lower,
-                    dest_folder_disk=dest_folder_disk,
-                    src_abs_path=abs_candidate,
-                )
-                occupied_lower.add(final_fn.lower())
-                if v is None:
-                    node_payload: dict[str, object] = {
-                        "__type__": "file",
-                        "relative_source": k,
-                        "target_filename": final_fn,
-                    }
-                    if rename_source:
-                        node_payload["rename_source"] = rename_source
-                    if extracted_kw:
-                        node_payload["keywords"] = extracted_kw
-                    curr_node[k] = node_payload
-                elif isinstance(v, dict):
-                    v["target_filename"] = final_fn
-                    if rename_source:
-                        v["rename_source"] = rename_source
-                    if extracted_kw:
+                    if not (
+                        bool(configured_template)
+                        or (
+                            contextual_enabled
+                            and HeuristicEvaluator.is_poorly_named(orig_basename)
+                        )
+                    ):
+                        if isinstance(v, dict) and not v.get("keywords"):
+                            in_mem_txt = _lookup_doc_text(
+                                k, src_rel, src_root, abs_candidate
+                            )
+                            if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
+                                in_mem_kw, _ = self._extract_contextual_keywords(
+                                    in_mem_txt, stop_words=stop_words
+                                )
+                                if in_mem_kw:
+                                    v["keywords"] = in_mem_kw
+                        eff_existing = str(existing_target or os.path.basename(k))
+                        occupied_lower.add(eff_existing.lower())
+                        continue
+
+                    folder_seq += 1
+                    doc_text = _lookup_doc_text(k, src_rel, src_root, abs_candidate)
+                    f_date = (
+                        str(v_dict.get("file_date"))
+                        if v_dict.get("file_date")
+                        else resolve_disk_file_date(abs_candidate, base_dir=src_root)
+                    )
+                    proposed_fn, rename_source, extracted_kw = (
+                        self._generate_rename_proposal_with_keywords(
+                            original_filename=orig_basename,
+                            text=doc_text,
+                            stop_words=stop_words,
+                            file_date=f_date,
+                            category=leaf_cat,
+                            seq=folder_seq,
+                            file_path=abs_candidate,
+                            allow_lazy_read=True,
+                            base_dir=src_root or base_dir,
+                        )
+                    )
+                    if (
+                        not extracted_kw
+                        and doc_text
+                        and not doc_text.startswith("[STATUS:")
+                    ):
+                        extracted_kw, _ = self._extract_contextual_keywords(
+                            doc_text, stop_words=stop_words
+                        )
+                    if extracted_kw and isinstance(v, dict):
                         v["keywords"] = extracted_kw
+                    if proposed_fn and proposed_fn != orig_basename:
+                        pending_proposals.append(
+                            (
+                                k,
+                                v,
+                                abs_candidate,
+                                proposed_fn,
+                                rename_source,
+                                extracted_kw,
+                            )
+                        )
+                    else:
+                        occupied_lower.add(os.path.basename(k).lower())
 
-        try:
-            _process_folder(plan)
-            return plan
-        finally:
-            doc_by_norm.clear()
-            doc_by_base_counts.clear()
-            doc_by_base.clear()
-            gc.collect()
+                for (
+                    k,
+                    v,
+                    abs_candidate,
+                    proposed_fn,
+                    rename_source,
+                    extracted_kw,
+                ) in pending_proposals:
+                    final_fn = self._disambiguate_folder_target(
+                        proposed_fn=proposed_fn,
+                        occupied_lower=occupied_lower,
+                        dest_folder_disk=dest_folder_disk,
+                        src_abs_path=abs_candidate,
+                    )
+                    occupied_lower.add(final_fn.lower())
+                    if v is None:
+                        node_payload: dict[str, object] = {
+                            "__type__": "file",
+                            "relative_source": k,
+                            "target_filename": final_fn,
+                        }
+                        if rename_source:
+                            node_payload["rename_source"] = rename_source
+                        if extracted_kw:
+                            node_payload["keywords"] = extracted_kw
+                        curr_node[k] = node_payload
+                    elif isinstance(v, dict):
+                        v["target_filename"] = final_fn
+                        if rename_source:
+                            v["rename_source"] = rename_source
+                        if extracted_kw:
+                            v["keywords"] = extracted_kw
+
+            try:
+                _process_folder(plan)
+                return plan
+            finally:
+                doc_by_norm.clear()
+                doc_by_base_counts.clear()
+                doc_by_base.clear()
+                gc.collect()
