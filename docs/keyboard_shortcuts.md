@@ -75,6 +75,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 |---|---|
 | `Space` | Toggle selection |
 
+### Rule Import
+
+| Keys | Action |
+|---|---|
+| `Space` | Cycle conflict resolution |
+
 ### Shortcut Cheat Sheet
 
 | Keys | Action |

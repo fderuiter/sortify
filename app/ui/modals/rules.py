@@ -1222,6 +1222,12 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel dialog", show=True),
+        Binding(
+            "space",
+            "cycle_conflict_resolution",
+            "Cycle conflict resolution",
+            show=False,
+        ),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
     ]
@@ -1468,9 +1474,11 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         try:
             self.query_one("#input-rule-file-path", Input).focus()
             dt_kw = self.query_one("#dt-imported-keywords", DataTable)
+            dt_kw.cursor_type = "row"
             dt_kw.add_columns("Keyword", "Target Path")
 
             dt_pol = self.query_one("#dt-imported-policies", DataTable)
+            dt_pol.cursor_type = "row"
             dt_pol.add_columns(
                 "Type",
                 "Expression / Pattern",
@@ -1480,9 +1488,11 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             )
 
             dt_ext = self.query_one("#dt-imported-extensions", DataTable)
+            dt_ext.cursor_type = "row"
             dt_ext.add_columns("Extension", "Target Folder", "Status")
 
             dt_scopes = self.query_one("#dt-imported-scopes", DataTable)
+            dt_scopes.cursor_type = "row"
             dt_scopes.add_columns(
                 "Scope Path",
                 "Keywords",
@@ -1492,6 +1502,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             )
 
             dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
+            dt_conf.cursor_type = "row"
             dt_conf.add_columns(
                 "Rule Type",
                 "Identifier",
@@ -1528,6 +1539,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         except NoMatches:
             return
 
+        prev_row = dt_conf.cursor_row if dt_conf.row_count > 0 else 0
         dt_conf.clear()
         for conflict in self.conflicts:
             comp_key = conflict_resolution_key(conflict.rule_type, conflict.identifier)
@@ -1542,6 +1554,11 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
                 conflict.imported_target,
                 self._format_resolution_label(res_strategy),
                 key=comp_key,
+            )
+        if dt_conf.row_count > 0:
+            dt_conf.move_cursor(
+                row=max(0, min(prev_row, dt_conf.row_count - 1)),
+                animate=False,
             )
 
     @on(Checkbox.Changed, "#chk-import-disabled")
@@ -1636,7 +1653,7 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             self.announce("Please enter a valid rule file path.")
             return
 
-        p = Path(path_str)
+        p = Path(path_str).expanduser()
         if not p.exists():
             lbl_status.update(f"File not found: '{path_str}'")
             self.announce(f"File not found: '{path_str}'")
@@ -1803,9 +1820,18 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             tabs.get_tab("tab-import-extensions").label = f"Extensions ({ext_count})"
             tabs.get_tab("tab-import-scopes").label = f"Folder Scopes ({scope_count})"
             tabs.get_tab("tab-import-conflicts").label = f"Conflicts ({conflict_count})"
-            tabs.active = (
-                "tab-import-conflicts" if self.conflicts else "tab-import-keywords"
-            )
+            active_tab = "tab-import-keywords"
+            for tab_id, count in (
+                ("tab-import-conflicts", conflict_count),
+                ("tab-import-keywords", kw_count),
+                ("tab-import-policies", pol_count),
+                ("tab-import-extensions", ext_count),
+                ("tab-import-scopes", scope_count),
+            ):
+                if count > 0:
+                    active_tab = tab_id
+                    break
+            tabs.active = active_tab
         except NoMatches:
             pass
 
@@ -1844,28 +1870,8 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
             f"Updated bulk resolution strategy to: {self._format_resolution_label(new_strategy)}"
         )
 
-    @on(DataTable.RowSelected, "#dt-rule-conflicts")
-    @on(DataTable.CellSelected, "#dt-rule-conflicts")
-    def _on_conflict_selected(
-        self, event: DataTable.RowSelected | DataTable.CellSelected | Any
-    ) -> None:
-        """Cycle resolution strategy for the selected conflict row."""
-        row_key = None
-        rk_attr = getattr(event, "row_key", None)
-        if rk_attr is not None and getattr(rk_attr, "value", None):
-            row_key = str(rk_attr.value)
-        elif (coord := getattr(event, "coordinate", None)) is not None:
-            try:
-                dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
-                rk = dt_conf.coordinate_to_cell_key(coord).row_key
-                if rk and rk.value:
-                    row_key = str(rk.value)
-            except Exception:
-                pass
-
-        if not row_key:
-            return
-
+    def _cycle_conflict_resolution_by_key(self, row_key: str) -> None:
+        """Cycle the resolution strategy for the conflict identified by row_key."""
         from app.core.rule_importers import conflict_resolution_key
 
         conflict = next(
@@ -1903,6 +1909,44 @@ class RuleImportModal(_CancelToCloseMixin, ResponsiveModalScreen[Any | None]):
         self.announce(
             f"Set resolution for {conflict.rule_type} '{conflict.identifier}' to {self._format_resolution_label(new_res)}."
         )
+
+    def action_cycle_conflict_resolution(self) -> None:
+        """Cycle conflict resolution strategy when Space is pressed on the conflicts table."""
+        focused = self.focused
+        if not isinstance(focused, DataTable) or focused.id != "dt-rule-conflicts":
+            return
+        if focused.row_count <= 0:
+            return
+        coord = focused.cursor_coordinate
+        if not focused.is_valid_coordinate(coord):
+            return
+        rk = focused.coordinate_to_cell_key(coord).row_key
+        if rk and rk.value:
+            self._cycle_conflict_resolution_by_key(str(rk.value))
+
+    @on(DataTable.RowSelected, "#dt-rule-conflicts")
+    @on(DataTable.CellSelected, "#dt-rule-conflicts")
+    def _on_conflict_selected(
+        self, event: DataTable.RowSelected | DataTable.CellSelected | Any
+    ) -> None:
+        """Cycle resolution strategy for the selected conflict row."""
+        row_key = None
+        rk_attr = getattr(event, "row_key", None)
+        if rk_attr is not None and getattr(rk_attr, "value", None):
+            row_key = str(rk_attr.value)
+        elif (coord := getattr(event, "coordinate", None)) is not None:
+            try:
+                dt_conf = self.query_one("#dt-rule-conflicts", DataTable)
+                rk = dt_conf.coordinate_to_cell_key(coord).row_key
+                if rk and rk.value:
+                    row_key = str(rk.value)
+            except Exception:
+                pass
+
+        if not row_key:
+            return
+
+        self._cycle_conflict_resolution_by_key(row_key)
 
     @on(Button.Pressed, "#btn-merge-imported-rules")
     def action_merge_rules(self) -> None:
