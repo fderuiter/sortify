@@ -529,6 +529,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         )
         self._generative_ready: bool = False
         self._generative_state: dict[str, Any] = {}
+        self._ai_readiness_generation: int = 0
         initial_strat = str(
             getattr(settings, "SORTING_STRATEGY", "default") or "default"
         )
@@ -886,16 +887,18 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     id="tab-ai-privacy",
                     classes="modal-body",
                 ):
-                    from app.core.downloader import (
-                        get_ai_runtime_state,
-                        inspect_generative_runtime_state,
-                    )
                     from app.core.plugin_registry import PluginRegistry
+                    from app.ui.ai_runtime import get_model_inspection_coordinator
 
-                    onnx_state = get_ai_runtime_state(self.settings)
-                    gen_state = inspect_generative_runtime_state(settings=self.settings)
-                    self._generative_state = gen_state
-                    self._generative_ready = bool(gen_state.get("ready", False))
+                    coordinator = get_model_inspection_coordinator()
+                    cached_onnx = coordinator.get_cached_ai_runtime_state(self.settings)
+                    cached_gen = coordinator.get_cached_generative_runtime_state(
+                        self.settings
+                    )
+                    self._generative_state = dict(cached_gen) if cached_gen else {}
+                    self._generative_ready = bool(
+                        cached_gen.get("ready", False) if cached_gen else False
+                    )
 
                     strat = str(
                         getattr(self.settings, "SORTING_STRATEGY", "default")
@@ -937,9 +940,14 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                         level=2,
                         classes="field-label",
                     )
-                    onnx_txt, gguf_txt, gguf_guidance_txt = (
-                        self._format_ai_readiness_texts(onnx_state, gen_state)
-                    )
+                    if cached_onnx is not None and cached_gen is not None:
+                        onnx_txt, gguf_txt, gguf_guidance_txt = (
+                            self._format_ai_readiness_texts(cached_onnx, cached_gen)
+                        )
+                    else:
+                        onnx_txt = "ONNX Embeddings: Checking..."
+                        gguf_txt = "Generative AI (GGUF): Checking..."
+                        gguf_guidance_txt = ""
                     with Vertical(classes="readiness-panel", id="ai-readiness-panel"):
                         yield Label(
                             onnx_txt,
@@ -1519,17 +1527,20 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
         except (NoMatches, LookupError, AttributeError, IndexError):
             return
 
-    def _refresh_ai_readiness_ui(self) -> None:
-        """Re-evaluate ONNX and GGUF readiness and synchronize labels and strategy gate."""
-        from app.core.downloader import (
-            get_ai_runtime_state,
-            inspect_generative_runtime_state,
-        )
-
-        onnx_state = get_ai_runtime_state(self.settings)
-        gen_state = inspect_generative_runtime_state(settings=self.settings)
+    def _apply_ai_readiness_states(
+        self, onnx_state: dict[str, Any], gen_state: dict[str, Any]
+    ) -> None:
+        """Apply fetched ONNX and GGUF readiness states to widgets on the main loop."""
+        if not self.is_mounted:
+            return
         self._generative_state = gen_state
         self._generative_ready = bool(gen_state.get("ready", False))
+        if self._generative_ready:
+            strat = str(
+                getattr(self.settings, "SORTING_STRATEGY", "default") or "default"
+            )
+            if strat == "generative":
+                self._last_valid_strategy = "generative"
         onnx_txt, gguf_txt, guidance_txt = self._format_ai_readiness_texts(
             onnx_state, gen_state
         )
@@ -1543,10 +1554,54 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             pass
         self._apply_generative_select_gate()
 
+    async def _load_ai_readiness_async(
+        self, generation: int, *, force: bool = False
+    ) -> None:
+        """Off-thread worker coroutine that refreshes ONNX and GGUF readiness."""
+        import asyncio
+
+        from app.ui.ai_runtime import get_model_inspection_coordinator
+
+        coordinator = get_model_inspection_coordinator()
+        try:
+            onnx_state, gen_state = await asyncio.gather(
+                coordinator.get_ai_runtime_state(self.settings, force=force),
+                coordinator.inspect_generative_runtime_state(
+                    self.settings, force=force
+                ),
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            return
+        if not self.is_mounted or generation != self._ai_readiness_generation:
+            return
+        self._apply_ai_readiness_states(onnx_state, gen_state)
+
+    def _refresh_ai_readiness_ui(self, *, force: bool = False) -> None:
+        """Schedule off-thread ONNX and GGUF readiness refresh and synchronize strategy gate."""
+        from functools import partial
+
+        from app.ui.ai_runtime import get_model_inspection_coordinator
+
+        if not self.is_attached:
+            return
+        coordinator = get_model_inspection_coordinator()
+        generation = coordinator.next_generation()
+        self._ai_readiness_generation = generation
+        try:
+            self.run_worker(
+                partial(self._load_ai_readiness_async, generation, force=force),
+                name="settings_ai_readiness",
+                group="settings_ai_readiness",
+                exclusive=False,
+            )
+        except (RuntimeError, LookupError, AttributeError):
+            return
+
     def on_mount(self) -> None:
         """Focus initial input field on mount and emit announcement."""
         super().on_mount()
         self._apply_generative_select_gate()
+        self._refresh_ai_readiness_ui()
         self._baseline_snapshot = self._capture_settings_snapshot()
         self.query_one("#input-protected", Input).focus(scroll_visible=False)
         self.query_one(".modal-box", ModalBox).scroll_home(
@@ -2758,7 +2813,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             ) != (not ai_consent)
         self._set_ai_assisted_switch_enabled(ai_consent, value=ai_assisted)
 
-        self._refresh_ai_readiness_ui()
+        self._refresh_ai_readiness_ui(force=True)
         readiness_changed = self._generative_ready != prev_ready
 
         mm_changed = bool(isinstance(result, dict) and result.get("changed"))

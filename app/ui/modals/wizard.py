@@ -243,6 +243,9 @@ class WizardModal(ResponsiveModalScreen[None]):
         self._packs_auto_suggested_by_preset: set[str] = set()
         self._updating_preset_packs: bool = False
         self._imported_rules_count: int = 0
+        self._last_model_status_token: tuple[Any, ...] | None = None
+        self._last_model_status_text: str | None = None
+        self._model_status_generation: int = 0
 
     def compose(self) -> ComposeResult:
         """Compose modal dialog children."""
@@ -306,11 +309,23 @@ class WizardModal(ResponsiveModalScreen[None]):
                 self._watch_toggle_control(sw_consent, self.on_switch_changed)
                 yield sw_consent
 
-                yield Label(
+                from app.ui.ai_runtime import get_model_inspection_coordinator
+
+                cached_bundle = (
+                    get_model_inspection_coordinator().get_cached_local_model_bundle()
+                )
+                initial_model_status = (
                     self._format_model_status_text(
                         consent_enabled=bool(consent_val),
                         defer_download=False,
-                    ),
+                        bundle=cached_bundle,
+                    )
+                    if cached_bundle is not None
+                    else "Model Status: Checking local AI model weights..."
+                )
+                self._last_model_status_text = initial_model_status
+                yield Label(
+                    initial_model_status,
                     id="lbl-wizard-model-status",
                     markup=False,
                 )
@@ -523,6 +538,7 @@ class WizardModal(ResponsiveModalScreen[None]):
         self,
         consent_enabled: bool | None = None,
         defer_download: bool | None = None,
+        bundle: dict[str, Any] | None = None,
     ) -> str:
         """Build truthful live model status description for the wizard."""
         from app.core.downloader import inspect_local_model_bundle
@@ -543,7 +559,8 @@ class WizardModal(ResponsiveModalScreen[None]):
             except Exception:
                 defer_download = False
 
-        bundle = inspect_local_model_bundle()
+        if bundle is None:
+            bundle = inspect_local_model_bundle()
         onnx_available = bool(bundle.get("onnxruntime_available", False))
         if bundle["is_downloading"]:
             pct = int(round(bundle["progress_percent"]))
@@ -695,13 +712,82 @@ class WizardModal(ResponsiveModalScreen[None]):
             return
         lbl.update(self._format_selected_rules_summary())
 
-    def _refresh_model_status_label(self) -> None:
-        """Refresh the live model status label inside the wizard."""
+    def _compute_model_status_token(self) -> tuple[Any, ...]:
+        """Build an in-memory change token combining AI poll state, consent, and defer toggles."""
+        from app.ui.ai_runtime import compute_ai_poll_token
+
+        try:
+            consent_enabled = bool(self.query_one("#switch-consent", Switch).value)
+        except (NoMatches, LookupError, AttributeError):
+            consent_enabled = bool(getattr(self.settings, "AI_CONSENT_GRANTED", False))
+
+        try:
+            defer_download = bool(self.query_one("#chk-defer-download", Checkbox).value)
+        except (NoMatches, LookupError, AttributeError):
+            defer_download = False
+
+        return (compute_ai_poll_token(self), consent_enabled, defer_download)
+
+    async def _refresh_model_status_async(
+        self,
+        generation: int,
+        consent_enabled: bool,
+        defer_download: bool,
+    ) -> None:
+        """Inspect local model bundle off-thread and update wizard status label if still current."""
+        from app.ui.ai_runtime import get_model_inspection_coordinator
+
+        coordinator = get_model_inspection_coordinator()
+        try:
+            bundle = await coordinator.inspect_local_model_bundle()
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            return
+        if not self.is_mounted or generation != self._model_status_generation:
+            return
+        text = self._format_model_status_text(
+            consent_enabled=consent_enabled,
+            defer_download=defer_download,
+            bundle=bundle,
+        )
+        if text == self._last_model_status_text:
+            return
         try:
             lbl = self.query_one("#lbl-wizard-model-status", Label)
-            lbl.update(self._format_model_status_text())
-        except Exception:
+            lbl.update(text)
+            self._last_model_status_text = text
+        except (NoMatches, LookupError, AttributeError):
             pass
+
+    def _refresh_model_status_label(self) -> None:
+        """Refresh the live model status label inside the wizard when state changes."""
+        from functools import partial
+
+        from app.ui.ai_runtime import get_model_inspection_coordinator
+
+        if not self.is_attached:
+            return
+        token = self._compute_model_status_token()
+        if token == self._last_model_status_token:
+            return
+        self._last_model_status_token = token
+        _, consent_enabled, defer_download = token
+        coordinator = get_model_inspection_coordinator()
+        generation = coordinator.next_generation()
+        self._model_status_generation = generation
+        try:
+            self.run_worker(
+                partial(
+                    self._refresh_model_status_async,
+                    generation,
+                    bool(consent_enabled),
+                    bool(defer_download),
+                ),
+                name="wizard_model_status",
+                group="wizard_model_status",
+                exclusive=False,
+            )
+        except (RuntimeError, LookupError, AttributeError):
+            return
 
     def _show_error(self, message: str, focus_selector: str = "#input-dir") -> None:
         """Display inline error banner, announce message, and focus target input."""

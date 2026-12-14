@@ -991,8 +991,9 @@ def test_tui_settings_modal_ai_consent_toggle_flow(temp_workspace):
                         "detail": "Verified",
                     },
                 ):
+                    app._last_ai_poll_token = None
                     app.update_status()
-                    await pilot.pause(0.05)
+                    await pilot.pause(0.1)
                     assert "[AI: Active]" in str(sb.render())
 
                 # Re-open settings modal and disable AI consent
@@ -3477,6 +3478,8 @@ def test_tui_auto_rescans_unedited_mock_plan_when_ai_becomes_active_and_respects
             ):
                 app._last_ai_poll_token = None
                 app._poll_ai_provisioning_status()
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
                 mock_scan.assert_called_once()
 
             # Transition while run_scan_worker is running defers via _pending_ai_active_rescan
@@ -3499,6 +3502,8 @@ def test_tui_auto_rescans_unedited_mock_plan_when_ai_becomes_active_and_respects
                 patch.object(app, "_start_scan") as mock_scan_busy,
             ):
                 app._poll_ai_provisioning_status()
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
                 mock_scan_busy.assert_not_called()
                 assert app._pending_ai_active_rescan is True
             app._pending_ai_active_rescan = False

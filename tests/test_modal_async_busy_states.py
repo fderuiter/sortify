@@ -204,6 +204,7 @@ def test_model_manager_uses_cached_verification_and_gates_idle_polls(
             modal = ModelManagerModal(settings=settings)
             await app.push_screen(modal)
             await pilot.pause(0.1)
+            await app.workers.wait_for_complete()
 
             initial_hash_count = len(hash_calls)
             assert initial_hash_count == len(expected_hashes)
@@ -222,6 +223,8 @@ def test_model_manager_uses_cached_verification_and_gates_idle_polls(
             onnx_file = model_dir / "model.onnx"
             onnx_file.write_bytes(b"corrupted-payload-bytes")
             modal._refresh_ui_state()
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
             assert len(hash_calls) > initial_hash_count
             assert "Corrupted or Unverified" in str(lbl_hash.render())
 

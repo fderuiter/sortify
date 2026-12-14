@@ -1,7 +1,6 @@
 """Offline model manager dialog."""
 
 import contextlib
-import os
 import urllib.parse
 from typing import Any
 
@@ -401,6 +400,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._last_lifecycle_snapshot: tuple[Any, ...] | None = None
         self._active_busy_token: dict[str, Any] | None = None
         self._baseline_snapshot: dict[str, Any] = {}
+        self._ui_refresh_generation: int = 0
 
     def _resolve_model_dir(self) -> str:
         """Resolve primary model directory path."""
@@ -958,7 +958,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 self._persist_settings_now()
             self._runtime_config_changed = True
             self._changed_fields.add("AI_CONSENT_GRANTED")
-            self._refresh_ui_state()
+            self._refresh_ui_state(force=True)
             self._refresh_app_status()
             self.announce("AI consent enabled.", priority="polite")
             return
@@ -982,7 +982,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._runtime_config_changed = True
             self._changed_fields.add("AI_CONSENT_GRANTED")
             self._changed_fields.add("AI_ASSISTED_NAMING")
-            self._refresh_ui_state()
+            self._refresh_ui_state(force=True)
             self._refresh_app_status()
 
         def _on_cancel_revoke() -> None:
@@ -1071,11 +1071,6 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         from pydantic import ValidationError
 
         from app.config import Settings
-        from app.core.downloader import inspect_generative_runtime_state
-        from app.core.model_registry import (
-            inspect_easyocr_runtime_state,
-            inspect_whisper_runtime_state,
-        )
         from app.ui.notifications import notify
 
         field_specs = (
@@ -1138,73 +1133,8 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 registry.clear_cached_settings()
                 registry.unload_model("generative_naming")
 
-        self._refresh_ui_state()
+        self._refresh_ui_state(force=True, post_save_validated=validated)
         self._refresh_app_status()
-
-        # Populate helpful post-save inline status for non-empty configured paths
-        gen_state = inspect_generative_runtime_state(settings=self.settings)
-        if validated["GENERATIVE_MODEL_PATH"]:
-            if gen_state.get("ready"):
-                self._set_validation_label(
-                    "#lbl-gguf-validation", "Saved — GGUF ready.", level="ok"
-                )
-            elif gen_state.get("gguf_valid"):
-                self._set_validation_label(
-                    "#lbl-gguf-validation",
-                    "Saved — valid GGUF found (install 'smart-autosorter[ml]' for llama.cpp).",
-                    level="warn",
-                )
-            else:
-                self._set_validation_label(
-                    "#lbl-gguf-validation",
-                    f"Saved — {gen_state.get('detail', 'GGUF path not ready.')}",
-                    level="warn",
-                )
-
-        ocr_state = inspect_easyocr_runtime_state(self.settings)
-        if validated["EASYOCR_MODEL_DIR"]:
-            if ocr_state.get("ready"):
-                self._set_validation_label(
-                    "#lbl-easyocr-validation", "Saved — EasyOCR ready.", level="ok"
-                )
-            elif ocr_state.get("weights_present"):
-                self._set_validation_label(
-                    "#lbl-easyocr-validation",
-                    "Saved — .pth weights found (install 'smart-autosorter[ml]' for easyocr).",
-                    level="warn",
-                )
-            else:
-                self._set_validation_label(
-                    "#lbl-easyocr-validation",
-                    "Saved — no .pth weights found in directory yet.",
-                    level="warn",
-                )
-
-        whisper_state = inspect_whisper_runtime_state(self.settings)
-        if validated["WHISPER_CMD"]:
-            if whisper_state.get("whisper_available"):
-                self._set_validation_label(
-                    "#lbl-whisper-validation",
-                    "Saved — Whisper binary found.",
-                    level="ok",
-                )
-            else:
-                self._set_validation_label(
-                    "#lbl-whisper-validation",
-                    "Saved — Whisper binary not found or not executable.",
-                    level="warn",
-                )
-        if validated["FFMPEG_PATH"]:
-            if whisper_state.get("ffmpeg_available"):
-                self._set_validation_label(
-                    "#lbl-ffmpeg-validation", "Saved — FFmpeg binary found.", level="ok"
-                )
-            else:
-                self._set_validation_label(
-                    "#lbl-ffmpeg-validation",
-                    "Saved — FFmpeg binary not found or not executable.",
-                    level="warn",
-                )
 
         if self._baseline_snapshot:
             self._baseline_snapshot.update(
@@ -1404,194 +1334,352 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
 
         return model_url, proxy_val
 
-    def _refresh_ui_state(self) -> None:
-        """Update model file info labels, runtime guidance, and control button states."""
-        from app.core.downloader import (
-            DownloadManager,
-            _get_tracked_onnx_filenames,
-            get_ai_runtime_state,
-            inspect_generative_runtime_state,
-            is_readonly_bundle_dir,
-        )
+    def _apply_post_save_path_validation_labels(
+        self,
+        validated: dict[str, str],
+        gen_state: dict[str, Any],
+        ocr_state: dict[str, Any],
+        whisper_state: dict[str, Any],
+    ) -> None:
+        """Populate post-save inline validation labels from off-thread runtime states."""
+        if not self.is_mounted:
+            return
+        try:
+            if validated.get("GENERATIVE_MODEL_PATH"):
+                if gen_state.get("ready"):
+                    self._set_validation_label(
+                        "#lbl-gguf-validation", "Saved — GGUF ready.", level="ok"
+                    )
+                elif gen_state.get("gguf_valid"):
+                    self._set_validation_label(
+                        "#lbl-gguf-validation",
+                        "Saved — valid GGUF found (install 'smart-autosorter[ml]' for llama.cpp).",
+                        level="warn",
+                    )
+                else:
+                    self._set_validation_label(
+                        "#lbl-gguf-validation",
+                        f"Saved — {gen_state.get('detail', 'GGUF path not ready.')}",
+                        level="warn",
+                    )
+
+            if validated.get("EASYOCR_MODEL_DIR"):
+                if ocr_state.get("ready"):
+                    self._set_validation_label(
+                        "#lbl-easyocr-validation", "Saved — EasyOCR ready.", level="ok"
+                    )
+                elif ocr_state.get("weights_present"):
+                    self._set_validation_label(
+                        "#lbl-easyocr-validation",
+                        "Saved — .pth weights found (install 'smart-autosorter[ml]' for easyocr).",
+                        level="warn",
+                    )
+                else:
+                    self._set_validation_label(
+                        "#lbl-easyocr-validation",
+                        "Saved — no .pth weights found in directory yet.",
+                        level="warn",
+                    )
+
+            if validated.get("WHISPER_CMD"):
+                if whisper_state.get("whisper_available"):
+                    self._set_validation_label(
+                        "#lbl-whisper-validation",
+                        "Saved — Whisper binary found.",
+                        level="ok",
+                    )
+                else:
+                    self._set_validation_label(
+                        "#lbl-whisper-validation",
+                        "Saved — Whisper binary not found or not executable.",
+                        level="warn",
+                    )
+            if validated.get("FFMPEG_PATH"):
+                if whisper_state.get("ffmpeg_available"):
+                    self._set_validation_label(
+                        "#lbl-ffmpeg-validation",
+                        "Saved — FFmpeg binary found.",
+                        level="ok",
+                    )
+                else:
+                    self._set_validation_label(
+                        "#lbl-ffmpeg-validation",
+                        "Saved — FFmpeg binary not found or not executable.",
+                        level="warn",
+                    )
+        except (NoMatches, LookupError, AttributeError):
+            return
+
+    def _apply_ui_state(
+        self,
+        *,
+        model_dir: str,
+        runtime: dict[str, Any],
+        gen_runtime: dict[str, Any],
+        ocr_state: dict[str, Any],
+        whisper_state: dict[str, Any],
+        dir_meta: dict[str, Any],
+        post_save_validated: dict[str, str] | None = None,
+    ) -> None:
+        """Apply off-thread inspection results to modal widgets on the main loop."""
+        from app.core.downloader import DownloadManager
+
+        if not self.is_mounted:
+            return
 
         dm = DownloadManager.get_instance()
-
-        model_dir = self._resolve_model_dir()
-        readonly_bundle = is_readonly_bundle_dir(model_dir)
-        runtime = get_ai_runtime_state(self.settings, model_dir=model_dir)
-        gen_runtime = inspect_generative_runtime_state(settings=self.settings)
+        readonly_bundle = bool(dir_meta.get("readonly_bundle", False))
         onnx_available = bool(runtime.get("onnxruntime_available", False))
         consent_granted = bool(runtime.get("consent_granted", False))
-        onnx_file = os.path.join(model_dir, "model.onnx")
-        tmp_file = os.path.join(model_dir, "model.onnx.tmp")
+        model_exists = bool(dir_meta.get("model_exists", False))
+        tmp_exists = bool(dir_meta.get("tmp_exists", False))
+        tmp_size_bytes = int(dir_meta.get("tmp_size_bytes", 0) or 0)
+        has_tracked_or_tmp = bool(dir_meta.get("has_tracked_or_tmp", False))
 
-        lbl_status = self.query_one("#lbl-model-status", Label)
-        lbl_path = self.query_one("#lbl-model-path", Label)
-        lbl_scope_note = self.query_one("#lbl-model-scope-note", Label)
-        lbl_size = self.query_one("#lbl-model-size", Label)
-        lbl_hash = self.query_one("#lbl-model-hash", Label)
-        lbl_ml = self.query_one("#lbl-ml-guidance", Label)
-        chk_prefetch = self.query_one("#chk-prefetch-without-runtime", Checkbox)
+        try:
+            lbl_status = self.query_one("#lbl-model-status", Label)
+            lbl_path = self.query_one("#lbl-model-path", Label)
+            lbl_scope_note = self.query_one("#lbl-model-scope-note", Label)
+            lbl_size = self.query_one("#lbl-model-size", Label)
+            lbl_hash = self.query_one("#lbl-model-hash", Label)
+            lbl_ml = self.query_one("#lbl-ml-guidance", Label)
+            chk_prefetch = self.query_one("#chk-prefetch-without-runtime", Checkbox)
 
-        readonly_tag = " [READ-ONLY BUNDLE]" if readonly_bundle else ""
-        lbl_path.update(f"Location: {model_dir}{readonly_tag}")
-        if readonly_bundle:
-            lbl_scope_note.update(
-                "Notice: Read-only packaged/offline bundle (deletion disabled); working ./model ignored"
-            )
-        else:
-            lbl_scope_note.update(
-                "Notice: Local working ./model directories safely ignored"
-            )
+            readonly_tag = " [READ-ONLY BUNDLE]" if readonly_bundle else ""
+            lbl_path.update(f"Location: {model_dir}{readonly_tag}")
+            if readonly_bundle:
+                lbl_scope_note.update(
+                    "Notice: Read-only packaged/offline bundle (deletion disabled); working ./model ignored"
+                )
+            else:
+                lbl_scope_note.update(
+                    "Notice: Local working ./model directories safely ignored"
+                )
 
-        if onnx_available:
-            if not consent_granted:
+            if onnx_available:
+                if not consent_granted:
+                    lbl_ml.update(
+                        "AI consent is disabled ([AI: Disabled]). Enable 'Enable Local AI Consent' above to download or use ONNX vectors."
+                    )
+                    lbl_ml.display = True
+                else:
+                    lbl_ml.update("")
+                    lbl_ml.display = False
+                chk_prefetch.display = False
+            else:
                 lbl_ml.update(
-                    "AI consent is disabled ([AI: Disabled]). Enable 'Enable Local AI Consent' above to download or use ONNX vectors."
+                    "ML extra absent: install 'smart-autosorter[ml]' (uv sync --extra ml); TF-IDF fallback active."
                 )
                 lbl_ml.display = True
-            else:
-                lbl_ml.update("")
-                lbl_ml.display = False
-            chk_prefetch.display = False
-        else:
-            lbl_ml.update(
-                "ML extra absent: install 'smart-autosorter[ml]' (uv sync --extra ml); TF-IDF fallback active."
-            )
-            lbl_ml.display = True
-            chk_prefetch.display = True
+                chk_prefetch.display = True
 
-        lbl_gguf_status = self.query_one("#lbl-gguf-status", Label)
-        lbl_gguf_path = self.query_one("#lbl-gguf-path", Label)
-        lbl_gguf_runtime = self.query_one("#lbl-gguf-runtime", Label)
-        lbl_gguf_guidance = self.query_one("#lbl-gguf-guidance", Label)
+            lbl_gguf_status = self.query_one("#lbl-gguf-status", Label)
+            lbl_gguf_path = self.query_one("#lbl-gguf-path", Label)
+            lbl_gguf_runtime = self.query_one("#lbl-gguf-runtime", Label)
+            lbl_gguf_guidance = self.query_one("#lbl-gguf-guidance", Label)
 
-        gen_status_code = str(gen_runtime.get("status") or "NOT_CONFIGURED")
-        if gen_runtime.get("ready"):
-            gguf_size_mb = float(gen_runtime.get("size_bytes", 0) or 0) / (1024 * 1024)
-            lbl_gguf_status.update(
-                f"GGUF Status: Ready ({gguf_size_mb:.2f} MB verified)"
-            )
-            lbl_gguf_guidance.update("")
-            lbl_gguf_guidance.display = False
-        elif gen_status_code == "MISSING_ML_EXTRA":
-            lbl_gguf_status.update("GGUF Status: Weights Present (ML Extra Missing)")
-            lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
-            lbl_gguf_guidance.display = True
-        elif gen_status_code == "INVALID_WEIGHTS":
-            lbl_gguf_status.update("GGUF Status: Invalid GGUF Weights")
-            lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
-            lbl_gguf_guidance.display = True
-        else:
-            lbl_gguf_status.update("GGUF Status: Not Configured (Local Setup Only)")
-            lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
-            lbl_gguf_guidance.display = True
-
-        gguf_loc = (
-            gen_runtime.get("gguf_file")
-            or gen_runtime.get("model_path")
-            or "Unconfigured"
-        )
-        lbl_gguf_path.update(f"GGUF Location: {gguf_loc}")
-        lbl_gguf_runtime.update(
-            "llama.cpp Runtime: Available"
-            if gen_runtime.get("llama_cpp_available")
-            else "llama.cpp Runtime: Not installed ('smart-autosorter[ml]')"
-        )
-
-        from app.core.model_registry import (
-            inspect_easyocr_runtime_state,
-            inspect_whisper_runtime_state,
-        )
-
-        ocr_state = inspect_easyocr_runtime_state(self.settings)
-        whisper_state = inspect_whisper_runtime_state(self.settings)
-
-        lbl_ocr_status = self.query_one("#lbl-ocr-status", Label)
-        lbl_ocr_guidance = self.query_one("#lbl-ocr-guidance", Label)
-        if ocr_state.get("ready"):
-            lbl_ocr_status.update(
-                f"EasyOCR Status: Ready ({ocr_state.get('display_dir')})"
-            )
-            lbl_ocr_guidance.update("")
-            lbl_ocr_guidance.display = False
-        elif ocr_state.get("status") == "WEIGHTS_MISSING":
-            lbl_ocr_status.update(
-                f"EasyOCR Status: Weights Missing ({ocr_state.get('display_dir')})"
-            )
-            lbl_ocr_guidance.update(str(ocr_state.get("detail") or ""))
-            lbl_ocr_guidance.display = True
-        else:
-            lbl_ocr_status.update("EasyOCR Status: Offline (ML Extra / Weights Absent)")
-            lbl_ocr_guidance.update(str(ocr_state.get("detail") or ""))
-            lbl_ocr_guidance.display = True
-
-        lbl_whisper_status = self.query_one("#lbl-whisper-status", Label)
-        lbl_whisper_guidance = self.query_one("#lbl-whisper-guidance", Label)
-        if whisper_state.get("ready"):
-            lbl_whisper_status.update("Whisper Audio Status: Ready (whisper + ffmpeg)")
-            lbl_whisper_guidance.update("")
-            lbl_whisper_guidance.display = False
-        else:
-            whisper_status_code = str(whisper_state.get("status") or "")
-            whisper_label = _WHISPER_STATUS_LABELS.get(
-                whisper_status_code, "Unavailable"
-            )
-            lbl_whisper_status.update(f"Whisper Audio Status: {whisper_label}")
-            lbl_whisper_guidance.update(str(whisper_state.get("detail") or ""))
-            lbl_whisper_guidance.display = True
-
-        model_exists = os.path.exists(onnx_file) and os.path.getsize(onnx_file) > 0
-        tmp_exists = os.path.exists(tmp_file)
-        tracked_names = _get_tracked_onnx_filenames()
-        has_tracked_or_tmp = False
-        if os.path.isdir(model_dir):
-            with contextlib.suppress(OSError):
-                for entry in os.listdir(model_dir):
-                    if entry in tracked_names or entry.endswith(".tmp"):
-                        has_tracked_or_tmp = True
-                        break
-
-        if model_exists:
-            total_bytes = float(runtime.get("size_bytes", 0) or 0)
-            size_mb = total_bytes / (1024 * 1024)
-            lbl_size.update(f"Size on Disk: {size_mb:.2f} MB")
-            verified = bool(runtime.get("verified", False))
-            bundle_state = str(runtime.get("disk_bundle_status") or "")
-            bundle_detail = str(runtime.get("detail") or "")
-            if verified:
-                status_suffix = "" if onnx_available else " ([AI: Fallback])"
-                lbl_status.update(f"Status: Downloaded & Present{status_suffix}")
-                lbl_hash.update(
-                    "Verification: Valid (7 of 7 Valid, Cryptographically Verified)"
+            gen_status_code = str(gen_runtime.get("status") or "NOT_CONFIGURED")
+            if gen_runtime.get("ready"):
+                gguf_size_mb = float(gen_runtime.get("size_bytes", 0) or 0) / (
+                    1024 * 1024
                 )
-            elif bundle_state == "incomplete":
-                lbl_status.update("Status: Incomplete Bundle")
-                lbl_hash.update(f"Verification: Incomplete Warning ({bundle_detail})")
+                lbl_gguf_status.update(
+                    f"GGUF Status: Ready ({gguf_size_mb:.2f} MB verified)"
+                )
+                lbl_gguf_guidance.update("")
+                lbl_gguf_guidance.display = False
+            elif gen_status_code == "MISSING_ML_EXTRA":
+                lbl_gguf_status.update(
+                    "GGUF Status: Weights Present (ML Extra Missing)"
+                )
+                lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
+                lbl_gguf_guidance.display = True
+            elif gen_status_code == "INVALID_WEIGHTS":
+                lbl_gguf_status.update("GGUF Status: Invalid GGUF Weights")
+                lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
+                lbl_gguf_guidance.display = True
             else:
-                lbl_status.update("Status: Downloaded (Unverified)")
-                lbl_hash.update("Verification: Corrupted or Unverified")
-        elif tmp_exists:
-            size_mb = os.path.getsize(tmp_file) / (1024 * 1024)
-            lbl_size.update(f"Size on Disk: {size_mb:.2f} MB (Incomplete)")
-            lbl_status.update("Status: Downloading / Incomplete")
-            lbl_hash.update("Verification: Pending Finalization")
-        else:
-            lbl_size.update("Size on Disk: 0 MB")
-            lbl_status.update("Status: Missing (Not Downloaded)")
-            lbl_hash.update("Verification: N/A")
+                lbl_gguf_status.update("GGUF Status: Not Configured (Local Setup Only)")
+                lbl_gguf_guidance.update(str(gen_runtime.get("detail") or ""))
+                lbl_gguf_guidance.display = True
 
-        is_dl = dm.state["is_downloading"]
-        is_local_busy = self.is_busy
-        self.query_one("#btn-start", Button).disabled = is_dl or is_local_busy
-        self.query_one("#btn-cancel-dl", Button).disabled = not is_dl
-        self.query_one("#btn-retry", Button).disabled = is_dl or is_local_busy
-        self.query_one("#btn-hydrate", Button).disabled = is_dl or is_local_busy
-        self.query_one("#btn-delete", Button).disabled = (
-            is_local_busy
-            or readonly_bundle
-            or not (has_tracked_or_tmp or tmp_exists or is_dl)
+            gguf_loc = (
+                gen_runtime.get("gguf_file")
+                or gen_runtime.get("model_path")
+                or "Unconfigured"
+            )
+            lbl_gguf_path.update(f"GGUF Location: {gguf_loc}")
+            lbl_gguf_runtime.update(
+                "llama.cpp Runtime: Available"
+                if gen_runtime.get("llama_cpp_available")
+                else "llama.cpp Runtime: Not installed ('smart-autosorter[ml]')"
+            )
+
+            lbl_ocr_status = self.query_one("#lbl-ocr-status", Label)
+            lbl_ocr_guidance = self.query_one("#lbl-ocr-guidance", Label)
+            if ocr_state.get("ready"):
+                lbl_ocr_status.update(
+                    f"EasyOCR Status: Ready ({ocr_state.get('display_dir')})"
+                )
+                lbl_ocr_guidance.update("")
+                lbl_ocr_guidance.display = False
+            elif ocr_state.get("status") == "WEIGHTS_MISSING":
+                lbl_ocr_status.update(
+                    f"EasyOCR Status: Weights Missing ({ocr_state.get('display_dir')})"
+                )
+                lbl_ocr_guidance.update(str(ocr_state.get("detail") or ""))
+                lbl_ocr_guidance.display = True
+            else:
+                lbl_ocr_status.update(
+                    "EasyOCR Status: Offline (ML Extra / Weights Absent)"
+                )
+                lbl_ocr_guidance.update(str(ocr_state.get("detail") or ""))
+                lbl_ocr_guidance.display = True
+
+            lbl_whisper_status = self.query_one("#lbl-whisper-status", Label)
+            lbl_whisper_guidance = self.query_one("#lbl-whisper-guidance", Label)
+            if whisper_state.get("ready"):
+                lbl_whisper_status.update(
+                    "Whisper Audio Status: Ready (whisper + ffmpeg)"
+                )
+                lbl_whisper_guidance.update("")
+                lbl_whisper_guidance.display = False
+            else:
+                whisper_status_code = str(whisper_state.get("status") or "")
+                whisper_label = _WHISPER_STATUS_LABELS.get(
+                    whisper_status_code, "Unavailable"
+                )
+                lbl_whisper_status.update(f"Whisper Audio Status: {whisper_label}")
+                lbl_whisper_guidance.update(str(whisper_state.get("detail") or ""))
+                lbl_whisper_guidance.display = True
+
+            if model_exists:
+                total_bytes = float(runtime.get("size_bytes", 0) or 0)
+                size_mb = total_bytes / (1024 * 1024)
+                lbl_size.update(f"Size on Disk: {size_mb:.2f} MB")
+                verified = bool(runtime.get("verified", False))
+                bundle_state = str(runtime.get("disk_bundle_status") or "")
+                bundle_detail = str(runtime.get("detail") or "")
+                if verified:
+                    status_suffix = "" if onnx_available else " ([AI: Fallback])"
+                    lbl_status.update(f"Status: Downloaded & Present{status_suffix}")
+                    lbl_hash.update(
+                        "Verification: Valid (7 of 7 Valid, Cryptographically Verified)"
+                    )
+                elif bundle_state == "incomplete":
+                    lbl_status.update("Status: Incomplete Bundle")
+                    lbl_hash.update(
+                        f"Verification: Incomplete Warning ({bundle_detail})"
+                    )
+                else:
+                    lbl_status.update("Status: Downloaded (Unverified)")
+                    lbl_hash.update("Verification: Corrupted or Unverified")
+            elif tmp_exists:
+                size_mb = tmp_size_bytes / (1024 * 1024)
+                lbl_size.update(f"Size on Disk: {size_mb:.2f} MB (Incomplete)")
+                lbl_status.update("Status: Downloading / Incomplete")
+                lbl_hash.update("Verification: Pending Finalization")
+            else:
+                lbl_size.update("Size on Disk: 0 MB")
+                lbl_status.update("Status: Missing (Not Downloaded)")
+                lbl_hash.update("Verification: N/A")
+
+            is_dl = dm.state["is_downloading"]
+            is_local_busy = self.is_busy
+            self.query_one("#btn-start", Button).disabled = is_dl or is_local_busy
+            self.query_one("#btn-cancel-dl", Button).disabled = not is_dl
+            self.query_one("#btn-retry", Button).disabled = is_dl or is_local_busy
+            self.query_one("#btn-hydrate", Button).disabled = is_dl or is_local_busy
+            self.query_one("#btn-delete", Button).disabled = (
+                is_local_busy
+                or readonly_bundle
+                or not (has_tracked_or_tmp or tmp_exists or is_dl)
+            )
+        except (NoMatches, LookupError, AttributeError):
+            return
+
+        if post_save_validated is not None:
+            self._apply_post_save_path_validation_labels(
+                post_save_validated, gen_runtime, ocr_state, whisper_state
+            )
+
+    async def _refresh_ui_state_async(
+        self,
+        generation: int,
+        *,
+        force: bool = False,
+        post_save_validated: dict[str, str] | None = None,
+    ) -> None:
+        """Gather runtime states and directory metadata off-thread and apply UI updates."""
+        import asyncio
+
+        from app.ui.ai_runtime import (
+            collect_model_dir_metadata,
+            get_model_inspection_coordinator,
         )
+
+        coordinator = get_model_inspection_coordinator()
+        try:
+            model_dir = await asyncio.to_thread(self._resolve_model_dir)
+            (
+                runtime,
+                gen_runtime,
+                ocr_state,
+                whisper_state,
+                dir_meta,
+            ) = await asyncio.gather(
+                coordinator.get_ai_runtime_state(self.settings, force=force),
+                coordinator.inspect_generative_runtime_state(
+                    self.settings, force=force
+                ),
+                coordinator.inspect_easyocr_runtime_state(self.settings, force=force),
+                coordinator.inspect_whisper_runtime_state(self.settings, force=force),
+                asyncio.to_thread(collect_model_dir_metadata, model_dir),
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            return
+        if not self.is_mounted or generation != self._ui_refresh_generation:
+            return
+        self._apply_ui_state(
+            model_dir=model_dir,
+            runtime=runtime,
+            gen_runtime=gen_runtime,
+            ocr_state=ocr_state,
+            whisper_state=whisper_state,
+            dir_meta=dir_meta,
+            post_save_validated=post_save_validated,
+        )
+
+    def _refresh_ui_state(
+        self,
+        *,
+        force: bool = False,
+        post_save_validated: dict[str, str] | None = None,
+    ) -> None:
+        """Schedule off-thread refresh of model file info labels, runtime guidance, and buttons."""
+        from functools import partial
+
+        from app.ui.ai_runtime import get_model_inspection_coordinator
+
+        if not self.is_attached:
+            return
+        coordinator = get_model_inspection_coordinator()
+        generation = coordinator.next_generation()
+        self._ui_refresh_generation = generation
+        try:
+            self.run_worker(
+                partial(
+                    self._refresh_ui_state_async,
+                    generation,
+                    force=force,
+                    post_save_validated=post_save_validated,
+                ),
+                name="model_manager_refresh",
+                group="model_manager_refresh",
+                exclusive=False,
+            )
+        except (RuntimeError, LookupError, AttributeError):
+            return
 
     def _snapshot_download_state(self) -> tuple[Any, ...]:
         """Build a lightweight change-detection signature of the current download state."""
@@ -1721,7 +1809,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._prev_status_text = status_text
 
         if lifecycle_changed:
-            self._refresh_ui_state()
+            self._refresh_ui_state(force=True)
             self._refresh_app_status()
 
     def _check_download_prerequisites(self) -> tuple[bool, str]:
@@ -1888,21 +1976,21 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         if err is not None:
             msg = f"Offline zip hydration failed: {err}"
             lbl_prog.update(msg)
-            self._refresh_ui_state()
+            self._refresh_ui_state(force=True)
             notify(msg, type="error", help_url=self.HELP_URL)
             self.announce(msg, priority="assertive", help_url=self.HELP_URL)
         elif hydrated:
             msg = "Offline model archive hydrated and verified."
             self.query_one("#progress-bar", ProgressBar).progress = 100.0
             lbl_prog.update(msg)
-            self._refresh_ui_state()
+            self._refresh_ui_state(force=True)
             self._refresh_app_status()
             notify(msg, type="info")
             self.announce(msg, priority="polite")
         else:
             msg = "No offline model zip archive found to hydrate."
             lbl_prog.update(msg)
-            self._refresh_ui_state()
+            self._refresh_ui_state(force=True)
             notify(msg, type="warning")
             self.announce(msg, priority="assertive")
 
@@ -1962,7 +2050,7 @@ class ModelManagerModal(ResponsiveModalScreen[dict[str, Any] | None]):
         self._last_lifecycle_snapshot = self._extract_lifecycle_snapshot(
             self._last_poll_snapshot
         )
-        self._refresh_ui_state()
+        self._refresh_ui_state(force=True)
         self._refresh_app_status()
         lbl_prog = self.query_one("#lbl-progress-status", Label)
         if success:

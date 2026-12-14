@@ -248,6 +248,8 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
             modal = WizardModal(settings)
             app.push_screen(modal)
             await pilot.pause(0.05)
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
 
             status_lbl = modal.query_one("#lbl-wizard-model-status", Label)
             rendered = str(status_lbl.render())
@@ -262,6 +264,8 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
             dm.state["progress"] = 0.42
             modal_dl = WizardModal(settings)
             app.push_screen(modal_dl)
+            await pilot.pause(0.05)
+            await app.workers.wait_for_complete()
             await pilot.pause(0.05)
             rendered_dl = str(
                 modal_dl.query_one("#lbl-wizard-model-status", Label).render()
@@ -301,6 +305,8 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
                 modal_no_onnx = WizardModal(settings)
                 app.push_screen(modal_no_onnx)
                 await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
                 rendered_no_onnx = str(
                     modal_no_onnx.query_one("#lbl-wizard-model-status", Label).render()
                 )
@@ -315,6 +321,8 @@ def test_wizard_modal_reflects_real_local_model_status(tmp_path):
             ):
                 modal_ok = WizardModal(settings)
                 app.push_screen(modal_ok)
+                await pilot.pause(0.05)
+                await app.workers.wait_for_complete()
                 await pilot.pause(0.05)
                 rendered_ok = str(
                     modal_ok.query_one("#lbl-wizard-model-status", Label).render()

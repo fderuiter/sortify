@@ -213,8 +213,9 @@ async def test_changing_consent_state_updates_status_bar_badge_and_announcements
                 "detail": "Verified",
             },
         ):
+            app._last_ai_poll_token = None
             app.update_status()
-            await pilot.pause(0.05)
+            await pilot.pause(0.1)
             assert "[AI: Active]" in str(sb.render())
 
         # Update settings consent back to False

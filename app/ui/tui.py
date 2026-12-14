@@ -988,7 +988,11 @@ class AutoSorterTUI(
         self._daemon_poll_in_flight: bool = False
         self._pending_flush_trash: bool = False
         self._pending_ai_active_rescan: bool = False
+        self._last_ai_badge: str | None = None
+        self._last_ai_state: str | None = None
         self._last_ai_poll_token: tuple[Any, ...] | None = None
+        self._pending_ai_poll_token: tuple[Any, ...] | None = None
+        self._ai_poll_generation: int = 0
         self._manual_plan_edits: dict[str, dict[str, Any]] = {}
         self._manual_empty_folders: set[str] = set()
         from app.ui.staging_history import (
@@ -1444,6 +1448,7 @@ class AutoSorterTUI(
         self.set_interval(1.0, self._poll_daemon_status)
         self.set_interval(0.5, self._poll_ai_provisioning_status)
         self.run_worker(self._poll_daemon_status(), name="poll_daemon_startup")
+        self._poll_ai_provisioning_status()
 
         if self.open_dropzone or self.initial_drop_paths:
             launch_dest = self.initial_dest_dir
@@ -1990,11 +1995,13 @@ class AutoSorterTUI(
 
         return should_auto_rescan_mock_session(self)
 
-    def _trigger_ai_active_rescan_if_eligible(self) -> None:
+    def _trigger_ai_active_rescan_if_eligible(
+        self, *, runtime_state: dict[str, Any] | None = None
+    ) -> None:
         """Re-scan an unedited mock session when verified AI weights and ONNX Runtime are active."""
         from app.ui.ai_runtime import trigger_ai_active_rescan_if_eligible
 
-        trigger_ai_active_rescan_if_eligible(self)
+        trigger_ai_active_rescan_if_eligible(self, runtime_state=runtime_state)
 
     def _get_profile_status_badge(self) -> str:
         """Return visual status badge showing the active configuration profile."""
@@ -2004,15 +2011,38 @@ class AutoSorterTUI(
         return f"[Profile: {label}]"
 
     def _get_ai_status_badge(self) -> str:
-        """Return visual AI runtime status badge distinguishing active, downloading, fallback, and disabled."""
-        from app.core.downloader import get_ai_runtime_state
+        """Return visual AI runtime status badge without blocking the Textual event loop."""
+        from app.ui.ai_runtime import (
+            _compute_in_memory_ai_state,
+            get_model_inspection_coordinator,
+        )
 
-        runtime_state = get_ai_runtime_state(self.settings)
-        badge = str(runtime_state["badge"])
-        self._last_ai_state = str(runtime_state["state"])
-        self._last_ai_badge = badge
-        self._last_ai_poll_token = self._compute_ai_poll_token()
-        return badge
+        fast_state = _compute_in_memory_ai_state(getattr(self, "settings", None))
+        if fast_state is not None:
+            state, badge = fast_state
+            self._last_ai_state = state
+            self._last_ai_badge = badge
+            self._last_ai_poll_token = self._compute_ai_poll_token()
+            return badge
+
+        if self._last_ai_badge is None:
+            cached = get_model_inspection_coordinator().get_cached_ai_runtime_state(
+                getattr(self, "settings", None)
+            )
+            if cached is not None:
+                badge = str(cached["badge"])
+                self._last_ai_state = str(cached["state"])
+                self._last_ai_badge = badge
+                return badge
+
+        if getattr(self, "is_mounted", False):
+            poll_token = self._compute_ai_poll_token()
+            if self._last_ai_badge is None or self._last_ai_poll_token != poll_token:
+                self._poll_ai_provisioning_status()
+
+        if self._last_ai_badge is not None:
+            return self._last_ai_badge
+        return "[AI: Fallback]"
 
     def _poll_ai_provisioning_status(self) -> None:
         """Poll background model download and verification state to refresh status bar badges."""
