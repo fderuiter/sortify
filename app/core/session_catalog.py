@@ -256,6 +256,58 @@ def _has_files(folder: str) -> bool:
     return any(files for _root, _dirs, files in os.walk(folder))
 
 
+def _batch_count_by_session(
+    conn, table: str, session_ids: Sequence[str]
+) -> dict[str, int]:
+    from app.core.db_conn import DB_ERRORS
+    from app.core.moves import _iter_chunks
+
+    counts: dict[str, int] = {}
+    for chunk in _iter_chunks(session_ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        try:
+            rows = conn.execute(
+                f"SELECT session_id, COUNT(*) FROM {table} "
+                f"WHERE session_id IN ({placeholders}) GROUP BY session_id",
+                tuple(chunk),
+            ).fetchall()
+        except DB_ERRORS:
+            return {}
+        for sid, cnt in rows:
+            counts[str(sid)] = int(cnt or 0)
+    return counts
+
+
+def _batch_step_counts_with_legacy_fallback(
+    conn, session_ids: Sequence[str]
+) -> dict[str, int]:
+    unique_sids = list(dict.fromkeys(str(sid) for sid in session_ids if sid))
+    counts: dict[str, int] = dict.fromkeys(unique_sids, 0)
+    if not unique_sids:
+        return counts
+
+    move_counts = _batch_count_by_session(conn, "moves", unique_sids)
+    for sid, cnt in move_counts.items():
+        if cnt:
+            counts[sid] = cnt
+
+    missing = [sid for sid in unique_sids if not counts[sid]]
+    if missing:
+        step_counts = _batch_count_by_session(conn, "step_ledger", missing)
+        for sid, cnt in step_counts.items():
+            if cnt:
+                counts[sid] = cnt
+
+    missing = [sid for sid in missing if not counts[sid]]
+    if missing:
+        tx_counts = _batch_count_by_session(conn, "transaction_ledger", missing)
+        for sid, cnt in tx_counts.items():
+            if cnt:
+                counts[sid] = cnt
+
+    return counts
+
+
 def _step_count_with_legacy_fallback(conn, session_id: str) -> int:
     cnt = _count(conn, "moves", session_id)
     if cnt:
@@ -266,8 +318,10 @@ def _step_count_with_legacy_fallback(conn, session_id: str) -> int:
     return _count(conn, "transaction_ledger", session_id)
 
 
-def _inspect_lifecycle_audit(conn, session_id: str) -> dict[str, Any]:
-    """Inspect ``session_lifecycle_audit`` for undo conflicts, rollback errors, or prior completion."""
+def _replay_lifecycle_audit_rows(
+    audit_rows: Sequence[tuple[Any, Any, Any, Any]],
+) -> dict[str, Any]:
+    """Replay ordered ``session_lifecycle_audit`` rows for one session into conflict flags."""
     import json
 
     info: dict[str, Any] = {
@@ -277,15 +331,6 @@ def _inspect_lifecycle_audit(conn, session_id: str) -> dict[str, Any]:
         "conflict_paths": [],
         "error_details": None,
     }
-    try:
-        audit_rows = conn.execute(
-            "SELECT previous_status, new_status, error_details, metadata "
-            "FROM session_lifecycle_audit WHERE session_id = ? ORDER BY id ASC",
-            (session_id,),
-        ).fetchall()
-    except Exception:  # noqa: BLE001 - table may not exist in legacy database
-        return info
-
     for prev_st, new_st, err_det, raw_meta in audit_rows:
         p_norm = str(prev_st or "").strip().lower()
         n_norm = str(new_st or "").strip().lower()
@@ -336,6 +381,48 @@ def _inspect_lifecycle_audit(conn, session_id: str) -> dict[str, Any]:
     return info
 
 
+def _inspect_lifecycle_audit(conn, session_id: str) -> dict[str, Any]:
+    """Inspect ``session_lifecycle_audit`` for undo conflicts, rollback errors, or prior completion."""
+    try:
+        audit_rows = conn.execute(
+            "SELECT previous_status, new_status, error_details, metadata "
+            "FROM session_lifecycle_audit WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - table may not exist in legacy database
+        return _replay_lifecycle_audit_rows(())
+    return _replay_lifecycle_audit_rows(audit_rows)
+
+
+def _batch_inspect_lifecycle_audit(
+    conn, session_ids: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """Batch-load ``session_lifecycle_audit`` rows for candidate sessions and replay in memory."""
+    from app.core.db_conn import DB_ERRORS
+    from app.core.moves import _iter_chunks
+
+    unique_sids = list(dict.fromkeys(str(sid) for sid in session_ids if sid))
+    rows_by_sid: dict[str, list[tuple[Any, Any, Any, Any]]] = {
+        sid: [] for sid in unique_sids
+    }
+    for chunk in _iter_chunks(unique_sids):
+        placeholders = ", ".join("?" for _ in chunk)
+        try:
+            audit_rows = conn.execute(
+                "SELECT session_id, previous_status, new_status, error_details, metadata "
+                f"FROM session_lifecycle_audit WHERE session_id IN ({placeholders}) "
+                "ORDER BY session_id, id ASC",
+                tuple(chunk),
+            ).fetchall()
+        except DB_ERRORS:
+            return {sid: _replay_lifecycle_audit_rows(()) for sid in unique_sids}
+        for sid, prev_st, new_st, err_det, raw_meta in audit_rows:
+            sid_key = str(sid)
+            if sid_key in rows_by_sid:
+                rows_by_sid[sid_key].append((prev_st, new_st, err_det, raw_meta))
+    return {sid: _replay_lifecycle_audit_rows(rows_by_sid[sid]) for sid in unique_sids}
+
+
 def find_abandoned_sessions(store=None) -> list:
     """Return the sessions a crash or conflicted undo left unfinished, newest first.
 
@@ -344,7 +431,7 @@ def find_abandoned_sessions(store=None) -> list:
     or ``incomplete_undo`` (highlighting ``Rollback`` or ``Clean`` with
     ``conflict_summary`` and ``can_resume=False``).
     """
-    from app.core.db_conn import get_db_connection
+    from app.core.db_conn import DB_ERRORS, get_db_connection
     from app.core.path_utils import get_session_base_dir
     from app.core.store import open_store
 
@@ -365,31 +452,41 @@ def find_abandoned_sessions(store=None) -> list:
     seen_sids = {sid for sid, _b, _s in rows}
     try:
         orphan_intents = conn.execute(
-            "SELECT DISTINCT session_id FROM moves WHERE state = 'intent'"
+            "SELECT DISTINCT m.session_id "
+            "FROM moves m "
+            "LEFT JOIN sessions s ON s.session_id = m.session_id "
+            "WHERE m.state IN ('intent', 'failed') "
+            "AND m.state = 'intent' "
+            "AND m.session_id IS NOT NULL "
+            "AND m.session_id != '' "
+            "AND s.session_id IS NULL"
         ).fetchall()
         for (sid,) in orphan_intents:
             if sid and sid not in seen_sids:
-                srow = conn.execute(
-                    "SELECT 1 FROM sessions WHERE session_id = ?",
-                    (sid,),
-                ).fetchone()
-                if srow is None:
-                    rows.append((sid, "", "uncommitted"))
-                    seen_sids.add(sid)
-    except Exception as exc:  # noqa: BLE001 - moves table may not exist in legacy database
+                rows.append((sid, "", "uncommitted"))
+                seen_sids.add(sid)
+    except DB_ERRORS as exc:
         logger.debug("Skipping orphan moves lookup on legacy database: %s", exc)
-    steps = {sid: _step_count_with_legacy_fallback(conn, sid) for sid, _b, _s in rows}
+
+    if not rows:
+        return abandoned
+
+    candidate_sids = [str(sid) for sid, _b, _s in rows]
+    steps = _batch_step_counts_with_legacy_fallback(conn, candidate_sids)
+    audit_by_sid = _batch_inspect_lifecycle_audit(conn, candidate_sids)
 
     for sid, base_dir, status in rows:
-        branch_dir = os.path.join(base_dir, ".branches", sid) if base_dir else ""
+        sid_str = str(sid)
+        branch_dir = os.path.join(base_dir, ".branches", sid_str) if base_dir else ""
         has_trapped = bool(branch_dir) and os.path.isdir(branch_dir)
         has_trapped = has_trapped and _has_files(branch_dir)
-        audit_info = _inspect_lifecycle_audit(conn, sid)
+        audit_info = audit_by_sid.get(sid_str) or _replay_lifecycle_audit_rows(())
+        step_cnt = steps.get(sid_str, 0)
 
         if status == "partially_rolled_back":
             if not has_trapped and not audit_info["incomplete_undo"]:
                 continue
-        elif status != "failed" and not steps[sid] and not has_trapped:
+        elif status != "failed" and not step_cnt and not has_trapped:
             continue
 
         is_incomplete_undo = bool(
@@ -400,7 +497,7 @@ def find_abandoned_sessions(store=None) -> list:
         recovery_kind = "incomplete_undo" if is_incomplete_undo else "interrupted_sort"
         can_resume = not is_incomplete_undo
 
-        cand_session_dir = session_base / str(sid)
+        cand_session_dir = session_base / sid_str
         session_dir_str = str(cand_session_dir)
         cand_plan = cand_session_dir / "plan.json"
         plan_path_str = str(cand_plan) if cand_plan.is_file() else None
@@ -432,9 +529,9 @@ def find_abandoned_sessions(store=None) -> list:
             "has_trapped_files": has_trapped,
             "safety_folder": branch_dir if has_trapped else None,
         }
-        if steps[sid]:
+        if step_cnt:
             entry.update(
-                has_step_ledger=True, step_count=steps[sid], uncommitted_batch=True
+                has_step_ledger=True, step_count=step_cnt, uncommitted_batch=True
             )
         abandoned.append(entry)
     return abandoned

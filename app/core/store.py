@@ -30,6 +30,7 @@ from app.core.ledger import _create_key_audit_ledger_schema, _flush_buffered_key
 from app.core.migrations import Migration, migrate
 from app.core.moves import (
     _migrate_moves_dst_index,
+    _migrate_moves_pending_state_index,
     _migrate_session_summary_meta,
     import_sidecar_ledger,
     import_step_ledger,
@@ -107,6 +108,11 @@ STORE_MIGRATIONS = (
         9,
         "quarantine_and_moves_query_indexes",
         _migrate_quarantine_and_moves_query_indexes,
+    ),
+    Migration(
+        10,
+        "moves_pending_state_index",
+        _migrate_moves_pending_state_index,
     ),
 )
 

@@ -678,3 +678,318 @@ def test_session_catalog_and_history_report_canonical_counts_across_statuses(tmp
             assert mapping[sid_failed]["file_count"] == 0
     finally:
         worker.stop()
+
+
+@pytest.mark.real_abandoned_sessions
+def test_pending_entries_and_orphan_intents_use_partial_state_index(tmp_path):
+    """EXPLAIN QUERY PLAN uses SEARCH via idx_moves_pending_state without temp B-tree sort for single-state filters."""
+    from app.core.session_catalog import find_abandoned_sessions
+
+    store = open_store(tmp_path / "app", legacy_session_root=tmp_path / "none")
+    conn = get_db_connection(str(store.path))
+    ledger = MoveLedger(str(store.path))
+
+    # Populate historical verified rows plus one intent and one failed row
+    with conn:
+        conn.execute(
+            "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+            "VALUES ('s_hist', 100.0, '/work', 'completed')"
+        )
+        conn.executemany(
+            "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "s_hist",
+                    i,
+                    f"/work/f{i}.txt",
+                    f"/work/D/f{i}.txt",
+                    "verified",
+                    float(i),
+                    float(i),
+                )
+                for i in range(1, 201)
+            ]
+            + [
+                ("s_orphan", 1, "/work/p.txt", "/work/D/p.txt", "intent", 500.0, 500.0),
+                (
+                    "s_hist",
+                    999,
+                    "/work/fail.txt",
+                    "/work/D/fail.txt",
+                    "failed",
+                    600.0,
+                    600.0,
+                ),
+            ],
+        )
+
+    def _capture_sql(fn):
+        traced: list[str] = []
+        conn.set_trace_callback(traced.append)
+        try:
+            result = fn()
+        finally:
+            conn.set_trace_callback(None)
+        return result, traced
+
+    pending_intents, intent_sqls = _capture_sql(
+        lambda: ledger.get_pending_entries(include_failed=False)
+    )
+    assert [e["session_id"] for e in pending_intents] == ["s_orphan"]
+    intent_query = next(q for q in intent_sqls if "FROM moves m" in q)
+    intent_plan = [
+        row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {intent_query}").fetchall()
+    ]
+    assert any(
+        "SEARCH m USING INDEX idx_moves_pending_state" in line for line in intent_plan
+    ), intent_plan
+    assert not any("USE TEMP B-TREE FOR ORDER BY" in line for line in intent_plan), (
+        intent_plan
+    )
+
+    pending_failed, failed_sqls = _capture_sql(
+        lambda: ledger.get_pending_entries(failed_only=True)
+    )
+    assert [e["session_id"] for e in pending_failed] == ["s_hist"]
+    failed_query = next(q for q in failed_sqls if "FROM moves m" in q)
+    failed_plan = [
+        row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {failed_query}").fetchall()
+    ]
+    assert any(
+        "SEARCH m USING INDEX idx_moves_pending_state" in line for line in failed_plan
+    ), failed_plan
+    assert not any("USE TEMP B-TREE FOR ORDER BY" in line for line in failed_plan), (
+        failed_plan
+    )
+
+    abandoned, abandoned_sqls = _capture_sql(
+        lambda: find_abandoned_sessions(store=store)
+    )
+    assert any(entry["session_id"] == "s_orphan" for entry in abandoned)
+    orphan_query = next(q for q in abandoned_sqls if "FROM moves m" in q)
+    orphan_plan = [
+        row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {orphan_query}").fetchall()
+    ]
+    assert any(
+        "SEARCH m USING" in line and "idx_moves_pending_state" in line
+        for line in orphan_plan
+    ), orphan_plan
+
+
+@pytest.mark.real_abandoned_sessions
+def test_find_abandoned_sessions_batched_constant_queries_and_legacy_parity(
+    tmp_path, monkeypatch
+):
+    """find_abandoned_sessions executes constant SQL queries across many sessions and preserves audit/legacy parity."""
+    import json
+
+    import app.core.moves as moves_mod
+    from app.core.history import _ensure_lifecycle_audit_schema
+    from app.core.session_catalog import find_abandoned_sessions
+
+    def _run_case(case_name: str, count: int) -> tuple[list[dict], int]:
+        store = open_store(
+            tmp_path / f"app_{case_name}", legacy_session_root=tmp_path / "none"
+        )
+        conn = get_db_connection(str(store.path))
+        with conn:
+            _ensure_lifecycle_audit_schema(conn)
+            for idx in range(count):
+                sid = f"sess_{idx:03d}"
+                if idx % 3 == 0:
+                    # Active session with moves rows
+                    conn.execute(
+                        "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+                        "VALUES (?, ?, ?, ?)",
+                        (sid, 1000.0 + idx, str(tmp_path / f"dir_{idx}"), "active"),
+                    )
+                    conn.execute(
+                        "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+                        "VALUES (?, 1, ?, ?, 'intent', ?, ?)",
+                        (
+                            sid,
+                            f"/w/{idx}.txt",
+                            f"/w/D/{idx}.txt",
+                            float(idx),
+                            float(idx),
+                        ),
+                    )
+                elif idx % 3 == 1:
+                    # Orphan intent session (no sessions row)
+                    conn.execute(
+                        "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+                        "VALUES (?, 1, ?, ?, 'intent', ?, ?)",
+                        (
+                            sid,
+                            f"/w/o{idx}.txt",
+                            f"/w/D/o{idx}.txt",
+                            float(idx),
+                            float(idx),
+                        ),
+                    )
+                else:
+                    # Partially rolled back with audit conflict + legacy step_ledger fallback
+                    conn.execute(
+                        "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            sid,
+                            1000.0 + idx,
+                            str(tmp_path / f"dir_{idx}"),
+                            "partially_rolled_back",
+                        ),
+                    )
+                    conn.execute(
+                        "INSERT INTO step_ledger (session_id, source_path, target_path, timestamp) "
+                        "VALUES (?, ?, ?, ?)",
+                        (sid, f"/w/l{idx}.txt", f"/w/D/l{idx}.txt", float(idx)),
+                    )
+                    conn.execute(
+                        "INSERT INTO session_lifecycle_audit "
+                        "(session_id, previous_status, new_status, timestamp, error_details, metadata) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            sid,
+                            "completed",
+                            "partially_rolled_back",
+                            1001.0 + idx,
+                            "Rollback incomplete: hash mismatch",
+                            json.dumps(
+                                {
+                                    "conflicts_count": 1,
+                                    "incomplete_undo": True,
+                                    "conflict_paths": [f"/w/D/l{idx}.txt"],
+                                }
+                            ),
+                        ),
+                    )
+
+        traced: list[str] = []
+        conn.set_trace_callback(traced.append)
+        try:
+            result = find_abandoned_sessions(store=store)
+        finally:
+            conn.set_trace_callback(None)
+        return result, len(traced)
+
+    small_res, small_queries = _run_case("small", 6)
+    large_res, large_queries = _run_case("large", 30)
+
+    assert len(small_res) == 6
+    assert len(large_res) == 30
+    assert small_queries == large_queries
+    assert large_queries <= 6
+
+    by_sid = {entry["session_id"]: entry for entry in small_res}
+    assert by_sid["sess_000"]["recovery_kind"] == "interrupted_sort"
+    assert by_sid["sess_000"]["step_count"] == 1
+    assert by_sid["sess_001"]["status"] == "uncommitted"
+    assert by_sid["sess_001"]["step_count"] == 1
+    assert by_sid["sess_002"]["recovery_kind"] == "incomplete_undo"
+    assert by_sid["sess_002"]["can_resume"] is False
+    assert by_sid["sess_002"]["conflict_count"] == 1
+    assert by_sid["sess_002"]["step_count"] == 1
+
+    # Verify IN-clause chunking returns identical results when chunk size < session count
+    monkeypatch.setattr(moves_mod, "_SQLITE_IN_CHUNK_SIZE", 4)
+    chunked_res, _ = _run_case("chunked", 10)
+    assert len(chunked_res) == 10
+
+
+def test_unresolved_failed_entries_batched_queries_norm_path_and_legacy_fallback(
+    tmp_path, monkeypatch
+):
+    """get_unresolved_failed_entries executes constant queries, preserves _norm_ledger_path, and handles legacy fallback."""
+    import app.core.moves as moves_mod
+    from app.core.moves import (
+        filter_unresolved_failed_entries,
+        get_unresolved_failed_entries,
+    )
+
+    def _run_failed_case(case_name: str, session_count: int) -> tuple[list[dict], int]:
+        store = open_store(
+            tmp_path / f"failed_{case_name}", legacy_session_root=tmp_path / "none"
+        )
+        conn = get_db_connection(str(store.path))
+        base = tmp_path / f"ws_{case_name}"
+        with conn:
+            for idx in range(session_count):
+                sid = f"fsess_{idx:03d}"
+                conn.execute(
+                    "INSERT INTO sessions (session_id, timestamp, base_dir, status) "
+                    "VALUES (?, ?, ?, ?)",
+                    (sid, 2000.0 + idx, str(base), "failed"),
+                )
+                # Failed move at seq 1
+                conn.execute(
+                    "INSERT INTO moves (session_id, seq, src, dst, state, error, created_at, updated_at) "
+                    "VALUES (?, 1, ?, ?, 'failed', 'IO_ERROR: busy', ?, ?)",
+                    (
+                        sid,
+                        str(base / "sub" / ".." / f"file_{idx}.txt"),
+                        str(base / "Docs" / f"file_{idx}.txt"),
+                        float(idx),
+                        float(idx),
+                    ),
+                )
+                # Even sessions are resolved by a later verified/exported_to_trash move with normalized path
+                if idx % 2 == 0:
+                    resolved_state = "verified" if idx % 4 == 0 else "exported_to_trash"
+                    conn.execute(
+                        "INSERT INTO moves (session_id, seq, src, dst, state, created_at, updated_at) "
+                        "VALUES (?, 2, ?, ?, ?, ?, ?)",
+                        (
+                            sid,
+                            str(base / f"file_{idx}.txt"),
+                            str(base / "Docs" / f"file_{idx}.txt"),
+                            resolved_state,
+                            float(idx) + 0.5,
+                            float(idx) + 0.5,
+                        ),
+                    )
+
+        ledger = MoveLedger(str(store.path))
+        traced: list[str] = []
+        conn.set_trace_callback(traced.append)
+        try:
+            unresolved = get_unresolved_failed_entries(ledger=ledger)
+        finally:
+            conn.set_trace_callback(None)
+        return unresolved, len(traced)
+
+    small_unresolved, small_queries = _run_failed_case("small", 6)
+    large_unresolved, large_queries = _run_failed_case("large", 24)
+
+    assert [e["session_id"] for e in small_unresolved] == [
+        "fsess_001",
+        "fsess_003",
+        "fsess_005",
+    ]
+    assert len(large_unresolved) == 12
+    assert small_queries == large_queries
+    assert large_queries <= 6
+
+    # Verify IN-clause chunking works when session count exceeds chunk size
+    monkeypatch.setattr(moves_mod, "_SQLITE_IN_CHUNK_SIZE", 3)
+    chunked_unresolved, _ = _run_failed_case("chunked", 10)
+    assert len(chunked_unresolved) == 5
+
+    # Verify legacy fallback when a failed session has no rows in moves
+    legacy_db = tmp_path / "legacy_failed.db"
+    with closing(sqlite3.connect(legacy_db)) as lconn:
+        lconn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "session_id TEXT, base_dir TEXT, source_path TEXT, dest_path TEXT, "
+            "status TEXT, created_at REAL, updated_at REAL)"
+        )
+        lconn.execute(
+            "INSERT INTO transaction_ledger VALUES "
+            "('leg_s1', ?, 'a.txt', 'Docs/a.txt', 'FAILED', 1.0, 1.0)",
+            (str(tmp_path),),
+        )
+        lconn.commit()
+    legacy_ledger = MoveLedger(str(legacy_db), auto_init=False)
+    legacy_failed = legacy_ledger.get_pending_entries(failed_only=True)
+    assert len(legacy_failed) == 1
+    assert len(filter_unresolved_failed_entries(legacy_ledger, legacy_failed)) == 1

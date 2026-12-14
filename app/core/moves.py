@@ -585,6 +585,30 @@ def _migrate_moves_dst_index(conn) -> None:
     )
 
 
+def _migrate_moves_pending_state_index(conn) -> None:
+    """Add partial index on ``moves(state, created_at, id, session_id)`` for pending/failed moves."""
+    has_moves = bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moves'"
+        ).fetchone()
+    )
+    if not has_moves:
+        return
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_moves_pending_state "
+        "ON moves(state, created_at, id, session_id) "
+        "WHERE state IN ('intent', 'failed')"
+    )
+
+
+_SQLITE_IN_CHUNK_SIZE = 500
+
+
+def _iter_chunks(items: Sequence[str], size: int | None = None) -> list[Sequence[str]]:
+    chunk_size = _SQLITE_IN_CHUNK_SIZE if size is None else size
+    return [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
+
+
 class SessionSummaryRow(NamedTuple):
     """Named summary tuple for one session's reversible and trashed move counts."""
 
@@ -1231,6 +1255,7 @@ class MoveLedger(LifecycleTelemetryMixin):
                 create_moves_table(conn)
             else:
                 migrate_moves_exported_to_trash(conn)
+            _migrate_moves_pending_state_index(conn)
             migrate_import_legacy_moves(conn)
 
     def record_intent(
@@ -1370,11 +1395,11 @@ class MoveLedger(LifecycleTelemetryMixin):
             bdir_col = "COALESCE(s.base_dir, '')" if has_sessions else "''"
 
             if aborted_only or failed_only:
-                state_clause = "m.state = 'failed'"
+                state_clause = "m.state IN ('intent', 'failed') AND m.state = 'failed'"
             elif include_failed:
                 state_clause = "m.state IN ('intent', 'failed')"
             else:
-                state_clause = "m.state = 'intent'"
+                state_clause = "m.state IN ('intent', 'failed') AND m.state = 'intent'"
 
             params: list[Any] = []
             session_clause = ""
@@ -1993,18 +2018,81 @@ def filter_unresolved_failed_entries(
         return []
 
     max_verified_seq: dict[tuple[str, str], int] = {}
+    session_ids: list[str] = []
     seen_sessions: set[str] = set()
     for entry in pending_failed:
         sid = str(entry.get("session_id") or "")
         if not sid or sid in seen_sessions:
             continue
         seen_sessions.add(sid)
-        for move in ledger.list_moves(sid):
-            if move.state in (VERIFIED, EXPORTED_TO_TRASH):
-                key = (sid, _norm_ledger_path(move.src))
-                prev = max_verified_seq.get(key, -1)
-                if move.seq > prev:
-                    max_verified_seq[key] = move.seq
+        session_ids.append(sid)
+
+    if session_ids:
+        use_batched_sql = (
+            isinstance(ledger, MoveLedger) and "list_moves" not in ledger.__dict__
+        )
+        if use_batched_sql:
+            conn = get_db_connection(ledger.db_path)
+            sessions_with_moves: set[str] = set()
+            moves_table_available = True
+            for chunk in _iter_chunks(session_ids):
+                placeholders = ", ".join("?" for _ in chunk)
+                try:
+                    present_rows = conn.execute(
+                        f"SELECT DISTINCT session_id FROM moves "
+                        f"WHERE session_id IN ({placeholders})",
+                        tuple(chunk),
+                    ).fetchall()
+                except DB_ERRORS:
+                    moves_table_available = False
+                    break
+                sessions_with_moves.update(str(row[0]) for row in present_rows)
+
+            present_sids = (
+                [sid for sid in session_ids if sid in sessions_with_moves]
+                if moves_table_available
+                else []
+            )
+            for chunk in _iter_chunks(present_sids):
+                placeholders = ", ".join("?" for _ in chunk)
+                try:
+                    verified_rows = conn.execute(
+                        f"SELECT session_id, src, MAX(seq) FROM moves "
+                        f"WHERE session_id IN ({placeholders}) "
+                        f"AND state IN (?, ?) "
+                        f"GROUP BY session_id, src",
+                        (*chunk, VERIFIED, EXPORTED_TO_TRASH),
+                    ).fetchall()
+                except DB_ERRORS:
+                    break
+                for sid_val, src_val, max_seq in verified_rows:
+                    if max_seq is None:
+                        continue
+                    key = (str(sid_val), _norm_ledger_path(str(src_val or "")))
+                    seq_int = int(max_seq)
+                    if seq_int > max_verified_seq.get(key, -1):
+                        max_verified_seq[key] = seq_int
+
+            legacy_sids = [sid for sid in session_ids if sid not in sessions_with_moves]
+            for sid in legacy_sids:
+                try:
+                    legacy_moves = _read_legacy_moves_for_session(conn, sid)
+                except DB_ERRORS:
+                    legacy_moves = []
+                for move in legacy_moves:
+                    if move.state in (VERIFIED, EXPORTED_TO_TRASH):
+                        key = (sid, _norm_ledger_path(move.src))
+                        prev = max_verified_seq.get(key, -1)
+                        if move.seq > prev:
+                            max_verified_seq[key] = move.seq
+        else:
+            for sid in session_ids:
+                for move in ledger.list_moves(sid):
+                    if move.state in (VERIFIED, EXPORTED_TO_TRASH):
+                        key = (sid, _norm_ledger_path(move.src))
+                        prev = max_verified_seq.get(key, -1)
+                        if move.seq > prev:
+                            max_verified_seq[key] = move.seq
 
     unresolved: list[dict[str, Any]] = []
     for entry in pending_failed:
