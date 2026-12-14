@@ -9,6 +9,7 @@ import stat
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from app.core.link_manager import LinkManager
@@ -804,6 +805,74 @@ def _has_root_sentinel(dir_abs: str) -> bool:
     )
 
 
+_SortifyIgnoreRule = tuple[bool, bool, bool, re.Pattern[str]]
+_SortifyIgnoreStackEntry = tuple[int, tuple[_SortifyIgnoreRule, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ProtectedPathRule:
+    """Pre-normalized protected path boundary for fast traversal checks."""
+
+    norm: str
+    prefix: str
+    real_norm: str | None
+    real_prefix: str
+
+
+class _OpenWriteState:
+    """Scan-scoped lazy open-write handle snapshot state."""
+
+    __slots__ = ("has_open_write_handle_fn", "is_patched", "loaded", "snapshot")
+
+    def __init__(
+        self,
+        has_open_write_handle_fn: Callable[[str], bool],
+        *,
+        is_patched: bool,
+    ) -> None:
+        self.has_open_write_handle_fn = has_open_write_handle_fn
+        self.is_patched = is_patched
+        self.loaded = False
+        self.snapshot: frozenset[tuple[int, int]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ScanDirContext:
+    """Immutable scan-scoped and directory-scoped state propagated through recursive scans."""
+
+    base_abs: str
+    base_norm: str
+    protected_entries: tuple[_ProtectedPathRule, ...]
+    open_write_state: _OpenWriteState
+    dir_abs: str
+    dir_norm: str
+    dir_norm_prefix: str
+    dir_real_norm: str | None
+    dir_real_prefix: str
+    dir_protected_entries: tuple[_ProtectedPathRule, ...]
+    rel_parts: tuple[str, ...]
+    rel_prefix: str
+    sortifyignore_stack: tuple[_SortifyIgnoreStackEntry, ...]
+    sortifyignore_sub_prefixes: tuple[str, ...]
+
+
+def _protected_entry_under_dir(
+    rule: _ProtectedPathRule,
+    dir_norm_prefix: str,
+    dir_real_prefix: str,
+) -> bool:
+    """Return True when a protected path rule lies strictly beneath the given directory."""
+    if rule.norm.startswith(dir_norm_prefix):
+        return True
+    if (
+        rule.real_norm is not None
+        and dir_real_prefix
+        and rule.real_norm.startswith(dir_real_prefix)
+    ):
+        return True
+    return False
+
+
 class ScanFilter:
     """Unified path filter enforcing PROTECTED_PATHS, IGNORED_EXTENSIONS, macOS package bundles, project sentinels, IGNORED_DIRS, .sortifyignore, quarantine, hidden files, and scan depth."""
 
@@ -1029,11 +1098,16 @@ class ScanFilter:
         return os.path.abspath(os.path.join(eff_base, expanded))
 
     def _probe_cached_dir(
-        self, dir_abs: str, cache: dict[str, bool], probe: Callable[[str], bool]
+        self,
+        dir_abs: str,
+        cache: dict[str, bool],
+        probe: Callable[[str], bool],
+        *,
+        norm_key: str | None = None,
     ) -> bool:
-        norm_key = _norm_boundary_path(dir_abs)
+        key = norm_key if norm_key is not None else _norm_boundary_path(dir_abs)
         with self._cache_lock:
-            cached = cache.get(norm_key)
+            cached = cache.get(key)
         if cached is not None:
             return cached
         matched = False
@@ -1043,15 +1117,18 @@ class ScanFilter:
         except OSError:
             matched = False
         with self._cache_lock:
-            cache[norm_key] = matched
+            cache[key] = matched
         return matched
 
     def _load_sortifyignore_rules(
-        self, dir_abs: str
+        self,
+        dir_abs: str,
+        *,
+        norm_key: str | None = None,
     ) -> tuple[tuple[bool, bool, bool, re.Pattern[str]], ...]:
-        norm_key = _norm_boundary_path(dir_abs)
+        key = norm_key if norm_key is not None else _norm_boundary_path(dir_abs)
         with self._cache_lock:
-            cached = self._sortifyignore_cache.get(norm_key)
+            cached = self._sortifyignore_cache.get(key)
         if cached is not None:
             return cached
         rules: list[tuple[bool, bool, bool, re.Pattern[str]]] = []
@@ -1067,7 +1144,7 @@ class ScanFilter:
             pass
         result = tuple(rules)
         with self._cache_lock:
-            self._sortifyignore_cache[norm_key] = result
+            self._sortifyignore_cache[key] = result
         return result
 
     def _bundle_exclusion_reason(
@@ -1425,12 +1502,19 @@ class ScanFilter:
             self._open_write_snapshot = None
             self._open_write_snapshot_loaded = False
 
-    def _seed_dir_siblings(self, dir_abs: str, entry_names: Iterable[str]) -> None:
+    def _seed_dir_siblings(
+        self,
+        dir_abs: str,
+        entry_names: Iterable[str],
+        *,
+        norm_key: str | None = None,
+    ) -> tuple[frozenset[str], tuple[str, ...]]:
         """Seed the per-directory sibling index cache from an already-completed scandir."""
-        norm_key = _norm_boundary_path(dir_abs)
+        key = norm_key if norm_key is not None else _norm_boundary_path(dir_abs)
         sibling_index = _build_dir_sibling_index(entry_names)
         with self._snapshot_lock:
-            self._dir_sibling_cache[norm_key] = sibling_index
+            self._dir_sibling_cache[key] = sibling_index
+        return sibling_index
 
     def _get_dir_siblings(
         self, parent_dir: str
@@ -1643,6 +1727,413 @@ class ScanFilter:
             return ("sortifyignore", entry_name)
         if not check_package_suffix and self.is_actively_written(
             entry_abs_path, base_dir=base_dir
+        ):
+            return ("active_write", entry_name)
+        return None
+
+    def _build_protected_rules(self, base_abs: str) -> tuple[_ProtectedPathRule, ...]:
+        if not self.protected_paths and not self._raw_protected_names:
+            return ()
+        candidates: list[str] = list(self.protected_paths)
+        if base_abs and self._raw_protected_names:
+            for rel_name in self._raw_protected_names:
+                prot_in_base = os.path.abspath(os.path.join(base_abs, rel_name))
+                if prot_in_base not in candidates:
+                    candidates.append(prot_in_base)
+        rules: list[_ProtectedPathRule] = []
+        seen_norms: set[tuple[str, str | None]] = set()
+        for prot_abs in candidates:
+            p_norm = _norm_boundary_path(prot_abs)
+            p_prefix = p_norm if p_norm.endswith(os.sep) else p_norm + os.sep
+            p_real_norm: str | None = None
+            p_real_prefix = ""
+            try:
+                if os.path.exists(prot_abs):
+                    p_real_norm = os.path.normcase(os.path.realpath(prot_abs))
+                    p_real_prefix = (
+                        p_real_norm
+                        if p_real_norm.endswith(os.sep)
+                        else p_real_norm + os.sep
+                    )
+            except OSError:
+                p_real_norm = None
+                p_real_prefix = ""
+            dedup_key = (p_norm, p_real_norm)
+            if dedup_key not in seen_norms:
+                seen_norms.add(dedup_key)
+                rules.append(
+                    _ProtectedPathRule(
+                        norm=p_norm,
+                        prefix=p_prefix,
+                        real_norm=p_real_norm,
+                        real_prefix=p_real_prefix,
+                    )
+                )
+        return tuple(rules)
+
+    def _build_scan_dir_context(self, base: str, rel_path: str = "") -> _ScanDirContext:
+        import app.core.resilient_file_ops as rfo
+
+        base_abs = os.path.abspath(base)
+        base_norm = _norm_boundary_path(base_abs)
+        rel_parts = self._all_segments(rel_path) if rel_path else ()
+        rel_prefix = "/".join(rel_parts)
+        dir_abs = os.path.join(base_abs, *rel_parts) if rel_parts else base_abs
+        dir_norm = _norm_boundary_path(dir_abs) if rel_parts else base_norm
+        dir_norm_prefix = dir_norm if dir_norm.endswith(os.sep) else dir_norm + os.sep
+
+        protected_entries = self._build_protected_rules(base_abs)
+        dir_real_norm: str | None = None
+        dir_real_prefix = ""
+        if protected_entries and any(
+            rule.real_norm is not None for rule in protected_entries
+        ):
+            try:
+                if os.path.exists(dir_abs):
+                    dir_real_norm = os.path.normcase(os.path.realpath(dir_abs))
+                    dir_real_prefix = (
+                        dir_real_norm
+                        if dir_real_norm.endswith(os.sep)
+                        else dir_real_norm + os.sep
+                    )
+            except OSError:
+                dir_real_norm = None
+                dir_real_prefix = ""
+        dir_protected_entries = (
+            tuple(
+                rule
+                for rule in protected_entries
+                if _protected_entry_under_dir(rule, dir_norm_prefix, dir_real_prefix)
+            )
+            if protected_entries
+            else ()
+        )
+
+        stack: list[_SortifyIgnoreStackEntry] = []
+        sub_prefixes: list[str] = []
+        if self.respect_sortifyignore:
+            root_rules = self._load_sortifyignore_rules(base_abs, norm_key=base_norm)
+            if root_rules:
+                stack.append((0, root_rules))
+                sub_prefixes.append(rel_prefix)
+            for idx in range(1, len(rel_parts) + 1):
+                anc_dir = os.path.join(base_abs, *rel_parts[:idx])
+                anc_rules = self._load_sortifyignore_rules(anc_dir)
+                if anc_rules:
+                    stack.append((idx, anc_rules))
+                    sub_prefixes.append("/".join(rel_parts[idx:]))
+
+        open_write_fn = rfo.has_open_write_handle
+        open_write_state = _OpenWriteState(
+            open_write_fn,
+            is_patched=open_write_fn is not rfo._DEFAULT_HAS_OPEN_WRITE_HANDLE,
+        )
+        return _ScanDirContext(
+            base_abs=base_abs,
+            base_norm=base_norm,
+            protected_entries=protected_entries,
+            open_write_state=open_write_state,
+            dir_abs=dir_abs,
+            dir_norm=dir_norm,
+            dir_norm_prefix=dir_norm_prefix,
+            dir_real_norm=dir_real_norm,
+            dir_real_prefix=dir_real_prefix,
+            dir_protected_entries=dir_protected_entries,
+            rel_parts=rel_parts,
+            rel_prefix=rel_prefix,
+            sortifyignore_stack=tuple(stack),
+            sortifyignore_sub_prefixes=tuple(sub_prefixes),
+        )
+
+    def _descend_scan_dir_context(
+        self,
+        ctx: _ScanDirContext,
+        entry_name: str,
+        entry_abs_path: str,
+    ) -> _ScanDirContext:
+        child_rel_parts = (*ctx.rel_parts, entry_name)
+        child_rel_prefix = (
+            f"{ctx.rel_prefix}/{entry_name}" if ctx.rel_prefix else entry_name
+        )
+        norm_name = os.path.normcase(entry_name)
+        child_dir_norm = ctx.dir_norm_prefix + norm_name
+        child_dir_norm_prefix = child_dir_norm + os.sep
+
+        if ctx.dir_protected_entries:
+            if ctx.dir_real_prefix:
+                child_dir_real_norm: str | None = ctx.dir_real_prefix + norm_name
+                child_dir_real_prefix = child_dir_real_norm + os.sep
+            else:
+                child_dir_real_norm = None
+                child_dir_real_prefix = ""
+            child_dir_protected_entries = tuple(
+                rule
+                for rule in ctx.dir_protected_entries
+                if _protected_entry_under_dir(
+                    rule, child_dir_norm_prefix, child_dir_real_prefix
+                )
+            )
+        else:
+            child_dir_real_norm = None
+            child_dir_real_prefix = ""
+            child_dir_protected_entries = ()
+
+        if ctx.sortifyignore_stack:
+            child_sub_prefixes = tuple(
+                f"{p}/{entry_name}" if p else entry_name
+                for p in ctx.sortifyignore_sub_prefixes
+            )
+        else:
+            child_sub_prefixes = ()
+
+        child_stack = ctx.sortifyignore_stack
+        if self.respect_sortifyignore:
+            child_rules = self._load_sortifyignore_rules(
+                entry_abs_path, norm_key=child_dir_norm
+            )
+            if child_rules:
+                child_stack = (*child_stack, (len(child_rel_parts), child_rules))
+                child_sub_prefixes = (*child_sub_prefixes, "")
+
+        return _ScanDirContext(
+            base_abs=ctx.base_abs,
+            base_norm=ctx.base_norm,
+            protected_entries=ctx.protected_entries,
+            open_write_state=ctx.open_write_state,
+            dir_abs=entry_abs_path,
+            dir_norm=child_dir_norm,
+            dir_norm_prefix=child_dir_norm_prefix,
+            dir_real_norm=child_dir_real_norm,
+            dir_real_prefix=child_dir_real_prefix,
+            dir_protected_entries=child_dir_protected_entries,
+            rel_parts=child_rel_parts,
+            rel_prefix=child_rel_prefix,
+            sortifyignore_stack=child_stack,
+            sortifyignore_sub_prefixes=child_sub_prefixes,
+        )
+
+    def _is_protected_in_context(
+        self,
+        entry_abs_path: str,
+        entry_name: str,
+        ctx: _ScanDirContext,
+        *,
+        is_link: bool,
+    ) -> bool:
+        if not ctx.protected_entries:
+            return False
+        if not is_link:
+            if not ctx.dir_protected_entries:
+                return False
+            norm_name = os.path.normcase(entry_name)
+            cand_norm = ctx.dir_norm_prefix + norm_name
+            cand_real = ctx.dir_real_prefix + norm_name if ctx.dir_real_prefix else None
+            for rule in ctx.dir_protected_entries:
+                if cand_norm == rule.norm or cand_norm.startswith(rule.prefix):
+                    return True
+                if (
+                    cand_real is not None
+                    and rule.real_norm is not None
+                    and (
+                        cand_real == rule.real_norm
+                        or cand_real.startswith(rule.real_prefix)
+                    )
+                ):
+                    return True
+            return False
+
+        cand_norm = ctx.dir_norm_prefix + os.path.normcase(entry_name)
+        has_real_rule = False
+        for rule in ctx.protected_entries:
+            if cand_norm == rule.norm or cand_norm.startswith(rule.prefix):
+                return True
+            if rule.real_norm is not None:
+                has_real_rule = True
+        if has_real_rule:
+            try:
+                if os.path.exists(entry_abs_path):
+                    cand_real_link = os.path.normcase(os.path.realpath(entry_abs_path))
+                    for rule in ctx.protected_entries:
+                        if rule.real_norm is not None and (
+                            cand_real_link == rule.real_norm
+                            or cand_real_link.startswith(rule.real_prefix)
+                        ):
+                            return True
+            except OSError:
+                pass
+        return False
+
+    def _matched_ignored_extension_name(self, name: str) -> str | None:
+        if not self.ignored_extensions or not name:
+            return None
+        lower_name = name.lower()
+        for ext in self.ignored_extensions:
+            if lower_name.endswith(ext):
+                return ext
+        return None
+
+    def _is_sortifyignored_in_context(
+        self,
+        entry_name: str,
+        ctx: _ScanDirContext,
+        *,
+        is_dir: bool,
+    ) -> bool:
+        if entry_name == SORTIFYIGNORE_FILENAME:
+            return True
+        if not self.respect_sortifyignore or not ctx.sortifyignore_stack:
+            return False
+        matched_state: bool | None = None
+        for (_src_depth, rules), sub_prefix in zip(
+            ctx.sortifyignore_stack, ctx.sortifyignore_sub_prefixes, strict=True
+        ):
+            rel_sub = f"{sub_prefix}/{entry_name}" if sub_prefix else entry_name
+            for negated, dir_only, anchored, regex in rules:
+                if dir_only and not is_dir:
+                    continue
+                if anchored:
+                    did_match = regex.match(rel_sub) is not None
+                elif sub_prefix:
+                    did_match = (
+                        regex.match(entry_name) is not None
+                        or regex.match(rel_sub) is not None
+                    )
+                else:
+                    did_match = regex.match(entry_name) is not None
+                if did_match:
+                    matched_state = not negated
+        return bool(matched_state)
+
+    def _has_open_write_handle_in_context(
+        self,
+        entry_abs_path: str,
+        st: os.stat_result,
+        ctx: _ScanDirContext,
+    ) -> bool:
+        state = ctx.open_write_state
+        if state.is_patched:
+            return state.has_open_write_handle_fn(entry_abs_path)
+        if not state.loaded:
+            state.snapshot = self._get_open_write_snapshot()
+            state.loaded = True
+        if state.snapshot is None:
+            return state.has_open_write_handle_fn(entry_abs_path)
+        return (st.st_dev, st.st_ino) in state.snapshot
+
+    def _is_actively_written_in_context(
+        self,
+        entry: os.DirEntry[str],
+        ctx: _ScanDirContext,
+        sibling_index: tuple[frozenset[str], tuple[str, ...]],
+    ) -> bool:
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        filename = entry.name
+        if (
+            filename
+            and not _is_transient_lock_name(filename)
+            and _matches_companion_in_index(
+                filename,
+                st.st_size == 0,
+                self._companion_all_exts,
+                sibling_index,
+            )
+        ):
+            return True
+        return self._has_open_write_handle_in_context(entry.path, st, ctx)
+
+    def _dir_descent_exclusion_in_context(
+        self,
+        dir_abs_path: str,
+        entry_name: str,
+        ctx: _ScanDirContext,
+        *,
+        current_depth: int | None = None,
+    ) -> tuple[str, str] | None:
+        if not self.include_hidden and entry_name.startswith("."):
+            return ("hidden", entry_name)
+        if _is_quarantine_entry_name(entry_name, self.quarantine_prefixes):
+            return ("quarantine", entry_name)
+        if self._is_protected_in_context(dir_abs_path, entry_name, ctx, is_link=False):
+            return ("protected", entry_name)
+        matched_ext = self._matched_ignored_extension_name(entry_name)
+        if matched_ext is not None:
+            return ("ignored_extension", matched_ext)
+        if _is_transient_lock_name(entry_name):
+            return ("transient_lock", entry_name)
+        lower_name = entry_name.lower()
+        if lower_name.endswith(MACOS_PACKAGE_SUFFIXES):
+            return (
+                "app_bundle" if lower_name.endswith(".app") else "package_bundle",
+                entry_name,
+            )
+        child_norm_key = ctx.dir_norm_prefix + os.path.normcase(entry_name)
+        if self._probe_cached_dir(
+            dir_abs_path,
+            self._plist_bundle_cache,
+            _has_info_plist,
+            norm_key=child_norm_key,
+        ):
+            return ("package_bundle", entry_name)
+        if self.protect_project_dirs and (
+            lower_name in PROJECT_DIR_NAMES
+            or self._probe_cached_dir(
+                dir_abs_path,
+                self._project_sentinel_cache,
+                _has_sentinel,
+                norm_key=child_norm_key,
+            )
+        ):
+            return ("project_dir", entry_name)
+        if self._compiled_ignored_dirs:
+            rel_dir = f"{ctx.rel_prefix}/{entry_name}" if ctx.rel_prefix else entry_name
+            for anchored, pattern_re in self._compiled_ignored_dirs:
+                target = rel_dir if anchored else entry_name
+                if pattern_re.match(target):
+                    return ("ignored_dir", entry_name)
+        if self._is_sortifyignored_in_context(entry_name, ctx, is_dir=True):
+            return ("sortifyignore", entry_name)
+        if (
+            current_depth is not None
+            and self.max_depth is not None
+            and current_depth >= self.max_depth
+        ):
+            rel_dir = f"{ctx.rel_prefix}/{entry_name}" if ctx.rel_prefix else entry_name
+            return ("max_depth", rel_dir)
+        return None
+
+    def _file_entry_exclusion_in_context(
+        self,
+        entry: os.DirEntry[str],
+        ctx: _ScanDirContext,
+        sibling_index: tuple[frozenset[str], tuple[str, ...]],
+        *,
+        check_package_suffix: bool = False,
+    ) -> tuple[str, str] | None:
+        entry_name = entry.name
+        if self._is_protected_in_context(
+            entry.path, entry_name, ctx, is_link=check_package_suffix
+        ):
+            return ("protected", entry_name)
+        if check_package_suffix:
+            lower_name = entry_name.lower()
+            if lower_name.endswith(MACOS_PACKAGE_SUFFIXES):
+                return (
+                    "app_bundle" if lower_name.endswith(".app") else "package_bundle",
+                    entry_name,
+                )
+        if (ext := self._matched_ignored_extension_name(entry_name)) is not None:
+            return ("ignored_extension", ext)
+        if _is_transient_lock_name(entry_name):
+            return ("transient_lock", entry_name)
+        if self._is_sortifyignored_in_context(entry_name, ctx, is_dir=False):
+            return ("sortifyignore", entry_name)
+        if not check_package_suffix and self._is_actively_written_in_context(
+            entry, ctx, sibling_index
         ):
             return ("active_write", entry_name)
         return None
@@ -1884,6 +2375,7 @@ def _scan_dir_recursive(
     *,
     _target_checked: bool = False,
     _prefer_first_segment: bool = False,
+    _dir_ctx: _ScanDirContext | None = None,
 ) -> list[str]:
     """Walk a directory deterministically while enforcing ScanFilter rules and depth limits."""
     files: list[str] = []
@@ -1903,44 +2395,53 @@ def _scan_dir_recursive(
                     )
                 return files
 
-        with os.scandir(scan_target) as entries:
+        dir_ctx = (
+            _dir_ctx
+            if _dir_ctx is not None
+            else scan_filter._build_scan_dir_context(base, rel_path)
+        )
+
+        with os.scandir(dir_ctx.dir_abs) as entries:
             sorted_entries = sorted(entries, key=lambda e: e.name)
-            scan_filter._seed_dir_siblings(
-                scan_target, (entry.name for entry in sorted_entries)
+            sibling_index = scan_filter._seed_dir_siblings(
+                dir_ctx.dir_abs,
+                (entry.name for entry in sorted_entries),
+                norm_key=dir_ctx.dir_norm,
             )
             for entry in sorted_entries:
+                entry_name = entry.name
                 if (
-                    entry.name in _INTERNAL_OWNED_DIRS
-                    or entry.name == SORTIFYIGNORE_FILENAME
+                    entry_name in _INTERNAL_OWNED_DIRS
+                    or entry_name == SORTIFYIGNORE_FILENAME
                 ):
                     continue
-                if not scan_filter.include_hidden and entry.name.startswith("."):
-                    scan_filter.diagnostics.record("hidden", entry.name)
+                if not scan_filter.include_hidden and entry_name.startswith("."):
+                    scan_filter.diagnostics.record("hidden", entry_name)
                     continue
                 if _is_quarantine_entry_name(
-                    entry.name, scan_filter.quarantine_prefixes
+                    entry_name, scan_filter.quarantine_prefixes
                 ):
-                    scan_filter.diagnostics.record("quarantine", entry.name)
+                    scan_filter.diagnostics.record("quarantine", entry_name)
                     scan_filter.diagnostics.record_quarantine_files(
                         _count_quarantine_held_files(entry.path)
                     )
                     continue
                 entry_rel_path = (
-                    os.path.join(rel_path, entry.name) if rel_path else entry.name
+                    os.path.join(rel_path, entry_name) if rel_path else entry_name
                 )
                 entry_abs_path = entry.path
 
                 is_link = (
                     is_junction_entry(entry)
                     or entry.is_symlink()
-                    or entry.name.lower().endswith(".lnk")
+                    or entry_name.lower().endswith(".lnk")
                 )
                 if not is_link and entry.is_dir(follow_symlinks=False):
-                    dir_exclusion = scan_filter._dir_descent_exclusion(
+                    dir_exclusion = scan_filter._dir_descent_exclusion_in_context(
                         entry_abs_path,
-                        entry_rel_path,
+                        entry_name,
+                        dir_ctx,
                         current_depth=current_depth,
-                        base_dir=base,
                     )
                     if dir_exclusion is not None:
                         scan_filter.diagnostics.record(*dir_exclusion)
@@ -1971,6 +2472,11 @@ def _scan_dir_recursive(
                                 entries_visited=entries_visited,
                             )
                         continue
+                    child_ctx = scan_filter._descend_scan_dir_context(
+                        dir_ctx,
+                        entry_name,
+                        entry_abs_path,
+                    )
                     files.extend(
                         _scan_dir_recursive(
                             base,
@@ -1978,13 +2484,14 @@ def _scan_dir_recursive(
                             scan_filter=scan_filter,
                             current_depth=current_depth + 1,
                             _target_checked=True,
+                            _dir_ctx=child_ctx,
                         )
                     )
                 else:
-                    file_exclusion = scan_filter._file_entry_exclusion(
-                        entry_abs_path,
-                        entry.name,
-                        base_dir=base,
+                    file_exclusion = scan_filter._file_entry_exclusion_in_context(
+                        entry,
+                        dir_ctx,
+                        sibling_index,
                         check_package_suffix=is_link,
                     )
                     if file_exclusion is not None:
