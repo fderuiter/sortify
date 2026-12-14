@@ -299,6 +299,134 @@ async def test_reassign_modal_cancel():
         assert app.modal_result is None
 
 
+@pytest.mark.anyio
+async def test_reassign_modal_dropdown_after_typing_clears_input():
+    modal = ReassignModal(
+        existing_folders=["Archive", "Documents"],
+        count=1,
+        plan={
+            "Archive": {
+                "report.pdf": {"__type__": "file", "filepath": "/ws/report.pdf"}
+            }
+        },
+        target_files=[
+            {
+                "key": "report.pdf",
+                "target_filename": "report.pdf",
+                "filepath": "/ws/Inbox/report.pdf",
+            }
+        ],
+    )
+    app = ModalTestHostApp(modal)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.05)
+        inp = modal.query_one("#input-target-folder", Input)
+        sel = modal.query_one("#select-folder", Select)
+        lbl = modal.query_one("#warning-collision")
+
+        # Type a custom folder first
+        inp.value = "Custom/Folder"
+        await pilot.pause(0.05)
+        assert modal._resolve_current_target_value() == "Custom/Folder"
+
+        # Now pick an existing folder from dropdown -> clears typed input & checks collision
+        sel.value = "Archive"
+        await pilot.pause(0.05)
+        assert inp.value == ""
+        assert sel.value == "Archive"
+        assert modal._resolve_current_target_value() == "Archive"
+        assert "Collision detected" in str(lbl.render())
+
+        # Confirm submits the dropdown choice
+        modal.query_one("#btn-confirm", Button).press()
+        await pilot.pause(0.05)
+        assert app.modal_result == "Archive"
+
+
+@pytest.mark.anyio
+async def test_reassign_modal_typing_after_dropdown_resets_select():
+    modal = ReassignModal(existing_folders=["Archive", "Documents"], count=1)
+    app = ModalTestHostApp(modal)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.05)
+        inp = modal.query_one("#input-target-folder", Input)
+        sel = modal.query_one("#select-folder", Select)
+
+        # Pick a folder from dropdown first
+        sel.value = "Documents"
+        await pilot.pause(0.05)
+        assert sel.value == "Documents"
+
+        # Typing whitespace-only must NOT clear the dropdown selection
+        inp.value = "   "
+        await pilot.pause(0.05)
+        assert sel.value == "Documents"
+        assert modal._resolve_current_target_value() == "Documents"
+
+        # Typing a non-empty path resets dropdown to Select.NULL
+        inp.value = "Clients/Acme"
+        await pilot.pause(0.05)
+        assert sel.value == Select.NULL
+        assert inp.value == "Clients/Acme"
+        assert modal._resolve_current_target_value() == "Clients/Acme"
+
+        # Resetting dropdown to Select.NULL does not wipe typed input
+        sel.value = Select.NULL
+        await pilot.pause(0.05)
+        assert inp.value == "Clients/Acme"
+
+        # Confirm submits the typed folder
+        modal.query_one("#btn-confirm", Button).press()
+        await pilot.pause(0.05)
+        assert app.modal_result == "Clients/Acme"
+
+
+@pytest.mark.anyio
+async def test_reassign_modal_typing_without_existing_folders():
+    modal = ReassignModal(existing_folders=[], count=1)
+    app = ModalTestHostApp(modal)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.05)
+        inp = modal.query_one("#input-target-folder", Input)
+        inp.value = "NewFolder"
+        await pilot.pause(0.05)
+        assert modal._resolve_current_target_value() == "NewFolder"
+        modal.query_one("#btn-confirm", Button).press()
+        await pilot.pause(0.05)
+        assert app.modal_result == "NewFolder"
+
+
+@pytest.mark.anyio
+async def test_reassign_modal_empty_confirm_shows_inline_error_and_stays_open(
+    monkeypatch,
+):
+    modal = ReassignModal(existing_folders=["Archive"], count=1)
+    announcements: list[str] = []
+    monkeypatch.setattr(modal, "announce", announcements.append)
+    app = ModalTestHostApp(modal)
+    async with app.run_test() as pilot:
+        await pilot.pause(0.05)
+        btn_confirm = modal.query_one("#btn-confirm", Button)
+        btn_confirm.press()
+        await pilot.pause(0.05)
+
+        # Modal stays open and does not dismiss
+        assert app.screen is modal
+        assert app.modal_result is None
+
+        # Inline validation error shown with modal-error class and announced
+        lbl = modal.query_one("#warning-collision")
+        assert "modal-error" in lbl.classes
+        assert "destination folder" in str(lbl.render()).lower()
+        assert any("Cannot confirm reassignment" in msg for msg in announcements)
+
+        # Cancel still dismisses with None
+        modal.query_one("#btn-cancel", Button).press()
+        await pilot.pause(0.05)
+        assert app.screen is not modal
+        assert app.modal_result is None
+
+
 def test_rename_modal_path_security():
     modal = RenameModal("Rename File", current_name="test.txt")
     assert modal._validate_path_security("") is None

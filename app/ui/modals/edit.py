@@ -13,6 +13,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, Input, Label, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
@@ -1921,6 +1922,7 @@ class ReassignModal(
         )
         self._user_toggled_rule = False
         self._syncing_rule_checkbox = False
+        self._syncing_target_controls = False
 
     def _collect_plan_filenames(self) -> list[str]:
         """Collect distinct source filenames across ``self.plan`` (or ``target_files`` fallback)."""
@@ -2164,15 +2166,7 @@ class ReassignModal(
 
     def _check_collision_and_update_ui(self) -> tuple[bool, str | None]:
         """Run live collision check and path validation across plan and filesystem."""
-        try:
-            inp = self.query_one("#input-target-folder", Input)
-            target = inp.value.strip()
-            if not target:
-                sel = self.query_one("#select-folder", Select)
-                if sel.value != Select.NULL and sel.value:
-                    target = str(sel.value).strip()
-        except Exception:
-            return False, None
+        target = self._resolve_current_target_value()
 
         if not target:
             self._set_collision_warning("", is_error=False)
@@ -2282,12 +2276,38 @@ class ReassignModal(
     @on(Input.Changed, "#input-target-folder")
     def on_input_changed(self, event: Input.Changed) -> None:
         """Update collision status and rule preview on manual target folder input change."""
+        if self._syncing_target_controls:
+            return
+        if event.value.strip():
+            self._syncing_target_controls = True
+            try:
+                with contextlib.suppress(NoMatches):
+                    sel = self.query_one("#select-folder", Select)
+                    if sel.value != Select.NULL:
+                        sel.value = Select.NULL
+            finally:
+                self._syncing_target_controls = False
         self._check_collision_and_update_ui()
         self._update_rule_preview_ui()
 
     @on(Select.Changed, "#select-folder")
     def on_select_changed(self, event: Select.Changed) -> None:
         """Update collision status and rule preview on select folder change."""
+        if self._syncing_target_controls:
+            return
+        if (
+            event.value != Select.NULL
+            and event.value is not None
+            and str(event.value).strip()
+        ):
+            self._syncing_target_controls = True
+            try:
+                with contextlib.suppress(NoMatches):
+                    inp = self.query_one("#input-target-folder", Input)
+                    if inp.value:
+                        inp.value = ""
+            finally:
+                self._syncing_target_controls = False
         self._check_collision_and_update_ui()
         self._update_rule_preview_ui()
 
@@ -2313,8 +2333,9 @@ class ReassignModal(
 
         val = self._resolve_current_target_value()
         if not val:
-            self.announce("Cancelled bulk reassign.")
-            self.dismiss(None)
+            msg = "Please select or enter a destination folder."
+            self._set_collision_warning(f"⚠️ Validation Error: {msg}", is_error=True)
+            self.announce(f"Cannot confirm reassignment: {msg}")
             return
 
         resolved_val, val_err = resolve_workspace_subfolder(val, self.base_dir)
