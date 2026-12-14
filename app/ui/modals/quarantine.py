@@ -1120,9 +1120,7 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
         def _dir_selected_callback(target_dir: str | list[str] | None) -> None:
             if self.is_busy:
                 return
-            if isinstance(target_dir, list):
-                target_dir = target_dir[0] if target_dir else None
-            if not target_dir:
+            if not isinstance(target_dir, str) or not target_dir:
                 self.announce("Release operation cancelled.")
                 return
             if not os.path.exists(target_dir) or not os.path.isdir(target_dir):
@@ -1135,7 +1133,10 @@ class QuarantineVaultModal(ResponsiveModalScreen[bool | None]):
             self.announce(f"Releasing {len(job_ids)} quarantine item(s)...")
             self.execute_batch_release_async(job_ids, target_dir)
 
-        self.app.push_screen(DirectorySelectModal(base_dir), _dir_selected_callback)
+        self.app.push_screen(
+            DirectorySelectModal(current_dir=base_dir, multi_select=False),
+            _dir_selected_callback,
+        )
 
     @staticmethod
     def _normalize_batch_job_ids(job_ids: Any) -> list[str]:

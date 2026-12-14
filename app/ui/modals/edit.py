@@ -2499,10 +2499,21 @@ class DirectorySelectModal(
         current_dir: str = "",
         source_dirs: list[str] | None = None,
         settings: Any = None,
+        multi_select: bool = True,
     ):
+        """Initialize directory selection modal.
+
+        Args:
+            current_dir: Current active directory to pre-populate.
+            source_dirs: Optional list of active workspace roots.
+            settings: Optional AppSettings instance for validation and saved scopes.
+            multi_select: When False, hides multi-root controls and always dismisses
+                with a single directory path ``str`` or ``None``.
+        """
         super().__init__()
         self.current_dir = current_dir
         self.settings = settings
+        self.multi_select: bool = bool(multi_select)
         self._source_row_seq: int = 0
         self._pending_demo_paths: set[str] = set()
         self._configured_scopes: list[str] = (
@@ -2523,6 +2534,9 @@ class DirectorySelectModal(
             ]
         else:
             self.selected_sources = []
+        if not self.multi_select and len(self.selected_sources) > 1:
+            self.selected_sources = [self.selected_sources[0]]
+        self._initial_sources_untouched: bool = True
 
     @staticmethod
     def _validate_directory_path(path_str: str, settings: Any = None) -> str | None:
@@ -2615,14 +2629,60 @@ class DirectorySelectModal(
         except Exception:
             pass
 
+    def _should_replace_selection(self) -> bool:
+        """Return True when a direct folder choice should replace staged sources."""
+        return (not self.multi_select) or self._initial_sources_untouched
+
+    def _apply_source_path(self, abs_path: str, *, is_demo: bool = False) -> bool:
+        """Replace or append a validated path in selected_sources.
+
+        Returns True when an existing selection was replaced by ``abs_path``.
+        """
+        if self._should_replace_selection():
+            replaced = bool(self.selected_sources) and self.selected_sources != [
+                abs_path
+            ]
+            self.selected_sources = [abs_path]
+            if is_demo:
+                self._pending_demo_paths = {abs_path}
+            else:
+                self._pending_demo_paths.clear()
+            return replaced
+
+        if abs_path not in self.selected_sources:
+            self.selected_sources.append(abs_path)
+        if is_demo:
+            self._pending_demo_paths.add(abs_path)
+        return False
+
     def _format_sources_heading(self) -> str:
+        if not self.multi_select:
+            return "Selected Destination:"
         count = len(self.selected_sources)
         if count == 0:
             return "Selected Sources:"
         noun = "root" if count == 1 else "roots"
+        if self._initial_sources_untouched:
+            return f"Selected Sources: ({count} {noun}; pick replaces)"
         return f"Selected Sources: ({count} {noun} staged)"
 
+    def _format_presets_heading(self) -> str:
+        if not self.multi_select:
+            return "Quick Presets (sets destination):"
+        if self._initial_sources_untouched:
+            return "Quick Presets (replaces selection):"
+        return "Quick Presets (stages selection):"
+
+    def _format_scopes_heading(self) -> str:
+        if not self.multi_select:
+            return "Configured Folder Scopes (sets destination):"
+        if self._initial_sources_untouched:
+            return "Configured Folder Scopes (replaces selection):"
+        return "Configured Folder Scopes (stages selection):"
+
     def _format_confirm_label(self) -> str:
+        if not self.multi_select:
+            return "Select"
         count = len(self.selected_sources)
         if count > 1:
             return f"Select ({count} Folders)"
@@ -2648,20 +2708,35 @@ class DirectorySelectModal(
 
     def compose(self) -> ComposeResult:
         """Compose modal dialog children."""
+        title_text = (
+            "Select Target Directory"
+            if self.multi_select
+            else "Select Destination Directory"
+        )
+        input_placeholder = (
+            "Enter absolute directory path..."
+            if self.multi_select
+            else "Enter destination directory path..."
+        )
+        input_tooltip = (
+            "Enter absolute target directory path to scan"
+            if self.multi_select
+            else "Enter destination directory path"
+        )
         with ModalBox(classes="modal-box"):
             with Vertical(classes="modal-body"):
                 yield Heading(
-                    "Select Target Directory",
+                    title_text,
                     level=1,
                     classes="modal-title",
                     id="modal-title",
                 )
                 inp = Input(
                     value="",
-                    placeholder="Enter absolute directory path...",
+                    placeholder=input_placeholder,
                     id="input-dir",
                 )
-                inp.tooltip = "Enter absolute target directory path to scan"
+                inp.tooltip = input_tooltip
                 yield inp
                 yield Static("", id="lbl-error", classes="error-banner")
                 yield Label(self._format_sources_heading(), id="lbl-sources")
@@ -2671,45 +2746,62 @@ class DirectorySelectModal(
                     classes="sources-list",
                     markup=False,
                 )
-                empty_list.display = len(self.selected_sources) == 0
-                yield empty_list
-                rows_container = Vertical(
-                    *[
-                        self._build_source_row_widget(idx, src)
-                        for idx, src in enumerate(self.selected_sources)
-                    ],
-                    id="sources-rows-container",
-                    classes="sources-rows-container",
+                empty_list.display = (
+                    True if not self.multi_select else len(self.selected_sources) == 0
                 )
-                rows_container.display = len(self.selected_sources) > 0
-                yield rows_container
-                with Horizontal(classes="source-actions-row"):
-                    btn_add = Button("Add Path", id="btn-add-dir", variant="default")
-                    btn_add.tooltip = "Add current path to multi-root source list"
-                    yield btn_add
-                    btn_clear = Button(
-                        "Clear Sources", id="btn-clear-sources", variant="default"
+                yield empty_list
+                if self.multi_select:
+                    rows_container = Vertical(
+                        *[
+                            self._build_source_row_widget(idx, src)
+                            for idx, src in enumerate(self.selected_sources)
+                        ],
+                        id="sources-rows-container",
+                        classes="sources-rows-container",
                     )
-                    btn_clear.tooltip = "Clear staged multi-root source directories"
-                    yield btn_clear
-                yield Label("Quick Presets (stages selection):")
+                    rows_container.display = len(self.selected_sources) > 0
+                    yield rows_container
+                    with Horizontal(classes="source-actions-row"):
+                        btn_add = Button(
+                            "Add Path", id="btn-add-dir", variant="default"
+                        )
+                        btn_add.tooltip = "Add current path to multi-root source list"
+                        yield btn_add
+                        btn_clear = Button(
+                            "Clear Sources", id="btn-clear-sources", variant="default"
+                        )
+                        btn_clear.tooltip = "Clear staged multi-root source directories"
+                        yield btn_clear
+                yield Label(self._format_presets_heading(), id="lbl-presets")
                 with Horizontal(classes="preset-row"):
                     p_demo = Button(
                         "Demo Workspace", id="preset-demo", variant="default"
                     )
-                    p_demo.tooltip = "Stage sandbox demo workspace quick preset"
+                    p_demo.tooltip = (
+                        "Select sandbox demo workspace quick preset"
+                        if self.multi_select
+                        else "Set sandbox demo workspace as destination"
+                    )
                     yield p_demo
                     p_dl = Button("Downloads", id="preset-downloads", variant="default")
-                    p_dl.tooltip = "Stage user Downloads folder quick preset"
+                    p_dl.tooltip = (
+                        "Select user Downloads folder quick preset"
+                        if self.multi_select
+                        else "Set user Downloads folder as destination"
+                    )
                     yield p_dl
                     p_docs = Button(
                         "Documents", id="preset-documents", variant="default"
                     )
-                    p_docs.tooltip = "Stage user Documents folder quick preset"
+                    p_docs.tooltip = (
+                        "Select user Documents folder quick preset"
+                        if self.multi_select
+                        else "Set user Documents folder as destination"
+                    )
                     yield p_docs
                 if self._configured_scopes:
                     yield Label(
-                        "Configured Folder Scopes (stages selection):",
+                        self._format_scopes_heading(),
                         id="lbl-configured-scopes",
                     )
                     scope_list = OptionList(
@@ -2723,7 +2815,11 @@ class DirectorySelectModal(
                         id="configured-scopes-list",
                         classes="configured-scopes-list",
                     )
-                    scope_list.tooltip = "Select a previously configured folder scope to stage for scanning"
+                    scope_list.tooltip = (
+                        "Select a previously configured folder scope for scanning"
+                        if self.multi_select
+                        else "Select a previously configured folder scope as destination"
+                    )
                     yield scope_list
             with Horizontal(classes="button-row"):
                 btn_browse = Button("Native Browse", id="btn-browse", variant="default")
@@ -2735,12 +2831,22 @@ class DirectorySelectModal(
                 btn_confirm = Button(
                     self._format_confirm_label(), id="btn-confirm", variant="primary"
                 )
-                btn_confirm.tooltip = "Confirm directory selection"
+                btn_confirm.tooltip = (
+                    "Confirm directory selection"
+                    if self.multi_select
+                    else "Confirm destination directory"
+                )
                 yield btn_confirm
 
     def _format_sources_display(self) -> str:
         if not self.selected_sources:
-            return "(No source directories selected)"
+            return (
+                "(No source directories selected)"
+                if self.multi_select
+                else "(No destination directory selected)"
+            )
+        if not self.multi_select:
+            return self.selected_sources[0]
         return "\n".join(f"• {d}" for d in self.selected_sources)
 
     def _update_sources_widget(self) -> None:
@@ -2748,18 +2854,27 @@ class DirectorySelectModal(
             lbl_src = self.query_one("#lbl-sources", Label)
             lbl_src.update(self._format_sources_heading())
         with contextlib.suppress(Exception):
+            lbl_presets = self.query_one("#lbl-presets", Label)
+            lbl_presets.update(self._format_presets_heading())
+        with contextlib.suppress(Exception):
+            lbl_scopes = self.query_one("#lbl-configured-scopes", Label)
+            lbl_scopes.update(self._format_scopes_heading())
+        with contextlib.suppress(Exception):
             st = self.query_one("#static-sources-list", Static)
             st.update(self._format_sources_display())
-            st.display = len(self.selected_sources) == 0
-        with contextlib.suppress(Exception):
-            rows_box = self.query_one("#sources-rows-container", Vertical)
-            rows_box.remove_children()
-            if self.selected_sources:
-                rows_box.display = True
-                for idx, src in enumerate(self.selected_sources):
-                    rows_box.mount(self._build_source_row_widget(idx, src))
-            else:
-                rows_box.display = False
+            st.display = (
+                True if not self.multi_select else len(self.selected_sources) == 0
+            )
+        if self.multi_select:
+            with contextlib.suppress(Exception):
+                rows_box = self.query_one("#sources-rows-container", Vertical)
+                rows_box.remove_children()
+                if self.selected_sources:
+                    rows_box.display = True
+                    for idx, src in enumerate(self.selected_sources):
+                        rows_box.mount(self._build_source_row_widget(idx, src))
+                else:
+                    rows_box.display = False
         with contextlib.suppress(Exception):
             btn_confirm = self.query_one("#btn-confirm", Button)
             btn_confirm.label = self._format_confirm_label()
@@ -2768,13 +2883,20 @@ class DirectorySelectModal(
         with contextlib.suppress(Exception):
             self.query_one("#input-dir", Input).value = ""
 
-    def _stage_source_path(self, abs_path: str, announcement_label: str) -> None:
-        if abs_path not in self.selected_sources:
-            self.selected_sources.append(abs_path)
+    def _stage_source_path(
+        self, abs_path: str, announcement_label: str, *, is_demo: bool = False
+    ) -> None:
+        replaced = self._apply_source_path(abs_path, is_demo=is_demo)
+        self._clear_input_dir()
         self._update_sources_widget()
         with contextlib.suppress(Exception):
             self.query_one("#lbl-error", Static).update("")
-        self.announce(f"Staged {announcement_label}: {abs_path}")
+        if not self.multi_select:
+            self.announce(f"Selected destination {announcement_label}: {abs_path}")
+        elif replaced:
+            self.announce(f"Replaced selection with {announcement_label}: {abs_path}")
+        else:
+            self.announce(f"Staged {announcement_label}: {abs_path}")
 
     def on_mount(self) -> None:
         """Focus input field on mount and emit screen reader announcement."""
@@ -2783,15 +2905,21 @@ class DirectorySelectModal(
             self.query_one("#input-dir", Input).focus()
         except Exception:
             return
-        self.announce("Opened target directory selection dialog.")
+        if self.multi_select:
+            self.announce("Opened target directory selection dialog.")
+        else:
+            self.announce("Opened destination directory selection dialog.")
 
     @on(Button.Pressed, ".btn-remove-source")
     def on_remove_source_pressed(self, event: Button.Pressed) -> None:
         """Remove an individual staged root from selected_sources."""
         event.stop()
+        if not self.multi_select:
+            return
         target_src = getattr(event.button, "_source_path", None)
         if not target_src or target_src not in self.selected_sources:
             return
+        self._initial_sources_untouched = False
         self.selected_sources = [s for s in self.selected_sources if s != target_src]
         self._pending_demo_paths.discard(target_src)
         with contextlib.suppress(Exception):
@@ -2805,6 +2933,8 @@ class DirectorySelectModal(
     @on(Button.Pressed, "#btn-add-dir")
     def action_add_dir(self) -> None:
         """Add input directory path to selected source list and clear #input-dir."""
+        if not self.multi_select:
+            return
         val = self.query_one("#input-dir", Input).value.strip()
         if not val:
             return
@@ -2814,6 +2944,7 @@ class DirectorySelectModal(
             return
 
         abs_p = os.path.abspath(os.path.expanduser(val))
+        self._initial_sources_untouched = False
         if abs_p not in self.selected_sources:
             self.selected_sources.append(abs_p)
             self.announce(f"Added directory path: {abs_p}")
@@ -2825,6 +2956,9 @@ class DirectorySelectModal(
     @on(Button.Pressed, "#btn-clear-sources")
     def action_clear_sources(self) -> None:
         """Clear staged source directories and clear #input-dir."""
+        if not self.multi_select:
+            return
+        self._initial_sources_untouched = False
         self.selected_sources.clear()
         self._pending_demo_paths.clear()
         self._clear_input_dir()
@@ -2842,8 +2976,7 @@ class DirectorySelectModal(
             if err:
                 self._show_error(err)
                 return
-        self._pending_demo_paths.add(path)
-        self._stage_source_path(path, "demo workspace preset")
+        self._stage_source_path(path, "demo workspace preset", is_demo=True)
 
     @on(Button.Pressed, "#preset-downloads")
     def action_downloads(self) -> None:
@@ -2891,8 +3024,7 @@ class DirectorySelectModal(
                 return
 
             abs_p = os.path.abspath(os.path.expanduser(val))
-            if abs_p not in self.selected_sources:
-                self.selected_sources.append(abs_p)
+            self._apply_source_path(abs_p)
             self._update_sources_widget()
 
         if self.selected_sources:
@@ -2957,13 +3089,19 @@ class DirectorySelectModal(
                         self._show_error(err)
                         return
 
+            if not self.multi_select:
+                target = self.selected_sources[0]
+                self.announce(f"Confirmed destination directory: {target}")
+                self.dismiss(target)
+                return
+
             formatted_sources = (
                 self.selected_sources[0]
                 if len(self.selected_sources) == 1
                 else ", ".join(self.selected_sources)
             )
             self.announce(f"Confirmed directory selection: {formatted_sources}")
-            res = (
+            res: str | list[str] = (
                 list(self.selected_sources)
                 if len(self.selected_sources) > 1
                 else self.selected_sources[0]
@@ -3011,10 +3149,14 @@ class DirectorySelectModal(
             inp.value = abs_p
         err = self._validate_directory_path(abs_p, settings=self.settings)
         if err is None:
-            if abs_p not in self.selected_sources:
-                self.selected_sources.append(abs_p)
+            replaced = self._apply_source_path(abs_p)
             self._update_sources_widget()
-            self.announce(f"Selected native folder path: {abs_p}")
+            if not self.multi_select:
+                self.announce(f"Selected native destination folder: {abs_p}")
+            elif replaced:
+                self.announce(f"Replaced selection with native folder: {abs_p}")
+            else:
+                self.announce(f"Selected native folder path: {abs_p}")
         elif os.path.exists(abs_p):
             self._show_error(err)
         else:

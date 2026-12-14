@@ -136,6 +136,247 @@ def test_directory_select_modal_replaces_sources_by_default_and_clears_sources(
     asyncio.run(_test())
 
 
+def test_directory_select_modal_replaces_untouched_roots_across_all_entry_paths(
+    tmp_path, monkeypatch
+):
+    """Direct folder choices replace untouched initial roots; Add Path switches to multi-root append mode."""
+    from textual.widgets import Label, OptionList
+
+    from app.config import normalize_folder_scope_key
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_c = tmp_path / "dir_c"
+    dir_d = tmp_path / "dir_d"
+    scope_dir = tmp_path / "scope_dir"
+    fake_downloads = tmp_path / "Downloads"
+    for d in (dir_a, dir_b, dir_c, dir_d, scope_dir, fake_downloads):
+        d.mkdir()
+
+    orig_expanduser = os.path.expanduser
+    monkeypatch.setattr(
+        os.path,
+        "expanduser",
+        lambda p: str(fake_downloads) if p == "~/Downloads" else orig_expanduser(p),
+    )
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings.FOLDER_RULE_SCOPES = {
+            normalize_folder_scope_key(str(scope_dir)): {
+                "KEYWORD_RULES": {"invoice": "Finance"}
+            }
+        }
+        app = AutoSorterTUI(
+            settings=settings,
+            base_dir=str(dir_a),
+            source_dirs=[str(dir_a)],
+            skip_wizard=True,
+        )
+        scans: list[list[str]] = []
+        app.action_scan_directory = lambda: scans.append(list(app.source_dirs))
+
+        async def _confirm_and_wait(modal: DirectorySelectModal, pilot) -> None:
+            modal.query_one("#btn-confirm", Button).press()
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if not isinstance(app.screen, DirectorySelectModal):
+                    break
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            # 1. Typing a different path and confirming replaces untouched initial root
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            assert "pick replaces" in str(
+                modal.query_one("#lbl-sources", Label).render()
+            )
+            assert "replaces selection" in str(
+                modal.query_one("#lbl-presets", Label).render()
+            )
+            modal.query_one("#input-dir", Input).value = str(dir_b)
+            await _confirm_and_wait(modal, pilot)
+            assert app.source_dirs == [str(dir_b)]
+            assert app.base_dir == str(dir_b)
+            assert scans[-1] == [str(dir_b)]
+
+            # 2. Clicking a quick preset replaces untouched initial root without Clear Sources
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            modal.query_one("#preset-downloads", Button).press()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, DirectorySelectModal)
+            assert modal.selected_sources == [str(fake_downloads)]
+            assert any(
+                "Replaced selection with Downloads preset" in a["message"]
+                for a in modal.announcements
+            )
+            await _confirm_and_wait(modal, pilot)
+            assert app.source_dirs == [str(fake_downloads)]
+            assert app.base_dir == str(fake_downloads)
+
+            # 3. Selecting a configured scope replaces untouched initial root
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            scope_list = modal.query_one("#configured-scopes-list", OptionList)
+            scope_list.highlighted = 0
+            scope_list.action_select()
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [os.path.abspath(str(scope_dir))]
+            await _confirm_and_wait(modal, pilot)
+            assert app.source_dirs == [os.path.abspath(str(scope_dir))]
+            assert app.base_dir == os.path.abspath(str(scope_dir))
+
+            # 4. Native browse completion replaces untouched initial root
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            modal._on_native_dir_selected(str(dir_c))
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [str(dir_c)]
+            assert any(
+                "Replaced selection with native folder" in a["message"]
+                for a in modal.announcements
+            )
+            await _confirm_and_wait(modal, pilot)
+            assert app.source_dirs == [str(dir_c)]
+            assert app.base_dir == str(dir_c)
+
+            # 5. Pressing Add Path marks list user-modified so subsequent additions append
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.1)
+            modal = app.screen
+            assert isinstance(modal, DirectorySelectModal)
+            modal.query_one("#input-dir", Input).value = str(dir_d)
+            modal.query_one("#btn-add-dir", Button).press()
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [str(dir_c), str(dir_d)]
+            assert "staged" in str(modal.query_one("#lbl-sources", Label).render())
+            assert "stages selection" in str(
+                modal.query_one("#lbl-presets", Label).render()
+            )
+            modal.query_one("#preset-downloads", Button).press()
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [
+                str(dir_c),
+                str(dir_d),
+                str(fake_downloads),
+            ]
+            await _confirm_and_wait(modal, pilot)
+            assert app.source_dirs == [str(dir_c), str(dir_d), str(fake_downloads)]
+            assert app.base_dir == str(dir_c)
+
+    asyncio.run(_test())
+
+
+def test_directory_select_modal_single_select_mode_and_geometry(tmp_path, monkeypatch):
+    """Single-select mode hides multi-root controls, always replaces, returns str | None, and passes 80x24/58x24 a11y."""
+    from textual.widgets import OptionList
+
+    from app.config import normalize_folder_scope_key
+    from app.ui.a11y import inspect_tui_component
+    from app.ui.layout import ModalBox
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_c = tmp_path / "dir_c"
+    scope_dir = tmp_path / "scope_dir"
+    fake_downloads = tmp_path / "Downloads"
+    for d in (dir_a, dir_b, dir_c, scope_dir, fake_downloads):
+        d.mkdir()
+
+    orig_expanduser = os.path.expanduser
+    monkeypatch.setattr(
+        os.path,
+        "expanduser",
+        lambda p: str(fake_downloads) if p == "~/Downloads" else orig_expanduser(p),
+    )
+
+    async def _test() -> None:
+        settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+        settings._settings_model.AI_CONSENT_GRANTED = True
+        settings.FOLDER_RULE_SCOPES = {
+            normalize_folder_scope_key(str(scope_dir)): {
+                "KEYWORD_RULES": {"invoice": "Finance"}
+            }
+        }
+        app = AutoSorterTUI(settings=settings, base_dir=str(dir_a), skip_wizard=True)
+        results: list[str | list[str] | None] = []
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            modal = DirectorySelectModal(
+                current_dir=str(dir_a),
+                source_dirs=[str(dir_a), str(dir_b)],
+                settings=settings,
+                multi_select=False,
+            )
+            await app.push_screen(modal, results.append)
+            await pilot.pause(0.1)
+
+            # Multi-root controls are hidden/absent and only 1 source is pre-populated
+            assert modal.selected_sources == [str(dir_a)]
+            assert list(modal.query("#btn-add-dir")) == []
+            assert list(modal.query("#btn-clear-sources")) == []
+            assert list(modal.query(".btn-remove-source")) == []
+            assert modal.query_one(ModalBox).max_scroll_y == 0
+            assert inspect_tui_component(modal) == []
+
+            # Preset, scope, native browse, and typed confirm all replace the single target
+            modal.query_one("#preset-downloads", Button).press()
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [str(fake_downloads)]
+
+            scope_list = modal.query_one("#configured-scopes-list", OptionList)
+            scope_list.highlighted = 0
+            scope_list.action_select()
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [os.path.abspath(str(scope_dir))]
+
+            modal._on_native_dir_selected(str(dir_b))
+            await pilot.pause(0.1)
+            assert modal.selected_sources == [str(dir_b)]
+
+            modal.query_one("#input-dir", Input).value = str(dir_c)
+            modal.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.1)
+
+            assert len(results) == 1
+            assert isinstance(results[0], str)
+            assert results[0] == str(dir_c)
+
+            # Confirming empty single-select modal dismisses with None
+            empty_results: list[str | list[str] | None] = []
+            empty_modal = DirectorySelectModal(
+                current_dir="", settings=settings, multi_select=False
+            )
+            await app.push_screen(empty_modal, empty_results.append)
+            await pilot.pause(0.1)
+            empty_modal.query_one("#btn-confirm", Button).press()
+            await pilot.pause(0.1)
+            assert empty_results == [None]
+
+        # Narrow 58x24 viewport a11y check
+        app_narrow = AutoSorterTUI(
+            settings=settings, base_dir=str(dir_a), skip_wizard=True
+        )
+        async with app_narrow.run_test(size=(58, 24)) as pilot:
+            narrow_modal = DirectorySelectModal(
+                current_dir=str(dir_a), settings=settings, multi_select=False
+            )
+            await app_narrow.push_screen(narrow_modal)
+            await pilot.pause(0.1)
+            assert inspect_tui_component(narrow_modal) == []
+
+    asyncio.run(_test())
+
+
 def test_multi_source_preserve_hierarchy_verifier_and_mover_strip_namespace(tmp_path):
     """Verify multi-source <src_root>::<rel_path> keys produce no Unnamed_safe folders or illegal_os_characters errors and move cleanly."""
     root1 = tmp_path / "source_one"
