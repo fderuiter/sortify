@@ -304,11 +304,10 @@ def test_model_manager_initial_focus_consent_toggle_and_download_gating(
                     await pilot.pause(0.05)
                     mock_start.assert_not_called()
 
-                # Enable consent inside the modal -> persists AI_CONSENT_GRANTED=True
+                # Enable consent inside the modal -> staged in memory until saved or download launches
                 sw_consent.value = True
                 await pilot.pause(0.05)
-                assert settings.AI_CONSENT_GRANTED is True
-                assert AppSettings(filepath=settings_path).AI_CONSENT_GRANTED is True
+                assert settings.AI_CONSENT_GRANTED is False
 
                 # Without onnxruntime and without prefetch checkbox -> still blocked
                 with patch.object(DownloadManager, "start_download") as mock_start:
@@ -319,7 +318,7 @@ def test_model_manager_initial_focus_consent_toggle_and_download_gating(
                         modal.query_one("#lbl-progress-status", Label).content
                     )
 
-                # Checking prefetch override allows download even without onnxruntime
+                # Checking prefetch override commits staged consent and allows download without onnxruntime
                 chk_prefetch = modal.query_one(
                     "#chk-prefetch-without-runtime", Checkbox
                 )
@@ -330,6 +329,10 @@ def test_model_manager_initial_focus_consent_toggle_and_download_gating(
                     modal.action_start_download()
                     await pilot.pause(0.05)
                     mock_start.assert_called_once()
+                    assert settings.AI_CONSENT_GRANTED is True
+                    assert (
+                        AppSettings(filepath=settings_path).AI_CONSENT_GRANTED is True
+                    )
 
             # With verified weights + onnxruntime present -> [AI: Active]
             _populate_verified_onnx_bundle(get_app_dir() / "model")
@@ -489,7 +492,7 @@ def test_model_manager_edits_validates_and_persists_model_paths_in_80x24(
 
             # 1. Invalid path triggers inline validation error and does not persist
             modal.query_one("#input-gguf-path", Input).value = "/tmp/bad*.gguf"
-            modal.action_save_model_paths()
+            modal.action_save_all_settings()
             await pilot.pause(0.05)
             lbl_err = modal.query_one("#lbl-gguf-validation", Label)
             assert lbl_err.display is True
@@ -506,7 +509,7 @@ def test_model_manager_edits_validates_and_persists_model_paths_in_80x24(
                 patch("importlib.util.find_spec", return_value=object()),
                 patch("shutil.which", return_value=None),
             ):
-                modal.action_save_model_paths()
+                modal.action_save_all_settings()
                 await pilot.pause(0.05)
 
                 assert "Ready" in str(

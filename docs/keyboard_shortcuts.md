@@ -53,6 +53,12 @@ Press `?` or `F1` in the app to see these shortcuts.
 |---|---|
 | `Slash` | Search moves |
 
+### Model Manager
+
+| Keys | Action |
+|---|---|
+| `Ctrl+S` | Save settings |
+
 ### Quarantine Vault
 
 | Keys | Action |
