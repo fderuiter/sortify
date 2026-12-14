@@ -331,6 +331,7 @@ def test_build_parser_factory():
         "scan",
         "config",
         "daemon",
+        "diagnostics",
         "ledger",
         "model",
         "quarantine",
@@ -338,6 +339,11 @@ def test_build_parser_factory():
         "drop",
         "rules",
     }
+
+    diagnostics_parser = subparsers_action.choices["diagnostics"]
+    diagnostics_help = diagnostics_parser.format_help()
+    assert "export" in diagnostics_help
+    assert "doctor" in diagnostics_help
 
     rules_parser = subparsers_action.choices["rules"]
     rules_help = rules_parser.format_help()
