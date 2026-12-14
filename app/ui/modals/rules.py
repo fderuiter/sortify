@@ -4764,6 +4764,8 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         self._selected_test_item: str | None = None
         self._last_test_explanation: Any | None = None
         self._winning_rule_identity: tuple[str, Any] | None = None
+        self._test_generation: int = 0
+        self._discovery_generation: int = 0
 
     def _build_scope_options(self) -> tuple[list[tuple[str, str]], str]:
         """Build scope selector options for Global Rules, active folder, and saved scopes."""
@@ -5253,9 +5255,34 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             self.announce("Opened active rule manager.")
         self._start_test_file_discovery()
 
+    def on_unmount(self) -> None:
+        """Cancel any in-flight file test or workspace discovery workers on unmount."""
+        self._cancel_pending_file_test()
+        self._cancel_pending_test_discovery()
+
+    def _cancel_pending_file_test(self) -> int:
+        """Cancel any in-flight file test worker and advance the test generation counter."""
+        self._test_generation += 1
+        with contextlib.suppress(
+            ScreenStackError, RuntimeError, LookupError, AttributeError
+        ):
+            self.workers.cancel_group(self, "arm-file-test")
+        return self._test_generation
+
+    def _cancel_pending_test_discovery(self) -> int:
+        """Cancel any in-flight workspace discovery worker and advance the discovery generation counter."""
+        self._discovery_generation += 1
+        with contextlib.suppress(
+            ScreenStackError, RuntimeError, LookupError, AttributeError
+        ):
+            self.workers.cancel_group(self, "arm-workspace-discovery")
+        return self._discovery_generation
+
     def _row_matches_winner(self, row: dict[str, Any]) -> bool:
         """Return True if ``row`` matches the winning rule from the active file test."""
         if self._winning_rule_identity is None:
+            return False
+        if not row.get("enabled", True):
             return False
         win_kind, win_key = self._winning_rule_identity
         if row.get("kind") != win_kind:
@@ -5266,20 +5293,11 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
 
     def _start_test_file_discovery(self) -> None:
         """Start background discovery of workspace files for `#select-test-file`."""
-        active_app: Any = None
-        with contextlib.suppress(ScreenStackError, AttributeError):
-            active_app = self.app
-        eff_base = (
-            self._current_scope_value
-            if self._current_scope_value != _GLOBAL_RULE_SCOPE_VALUE
-            else getattr(active_app, "base_dir", None)
+        generation = self._cancel_pending_test_discovery()
+        eff_base, eff_sources = self._resolve_preview_workspace()
+        self._discover_test_files_worker(
+            self.settings, eff_base, eff_sources, generation
         )
-        eff_sources = (
-            [self._current_scope_value]
-            if self._current_scope_value != _GLOBAL_RULE_SCOPE_VALUE
-            else getattr(active_app, "source_dirs", None)
-        )
-        self._discover_test_files_worker(self.settings, eff_base, eff_sources)
 
     @work(thread=True, exclusive=True, group="arm-workspace-discovery")
     def _discover_test_files_worker(
@@ -5287,6 +5305,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         eff_settings: Any,
         eff_base: str | None,
         eff_sources: list[str] | None,
+        generation: int,
     ) -> None:
         """Discover workspace files off the UI thread for the ActiveRuleManagerModal tester."""
         import os
@@ -5298,7 +5317,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         )
 
         worker = get_current_worker()
-        if worker.is_cancelled:
+        if worker.is_cancelled or generation != self._discovery_generation:
             return
         raw_items: list[str] = []
         if eff_sources and isinstance(eff_sources, list):
@@ -5314,21 +5333,26 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 item, default_base_dir=str(eff_base or "")
             )
             discovered.append((item, s_root, rel_p))
-        if worker.is_cancelled:
+        if worker.is_cancelled or generation != self._discovery_generation:
             return
-        self.dispatch_to_ui(self._apply_discovered_test_files, discovered)
+        self.dispatch_to_ui(self._apply_discovered_test_files, discovered, generation)
 
     def _apply_discovered_test_files(
-        self, discovered: list[tuple[str, str, str]]
+        self,
+        discovered: list[tuple[str, str, str]],
+        generation: int | None = None,
     ) -> None:
         """Populate `#select-test-file` on the UI thread."""
-        if not self.is_attached:
+        if not self.is_attached or (
+            generation is not None and generation != self._discovery_generation
+        ):
             return
         self._test_workspace_items = list(discovered)
         with contextlib.suppress(NoMatches):
             sel = self.query_one("#select-test-file", Select)
             options = [(rel_p, item_id) for item_id, _s, rel_p in discovered]
-            sel.set_options(options)
+            with sel.prevent(Select.Changed):
+                sel.set_options(options)
             sel.disabled = not bool(options)
 
     @staticmethod
@@ -5372,22 +5396,11 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             )
         return "\n".join(lines)
 
-    @on(Select.Changed, "#select-test-file")
-    def on_test_file_changed(self, event: Select.Changed) -> None:
-        """Run offline five-tier routing explanation when a test file is selected."""
-        if _is_select_blank(event.value):
-            self._selected_test_item = None
-            self._last_test_explanation = None
-            self._winning_rule_identity = None
-            with contextlib.suppress(NoMatches):
-                trace_w = self.query_one("#rule-detail-trace", Static)
-                trace_w.update("")
-                trace_w.display = False
-            self._refresh_table(preserve_focus=False, reload=False)
+    def _start_selected_file_test(self, *, jump_to_winner: bool) -> None:
+        """Start background routing explanation for ``_selected_test_item``."""
+        item_id = self._selected_test_item
+        if not item_id:
             return
-
-        item_id = str(event.value)
-        self._selected_test_item = item_id
         selected_tuple = next(
             (
                 (s_root, rel_p)
@@ -5403,10 +5416,46 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         with contextlib.suppress(ScreenStackError, AttributeError):
             active_app = self.app
         eff_db = getattr(active_app, "db", None)
-        eff_base = getattr(active_app, "base_dir", None)
+        eff_base, _eff_sources = self._resolve_preview_workspace()
+        generation = self._cancel_pending_file_test()
         self._run_file_test_worker(
-            item_id, s_root, rel_p, self.settings, eff_db, eff_base
+            item_id,
+            s_root,
+            rel_p,
+            self.settings,
+            eff_db,
+            eff_base,
+            generation,
+            jump_to_winner=jump_to_winner,
         )
+
+    def _on_rules_mutated(self, *, preserve_focus: bool = True) -> None:
+        """Clear stale winner state, refresh the table, and re-run any active file test."""
+        self._mutated = True
+        self._cancel_pending_file_test()
+        self._winning_rule_identity = None
+        self._last_test_explanation = None
+        self._refresh_table(preserve_focus=preserve_focus)
+        if self._selected_test_item is not None:
+            self._start_selected_file_test(jump_to_winner=False)
+
+    @on(Select.Changed, "#select-test-file")
+    def on_test_file_changed(self, event: Select.Changed) -> None:
+        """Run offline five-tier routing explanation when a test file is selected."""
+        if _is_select_blank(event.value):
+            self._cancel_pending_file_test()
+            self._selected_test_item = None
+            self._last_test_explanation = None
+            self._winning_rule_identity = None
+            with contextlib.suppress(NoMatches):
+                trace_w = self.query_one("#rule-detail-trace", Static)
+                trace_w.update("")
+                trace_w.display = False
+            self._refresh_table(preserve_focus=False, reload=False)
+            return
+
+        self._selected_test_item = str(event.value)
+        self._start_selected_file_test(jump_to_winner=True)
 
     @work(thread=True, exclusive=True, group="arm-file-test")
     def _run_file_test_worker(
@@ -5417,6 +5466,9 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         eff_settings: Any,
         eff_db: Any,
         eff_base: str | None,
+        generation: int,
+        *,
+        jump_to_winner: bool = True,
     ) -> None:
         """Run ``explain_file_routing`` off the UI thread for the selected test file."""
         import os
@@ -5424,7 +5476,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         from app.core.metadata import explain_file_routing
 
         worker = get_current_worker()
-        if worker.is_cancelled:
+        if worker.is_cancelled or generation != self._test_generation:
             return
         abs_p = (
             os.path.abspath(os.path.join(s_root, rel_p))
@@ -5438,15 +5490,27 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             db=eff_db,
             base_dir=s_root or eff_base,
         )
-        if worker.is_cancelled:
+        if worker.is_cancelled or generation != self._test_generation:
             return
-        self.dispatch_to_ui(self._apply_file_test_result, item_id, exp)
+        self.dispatch_to_ui(
+            self._apply_file_test_result, item_id, exp, generation, jump_to_winner
+        )
 
-    def _apply_file_test_result(self, item_id: str, exp: Any) -> None:
+    def _apply_file_test_result(
+        self,
+        item_id: str,
+        exp: Any,
+        generation: int | None = None,
+        jump_to_winner: bool = True,
+    ) -> None:
         """Highlight the winning rule row in `#rules-table` and display trace in `#rule-detail-pane`."""
         from rich.text import Text
 
-        if not self.is_attached or item_id != self._selected_test_item:
+        if (
+            not self.is_attached
+            or (generation is not None and generation != self._test_generation)
+            or item_id != self._selected_test_item
+        ):
             return
         self._last_test_explanation = exp
         if exp.matched and exp.winning_rule is not None:
@@ -5458,18 +5522,21 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         else:
             self._winning_rule_identity = None
 
-        # Refresh table to show winner star and move cursor to winning row
+        # Refresh table to show winner star and optionally jump cursor to winning row
         try:
             table = self.query_one("#rules-table", DataTable)
-            self._populate_rules_table(table, reload=False)
+            prev_cursor = table.cursor_row if table.row_count > 0 else 0
+            self._populate_rules_table(table, prev_cursor=prev_cursor, reload=False)
             winner_row_idx: int | None = None
             for idx, r in enumerate(self._filtered_rules_data):
                 if self._row_matches_winner(r):
                     winner_row_idx = idx
                     break
-            if winner_row_idx is not None:
+            if jump_to_winner and winner_row_idx is not None:
                 table.move_cursor(row=winner_row_idx)
                 self._update_detail_pane(self._filtered_rules_data[winner_row_idx])
+            else:
+                self._update_detail_pane(self._get_selected_rule())
         except NoMatches:
             pass
 
@@ -5788,6 +5855,23 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         """Switch ``self.settings`` to the requested scope and reload UI state."""
         from app.core.rule_scopes import ScopedSettingsView, resolve_scoped_settings
 
+        self._cancel_pending_file_test()
+        self._cancel_pending_test_discovery()
+        self._test_workspace_items = []
+        self._selected_test_item = None
+        self._last_test_explanation = None
+        self._winning_rule_identity = None
+        with contextlib.suppress(NoMatches):
+            trace_w = self.query_one("#rule-detail-trace", Static)
+            trace_w.update("")
+            trace_w.display = False
+        with contextlib.suppress(NoMatches):
+            sel_test = self.query_one("#select-test-file", Select)
+            with sel_test.prevent(Select.Changed):
+                sel_test.set_options([])
+                sel_test.clear()
+            sel_test.disabled = True
+
         if scope_value == _GLOBAL_RULE_SCOPE_VALUE:
             if isinstance(self.settings, ScopedSettingsView):
                 self.settings = self.settings.for_folder(None)
@@ -5795,6 +5879,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 self.settings = self._root_settings
             self._current_scope_value = _GLOBAL_RULE_SCOPE_VALUE
             self._refresh_table(preserve_focus=True)
+            self._start_test_file_discovery()
             self.announce("Switched rule scope to Global Rules.")
             return
 
@@ -5804,6 +5889,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             self.settings = resolve_scoped_settings(self._root_settings, scope_value)
         self._current_scope_value = scope_value
         self._refresh_table(preserve_focus=True)
+        self._start_test_file_discovery()
         self.announce(f"Switched rule scope to folder: {scope_value}.")
 
     def _resolve_preview_workspace(self) -> tuple[str | None, list[str] | None]:
@@ -5815,8 +5901,11 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             and scope_val != _GLOBAL_RULE_SCOPE_VALUE
         ):
             return scope_val, [scope_val]
-        return getattr(self.app, "base_dir", None), getattr(
-            self.app, "source_dirs", None
+        active_app: Any = None
+        with contextlib.suppress(ScreenStackError, AttributeError):
+            active_app = self.app
+        return getattr(active_app, "base_dir", None), getattr(
+            active_app, "source_dirs", None
         )
 
     @on(Button.Pressed, "#btn-filter-all")
@@ -5910,8 +5999,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
 
         if hasattr(self.settings, "flush"):
             self.settings.flush()
-        self._mutated = True
-        self._refresh_table(preserve_focus=False)
+        self._on_rules_mutated(preserve_focus=False)
         msg = f"Enabled {enabled_count} disabled rule(s)."
         self.announce(msg)
         if hasattr(self.app, "notify"):
@@ -6088,8 +6176,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         else:
             return
 
-        self._mutated = True
-        self._refresh_table(preserve_focus=True)
+        self._on_rules_mutated(preserve_focus=True)
         self.announce(msg)
         if hasattr(self.app, "notify"):
             self.app.notify(msg)
@@ -6140,8 +6227,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     self.settings.flush()
                 msg = f"Added rule '{pattern}' routing to '{target}'."
 
-            self._mutated = True
-            self._refresh_table(preserve_focus=False)
+            self._on_rules_mutated(preserve_focus=False)
             masked_now = [
                 r
                 for r in self._rules_data
@@ -6361,8 +6447,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             else:
                 return
 
-            self._mutated = True
-            self._refresh_table(preserve_focus=True)
+            self._on_rules_mutated(preserve_focus=True)
             self.announce(msg)
             if hasattr(self.app, "notify"):
                 self.app.notify(msg)
@@ -6462,8 +6547,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             else:
                 return
 
-            self._mutated = True
-            self._refresh_table(preserve_focus=True)
+            self._on_rules_mutated(preserve_focus=True)
             self.announce(msg)
             if hasattr(self.app, "notify"):
                 self.app.notify(msg)
@@ -6523,8 +6607,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
 
         def on_import_closed(result: Any | None = None) -> None:
             if result is not None:
-                self._mutated = True
-                self._refresh_table(preserve_focus=True)
+                self._on_rules_mutated(preserve_focus=True)
                 msg = f"Imported rules merged into settings. Active rules count: {len(self._rules_data)}."
                 self.announce(msg)
                 if hasattr(self.app, "notify"):
@@ -6590,8 +6673,9 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 [dict(p) for p in (getattr(self.settings, "POLICIES", []) or [])],
             )
             if after_snapshot != before_snapshot:
-                self._mutated = True
-            self._refresh_table(preserve_focus=True)
+                self._on_rules_mutated(preserve_focus=True)
+            else:
+                self._refresh_table(preserve_focus=True)
             msg = f"Updated rules table from settings. Total rules: {len(self._rules_data)}."
             self.announce(msg)
 
