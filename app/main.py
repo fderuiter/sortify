@@ -325,18 +325,32 @@ def _verify_smoke_test_ml(*, require_cpu_torch: bool) -> None:
         print(f"Verified CPU-only PyTorch: {torch_version}")
 
 
-def _verify_smoke_test_cli_and_tui() -> None:
+def _verify_smoke_test_cli_and_tui(*, packaged: bool | None = None) -> None:
     """Verify headless CLI parser construction and TUI module import readiness."""
     import importlib
+    import importlib.util
 
     parser = build_parser()
     parsed = parser.parse_args(["--smoke-test"])
     if not getattr(parsed, "smoke_test", False):
         raise RuntimeError("CLI parser failed to parse --smoke-test flag.")
 
-    tui_module = importlib.import_module("app.ui.tui")
-    if not callable(getattr(tui_module, "run_tui", None)):
-        raise RuntimeError("TUI module app.ui.tui is missing callable run_tui.")
+    if packaged is None:
+        from app.core.path_utils import is_packaged
+
+        packaged = is_packaged()
+
+    if packaged:
+        tui_module = importlib.import_module("app.ui.tui")
+        if not callable(getattr(tui_module, "run_tui", None)):
+            raise RuntimeError("TUI module app.ui.tui is missing callable run_tui.")
+    else:
+        if importlib.util.find_spec("app.ui.tui") is None:
+            raise RuntimeError("TUI module app.ui.tui spec could not be found.")
+        if importlib.util.find_spec("textual") is None:
+            raise RuntimeError(
+                "Required TUI dependency 'textual' spec could not be found."
+            )
     print("Verified headless CLI parser and TUI module import readiness.")
 
 
@@ -411,16 +425,17 @@ def run_smoke_test():
 
         from app.core.path_utils import is_packaged
 
+        packaged = is_packaged()
         is_lite_build = _has_build_marker("LITE_BUILD")
         is_cpu_build = _has_build_marker("CPU_BUILD")
-        require_ml = not is_lite_build and (is_packaged() or is_cpu_build)
+        require_ml = not is_lite_build and (packaged or is_cpu_build)
 
         if require_ml:
             _verify_smoke_test_ml(require_cpu_torch=is_cpu_build)
         else:
             print("Skipping ML smoke test assertions (lite or unpackaged environment).")
 
-        _verify_smoke_test_cli_and_tui()
+        _verify_smoke_test_cli_and_tui(packaged=packaged)
 
         print("Smoke test successfully completed. Encryption is active and verified!")
         sys.exit(0)

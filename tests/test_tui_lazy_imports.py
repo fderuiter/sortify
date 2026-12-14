@@ -32,6 +32,48 @@ def _run_fresh_import_probe(import_stmt: str, prefixes: tuple[str, ...]) -> list
     return json.loads(proc.stdout)
 
 
+def test_import_app_ui_defers_textual_and_heading() -> None:
+    """Importing app.ui must load neither textual nor app.ui.heading while lazy exports still resolve."""
+    loaded = _run_fresh_import_probe(
+        "import app.ui",
+        ("textual", "app.ui.heading"),
+    )
+    assert loaded == []
+
+    code = (
+        "import json\n"
+        "import app.ui\n"
+        "from app.ui import Heading, SemanticHeading, create_heading\n"
+        "from app.ui import heading as heading_mod\n"
+        "unknown_raised = False\n"
+        "try:\n"
+        "    _ = getattr(app.ui, 'NonExistentUIExportXYZ')\n"
+        "except AttributeError:\n"
+        "    unknown_raised = True\n"
+        "print(json.dumps({\n"
+        "    'all': list(app.ui.__all__),\n"
+        "    'heading_match': Heading is heading_mod.Heading,\n"
+        "    'semantic_match': SemanticHeading is heading_mod.SemanticHeading,\n"
+        "    'create_match': create_heading is heading_mod.create_heading,\n"
+        "    'unknown_raised': unknown_raised,\n"
+        "}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload == {
+        "all": ["Heading", "SemanticHeading", "create_heading"],
+        "heading_match": True,
+        "semantic_match": True,
+        "create_match": True,
+        "unknown_raised": True,
+    }
+
+
 def test_import_tui_loads_no_modals_pypdf_or_markdown_it() -> None:
     """Importing app.ui.tui in a fresh interpreter must not eagerly load modals, pypdf, or markdown_it."""
     loaded = _run_fresh_import_probe(

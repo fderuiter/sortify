@@ -516,3 +516,69 @@ def test_run_smoke_test_packaged_lite_marker_skips_ml(tmp_path, monkeypatch):
 
     assert excinfo.value.code == 0
     mock_verify_ml.assert_not_called()
+
+
+def test_run_smoke_test_unpackaged_uses_spec_without_importing_textual(monkeypatch):
+    """Verify unpackaged smoke test checks app.ui.tui and textual specs without importing Textual."""
+    import importlib
+    import importlib.util
+
+    real_import_module = importlib.import_module
+    real_find_spec = importlib.util.find_spec
+    imported_modules: list[str] = []
+    checked_specs: list[str] = []
+
+    def spy_import_module(name: str, package=None):
+        imported_modules.append(name)
+        return real_import_module(name, package)
+
+    def spy_find_spec(name: str, package=None):
+        checked_specs.append(name)
+        return real_find_spec(name, package)
+
+    monkeypatch.delenv("LITE_BUILD", raising=False)
+    monkeypatch.delenv("CPU_BUILD", raising=False)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/unpackaged"),
+        patch(
+            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+        ),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=False),
+        patch("importlib.import_module", side_effect=spy_import_module),
+        patch("importlib.util.find_spec", side_effect=spy_find_spec),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 0
+    assert "app.ui.tui" in checked_specs
+    assert "textual" in checked_specs
+    assert "app.ui.tui" not in imported_modules
+    assert "textual" not in imported_modules
+
+    # Missing textual spec fails unpackaged smoke test cleanly
+    def missing_textual_spec(name: str, package=None):
+        if name == "textual":
+            return None
+        return real_find_spec(name, package)
+
+    with (
+        patch("tempfile.mkdtemp", return_value="/mock/temp/unpackaged_missing_textual"),
+        patch(
+            "app.core.db_conn.get_db_connection", return_value=_make_mock_smoke_conn()
+        ),
+        patch("app.core.db_conn.clear_connection_cache"),
+        patch("app.core.resilient_file_ops.resilient_rmtree"),
+        patch("app.core.path_utils.is_packaged", return_value=False),
+        patch("app.main.write_smoke_test_error") as mock_write_err,
+        patch("importlib.util.find_spec", side_effect=missing_textual_spec),
+    ):
+        with pytest.raises(SystemExit) as excinfo:
+            run_smoke_test()
+
+    assert excinfo.value.code == 1
+    assert mock_write_err.called
+    assert "textual" in mock_write_err.call_args.args[0]
