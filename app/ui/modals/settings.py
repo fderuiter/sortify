@@ -255,11 +255,8 @@ class ConsentRevocationModal(_ArtifactConfirmModal):
     CONFIRM_BUTTON_ID = "btn-confirm-revoke"
 
 
-class UnsavedSettingsModal(_ConfirmDialogModal):
+class UnsavedSettingsModal(ResponsiveModalScreen[str]):
     """Confirmation dialog shown when dismissing SettingsModal with unsaved edits."""
-
-    CANCEL_BUTTON_ID = "btn-keep-editing"
-    CONFIRM_BUTTON_ID = "btn-discard-changes"
 
     BINDINGS = [
         Binding("escape", "cancel", "Keep editing", show=True),
@@ -270,7 +267,7 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
     MODAL_CSS = """
     UnsavedSettingsModal .modal-box {
         border: thick $warning;
-        max-width: 68;
+        max-width: 74;
         height: auto;
     }
     UnsavedSettingsModal .modal-body {
@@ -295,10 +292,20 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
     }
     UnsavedSettingsModal .button-row {
         dock: none;
+        layout: grid;
+        grid-size: 3;
+        grid-columns: 1fr 1fr 1fr;
+        grid-gutter: 0 1;
         min-height: 3;
     }
-    .button-row Button {
-        margin-left: 1;
+    UnsavedSettingsModal .button-row Button {
+        width: 100%;
+        min-width: 0;
+        margin: 0;
+    }
+    Button:focus {
+        border: heavy $accent;
+        text-style: bold;
     }
     UnsavedSettingsModal {
         &.compact .unsaved-info-label {
@@ -308,6 +315,12 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
             margin-top: 0;
             margin-bottom: 0;
         }
+        &.compact .button-row Button {
+            height: 1;
+            min-height: 1;
+            border: none;
+            padding: 0;
+        }
         &.narrow .button-row {
             layout: grid;
             grid-size: 1;
@@ -316,7 +329,7 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
         &.narrow .button-row Button {
             width: 100%;
             min-width: 0;
-            margin-left: 0;
+            margin: 0;
         }
     }
     """
@@ -336,7 +349,8 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
                     markup=False,
                 )
                 yield Static(
-                    "Discarding will lose your unapplied form edits.",
+                    "Choose Save & Close to apply them, Discard Changes to close without saving, "
+                    "or Keep Editing to stay in Application Settings.",
                     classes="unsaved-warning-label",
                     id="lbl-unsaved-warning",
                     markup=False,
@@ -344,24 +358,46 @@ class UnsavedSettingsModal(_ConfirmDialogModal):
             with Horizontal(classes="button-row"):
                 yield Button(
                     "Keep Editing",
-                    id=self.CANCEL_BUTTON_ID,
+                    id="btn-keep-editing",
                     variant="default",
                 )
                 yield Button(
                     "Discard Changes",
-                    id=self.CONFIRM_BUTTON_ID,
+                    id="btn-discard-changes",
                     variant="error",
+                )
+                yield Button(
+                    "Save & Close",
+                    id="btn-save-and-close",
+                    variant="primary",
                 )
 
     def on_mount(self) -> None:
-        """Announce unsaved changes confirmation dialog for screen readers."""
+        """Focus Keep Editing and announce unsaved settings changes."""
         super().on_mount()
         with contextlib.suppress(NoMatches, LookupError, AttributeError):
             self.query_one("#btn-keep-editing", Button).focus()
         self.announce(
-            "Unsaved settings changes. Choose Keep Editing or Discard Changes.",
+            "Unsaved settings changes. Choose Save & Close, Discard Changes, or Keep Editing.",
             priority="assertive",
         )
+
+    _BUTTON_DECISIONS = {
+        "btn-keep-editing": "keep",
+        "btn-discard-changes": "discard",
+        "btn-save-and-close": "save",
+    }
+
+    @on(Button.Pressed)
+    def _on_button_pressed(self, event: Button.Pressed) -> None:
+        """Dismiss with the decision matching the pressed button."""
+        decision = self._BUTTON_DECISIONS.get(event.button.id or "")
+        if decision is not None:
+            self.dismiss(decision)
+
+    def action_cancel(self) -> None:
+        """Return to SettingsModal with edits intact."""
+        self.dismiss(self._BUTTON_DECISIONS["btn-keep-editing"])
 
 
 class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
@@ -371,6 +407,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
     HELP_URL = f"{TROUBLESHOOTING_URL}#settings-configuration"
 
     BINDINGS = [
+        Binding("ctrl+s", "save", "Save settings", show=True),
         Binding("escape", "cancel", "Cancel dialog", show=True),
         Binding("question_mark", "open_help_overlay(True)", "Help", show=False),
         Binding("f1", "open_help_overlay(False)", "Help", show=False),
@@ -2196,6 +2233,7 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                 return f"{key}: {exc}", _SETTING_KEY_TO_WIDGET_ID.get(key)
         return None
 
+    @on(Input.Submitted)
     @on(Button.Pressed, "#btn-save")
     def action_save(self) -> None:
         """Save settings and dismiss modal."""
@@ -2854,9 +2892,12 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
             self._dismiss_cancelled()
             return
 
-        def _on_unsaved_decision(discard: bool | None) -> None:
-            if discard:
+        def _on_unsaved_decision(decision: str | None) -> None:
+            if decision == "discard":
                 self._dismiss_cancelled()
+                return
+            if decision == "save":
+                self.action_save()
                 return
             if hasattr(self, "announce"):
                 self.announce(

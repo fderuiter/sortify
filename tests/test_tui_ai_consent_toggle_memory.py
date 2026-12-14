@@ -177,7 +177,8 @@ async def test_changing_consent_state_updates_status_bar_badge_and_announcements
 
         # Update settings consent to True without verified local weights -> Fallback
         app.settings.AI_CONSENT_GRANTED = True
-        await pilot.pause(0.1)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
         assert "[AI: Fallback]" in str(sb.render())
 
@@ -197,7 +198,8 @@ async def test_changing_consent_state_updates_status_bar_badge_and_announcements
             },
         ):
             app.update_status()
-            await pilot.pause(0.05)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             assert "[AI: Fallback]" in str(sb.render())
 
         # When local model bundle is verified AND onnxruntime is available -> [AI: Active]
@@ -215,12 +217,14 @@ async def test_changing_consent_state_updates_status_bar_badge_and_announcements
         ):
             app._last_ai_poll_token = None
             app.update_status()
-            await pilot.pause(0.1)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
             assert "[AI: Active]" in str(sb.render())
 
         # Update settings consent back to False
         app.settings.AI_CONSENT_GRANTED = False
-        await pilot.pause(0.1)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
         assert "[AI: Disabled]" in str(sb.render())
 

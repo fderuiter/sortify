@@ -8,7 +8,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Button, Input, Label, Select, Switch
+from textual.widgets import Button, Input, Label, Select, Static, Switch
 from textual.widgets._select import SelectOverlay
 
 from app.config import AppSettings
@@ -431,5 +431,163 @@ def test_dirty_detection_covers_quarantine_high_switch(tmp_path: Path) -> None:
             await pilot.press("escape")
             modal = await _wait_for_screen(app, pilot, SettingsModal)
             assert isinstance(modal, SettingsModal)
+
+    asyncio.run(_run())
+
+
+def test_ctrl_s_saves_settings_without_triggering_main_scan(tmp_path: Path) -> None:
+    """Pressing Ctrl+S inside SettingsModal saves settings and does not trigger main-screen scan."""
+
+    async def _run() -> None:
+        cfg_path = tmp_path / "settings.json"
+        settings = AppSettings(filepath=str(cfg_path))
+        settings.AI_CONSENT_GRANTED = True
+        settings.MAX_FOLDERS = 12
+        dismissed_results: list[Any] = []
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 38)) as pilot:
+            with patch.object(app, "action_scan_directory") as mock_scan:
+                app.push_screen(
+                    SettingsModal(settings),
+                    lambda res: dismissed_results.append(res),
+                )
+                modal = await _wait_for_screen(app, pilot, SettingsModal)
+
+                inp = modal.query_one("#input-max-folders", Input)
+                inp.focus()
+                inp.value = "25"
+                await pilot.pause()
+
+                await pilot.press("ctrl+s")
+                for _ in range(15):
+                    await pilot.pause()
+                    if dismissed_results:
+                        break
+
+                assert len(dismissed_results) == 1
+                assert isinstance(dismissed_results[0], dict)
+                assert dismissed_results[0]["MAX_FOLDERS"] == 25
+                assert not isinstance(app.screen, SettingsModal)
+                mock_scan.assert_not_called()
+
+    asyncio.run(_run())
+
+
+def test_enter_in_settings_input_saves_settings(tmp_path: Path) -> None:
+    """Pressing Enter in a settings Input validates and saves settings."""
+
+    async def _run() -> None:
+        cfg_path = tmp_path / "settings.json"
+        settings = AppSettings(filepath=str(cfg_path))
+        settings.AI_CONSENT_GRANTED = True
+        settings.MAX_FOLDERS = 12
+        dismissed_results: list[Any] = []
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 38)) as pilot:
+            app.push_screen(
+                SettingsModal(settings),
+                lambda res: dismissed_results.append(res),
+            )
+            modal = await _wait_for_screen(app, pilot, SettingsModal)
+
+            inp = modal.query_one("#input-max-folders", Input)
+            inp.focus()
+            inp.value = "21"
+            await pilot.pause()
+
+            await pilot.press("enter")
+            for _ in range(15):
+                await pilot.pause()
+                if dismissed_results:
+                    break
+
+            assert len(dismissed_results) == 1
+            assert isinstance(dismissed_results[0], dict)
+            assert dismissed_results[0]["MAX_FOLDERS"] == 21
+            assert not isinstance(app.screen, SettingsModal)
+
+    asyncio.run(_run())
+
+
+def test_unsaved_settings_save_and_close_commits_changes(tmp_path: Path) -> None:
+    """Choosing Save & Close in UnsavedSettingsModal saves edits and closes SettingsModal."""
+
+    async def _run() -> None:
+        cfg_path = tmp_path / "settings.json"
+        settings = AppSettings(filepath=str(cfg_path))
+        settings.AI_CONSENT_GRANTED = True
+        settings.MAX_FOLDERS = 12
+        dismissed_results: list[Any] = []
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 38)) as pilot:
+            app.push_screen(
+                SettingsModal(settings),
+                lambda res: dismissed_results.append(res),
+            )
+            modal = await _wait_for_screen(app, pilot, SettingsModal)
+
+            modal.query_one("#input-max-folders", Input).value = "27"
+            await pilot.pause()
+            assert modal._has_unsaved_changes() is True
+
+            await pilot.press("escape")
+            confirm = await _wait_for_screen(app, pilot, UnsavedSettingsModal)
+            confirm.query_one("#btn-save-and-close", Button).press()
+
+            for _ in range(15):
+                await pilot.pause()
+                if dismissed_results:
+                    break
+
+            assert len(dismissed_results) == 1
+            assert isinstance(dismissed_results[0], dict)
+            assert dismissed_results[0]["MAX_FOLDERS"] == 27
+            assert not isinstance(app.screen, SettingsModal)
+            assert not isinstance(app.screen, UnsavedSettingsModal)
+
+    asyncio.run(_run())
+
+
+def test_unsaved_settings_save_and_close_validation_failure_keeps_modal_open(
+    tmp_path: Path,
+) -> None:
+    """Save & Close with an invalid field reports the error and keeps SettingsModal open with edits intact."""
+
+    async def _run() -> None:
+        cfg_path = tmp_path / "settings.json"
+        settings = AppSettings(filepath=str(cfg_path))
+        settings.AI_CONSENT_GRANTED = True
+        settings.MAX_FOLDERS = 12
+        dismissed_results: list[Any] = []
+
+        app = AutoSorterTUI(settings=settings, base_dir=str(tmp_path), skip_wizard=True)
+        async with app.run_test(size=(100, 38)) as pilot:
+            app.push_screen(
+                SettingsModal(settings),
+                lambda res: dismissed_results.append(res),
+            )
+            modal = await _wait_for_screen(app, pilot, SettingsModal)
+
+            modal.query_one("#input-max-folders", Input).value = "0"
+            await pilot.pause()
+            assert modal._has_unsaved_changes() is True
+
+            await pilot.press("escape")
+            confirm = await _wait_for_screen(app, pilot, UnsavedSettingsModal)
+            confirm.query_one("#btn-save-and-close", Button).press()
+
+            modal = await _wait_for_screen(app, pilot, SettingsModal)
+            await pilot.pause()
+
+            assert isinstance(app.screen, SettingsModal)
+            assert not isinstance(app.screen, UnsavedSettingsModal)
+            assert dismissed_results == []
+            assert modal.query_one("#input-max-folders", Input).value == "0"
+            err_lbl = modal.query_one("#lbl-settings-error", Static)
+            assert err_lbl.display is True
+            assert str(err_lbl.content).strip() != ""
 
     asyncio.run(_run())
