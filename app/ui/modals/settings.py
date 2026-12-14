@@ -709,7 +709,10 @@ class SettingsModal(ResponsiveModalScreen[dict[str, Any] | None]):
                     inp_conc = Input(
                         value=conc_str, placeholder="4", id="input-concurrency"
                     )
-                    inp_conc.tooltip = "Worker concurrency thread limit for processing"
+                    inp_conc.tooltip = (
+                        "Worker concurrency thread limit for processing "
+                        "(restart any running daemon for changes to take effect)"
+                    )
                     yield inp_conc
 
                     yield Label("Conflict Policy:", classes="field-label")

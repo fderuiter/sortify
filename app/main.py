@@ -1608,7 +1608,10 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
                 print("No named configuration profiles found.")
         sys.exit(0)
 
+    restart_required_keys: list[str] = []
     if getattr(args, "set", None):
+        from app.config import DAEMON_RESTART_REQUIRED_KEYS
+
         for key, value in args.set:
             key_upper = key.upper()
             if hasattr(settings._settings_model, key_upper):
@@ -1617,6 +1620,11 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
                     new_val = _parse_config_cli_value(key_upper, value, curr_val)
                     setattr(settings, key_upper, new_val)
                     settings.flush()
+                    if (
+                        key_upper in DAEMON_RESTART_REQUIRED_KEYS
+                        and key_upper not in restart_required_keys
+                    ):
+                        restart_required_keys.append(key_upper)
                 except Exception as ex:
                     if key_upper == "PROXY":
                         display_value = redact_proxy_url(value)
@@ -1639,6 +1647,12 @@ def handle_config_command(args: argparse.Namespace, settings: AppSettings):
                 )
 
     quiet = getattr(args, "quiet", False)
+    if restart_required_keys and not quiet:
+        keys_str = ", ".join(restart_required_keys)
+        print(
+            f"Note: Changes to {keys_str} require restarting any running daemon to take effect.",
+            file=sys.stderr,
+        )
     settings_dict = settings._settings_model.model_dump(mode="json")
     if isinstance(settings_dict.get("PROXY"), str) and settings_dict["PROXY"]:
         settings_dict["PROXY"] = redact_proxy_url(settings_dict["PROXY"])

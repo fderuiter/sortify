@@ -662,3 +662,198 @@ async def test_triage_file_path_records_formatted_sort_result_for_all_branches(
     finally:
         daemon.stop()
         clear_connection_cache(only_current_and_inactive=False)
+
+
+def test_daemon_reload_settings_refreshes_tunables_and_deduplicates_startup_warnings(
+    tmp_path, caplog
+):
+    """_reload_settings updates dedup/reconciliation tunables, keeps startup capacity/workers, and deduplicates warnings."""
+    import json
+    import logging
+
+    from app.config import AppSettings
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "MAX_QUEUE_CAPACITY": 10,
+                "MAX_WORKERS": 2,
+                "DEDUP_WINDOW": 0.5,
+                "RECONCILIATION_INTERVAL": 30.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = AppSettings(filepath=str(settings_path))
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+
+    assert daemon.max_queue_capacity == 10
+    assert daemon.num_workers == 2
+    assert daemon.dedup_window == 0.5
+    assert daemon.reconciliation_interval == 30.0
+
+    # Edit both hot-reloaded and startup-only keys on disk.
+    settings_path.write_text(
+        json.dumps(
+            {
+                "MAX_QUEUE_CAPACITY": 25,
+                "MAX_WORKERS": 6,
+                "DEDUP_WINDOW": 1.25,
+                "RECONCILIATION_INTERVAL": 7.5,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.core.daemon"):
+        caplog.clear()
+        daemon._reload_settings()
+
+        assert daemon.dedup_window == 1.25
+        assert daemon.reconciliation_interval == 7.5
+        assert daemon.max_queue_capacity == 10
+        assert daemon.num_workers == 2
+        assert daemon.get_status_telemetry()["max_queue_capacity"] == 10
+
+        warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "MAX_QUEUE_CAPACITY" in m and "restart" in m.lower() for m in warnings
+        )
+        assert any("MAX_WORKERS" in m and "restart" in m.lower() for m in warnings)
+
+        # Reloading again with the same mismatched values must not repeat warnings.
+        caplog.clear()
+        daemon._reload_settings()
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+        # Changing MAX_WORKERS to a new mismatched value logs only for MAX_WORKERS.
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "MAX_QUEUE_CAPACITY": 25,
+                    "MAX_WORKERS": 8,
+                    "DEDUP_WINDOW": 1.25,
+                    "RECONCILIATION_INTERVAL": 7.5,
+                }
+            ),
+            encoding="utf-8",
+        )
+        caplog.clear()
+        daemon._reload_settings()
+        warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("MAX_WORKERS" in m for m in warnings)
+        assert not any("MAX_QUEUE_CAPACITY" in m for m in warnings)
+
+        # Reverting MAX_QUEUE_CAPACITY to startup value clears dedup state so a future change warns again.
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "MAX_QUEUE_CAPACITY": 10,
+                    "MAX_WORKERS": 8,
+                    "DEDUP_WINDOW": 1.25,
+                    "RECONCILIATION_INTERVAL": 7.5,
+                }
+            ),
+            encoding="utf-8",
+        )
+        caplog.clear()
+        daemon._reload_settings()
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "MAX_QUEUE_CAPACITY": 25,
+                    "MAX_WORKERS": 8,
+                    "DEDUP_WINDOW": 1.25,
+                    "RECONCILIATION_INTERVAL": 7.5,
+                }
+            ),
+            encoding="utf-8",
+        )
+        caplog.clear()
+        daemon._reload_settings()
+        warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("MAX_QUEUE_CAPACITY" in m for m in warnings)
+        assert not any("MAX_WORKERS" in m for m in warnings)
+
+
+def test_daemon_reload_settings_preserves_tunables_on_load_failure(
+    tmp_path, monkeypatch
+):
+    """If settings.load() raises during reload, previous dedup_window and reconciliation_interval stay intact."""
+    import json
+
+    from app.config import AppSettings
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps({"DEDUP_WINDOW": 1.5, "RECONCILIATION_INTERVAL": 12.0}),
+        encoding="utf-8",
+    )
+    settings = AppSettings(filepath=str(settings_path))
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+
+    def _fail_load(_self):
+        raise RuntimeError("transient disk read error")
+
+    monkeypatch.setattr(AppSettings, "load", _fail_load)
+    daemon._reload_settings()
+
+    assert daemon.dedup_window == 1.5
+    assert daemon.reconciliation_interval == 12.0
+
+
+@pytest.mark.anyio
+async def test_reconciliation_worker_reloads_settings_off_event_loop_before_audit(
+    tmp_path, monkeypatch
+):
+    """_reconciliation_worker runs _reload_settings_if_needed off the event loop thread before auditing."""
+    import asyncio
+    import json
+    import threading
+
+    from app.config import AppSettings
+    from app.core.daemon import DaemonState
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps({"DEDUP_WINDOW": 0.5, "RECONCILIATION_INTERVAL": 0.01}),
+        encoding="utf-8",
+    )
+    settings = AppSettings(filepath=str(settings_path))
+    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+    daemon._state = DaemonState.RUNNING
+    daemon._event_queue = asyncio.PriorityQueue()
+
+    loop_thread_id = threading.get_ident()
+    events: list[tuple[str, int]] = []
+    cancel_token = threading.Event()
+    orig_reload = daemon._reload_settings_if_needed
+
+    def _spy_reload() -> None:
+        events.append(("reload", threading.get_ident()))
+        orig_reload()
+
+    async def _spy_audit(*, cancel_token=None) -> None:
+        events.append(("audit", threading.get_ident()))
+        assert daemon.dedup_window == 2.25
+        assert daemon.reconciliation_interval == 0.02
+        if cancel_token is not None:
+            cancel_token.set()
+
+    # Update settings file before the worker wakes up.
+    settings_path.write_text(
+        json.dumps({"DEDUP_WINDOW": 2.25, "RECONCILIATION_INTERVAL": 0.02}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(daemon, "_reload_settings_if_needed", _spy_reload)
+    monkeypatch.setattr(daemon, "_run_reconciliation_audit", _spy_audit)
+
+    await daemon._reconciliation_worker(cancel_token=cancel_token)
+
+    assert [name for name, _tid in events] == ["reload", "audit"]
+    assert events[0][1] != loop_thread_id
+    assert events[1][1] == loop_thread_id

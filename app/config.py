@@ -58,6 +58,10 @@ from app.core.rule_scopes import (
 _SCHEMA_VALIDATOR = None
 _SCHEMA_VALIDATOR_LOCK = threading.Lock()
 
+DAEMON_RESTART_REQUIRED_KEYS: frozenset[str] = frozenset(
+    {"MAX_QUEUE_CAPACITY", "MAX_WORKERS"}
+)
+
 
 def _get_schema_validator():
     global _SCHEMA_VALIDATOR
@@ -564,7 +568,8 @@ class Settings(BaseSettings):
         le=64,
         description=(
             "Maximum number of concurrent worker threads or processes used for file "
-            "extraction and move operations (integer from 1 to 64 workers)."
+            "extraction and move operations (integer from 1 to 64 workers). "
+            "Requires restarting a running daemon for changes to resize its worker pool."
         ),
     )
     MAX_DEPTH: int = Field(
@@ -1041,7 +1046,8 @@ class Settings(BaseSettings):
         gt=0,
         description=(
             "Maximum number of pending filesystem events (> 0 items) buffered in the "
-            "background daemon priority queue before backpressure applies."
+            "background daemon priority queue before backpressure applies. "
+            "Requires restarting a running daemon for changes to resize its event queue."
         ),
     )
     DEDUP_WINDOW: float = Field(
