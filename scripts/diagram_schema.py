@@ -650,6 +650,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
                     "core_verifier",
                     "core_simulation_exporter",
                     "core_audit_reporter",
+                    "core_diagnostics",
                     "core_accessible_html",
                     "core_mover",
                     "core_move_retry",
@@ -763,6 +764,7 @@ def _create_core_architecture_spec() -> ComponentDiagramSpec:
                 id="core_simulation_exporter", label="app.core.simulation_exporter"
             ),
             DiagramNode(id="core_audit_reporter", label="app.core.audit_reporter"),
+            DiagramNode(id="core_diagnostics", label="app.core.diagnostics"),
             DiagramNode(id="core_accessible_html", label="app.core.accessible_html"),
             DiagramNode(id="core_mover", label="app.core.mover"),
             DiagramNode(id="core_move_retry", label="app.core.move_retry"),

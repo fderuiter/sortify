@@ -3397,6 +3397,33 @@ class AutoSorterTUI(
 
         self.push_screen(ShortcutCheatSheetModal())
 
+    def action_open_troubleshooting_guide(self, anchor: str | None = None) -> None:
+        """Open the offline searchable troubleshooting guide modal screen."""
+        if _is_screen_instance(
+            self.screen, "app.ui.modals.help", "TroubleshootingHelpModal"
+        ):
+            return
+        from app.ui.modals.help import TroubleshootingHelpModal
+
+        self.push_screen(TroubleshootingHelpModal(anchor=anchor))
+
+    def action_export_diagnostics(self) -> str:
+        """Export scrubbed diagnostic logs to a secure ``0o600`` file."""
+        from app.core.diagnostics import export_scrubbed_diagnostics
+
+        extra_context: dict[str, Any] = {}
+        if getattr(self, "base_dir", None):
+            extra_context["base_dir"] = str(self.base_dir)
+        result = export_scrubbed_diagnostics(
+            settings=self.settings,
+            event_title="TUI Diagnostics Export",
+            extra_context=extra_context or None,
+        )
+        msg = f"Exported scrubbed diagnostics: {result.output_path}"
+        self.notify(msg, severity="information")
+        self.announce(msg)
+        return result.output_path
+
     def action_toggle_character_shortcuts(self) -> None:
         """Toggle single-character keyboard shortcuts preference [Ctrl+Alt+K]."""
         current = self._character_shortcuts_enabled()

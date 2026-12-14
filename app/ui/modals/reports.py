@@ -28,6 +28,7 @@ from textual.worker import WorkerError
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import literal_content
+from app.ui.notifications import TROUBLESHOOTING_URL
 from app.ui.widgets.density_slider import DensitySlider
 
 logger = logging.getLogger(__name__)
@@ -843,6 +844,8 @@ class ExportReportModal(ResponsiveModalScreen[tuple[str, str] | None]):
 class AuditReportModal(ResponsiveModalScreen[None]):
     """Interactive Modal Screen for Tabular Verification Tree & Multi-Format Audit Export."""
 
+    HELP_URL = f"{TROUBLESHOOTING_URL}#session-recovery"
+
     BINDINGS = [
         Binding("escape", "cancel", "Close verification dialog", show=True),
         Binding("ctrl+u", "open_quarantine_vault", "Quarantine Vault", show=True),
@@ -1006,6 +1009,7 @@ class AuditReportModal(ResponsiveModalScreen[None]):
         self.report_data = report_data or {}
         self.session = session
         self._retry_in_progress: bool = False
+        self.last_exported_diagnostics_path: str | None = None
 
     def _has_failed_items(self) -> bool:
         """Return True when the report contains failed moves or hash mismatches."""
@@ -1124,6 +1128,9 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             btn_close = Button("Close", id="btn-close", variant="default")
             btn_close.tooltip = "Close verification audit report dialog"
 
+            btn_help = Button("Help", id="btn-help", variant="default")
+            btn_help.tooltip = "Open offline troubleshooting guide [? / F1]"
+
             btn_vault = Button(
                 "Quarantine Vault",
                 id="btn-open-quarantine-vault",
@@ -1145,6 +1152,15 @@ class AuditReportModal(ResponsiveModalScreen[None]):
                 "Re-attempt file move operations for all failed items in queue"
             )
 
+            btn_diag = Button(
+                "Export Diagnostics",
+                id="btn-export-diagnostics",
+                variant="warning",
+            )
+            btn_diag.tooltip = (
+                "Export scrubbed diagnostic log report with failure summary"
+            )
+
             btn_csv = Button("Export CSV", id="btn-export-csv", variant="success")
             btn_csv.tooltip = "Export audit report to an external CSV file"
 
@@ -1152,9 +1168,9 @@ class AuditReportModal(ResponsiveModalScreen[None]):
             btn_json.tooltip = "Export audit report to an external JSON file"
 
             yield ModalActionBar(
-                left=[btn_close],
+                left=[btn_close, btn_help],
                 center=[btn_vault, btn_retry_sel, btn_retry_all],
-                right=[btn_csv, btn_json],
+                right=[btn_diag, btn_csv, btn_json],
                 grid=True,
             )
 
@@ -1669,6 +1685,75 @@ class AuditReportModal(ResponsiveModalScreen[None]):
     def on_btn_open_quarantine_vault(self) -> None:
         """Handle Quarantine Vault button press."""
         self.action_open_quarantine_vault()
+
+    def action_export_diagnostics(self) -> str:
+        """Export scrubbed diagnostic log report containing audit failure context."""
+        from app.core.diagnostics import export_scrubbed_diagnostics
+
+        app_obj = self._resolve_app_instance()
+        settings_obj = getattr(app_obj, "settings", None) or getattr(
+            self.session, "settings", None
+        )
+        failed_records = self._get_failed_records()
+        move_fail_count = sum(
+            1
+            for rec in failed_records
+            if str(rec.get("status", "")).upper() == "MOVE_FAIL"
+        )
+        audit_failure_counts: dict[str, int] = {
+            "total_files": int(self.report_data.get("total_files") or 0),
+            "verified_pass_count": int(
+                self.report_data.get("verified_pass_count") or 0
+            ),
+            "quarantined_count": int(self.report_data.get("quarantined_count") or 0),
+            "mismatch_fail_count": int(
+                self.report_data.get("mismatch_fail_count") or 0
+            ),
+            "move_fail_count": move_fail_count,
+            "skipped_count": int(self.report_data.get("skipped_count") or 0),
+            "unverified_count": int(self.report_data.get("unverified_count") or 0),
+            "failed_records_count": len(failed_records),
+        }
+
+        if failed_records:
+            sample_errors: list[str] = []
+            for rec in failed_records[:5]:
+                raw_name = rec.get("filename") or rec.get("source_path") or "unknown"
+                name = Path(str(raw_name)).name
+                status = str(rec.get("status") or "FAIL")
+                reason = str(rec.get("error") or rec.get("reason") or status)
+                sample_errors.append(f"{name} ({status}): {reason}")
+            error_summary = (
+                f"{len(failed_records)} failed verification/move item(s): "
+                + "; ".join(sample_errors)
+            )
+        else:
+            error_summary = "No failed verification or move items recorded."
+
+        extra_context: dict[str, Any] = {}
+        if self.report_data.get("session_id"):
+            extra_context["session_id"] = str(self.report_data["session_id"])
+        if self.report_data.get("base_dir"):
+            extra_context["base_dir"] = str(self.report_data["base_dir"])
+
+        result = export_scrubbed_diagnostics(
+            settings=settings_obj,
+            report_title="Sortify Audit Diagnostic Report",
+            event_title="Post-Sort Verification Audit",
+            error_summary=error_summary,
+            audit_failure_counts=audit_failure_counts,
+            extra_context=extra_context or None,
+        )
+        self.last_exported_diagnostics_path = result.output_path
+        msg = f"Exported scrubbed diagnostics: {result.output_path}"
+        self.notify(msg, severity="information")
+        self.announce(msg)
+        return result.output_path
+
+    @on(Button.Pressed, "#btn-export-diagnostics")
+    def on_btn_export_diagnostics(self) -> None:
+        """Handle Export Diagnostics button press."""
+        self.action_export_diagnostics()
 
     @on(Button.Pressed, "#btn-close")
     def on_btn_close(self) -> None:

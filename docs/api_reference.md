@@ -20,6 +20,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.cli.confirmation
 
+## `app.cli.diagnostics_cli`
+
+::: app.cli.diagnostics_cli
+
 ## `app.cli.error_emitter`
 
 ::: app.cli.error_emitter
@@ -99,6 +103,10 @@ This document is automatically generated. Do not edit manually.
 ## `app.core.db_worker`
 
 ::: app.core.db_worker
+
+## `app.core.diagnostics`
+
+::: app.core.diagnostics
 
 ## `app.core.domain_contracts`
 

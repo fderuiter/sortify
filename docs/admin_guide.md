@@ -582,14 +582,14 @@ usage: smart-autosorter [-h] [-q] [--no-color] [--demo] [--smoke-test]
                         [--create-profile]
                         [--duplicates {off,review,skip,stage,trash}]
                         [--detect-original-by {first_seen,-first_seen,name,-name,created,-created,lastmodified,-lastmodified}]
-                        {sort,scan,config,daemon,undo,drop,ledger,model,quarantine,rules}
+                        {sort,scan,config,daemon,undo,drop,diagnostics,ledger,model,quarantine,rules}
                         ...
 
 Smart AutoSorter AI Pro: sort a folder of documents into topic
 folders, offline. Every move can be undone.
 
 positional arguments:
-  {sort,scan,config,daemon,undo,drop,ledger,model,quarantine,rules}
+  {sort,scan,config,daemon,undo,drop,diagnostics,ledger,model,quarantine,rules}
                         Available subcommands
     sort                Run document sorting in headless batch processing mode
     scan                Run directory scanning and analysis without moving
@@ -599,6 +599,8 @@ positional arguments:
     undo                Undo sorting operations and manage session history
     drop                Quick file drop triage receiver for target files or
                         directories
+    diagnostics         Export scrubbed diagnostic logs or inspect local
+                        environment health
     ledger              Manage transaction ledger entries and automated
                         reconciliation
     model               Inspect, download, verify, or remove local AI model
@@ -1190,6 +1192,139 @@ options:
                         moves
   --flush-trash         Export staged duplicate copies to the OS Trash after
                         move verification
+```
+
+##### `diagnostics`
+```text
+usage: smart-autosorter diagnostics [-h]
+                                    [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                    [--create-profile] [-q] [--no-color]
+                                    [--json] [--tui] [--interactive]
+                                    [--accept-ai-consent | --decline-ai-consent]
+                                    [--defer-model-download]
+                                    [--prefetch-without-runtime]
+                                    [--skip-wizard] [--non-interactive]
+                                    {export,doctor} ...
+
+positional arguments:
+  {export,doctor}       Diagnostics actions
+    export              Export a redacted 0o600 diagnostic log report
+    doctor              Check local log, config, database, and AI model status
+                        without leaking secrets
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+```
+
+###### `diagnostics export`
+```text
+usage: smart-autosorter diagnostics export [-h]
+                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                           [--create-profile] [-q]
+                                           [--no-color] [--json] [--tui]
+                                           [--interactive]
+                                           [--accept-ai-consent | --decline-ai-consent]
+                                           [--defer-model-download]
+                                           [--prefetch-without-runtime]
+                                           [--skip-wizard] [--non-interactive]
+                                           [--output OUTPUT]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
+  --output OUTPUT, -o OUTPUT
+                        Optional explicit destination file path for the
+                        scrubbed diagnostics report
+```
+
+###### `diagnostics doctor`
+```text
+usage: smart-autosorter diagnostics doctor [-h]
+                                           [--settings-file SETTINGS_FILE | --profile PROFILE]
+                                           [--create-profile] [-q]
+                                           [--no-color] [--json] [--tui]
+                                           [--interactive]
+                                           [--accept-ai-consent | --decline-ai-consent]
+                                           [--defer-model-download]
+                                           [--prefetch-without-runtime]
+                                           [--skip-wizard] [--non-interactive]
+
+options:
+  -h, --help            show this help message and exit
+  --settings-file SETTINGS_FILE
+                        Path to an explicit Sortify settings.json file
+  --profile PROFILE     Named configuration profile under
+                        ~/.autosorter/profiles/<name>.json
+  --create-profile      Allow creating a new named profile file if --profile
+                        does not exist yet
+  -q, --quiet           Suppress informational prints and non-essential
+                        progress output
+  --no-color            Disable ANSI color and style formatting
+  --json                Output response in structured JSON format
+  --tui                 Launch full-screen Textual TUI interface
+  --interactive         Launch full-screen interactive TUI mode
+  --accept-ai-consent   Pre-configure AI consent as granted and bypass
+                        onboarding wizard
+  --decline-ai-consent  Pre-configure AI consent as declined and bypass
+                        onboarding wizard
+  --defer-model-download
+                        Skip automatic AI model download and use local
+                        keyword/TF-IDF fallback
+  --prefetch-without-runtime
+                        Allow downloading ONNX model weights even when
+                        optional 'onnxruntime' is not installed
+  --skip-wizard         Bypass onboarding wizard modal during startup
+  --non-interactive     Run in non-interactive mode and bypass interactive
+                        modal dialogs
 ```
 
 ##### `ledger`

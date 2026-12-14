@@ -709,6 +709,20 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         cheat_sheet_section="Help & System",
         cheat_sheet_description="Open contextual help or shortcut cheat sheet",
     ),
+    CommandSpec(
+        id="open_troubleshooting_guide",
+        title="Open Troubleshooting Guide",
+        category="Help",
+        description="Open offline searchable troubleshooting guide",
+        action_name="action_open_troubleshooting_guide",
+    ),
+    CommandSpec(
+        id="export_diagnostics",
+        title="Export Diagnostics",
+        category="Help",
+        description="Export scrubbed diagnostic logs to a secure 0o600 file",
+        action_name="action_export_diagnostics",
+    ),
     # --- System ---
     CommandSpec(
         id="cancel_active_operation",

@@ -4,7 +4,6 @@ import contextlib
 import logging
 import os
 import re
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, ClassVar
@@ -18,9 +17,7 @@ from textual.css.query import QueryError
 from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, Static
 
 from app.core.path_utils import get_app_dir, scrub_user_home_paths
-from app.core.resilient_file_ops import _set_posix_mode
 from app.core.text_utils import sanitize_secret_patterns
-from app.log_filter import scrub_diagnostic_text
 from app.ui.heading import Heading
 from app.ui.layout import ModalActionBar, ModalBox, ResponsiveModalScreen
 from app.ui.markup_utils import escape_textual_markup
@@ -1910,81 +1907,27 @@ class RollbackErrorModal(ResponsiveModalScreen[None]):
 
     def _build_scrubbed_diagnostics_payload(self, settings_obj: Any) -> str:
         """Build a redacted diagnostic report from error context and ``settings.LOG_FILE``."""
-        ts_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        clean_title = scrub_diagnostic_text(str(self.error_title or "Undo Failed"))
-        clean_error = scrub_diagnostic_text(str(self.error_message or ""))
+        from app.core.diagnostics import build_scrubbed_diagnostics_payload
 
-        lines = [
-            "Sortify Undo Diagnostic Report",
-            f"Generated: {ts_iso}",
-            f"Title: {clean_title}",
-            f"Error: {clean_error}",
-            "",
-            "--- Application Log Excerpt ---",
-        ]
-
-        log_file_val = (
-            getattr(settings_obj, "LOG_FILE", None)
-            if settings_obj is not None
-            else None
+        payload, _ = build_scrubbed_diagnostics_payload(
+            settings=settings_obj,
+            report_title="Sortify Undo Diagnostic Report",
+            event_title=str(self.error_title or "Undo Failed"),
+            error_summary=str(self.error_message or ""),
         )
-        log_loaded = False
-        if log_file_val:
-            try:
-                log_path = Path(str(log_file_val))
-                if log_path.is_file():
-                    raw_lines = log_path.read_text(
-                        encoding="utf-8", errors="replace"
-                    ).splitlines()
-                    for raw_line in raw_lines[-500:]:
-                        if "enc:" in raw_line:
-                            continue
-                        lines.append(scrub_diagnostic_text(raw_line))
-                    log_loaded = True
-            except OSError:
-                log_loaded = False
-
-        if not log_loaded:
-            lines.append("Application log file unavailable or absent on disk.")
-
-        return "\n".join(lines) + "\n"
+        return payload
 
     def _write_secure_diagnostic_file(self, payload: str, app_obj: Any) -> str:
         """Write diagnostic payload with ``0o600`` permissions across fallback directories."""
+        from app.core.diagnostics import write_secure_diagnostic_file
+
         _ = app_obj
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-        filename = f"sortify-diagnostics-{stamp}.log"
-        candidate_dirs: list[tuple[Path, bool]] = []
-
+        resolved_app_dir: Path | None = None
         try:
-            app_dir = Path(get_app_dir())
-            candidate_dirs.append((app_dir / "exports", True))
-            candidate_dirs.append((app_dir, True))
-        except Exception:
-            pass
-
-        for target_dir, allow_create in candidate_dirs:
-            try:
-                if allow_create:
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                out_path = target_dir / filename
-                fd = os.open(
-                    str(out_path),
-                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                    0o600,
-                )
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(payload)
-                _set_posix_mode(str(out_path), 0o600)
-                return str(out_path)
-            except OSError:
-                continue
-
-        fd, tmp_path = tempfile.mkstemp(prefix="sortify-diagnostics-", suffix=".log")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        _set_posix_mode(tmp_path, 0o600)
-        return tmp_path
+            resolved_app_dir = Path(get_app_dir())
+        except (OSError, ValueError, RuntimeError):
+            resolved_app_dir = None
+        return write_secure_diagnostic_file(payload, app_dir=resolved_app_dir)
 
     @on(Button.Pressed, "#btn-export-diagnostics")
     def action_export_diagnostics(self) -> str:
