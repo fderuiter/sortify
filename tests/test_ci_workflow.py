@@ -181,6 +181,63 @@ def test_ci_workflow_triggers_and_changes_path_filter_job():
         assert key in outputs, f"changes job missing output {key!r}"
 
 
+def test_readme_ci_badge_scoped_to_pull_request_when_push_trigger_omitted():
+    """Verify README CI badge filters by event=pull_request when ci.yml omits a push trigger."""
+    from html.parser import HTMLParser
+    from urllib.parse import parse_qs, urlsplit
+
+    workflow = _load_ci_workflow()
+    triggers = workflow.get("on") or workflow.get(True) or {}
+
+    readme_text = Path("README.md").read_text(encoding="utf-8")
+
+    class _BadgeParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._current_href: str | None = None
+            self.ci_badges: list[tuple[str | None, str]] = []
+
+        def handle_starttag(
+            self, tag: str, attrs: list[tuple[str, str | None]]
+        ) -> None:
+            attr_map = dict(attrs)
+            if tag == "a":
+                self._current_href = attr_map.get("href")
+            elif tag == "img":
+                src = attr_map.get("src") or ""
+                if "actions/workflows/ci.yml/badge.svg" in src:
+                    self.ci_badges.append((self._current_href, src))
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag == "a":
+                self._current_href = None
+
+    parser = _BadgeParser()
+    parser.feed(readme_text)
+
+    assert len(parser.ci_badges) == 1, (
+        f"Expected exactly one CI workflow badge in README.md, found: {parser.ci_badges}"
+    )
+    href, src = parser.ci_badges[0]
+    assert href == "https://github.com/fderuiter/sortify/actions/workflows/ci.yml", (
+        f"README CI badge link target must point to ci.yml workflow, got {href!r}"
+    )
+
+    parsed_src = urlsplit(src)
+    base_url = f"{parsed_src.scheme}://{parsed_src.netloc}{parsed_src.path}"
+    assert (
+        base_url
+        == "https://github.com/fderuiter/sortify/actions/workflows/ci.yml/badge.svg"
+    )
+
+    if "push" not in triggers:
+        query_params = parse_qs(parsed_src.query)
+        assert query_params.get("event") == ["pull_request"], (
+            "README CI badge src must include event=pull_request when ci.yml omits a push trigger "
+            f"(got {src!r})"
+        )
+
+
 def test_static_checks_validates_docs_without_artifact_upload_or_doc_deploy():
     """Verify static-checks validates docs under read-only permissions and ci.yml removes doc-deploy."""
     raw_ci = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
