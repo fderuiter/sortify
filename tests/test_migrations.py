@@ -358,3 +358,42 @@ def test_quarantine_query_indexes_migration_upgrades_and_backfills(tmp_path):
             == HISTORY_DB_MIGRATIONS[-1].version
         )
         assert "idx_moves_completed_dst_lower" in _indexes(hist_conn)
+
+
+def test_moves_pending_state_index_migrations_and_auto_init(tmp_path):
+    """Upgrading v9 store or v6 history DB and fresh MoveLedger init create idx_moves_pending_state."""
+    from app.core.db_conn import get_db_connection
+    from app.core.history import HISTORY_DB_MIGRATIONS
+    from app.core.moves import MoveLedger, _migrate_moves_pending_state_index
+    from app.core.store import STORE_MIGRATIONS
+
+    # 1. STORE_MIGRATIONS v9 -> v10
+    with closing(sqlite3.connect(tmp_path / "store_v9.db")) as store_conn:
+        assert migrate(store_conn, STORE_MIGRATIONS[:9], label="store-v9") == 9
+        assert "idx_moves_pending_state" not in _indexes(store_conn)
+        assert (
+            migrate(store_conn, STORE_MIGRATIONS, label="store-head")
+            == STORE_MIGRATIONS[-1].version
+        )
+        assert "idx_moves_pending_state" in _indexes(store_conn)
+
+    # 2. HISTORY_DB_MIGRATIONS v6 -> v7
+    with closing(sqlite3.connect(tmp_path / "history_v6.db")) as hist_conn:
+        assert migrate(hist_conn, HISTORY_DB_MIGRATIONS[:6], label="hist-v6") == 6
+        assert "idx_moves_pending_state" not in _indexes(hist_conn)
+        assert (
+            migrate(hist_conn, HISTORY_DB_MIGRATIONS, label="hist-head")
+            == HISTORY_DB_MIGRATIONS[-1].version
+        )
+        assert "idx_moves_pending_state" in _indexes(hist_conn)
+
+    # 3. Legacy DB without moves table is a safe no-op
+    with closing(sqlite3.connect(tmp_path / "legacy_empty.db")) as legacy_conn:
+        _migrate_moves_pending_state_index(legacy_conn)
+        assert "idx_moves_pending_state" not in _indexes(legacy_conn)
+
+    # 4. Fresh MoveLedger(auto_init=True) creates idx_moves_pending_state
+    fresh_path = tmp_path / "fresh_ledger.db"
+    MoveLedger(str(fresh_path), auto_init=True)
+    fresh_conn = get_db_connection(str(fresh_path))
+    assert "idx_moves_pending_state" in _indexes(fresh_conn)

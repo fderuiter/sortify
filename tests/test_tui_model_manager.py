@@ -438,6 +438,8 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
             async with app.run_test(size=(80, 24)) as pilot:
                 app.action_open_model_manager()
                 await pilot.pause(0.1)
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.05)
 
                 modal = app.screen
                 assert isinstance(modal, ModelManagerModal)
@@ -508,6 +510,7 @@ def test_model_manager_ml_guidance_and_80x24_button_containment(
                 )
                 _VERIFICATION_CACHE.clear()
                 modal._refresh_ui_state()
+                await app.workers.wait_for_complete()
                 await pilot.pause(0.05)
 
                 rendered_status = str(
@@ -899,6 +902,8 @@ def test_model_manager_whisper_status_plain_language_labels(tmp_path) -> None:
         async with app.run_test(size=(100, 34)) as pilot:
             app.action_open_model_manager()
             await pilot.pause(0.1)
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.05)
             modal = app.screen
             assert isinstance(modal, ModelManagerModal)
 
@@ -907,7 +912,8 @@ def test_model_manager_whisper_status_plain_language_labels(tmp_path) -> None:
                     "app.core.model_registry.inspect_whisper_runtime_state",
                     return_value=state_payload,
                 ):
-                    modal._refresh_ui_state()
+                    modal._refresh_ui_state(force=True)
+                    await app.workers.wait_for_complete()
                     await pilot.pause(0.05)
 
                 rendered = str(modal.query_one("#lbl-whisper-status", Label).render())
