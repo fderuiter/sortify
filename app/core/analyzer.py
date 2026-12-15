@@ -1456,6 +1456,7 @@ class IncrementalAnalyzer:
             from app.core.metadata import (
                 _evaluate_post_sensitivity_tiers,
                 _is_screenshot_capture_filename,
+                _snapshot_scoped_post_tier_rules,
                 _sort_and_partition_policies,
             )
             from app.core.pattern_formatter import (
@@ -1496,8 +1497,9 @@ class IncrementalAnalyzer:
                 compiled_post_pols = PolicyEngine.compile_policies(
                     post_pols, is_sorted=True
                 )
+                scoped_post_rules = _snapshot_scoped_post_tier_rules(scoped_cfg)
                 bundle = (
-                    scoped_cfg,
+                    scoped_post_rules,
                     sorted_pols,
                     compiled_pre_pols,
                     compiled_post_pols,
