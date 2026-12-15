@@ -19,9 +19,11 @@
 
 <p>
   <a href="#features">Features</a> &middot;
+  <a href="#how-sortify-compares">Compare</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
   <a href="#roadmap-and-status">Roadmap</a> &middot;
+  <a href="https://fderuiter.github.io/sortify/">Docs</a> &middot;
   <a href="#contributing">Contributing</a>
 </p>
 
@@ -80,6 +82,18 @@
   </tr>
 </table>
 
+## How Sortify Compares
+
+| Tool | Platform | Content Clustering | Dry-Run & Undo | Local Encrypted State | Interface |
+|---|---|---|---|---|---|
+| **Sortify** | Windows, macOS, Linux | Offline TF-IDF + optional local ONNX embeddings | Pre-flight verifier, SHA-256 checks, journaled session `undo` | SQLCipher DB + OS keyring | Textual TUI, CLI (`--json`), daemon |
+| **Hazel** | macOS | Rule-based only | Rule preview; no transactional session undo | Plaintext plist rule files | Native macOS GUI + folder watcher |
+| **DropIt** | Windows | Rule-based only | Confirmation prompts; no transactional session undo | Plaintext INI / XML / JSON profiles | Drop target GUI, folder monitor, CLI |
+| **`organize`** | Windows, macOS, Linux | Rule-based YAML filters | `--sim` dry-run simulation; no built-in session undo | Plaintext YAML config | CLI (YAML config) |
+| **Sparkle** | macOS | AI-assisted sorting (cloud-backed) | Automatic background sorting with undo | Managed app state (not SQLCipher local-only) | macOS menu bar GUI |
+
+Migrating from another tool? Sortify imports existing rule files from Hazel (`.hazelrules`), DropIt (`.ini`, `.xml`, `.json`), and `organize` (`.yaml`/`.yml`) via `sortify rules import`.
+
 ## Quick Start
 
 Install from source with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
@@ -92,34 +106,62 @@ uv sync
 
 **Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI.
 
-Preview a sort plan against the bundled golden dataset without moving any files or downloading optional models:
+Preview the built-in demo workspace (`sandbox/demo_workspace`) without moving any files or downloading optional models:
 
 ```bash
-uv run sortify scan sandbox/dataset_golden --decline-ai-consent --no-color
+uv run sortify scan --preset demo --decline-ai-consent --no-color
 ```
 
 Expected output:
 
 ```text
-Scanned 5 file(s) in 'sandbox/dataset_golden'. No files were moved.
-Would move 5 file(s) into 4 folder(s) in 'sandbox/dataset_golden':
-Age-30/
-  sample.csv  [RULE: clustering "age, 30, 25"]
-  sample.xlsx  [RULE: clustering "age, 30, 25"]
-Sample-Is/
-  Golden-File/
-    sample.txt  [RULE: clustering "golden, file, dataset"]
-  Sample-Document/
-    sample.docx  [RULE: clustering "sample, document, is"]
-    sample.pdf  [RULE: clustering "sample, document, is"]
+Scanned 11 file(s) in '.../sandbox/demo_workspace'. No files were moved.
+Would move 11 file(s) into 19 folder(s) in '.../sandbox/demo_workspace':
+Dev/
+  Patches/
+    demo_dev_release.patch  [RULE: pattern "*.patch"]
+HR/
+  Handbooks/
+    demo_hr.txt  [RULE: keyword "employee handbook"]
+Installers/
+  demo_setup_bundle.txt  [RULE: keyword "setup"]
+Legal/
+  Confidential/
+    demo_legal.txt  [RULE: keyword "confidential agreement"]
+Media/
+  Audiobooks/
+    demo_downloads_audio.txt  [RULE: keyword "audiobook"]
+  Screenshots/
+    Screenshot_2026-02-14.txt  [RULE: pattern "Screenshot*"]
+Medical/
+  Insurance_Claims/
+    demo_health.txt  [RULE: keyword "insurance claim"]
+Miscellaneous/
+  empty.txt  [EXTRACTION: EMPTY]  [RULE: fallback]
+Personal/
+  Vehicles/
+    demo_personal.txt  [RULE: keyword "registration"]
+Taxes/
+  1099/
+    demo_finance.txt  [RULE: keyword "1099"]
+Work/
+  Reports/
+    demo_tech.txt  [RULE: keyword "quarterly report"]
+```
+
+Run the demo sort end-to-end in `sandbox/demo_workspace`, then roll every move back with `undo --latest`:
+
+```bash
+uv run sortify --demo --decline-ai-consent --no-color
+uv run sortify undo --latest
 ```
 
 Ready for interactive mode or a real folder?
 
 ```bash
 uv run sortify                            # launch the Textual TUI
-uv run sortify --demo                     # run an end-to-end sort in sandbox/demo_workspace
 uv run sortify sort ~/Downloads --dry-run # preview a real folder without moving files
+uv run sortify sort ~/Downloads           # sort a real folder in place
 uv run sortify undo --latest              # roll back the most recent sort session
 ```
 
@@ -200,7 +242,7 @@ In headless or CI environments without a desktop keyring daemon, set `PYTHON_KEY
 | `tests/` | Pytest suite including deterministic Textual SVG snapshots under `tests/snapshots/` |
 | `docs/` | MkDocs documentation source, ADRs, tutorials, and runbooks |
 
-Deep dives live under `docs/`: [Architecture & Internals](docs/architecture.md), [Architecture Decision Records](docs/adr/0001-local-first-no-cloud-processing.md), [User Guide](docs/user_guide.md), [Keyboard Shortcuts](docs/keyboard_shortcuts.md), [Administrator Guide](docs/admin_guide.md), and [Troubleshooting](docs/troubleshooting.md).
+Browse the full searchable documentation at [fderuiter.github.io/sortify](https://fderuiter.github.io/sortify/), or read the source guides under `docs/`: [Architecture & Internals](docs/architecture.md), [Architecture Decision Records](docs/adr/0001-local-first-no-cloud-processing.md), [User Guide](docs/user_guide.md), [Keyboard Shortcuts](docs/keyboard_shortcuts.md), [Administrator Guide](docs/admin_guide.md), and [Troubleshooting](docs/troubleshooting.md).
 
 ## Roadmap and Status
 
