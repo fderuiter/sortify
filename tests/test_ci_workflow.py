@@ -4493,3 +4493,30 @@ def test_repo_metadata_workflow_contracts_pinning_and_triage_fallbacks(
     )
     assert [a["op"] for a in actions_close] == ["comment", "update"]
     assert actions_close[1]["state"] == "closed"
+
+
+def test_ci_lychee_runs_offline_for_deterministic_pr_link_and_anchor_checks():
+    """PR static-checks Lychee step must run offline without exposing GITHUB_TOKEN; live URL probing runs in maintenance.yml."""
+    workflow = _load_ci_workflow()
+    steps = (workflow.get("jobs") or {}).get("static-checks", {}).get("steps") or []
+    lychee_step = next(
+        (
+            s
+            for s in steps
+            if s.get("name") == "Validate README Links and Anchors (Lychee)"
+        ),
+        None,
+    )
+    assert lychee_step is not None, "Missing Lychee step in static-checks"
+    assert lychee_step.get("if") == "needs.changes.outputs.run_readme_lint == 'true'"
+    with_cfg = lychee_step.get("with") or {}
+    args = str(with_cfg.get("args") or "")
+    assert "--offline" in args, (
+        "PR Lychee step must pass --offline so transient external HTTP/429 blips do not flake PRs"
+    )
+    assert "--include-fragments" in args
+    assert "README.md" in args and "CONTRIBUTING.md" in args and "SECURITY.md" in args
+    assert with_cfg.get("fail") is True
+    assert with_cfg.get("token") == "", (
+        "Offline PR Lychee step should pass token: '' to avoid exposing GITHUB_TOKEN unnecessarily"
+    )
