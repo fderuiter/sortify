@@ -22,6 +22,7 @@ from app.core.policy_engine import (
     PolicyEvaluationResult,
     _LazyFileAttributes,
 )
+from tests.synthetic_secrets import make_stripe_key
 
 
 class _SpyLazyAttrs(_LazyFileAttributes):
@@ -244,7 +245,7 @@ def test_compiled_rule_parity_across_simple_and_compound_rules(tmp_path: Path) -
     cases = [
         (
             f"root::finance/2025/{big_old_pdf.name}",
-            "This document is CONFIDENTIAL and contains sk_live_123456789012345678901234",
+            f"This document is CONFIDENTIAL and contains {make_stripe_key('123456789012345678901234')}",
             None,
             str(big_old_pdf),
             True,
