@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="arch-title arch-desc">
-  <title id="arch-title">Smart AutoSorter AI Pro System Pipeline Architecture</title>
+  <title id="arch-title">Sortify System Pipeline Architecture</title>
   <desc id="arch-desc">Data flow from directory scan and text extraction through rules and clustering to dry-run verification, journaled moves, and SQLCipher undo ledger.</desc>
   <style>
     :root {

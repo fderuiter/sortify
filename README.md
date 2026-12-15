@@ -3,10 +3,10 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-banner.svg" />
-  <img alt="Smart AutoSorter AI Pro (Sortify) banner" src="docs/assets/hero-banner.svg" width="960" />
+  <img alt="Sortify banner" src="docs/assets/hero-banner.svg" width="960" />
 </picture>
 
-<h1>Smart AutoSorter AI Pro</h1>
+<h1>Sortify</h1>
 
 <p>Local, offline-first file organizer that sorts folders by rules and content clustering, with full undo.</p>
 
@@ -30,10 +30,10 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tui-plan-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/tui-plan-light.svg" />
-  <img alt="Sortify AI Pro Textual terminal UI showing a proposed sorting plan and side-by-side path comparison" src="docs/assets/tui-plan-light.svg" width="100%" />
+  <img alt="Sortify Textual terminal UI showing a proposed sorting plan and side-by-side path comparison" src="docs/assets/tui-plan-light.svg" width="100%" />
 </picture>
 
-`smart-autosorter` (shown as **Sortify AI Pro** in the terminal UI) scans a folder, extracts text from each file, routes documents through your rules or content clustering, and moves them into a clean directory tree. Every move is verified before it touches disk and journaled so you can roll back an entire run.
+**Sortify** scans a folder, extracts text from each file, routes documents through your rules or content clustering, and moves them into a clean directory tree. Every move is verified before it touches disk and journaled so you can roll back an entire run.
 
 ## Features
 
@@ -66,7 +66,7 @@
         <img alt="Textual TUI, scriptable CLI, and watchdog daemon diagram" src="docs/assets/feature-cli-daemon.svg" width="100%" />
       </picture>
       <h3>TUI, 10-Command CLI, and Daemon</h3>
-      <p>Inspect and edit plans interactively in the Textual terminal UI, script headless pipelines with <code>--json</code> across 10 CLI subcommands, or leave <code>smart-autosorter daemon</code> watching an inbox folder in the background. Extracts text from PDF, Office, CSV, JSON, YAML, HTML, email, and plain text out of the box.</p>
+      <p>Inspect and edit plans interactively in the Textual terminal UI, script headless pipelines with <code>--json</code> across 10 CLI subcommands, or leave <code>sortify daemon</code> watching an inbox folder in the background. Extracts text from PDF, Office, CSV, JSON, YAML, HTML, email, and plain text out of the box.</p>
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -90,10 +90,12 @@ cd sortify
 uv sync
 ```
 
+**Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI.
+
 Preview a sort plan against the bundled golden dataset without moving any files or downloading optional models:
 
 ```bash
-uv run smart-autosorter scan sandbox/dataset_golden --decline-ai-consent --no-color
+uv run sortify scan sandbox/dataset_golden --decline-ai-consent --no-color
 ```
 
 Expected output:
@@ -115,14 +117,14 @@ Sample-Is/
 Ready for interactive mode or a real folder?
 
 ```bash
-uv run smart-autosorter                            # launch the Textual TUI
-uv run smart-autosorter --demo                     # run an end-to-end sort in sandbox/demo_workspace
-uv run smart-autosorter sort ~/Downloads --dry-run # preview a real folder without moving files
-uv run smart-autosorter undo --latest              # roll back the most recent sort session
+uv run sortify                            # launch the Textual TUI
+uv run sortify --demo                     # run an end-to-end sort in sandbox/demo_workspace
+uv run sortify sort ~/Downloads --dry-run # preview a real folder without moving files
+uv run sortify undo --latest              # roll back the most recent sort session
 ```
 
 > [!TIP]
-> Always test new rules or folder layouts with `smart-autosorter scan <dir>` or `sort <dir> --dry-run` first. If you change your mind after a real run, `smart-autosorter undo --latest` replays the move ledger in reverse.
+> Always test new rules or folder layouts with `sortify scan <dir>` or `sort <dir> --dry-run` first. If you change your mind after a real run, `sortify undo --latest` replays the move ledger in reverse.
 
 <details>
 <summary>All 10 CLI subcommands</summary>
@@ -140,7 +142,7 @@ uv run smart-autosorter undo --latest              # roll back the most recent s
 | `model` | Check status, download, SHA-256 verify, or remove local ONNX model weights |
 | `config` | Inspect or update layered configuration values |
 
-Run `uv run smart-autosorter <subcommand> --help` for flags, profiles (`--profile`), and `--json` output options.
+Run `uv run sortify <subcommand> --help` for flags, profiles (`--profile`), and `--json` output options.
 
 </details>
 
@@ -178,7 +180,7 @@ In headless or CI environments without a desktop keyring daemon, set `PYTHON_KEY
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-flow.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-flow.svg" />
-  <img alt="Smart AutoSorter AI Pro local-first sorting pipeline architecture" src="docs/assets/architecture-flow.svg" width="100%" />
+  <img alt="Sortify local-first sorting pipeline architecture" src="docs/assets/architecture-flow.svg" width="100%" />
 </picture>
 
 > [!NOTE]

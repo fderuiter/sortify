@@ -566,9 +566,9 @@ class AutoSorterTUI(
     TreeViewMixin,
     App,
 ):
-    """Textual full-screen interactive TUI application for Sortify AI Pro."""
+    """Textual full-screen interactive TUI application for Sortify."""
 
-    TITLE = "Sortify AI Pro - Terminal UI"
+    TITLE = "Sortify - Terminal UI"
     SUB_TITLE = "Interactive Tree & Modal Controls"
     ENABLE_COMMAND_PALETTE = False
     _TUI_LOG_DEDUP_WINDOW_SECONDS: ClassVar[float] = 1.5
@@ -1090,7 +1090,7 @@ class AutoSorterTUI(
                             classes="meta-header",
                         )
                         yield Static(
-                            "Welcome to Sortify AI Pro. Select a workspace directory, run a scan, or load a sample dataset to get started.",
+                            "Welcome to Sortify. Select a workspace directory, run a scan, or load a sample dataset to get started.",
                             id="onboarding-guide-text",
                         )
                         initial_workspace_state = (

@@ -257,7 +257,7 @@ class WizardModal(ResponsiveModalScreen[None]):
                     classes="modal-title",
                     id="modal-title",
                 )
-                yield Label("Welcome to Smart AutoSorter AI Pro TUI.")
+                yield Label("Welcome to Sortify TUI.")
                 yield Label("Enable AI semantic categorization consent below:")
 
                 priv_card = Vertical(id="privacy-card", classes="privacy-card")

@@ -609,7 +609,7 @@ def test_validate_mkdocs_site_valid_and_invalid_directories(tmp_path):
     missing_logo_site = tmp_path / "missing_logo_site"
     missing_logo_site.mkdir()
     (missing_logo_site / "index.html").write_text(
-        "<!doctype html><html><body><h1>Smart AutoSorter AI Pro</h1></body></html>",
+        "<!doctype html><html><body><h1>Sortify</h1></body></html>",
         encoding="utf-8",
     )
     (missing_logo_site / "sitemap.xml").write_text(
@@ -667,7 +667,7 @@ def test_validate_mkdocs_site_valid_and_invalid_directories(tmp_path):
     (valid_site / "tutorials" / "01_ml_analyzer_clustering").mkdir(parents=True)
     (valid_site / "index.html").write_text(
         '<!doctype html><html><body><a class="md-header__button md-logo" href=".#top">Logo</a>'
-        "<h1>Smart AutoSorter AI Pro</h1></body></html>",
+        "<h1>Sortify</h1></body></html>",
         encoding="utf-8",
     )
     (valid_site / "user_guide" / "index.html").write_text(
@@ -715,7 +715,8 @@ def test_mkdocs_strict_build_generates_index_logo_links_and_sitemap(tmp_path):
     root_index = site_dir / "index.html"
     assert root_index.is_file()
     index_html = root_index.read_text(encoding="utf-8")
-    assert "Smart AutoSorter AI Pro" in index_html
+    assert "<title>Sortify</title>" in index_html
+    assert "Sortify" in index_html
     assert "assets/diagrams/core_architecture.svg" in index_html
 
 

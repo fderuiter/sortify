@@ -84,6 +84,7 @@ torchvision = [
 ]
 
 [project.scripts]
+sortify = "app.main:main"
 smart-autosorter = "app.main:main"
 
 [tool.hatch.build.targets.wheel]
