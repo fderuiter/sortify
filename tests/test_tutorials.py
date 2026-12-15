@@ -10,12 +10,21 @@ pytestmark = [pytest.mark.slow, pytest.mark.integration]
 
 
 def test_all_tutorials_execution():
-    """Verify that all markdown tutorial code snippets execute cleanly without errors."""
+    """Verify Python tutorial snippets execute cleanly and CLI cookbooks contain bash commands."""
     tutorials_dir = Path("docs/tutorials")
     md_files = sorted(tutorials_dir.glob("*.md"))
-    assert len(md_files) >= 3, f"Expected at least 3 tutorials, found {len(md_files)}"
+    python_tutorials = [p for p in md_files if not p.name.startswith("cookbook_")]
+    cli_cookbooks = [p for p in md_files if p.name.startswith("cookbook_")]
+    assert len(python_tutorials) >= 3, (
+        f"Expected at least 3 Python tutorials, found {len(python_tutorials)}"
+    )
 
-    for md_path in md_files:
+    for md_path in cli_cookbooks:
+        content = md_path.read_text(encoding="utf-8")
+        bash_blocks = re.findall(r"```bash\s*([\s\S]*?)```", content)
+        assert bash_blocks, f"No bash CLI code blocks found in {md_path}"
+
+    for md_path in python_tutorials:
         content = md_path.read_text(encoding="utf-8")
         code_blocks = re.findall(r"```python\s*([\s\S]*?)```", content)
         assert code_blocks, f"No Python code blocks found in {md_path}"
