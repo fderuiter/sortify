@@ -154,12 +154,12 @@ convention = "numpy"
 "app/ui/mixins/tree_view.py" = ["BLE001", "S110", "SIM105"]
 "app/ui/modals/drop_zone.py" = ["BLE001", "S110", "SIM105"]
 "app/ui/modals/edit.py" = ["BLE001", "S110", "SIM105"]
-"app/ui/modals/models.py" = ["BLE001", "S110", "SIM105"]
+"app/ui/modals/models.py" = ["BLE001"]
 "app/ui/modals/quarantine.py" = ["BLE001", "S110"]
 "app/ui/modals/reports.py" = ["BLE001", "S110"]
 "app/ui/modals/rules.py" = ["BLE001", "S110", "SIM105"]
 "app/ui/modals/sample_playground.py" = ["BLE001", "S110", "SIM105"]
-"app/ui/modals/session.py" = ["BLE001", "S110", "SIM105"]
+"app/ui/modals/session.py" = ["BLE001", "S110"]
 "app/ui/modals/settings.py" = ["BLE001", "S110"]
 "app/ui/modals/wizard.py" = ["BLE001", "S110", "SIM105"]
 "app/ui/tui.py" = ["BLE001", "S110", "SIM105"]
@@ -301,46 +301,47 @@ show_missing = true
 # must have 0 warnings (legacy test rule ceilings live in tests/ty_baseline.json).
 [tool.sortify.ty-warning-ceilings]
 
-# Shrink-only per-file ceilings for legacy Ruff BLE001/S110/SIM105 violations
-# across app/, scripts/, and .agents/, enforced by
-# scripts/check_ruff_exception_ceilings.py. Unlisted files must have 0 violations.
+# Shrink-only per-(file, rule) ceilings for legacy Ruff BLE001/S110/SIM105
+# violations across app/, scripts/, .agents/, and sandbox_cli.py, enforced by
+# scripts/check_ruff_exception_ceilings.py. Unlisted files and rules must have 0
+# violations.
 [tool.sortify.ruff-exception-ceilings]
-".agents/skills/run-sortify/driver.py" = 1
-"app/core/analyzer_strategies.py" = 61
-"app/core/db.py" = 37
-"app/core/db_conn.py" = 32
-"app/core/db_worker.py" = 12
-"app/core/history.py" = 18
-"app/core/ledger.py" = 3
-"app/core/mover.py" = 36
-"app/core/resilient_file_ops.py" = 21
-"app/main.py" = 31
-"app/ui/a11y.py" = 31
-"app/ui/mixins/pipeline.py" = 14
-"app/ui/mixins/selection.py" = 2
-"app/ui/mixins/tree_view.py" = 22
-"app/ui/modals/drop_zone.py" = 69
-"app/ui/modals/edit.py" = 21
-"app/ui/modals/models.py" = 3
-"app/ui/modals/quarantine.py" = 11
-"app/ui/modals/reports.py" = 9
-"app/ui/modals/rules.py" = 71
-"app/ui/modals/sample_playground.py" = 7
-"app/ui/modals/session.py" = 9
-"app/ui/modals/settings.py" = 6
-"app/ui/modals/wizard.py" = 58
-"app/ui/tui.py" = 64
-"scripts/auto_merge_controller.py" = 4
-"scripts/build.py" = 1
-"scripts/diagram_toolchain.py" = 8
-"scripts/generate_docs.py" = 22
-"scripts/install_offline.py" = 2
-"scripts/prompt_manifest.py" = 3
-"scripts/remediate_vulnerabilities.py" = 24
-"scripts/snapshot_merge_driver.py" = 12
-"scripts/test_cli.py" = 1
-"scripts/validate_architecture.py" = 2
-"scripts/validate_config.py" = 2
-"scripts/validate_links.py" = 4
-"scripts/validate_signatures.py" = 8
-"scripts/verify_pe_dependencies.py" = 1
+".agents/skills/run-sortify/driver.py" = { BLE001 = 1 }
+"app/core/analyzer_strategies.py" = { BLE001 = 51, S110 = 7, SIM105 = 3 }
+"app/core/db.py" = { BLE001 = 24, S110 = 10, SIM105 = 3 }
+"app/core/db_conn.py" = { BLE001 = 14, S110 = 11, SIM105 = 7 }
+"app/core/db_worker.py" = { BLE001 = 6, S110 = 6 }
+"app/core/history.py" = { BLE001 = 11, S110 = 4, SIM105 = 3 }
+"app/core/ledger.py" = { BLE001 = 1, S110 = 1, SIM105 = 1 }
+"app/core/mover.py" = { BLE001 = 24, S110 = 10, SIM105 = 2 }
+"app/core/resilient_file_ops.py" = { BLE001 = 9, S110 = 6, SIM105 = 6 }
+"app/main.py" = { BLE001 = 19, S110 = 6, SIM105 = 6 }
+"app/ui/a11y.py" = { BLE001 = 18, S110 = 9, SIM105 = 4 }
+"app/ui/mixins/pipeline.py" = { BLE001 = 8, S110 = 4, SIM105 = 2 }
+"app/ui/mixins/selection.py" = { BLE001 = 1, S110 = 1 }
+"app/ui/mixins/tree_view.py" = { BLE001 = 11, S110 = 8, SIM105 = 3 }
+"app/ui/modals/drop_zone.py" = { BLE001 = 34, S110 = 22, SIM105 = 13 }
+"app/ui/modals/edit.py" = { BLE001 = 14, S110 = 6, SIM105 = 1 }
+"app/ui/modals/models.py" = { BLE001 = 3 }
+"app/ui/modals/quarantine.py" = { BLE001 = 6, S110 = 5 }
+"app/ui/modals/reports.py" = { BLE001 = 5, S110 = 4 }
+"app/ui/modals/rules.py" = { BLE001 = 37, S110 = 24, SIM105 = 10 }
+"app/ui/modals/sample_playground.py" = { BLE001 = 4, S110 = 2, SIM105 = 1 }
+"app/ui/modals/session.py" = { BLE001 = 6, S110 = 3 }
+"app/ui/modals/settings.py" = { BLE001 = 3, S110 = 3 }
+"app/ui/modals/wizard.py" = { BLE001 = 29, S110 = 18, SIM105 = 11 }
+"app/ui/tui.py" = { BLE001 = 35, S110 = 21, SIM105 = 8 }
+"scripts/auto_merge_controller.py" = { BLE001 = 4 }
+"scripts/build.py" = { BLE001 = 1 }
+"scripts/diagram_toolchain.py" = { BLE001 = 8 }
+"scripts/generate_docs.py" = { BLE001 = 20, S110 = 2 }
+"scripts/install_offline.py" = { BLE001 = 1, SIM105 = 1 }
+"scripts/prompt_manifest.py" = { BLE001 = 3 }
+"scripts/remediate_vulnerabilities.py" = { BLE001 = 19, S110 = 2, SIM105 = 3 }
+"scripts/snapshot_merge_driver.py" = { BLE001 = 9, S110 = 3 }
+"scripts/test_cli.py" = { BLE001 = 1 }
+"scripts/validate_architecture.py" = { BLE001 = 2 }
+"scripts/validate_config.py" = { BLE001 = 2 }
+"scripts/validate_links.py" = { BLE001 = 4 }
+"scripts/validate_signatures.py" = { BLE001 = 6, S110 = 2 }
+"scripts/verify_pe_dependencies.py" = { BLE001 = 1 }

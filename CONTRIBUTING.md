@@ -31,7 +31,7 @@ uv run python sandbox_cli.py analyze -q --json  # isolated sandbox analysis (aut
 uv run pytest -m "not slow"             # fast suite (includes TUI snapshots), parallel by default (pytest-xdist)
 uv run pytest -m slow -n 0              # ML, full-repo gate and integration tests
 uv run ruff check . && uv run ruff format .
-uv run python scripts/check_ruff_exception_ceilings.py  # enforce [tool.sortify.ruff-exception-ceilings] ratchets
+uv run python scripts/check_ruff_exception_ceilings.py  # enforce per-(file, rule) [tool.sortify.ruff-exception-ceilings] ratchets
 uv run ty check                         # type check app/, scripts/, .agents/ and sandbox_cli.py (config in pyproject.toml)
 uv run python scripts/check_ty_warnings.py  # 3-OS type check including tests/ against tests/ty_baseline.json ceilings
 uv run python scripts/check_dependencies.py  # dual-pass deptry audit (strict runtime pass + scripts/ tooling pass)
@@ -57,7 +57,7 @@ Headless runs probe an unavailable OS keyring at most once (within a 2-second ti
 |---|---|---|
 | `gitleaks-dir` | `uv run --no-sync python scripts/run_secret_scan.py --mode working-tree --config .gitleaks.toml` (CI offline parity: `uv run python scripts/run_secret_scan.py --mode working-tree --offline --config .gitleaks.toml`) | staged diffs (including force-staged and partially staged files) or any non-ignored working-tree file match credential rules outside the scoped allowlists in `.gitleaks.toml` (`--mode staged` and `--no-cache` remain available for standalone runs, and `--offline` forces the offline Python fallback scanner) |
 | `actionlint` | `uv run --no-sync python scripts/run_actionlint.py` | a workflow under `.github/workflows/` or `.github/actionlint.yaml` fails the `uv`-provisioned `actionlint` binary (or offline safe YAML and workflow-schema validation when `--offline` is passed) |
-| `ruff-exception-ceilings` | `uv run --no-sync python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `app/`, `scripts/`, or `.agents/` drift above or below `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
+| `ruff-exception-ceilings` | `uv run --no-sync python scripts/check_ruff_exception_ceilings.py` | suppressed `BLE001`, `S110`, or `SIM105` counts in `app/`, `scripts/`, `.agents/`, or `sandbox_cli.py` drift above or below their per-`(file, rule)` ceilings in `[tool.sortify.ruff-exception-ceilings]` in `pyproject.toml` |
 | `ty-check` / `ty-check-deletions` | `uv run --no-sync python scripts/check_ty_warnings.py --from-pre-commit` (and `--deleted-only` for staged deletions) | type errors appear outside `tests/`, per-file ceilings in `[tool.sortify.ty-warning-ceilings]` drift, or test `(file, rule)` counts exceed `tests/ty_baseline.json` across `linux`, `darwin`, and `win32` |
 | `validate-docs` | `uv run --no-sync python scripts/generate_docs.py --check --no-build --local-only` | generated docs (`docs/api_reference.md`, `docs/ui.md`, `docs/admin_guide.md`, `docs/keyboard_shortcuts.md`, `SECURITY.md`, `app/config_schema.json`) are stale, or a handwritten doc links to a missing path |
 | `validate-diagram-artifacts` | `uv run --no-sync python scripts/diagram_toolchain.py --verify` | a Mermaid diagram spec or `.mmd`/`.svg` artifact in `docs/assets/diagrams/` is stale or invalid |

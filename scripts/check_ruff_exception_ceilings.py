@@ -1,15 +1,17 @@
 """Fail when Ruff reports unratcheted BLE001/S110/SIM105 violations, wildcards, or stale ceilings.
 
 Runs ``ruff check --isolated --select BLE001,S110,SIM105 --output-format json``
-across ``app``, ``scripts``, and ``.agents`` and validates both
+across ``app``, ``scripts``, ``.agents``, and ``sandbox_cli.py`` and validates both
 ``[tool.ruff.lint.per-file-ignores]`` and ``[tool.sortify.ruff-exception-ceilings]``:
 
 - Wildcard ignores for ``BLE001``, ``S110``, or ``SIM105`` outside ``tests/`` fail.
-- Per-file exception ignores on missing or clean/unratcheted files fail.
-- Unlisted files have an implicit ceiling of ``0`` violations.
-- Any file whose violation count exceeds its ceiling fails immediately.
-- Any file whose violation count drops below its ceiling (or reaches ``0``)
-  fails so the ceiling is lowered or removed immediately.
+- Per-file exception ignores on missing, clean, or unratcheted ``(file, rule)``
+  pairs fail.
+- Unlisted files and unlisted rules on baselined files have an implicit ceiling
+  of ``0`` violations.
+- Any ``(file, rule)`` whose violation count exceeds its ceiling fails immediately.
+- Any ``(file, rule)`` whose violation count drops below its ceiling (or reaches
+  ``0``) fails so the ceiling is lowered or removed immediately.
 
 Usage: uv run python scripts/check_ruff_exception_ceilings.py [ruff_report.json] [--github-annotations]
 """
@@ -28,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SOURCE_ROOTS: tuple[str, ...] = ("app", "scripts", ".agents")
+SOURCE_ROOTS: tuple[str, ...] = ("app", "scripts", ".agents", "sandbox_cli.py")
 EXCEPTION_RULES: tuple[str, ...] = ("BLE001", "S110", "SIM105")
 EXCEPTION_RULE_SET = frozenset(EXCEPTION_RULES)
 WILDCARD_CHARS = frozenset({"*", "?", "["})
@@ -57,27 +59,67 @@ def _is_wildcard_pattern(pattern: str) -> bool:
     return any(ch in WILDCARD_CHARS for ch in pattern)
 
 
-def _covers_exception_rule(rule_selector: str) -> bool:
+def _covered_exception_rules(rule_selector: str) -> tuple[str, ...]:
     code = rule_selector.strip().upper()
     if not code:
-        return False
-    if code in {"ALL", "BLE", "S", "SIM"}:
-        return True
-    return any(rule.startswith(code) for rule in EXCEPTION_RULES)
+        return ()
+    if code == "ALL":
+        return EXCEPTION_RULES
+    return tuple(rule for rule in EXCEPTION_RULES if rule.startswith(code))
 
 
-def load_ceilings(pyproject: Path) -> dict[str, int]:
-    """Load per-file Ruff exception ceilings from pyproject.toml."""
+def _covers_exception_rule(rule_selector: str) -> bool:
+    return bool(_covered_exception_rules(rule_selector))
+
+
+def load_ceilings(pyproject: Path) -> dict[str, dict[str, int]]:
+    """Load per-(file, rule) Ruff exception ceilings from pyproject.toml."""
     with open(pyproject, "rb") as fh:
         config = tomllib.load(fh)
     raw = config.get("tool", {}).get("sortify", {}).get("ruff-exception-ceilings", {})
-    return {path.replace("\\", "/"): int(limit) for path, limit in raw.items()}
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "[tool.sortify.ruff-exception-ceilings] must be a table mapping file paths "
+            "to per-rule ceiling tables"
+        )
+
+    ceilings: dict[str, dict[str, int]] = {}
+    for path, rule_map in raw.items():
+        norm_path = str(path).replace("\\", "/")
+        if not isinstance(rule_map, dict):
+            raise ValueError(
+                f"{norm_path}: expected a per-rule ceiling table mapping "
+                f"{', '.join(EXCEPTION_RULES)} to positive integers, "
+                f"got {type(rule_map).__name__}"
+            )
+        if not rule_map:
+            raise ValueError(
+                f"{norm_path}: empty per-rule ceiling table; remove clean files from "
+                "[tool.sortify.ruff-exception-ceilings]"
+            )
+
+        parsed_rules: dict[str, int] = {}
+        for rule, limit in rule_map.items():
+            if not isinstance(rule, str) or rule not in EXCEPTION_RULE_SET:
+                raise ValueError(
+                    f"{norm_path}: unknown exception rule {rule!r} in "
+                    "[tool.sortify.ruff-exception-ceilings] "
+                    f"(expected one of {', '.join(EXCEPTION_RULES)})"
+                )
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+                raise ValueError(
+                    f"{norm_path} ({rule}): ceiling must be a positive integer, "
+                    f"got {limit!r}"
+                )
+            parsed_rules[rule] = limit
+        ceilings[norm_path] = parsed_rules
+    return ceilings
 
 
 def check_per_file_ignores(
     pyproject: Path,
     repo_root: Path | None = None,
-    ceilings: Mapping[str, int] | None = None,
+    ceilings: Mapping[str, Mapping[str, int]] | None = None,
 ) -> list[str]:
     """Validate that [tool.ruff.lint.per-file-ignores] avoids wildcards and stale exception ignores."""
     root = (repo_root or pyproject.resolve().parent).resolve()
@@ -97,10 +139,13 @@ def check_per_file_ignores(
     if not isinstance(per_file, dict):
         return []
 
-    normalized_ceilings: dict[str, int] | None = None
+    normalized_ceilings: dict[str, dict[str, int]] | None = None
     if ceilings is not None:
         normalized_ceilings = {
-            _normalize_path(path, root): int(limit) for path, limit in ceilings.items()
+            _normalize_path(path, root): {
+                str(rule): int(limit) for rule, limit in rule_limits.items()
+            }
+            for path, rule_limits in ceilings.items()
         }
 
     failures: list[str] = []
@@ -135,14 +180,25 @@ def check_per_file_ignores(
             )
             continue
 
-        if (
-            normalized_ceilings is not None
-            and normalized_ceilings.get(norm_pattern, 0) <= 0
-        ):
-            failures.append(
-                f"{norm_pattern}: per-file-ignores for {rules_label} has no active "
-                "ceiling in [tool.sortify.ruff-exception-ceilings]; remove stale ignore"
-            )
+        if normalized_ceilings is not None:
+            file_ceilings = normalized_ceilings.get(norm_pattern, {})
+            stale_rules: list[str] = []
+            for raw_rule in matched_rules:
+                covered = _covered_exception_rules(raw_rule)
+                missing = [r for r in covered if file_ceilings.get(r, 0) <= 0]
+                if missing:
+                    if raw_rule.strip().upper() in EXCEPTION_RULE_SET:
+                        stale_rules.append(raw_rule)
+                    else:
+                        stale_rules.append(
+                            f"{raw_rule} (uncovered: {', '.join(missing)})"
+                        )
+            if stale_rules:
+                stale_label = ", ".join(stale_rules)
+                failures.append(
+                    f"{norm_pattern}: per-file-ignores for {stale_label} has no active "
+                    "ceiling in [tool.sortify.ruff-exception-ceilings]; remove stale ignore"
+                )
 
     return failures
 
@@ -161,15 +217,18 @@ def _format_diagnostic(item: Mapping[str, Any], norm_path: str) -> str:
 
 def check(
     report: Sequence[Mapping[str, Any]],
-    ceilings: Mapping[str, int],
+    ceilings: Mapping[str, Mapping[str, int]],
     repo_root: Path | None = None,
     *,
     enforce_ratchet: bool = True,
 ) -> list[str]:
     """Return failure messages for unlisted violations, ceiling breaches, missing files, or stale ceilings."""
     root = (repo_root or REPO_ROOT).resolve()
-    normalized_ceilings = {
-        _normalize_path(path, root): int(limit) for path, limit in ceilings.items()
+    normalized_ceilings: dict[str, dict[str, int]] = {
+        _normalize_path(path, root): {
+            str(rule): int(limit) for rule, limit in rule_limits.items()
+        }
+        for path, rule_limits in ceilings.items()
     }
 
     failures: list[str] = []
@@ -188,8 +247,8 @@ def check(
                 "[tool.sortify.ruff-exception-ceilings]"
             )
 
-    counts: Counter[str] = Counter()
-    diagnostics_by_file: defaultdict[str, list[str]] = defaultdict(list)
+    counts: Counter[tuple[str, str]] = Counter()
+    diagnostics_by_key: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
 
     for item in report:
         raw_path = str(item.get("filename", "<unknown>"))
@@ -199,63 +258,87 @@ def check(
         code = item.get("code")
         formatted = _format_diagnostic(item, norm_path)
         if isinstance(code, str) and code in EXCEPTION_RULE_SET:
-            counts[norm_path] += 1
-            diagnostics_by_file[norm_path].append(formatted)
+            key = (norm_path, code)
+            counts[key] += 1
+            diagnostics_by_key[key].append(formatted)
         else:
             failures.append(f"error: {formatted}")
 
-    for module in sorted(counts):
-        ceiling = (
-            0
+    for module, code in sorted(counts):
+        module_ceilings = (
+            {}
             if module in forbidden_ceiling_modules
-            else normalized_ceilings.get(module, 0)
+            else normalized_ceilings.get(module, {})
         )
-        actual = counts[module]
+        raw_ceiling = module_ceilings.get(code, 0)
+        ceiling = raw_ceiling if raw_ceiling > 0 else 0
+        actual = counts[(module, code)]
         if actual <= ceiling:
             continue
 
-        details = "; ".join(diagnostics_by_file[module][:5])
+        details = "; ".join(diagnostics_by_key[(module, code)][:5])
         if module not in normalized_ceilings or module in forbidden_ceiling_modules:
             failures.append(
-                f"{module}: {actual} violation(s) exceeds its ceiling of 0 "
+                f"{module} ({code}): {actual} violation(s) exceeds its ceiling of 0 "
                 f"(unlisted files must remain violation-free: {details})"
+            )
+        elif code not in module_ceilings:
+            failures.append(
+                f"{module} ({code}): {actual} violation(s) exceeds its ceiling of 0 "
+                f"(unlisted rule for file must remain violation-free: {details})"
             )
         else:
             failures.append(
-                f"{module}: {actual} violation(s) exceeds its ceiling of "
+                f"{module} ({code}): {actual} violation(s) exceeds its ceiling of "
                 f"{ceiling} ({details})"
             )
 
-    for module, ceiling in sorted(normalized_ceilings.items()):
+    for module, rule_ceilings in sorted(normalized_ceilings.items()):
         if module in forbidden_ceiling_modules:
             continue
-        if ceiling <= 0:
+        if not rule_ceilings:
             failures.append(
-                f"{module}: invalid ceiling {ceiling}; remove clean files from "
+                f"{module}: empty ceiling table; remove clean files from "
                 "[tool.sortify.ruff-exception-ceilings]"
             )
             continue
         if repo_root is not None and not (root / module).is_file():
             failures.append(
-                f"{module}: file does not exist (remove stale ceiling of {ceiling} "
-                "from [tool.sortify.ruff-exception-ceilings])"
+                f"{module}: file does not exist (remove stale ceiling from "
+                "[tool.sortify.ruff-exception-ceilings])"
             )
-            continue
-        if not enforce_ratchet:
             continue
 
-        actual = counts.get(module, 0)
-        if actual == 0:
-            failures.append(
-                f"{module}: 0 violations is below its ceiling of {ceiling}; "
-                "remove it from [tool.sortify.ruff-exception-ceilings] and "
-                "[tool.ruff.lint.per-file-ignores]"
-            )
-        elif actual < ceiling:
-            failures.append(
-                f"{module}: {actual} violation(s) is below its ceiling of {ceiling}; "
-                f"lower it to {actual} in [tool.sortify.ruff-exception-ceilings]"
-            )
+        for code, ceiling in sorted(rule_ceilings.items()):
+            if code not in EXCEPTION_RULE_SET:
+                failures.append(
+                    f"{module} ({code}): unknown exception rule in "
+                    "[tool.sortify.ruff-exception-ceilings]"
+                )
+                continue
+            if ceiling <= 0:
+                failures.append(
+                    f"{module} ({code}): invalid ceiling {ceiling}; remove zero-count "
+                    "rules from [tool.sortify.ruff-exception-ceilings]"
+                )
+                continue
+            if not enforce_ratchet:
+                continue
+
+            actual = counts.get((module, code), 0)
+            if actual == 0:
+                failures.append(
+                    f"{module} ({code}): 0 violations is below its ceiling of "
+                    f"{ceiling}; remove {code} from "
+                    "[tool.sortify.ruff-exception-ceilings] and "
+                    "[tool.ruff.lint.per-file-ignores]"
+                )
+            elif actual < ceiling:
+                failures.append(
+                    f"{module} ({code}): {actual} violation(s) is below its ceiling "
+                    f"of {ceiling}; lower {code} to {actual} in "
+                    "[tool.sortify.ruff-exception-ceilings]"
+                )
 
     return failures
 
@@ -333,7 +416,7 @@ def _emit_github_annotations(failures: Sequence[str]) -> None:
             rest = failure[len("error: ") :]
             target_file = rest.split(":", 1)[0]
         else:
-            candidate = failure.split(":", 1)[0]
+            candidate = failure.split(":", 1)[0].split(" (", 1)[0]
             if (
                 "below its ceiling" not in failure
                 and "does not exist" not in failure
@@ -341,6 +424,8 @@ def _emit_github_annotations(failures: Sequence[str]) -> None:
                 and "ceilings are forbidden" not in failure
                 and "wildcard paths are forbidden" not in failure
                 and "invalid ceiling" not in failure
+                and "empty ceiling table" not in failure
+                and "unknown exception rule" not in failure
             ):
                 target_file = candidate
         clean_msg = failure.replace("\r", " ").replace("\n", " ")
@@ -444,8 +529,11 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         enforce_ratchet=True,
     )
 
-    for module, ceiling in sorted(ceilings.items()):
-        print(f"{module}: ceiling {ceiling}")
+    for module, rule_ceilings in sorted(ceilings.items()):
+        rules_summary = ", ".join(
+            f"{code}={limit}" for code, limit in sorted(rule_ceilings.items())
+        )
+        print(f"{module}: ceiling {{{rules_summary}}}")
 
     if failures:
         if args.github_annotations:
@@ -455,15 +543,19 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
             print(f"  {failure}")
         return 1
 
-    total_violations = sum(
-        1
+    rule_totals = Counter(
+        item["code"]
         for item in report_data
         if not _is_tests_path(_normalize_path(str(item.get("filename", "")), root))
         and item.get("code") in EXCEPTION_RULE_SET
     )
+    total_violations = sum(rule_totals.values())
+    breakdown = ", ".join(
+        f"{rule}={rule_totals.get(rule, 0)}" for rule in EXCEPTION_RULES
+    )
     print(
         f"\nAll {len(ceilings)} ruff exception ceilings matched "
-        f"({total_violations} violations across BLE001/S110/SIM105)."
+        f"({total_violations} violations: {breakdown})."
     )
     return 0
 
