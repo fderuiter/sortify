@@ -683,6 +683,219 @@ class QuarantineInterceptorService:
         }
         return validate_quarantine_record(fallback)
 
+    _BATCH_COMMIT_CHUNK_SIZE = 50
+
+    def _prefetch_quarantine_records(
+        self, job_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]] | None:
+        """Prefetch quarantine records in chunks when backed by an unmodified ``Database``."""
+        if (
+            isinstance(self.db, Database)
+            and getattr(self.db.get_quarantine_record, "__func__", None)
+            is Database.get_quarantine_record
+        ):
+            return self.db._get_quarantine_records_by_ids(job_ids)
+        return None
+
+    def _can_batch_commit_quarantine_updates(self) -> bool:
+        """Return True when status transitions can be coalesced into a chunked DB transaction."""
+        db_path = getattr(self.db, "db_path", None)
+        worker = getattr(self.db, "worker", None)
+        return (
+            isinstance(self.db, Database)
+            and bool(db_path)
+            and isinstance(db_path, (str, os.PathLike))
+            and worker is not None
+            and hasattr(worker, "execute_write")
+            and getattr(self.db.update_quarantine_status, "__func__", None)
+            is Database.update_quarantine_status
+        )
+
+    def _get_cached_scoped_settings(
+        self, effective_base: str, settings_cache: dict[str, Any]
+    ) -> Any:
+        """Resolve and cache folder-scoped runtime settings per unique ``effective_base``."""
+        if effective_base not in settings_cache:
+            settings_cache[effective_base] = (
+                self._resolve_runtime_settings_for_base_dir(effective_base)
+            )
+        return settings_cache[effective_base]
+
+    def _get_cached_conflict_policy(
+        self,
+        conflict_policy: str | None,
+        effective_base: str,
+        policy_cache: dict[str, str],
+        settings_cache: dict[str, Any],
+    ) -> str:
+        """Resolve and cache effective conflict policy per unique ``effective_base``."""
+        if effective_base not in policy_cache:
+            raw = conflict_policy
+            if not raw:
+                scoped = self._get_cached_scoped_settings(
+                    effective_base, settings_cache
+                )
+                raw = (
+                    getattr(scoped, "CONFLICT_POLICY", None)
+                    if scoped is not None
+                    else None
+                )
+            normalized = str(raw or "rename").strip().lower()
+            if normalized not in ("rename", "skip", "overwrite"):
+                raise ValueError(
+                    f"Invalid conflict policy: '{conflict_policy}'. Expected 'rename', 'skip', or 'overwrite'."
+                )
+            policy_cache[effective_base] = normalized
+        return policy_cache[effective_base]
+
+    def _is_protected_destination_cached(
+        self,
+        dest_path: str,
+        effective_base: str,
+        scan_filter_cache: dict[str, Any],
+        settings_cache: dict[str, Any],
+    ) -> bool:
+        """Evaluate ``PROTECTED_PATHS`` using a ``ScanFilter`` cached per ``effective_base``."""
+        if effective_base not in scan_filter_cache:
+            try:
+                from app.core.scanner import ScanFilter
+
+                scoped = self._get_cached_scoped_settings(
+                    effective_base, settings_cache
+                )
+                scan_filter_cache[effective_base] = ScanFilter.from_settings(
+                    scoped, base_dir=effective_base
+                )
+            except Exception:
+                logger.debug(
+                    "Could not evaluate PROTECTED_PATHS for '%s'",
+                    dest_path,
+                    exc_info=True,
+                )
+                scan_filter_cache[effective_base] = None
+        scan_filter = scan_filter_cache[effective_base]
+        if scan_filter is None:
+            return False
+        try:
+            return bool(scan_filter.is_protected(dest_path, base_dir=effective_base))
+        except Exception:
+            logger.debug(
+                "Could not evaluate PROTECTED_PATHS for '%s'", dest_path, exc_info=True
+            )
+            return False
+
+    @staticmethod
+    def _relocate_for_batch_chunk(
+        *,
+        job_id: str,
+        staged_path: str,
+        candidate_dest: str,
+        target_parent: str,
+        effective_base: str,
+        conflict_policy: str,
+    ) -> tuple[str, dict[str, Any]]:
+        """Relocate ``staged_path`` for a chunked batch and return rollback metadata."""
+        displaced_backup: str | None = None
+        dest_file_path = candidate_dest
+
+        if os.path.lexists(candidate_dest):
+            if conflict_policy == "skip":
+                err_msg = (
+                    f"Destination file already exists: '{candidate_dest}' "
+                    f"(conflict policy: 'skip')"
+                )
+                raise FileExistsError(err_msg)
+            elif conflict_policy == "rename":
+                safe_dest = get_safe_path(
+                    target_parent, os.path.basename(candidate_dest), staged_path
+                )
+                dest_file_path = unicodedata.normalize("NFC", safe_dest)
+            elif conflict_policy == "overwrite":
+                backup_dir = overwrite_backup_dir(effective_base, job_id)
+                try:
+                    rel_p = safe_relpath(candidate_dest, effective_base)
+                    if rel_p.startswith("..") or os.path.isabs(rel_p):
+                        rel_p = os.path.basename(candidate_dest)
+                except (ValueError, OSError):
+                    rel_p = os.path.basename(candidate_dest)
+                backup_file_path = os.path.join(backup_dir, rel_p)
+                os.makedirs(os.path.dirname(backup_file_path), exist_ok=True)
+                if os.path.lexists(backup_file_path):
+                    backup_file_path = get_safe_path(
+                        os.path.dirname(backup_file_path),
+                        os.path.basename(backup_file_path),
+                    )
+                displaced_backup = resilient_move(candidate_dest, backup_file_path)
+                dest_file_path = candidate_dest
+
+        moved = False
+        actual_dest = str(dest_file_path)
+        try:
+            if (
+                staged_path
+                and os.path.exists(staged_path)
+                and os.path.abspath(staged_path) != os.path.abspath(actual_dest)
+            ):
+                actual_dest = resilient_move(staged_path, actual_dest)
+                moved = True
+        except Exception:
+            if (
+                displaced_backup
+                and os.path.lexists(displaced_backup)
+                and dest_file_path
+                and not os.path.lexists(dest_file_path)
+            ):
+                with contextlib.suppress(Exception):
+                    resilient_move(displaced_backup, dest_file_path)
+            raise
+
+        return actual_dest, {
+            "staged_path": staged_path,
+            "actual_dest": actual_dest,
+            "moved": moved,
+            "displaced_backup": displaced_backup,
+            "dest_file_path": dest_file_path,
+        }
+
+    @staticmethod
+    def _rollback_chunk_relocations(rollbacks: Sequence[dict[str, Any]]) -> None:
+        """Roll back relocated files and displaced overwrite backups for a failed chunk."""
+        for rb in reversed(rollbacks):
+            staged_path = rb.get("staged_path")
+            actual_dest = rb.get("actual_dest")
+            moved = bool(rb.get("moved"))
+            displaced_backup = rb.get("displaced_backup")
+            dest_file_path = rb.get("dest_file_path")
+
+            if (
+                moved
+                and staged_path
+                and actual_dest
+                and os.path.exists(actual_dest)
+                and (
+                    not os.path.exists(staged_path)
+                    or os.path.abspath(staged_path) != os.path.abspath(actual_dest)
+                )
+            ):
+                try:
+                    resilient_move(actual_dest, staged_path)
+                except (OSError, RuntimeError) as rollback_err:
+                    logger.error(
+                        "Failed to rollback file relocation from %s to %s: %s",
+                        actual_dest,
+                        staged_path,
+                        rollback_err,
+                    )
+
+            if (
+                displaced_backup
+                and os.path.lexists(displaced_backup)
+                and dest_file_path
+                and not os.path.lexists(dest_file_path)
+            ):
+                with contextlib.suppress(Exception):
+                    resilient_move(displaced_backup, dest_file_path)
+
     def _is_protected_destination(self, dest_path: str, effective_base: str) -> bool:
         """Check whether ``dest_path`` falls within any configured ``PROTECTED_PATHS``."""
         try:
@@ -725,8 +938,10 @@ class QuarantineInterceptorService:
     def _sync_move_ledger_for_quarantine_actions(
         self,
         actions: Sequence[tuple[str | None, str, str | None]],
+        *,
+        status_updates: Sequence[dict[str, Any]] | None = None,
     ) -> None:
-        """Synchronize ``moves`` ledger rows for a batch of quarantine actions in one transaction."""
+        """Synchronize ``moves`` ledger rows (and optional status updates) in one transaction."""
         normalized_actions: dict[str, tuple[str, str | None, str | None]] = {}
         lookup_candidates_set: set[str] = set()
         for staged_path, mode, dest_file_path in actions:
@@ -741,7 +956,9 @@ class QuarantineInterceptorService:
             normalized_actions[norm_staged] = (mode, dest_file_path, norm_dest)
             lookup_candidates_set.update(self._dst_lookup_candidates(staged_path))
 
-        if not normalized_actions or not lookup_candidates_set:
+        has_status_updates = bool(status_updates)
+        has_ledger_sync = bool(normalized_actions and lookup_candidates_set)
+        if not has_status_updates and not has_ledger_sync:
             return
 
         db_path = getattr(self.db, "db_path", None)
@@ -751,67 +968,93 @@ class QuarantineInterceptorService:
 
         lookup_candidates = sorted(lookup_candidates_set)
 
+        def _sync_moves_on_conn(conn: Any, now: float) -> int:
+            updated = 0
+            seen_keys: set[tuple[Any, Any]] = set()
+            chunk_size = 450
+            for idx in range(0, len(lookup_candidates), chunk_size):
+                chunk = lookup_candidates[idx : idx + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT session_id, seq, src, dst, state
+                    FROM moves
+                    WHERE LOWER(dst) IN ({placeholders})
+                      AND state IN ('done', 'verified')
+                    """,
+                    chunk,
+                ).fetchall()
+                for session_id, seq, src, dst, _state in rows:
+                    key = (session_id, seq)
+                    if key in seen_keys or not dst:
+                        continue
+                    seen_keys.add(key)
+                    action = normalized_actions.get(
+                        os.path.normcase(os.path.abspath(str(dst)))
+                    )
+                    if action is None:
+                        continue
+                    mode, dest_file_path, norm_dest = action
+                    if mode == "trash":
+                        conn.execute(
+                            "UPDATE moves SET state = 'exported_to_trash', updated_at = ? "
+                            "WHERE session_id = ? AND seq = ?",
+                            (now, session_id, seq),
+                        )
+                        updated += 1
+                    elif mode == "relocated" and dest_file_path:
+                        norm_src = (
+                            os.path.normcase(os.path.abspath(str(src))) if src else None
+                        )
+                        if norm_src and norm_dest == norm_src:
+                            conn.execute(
+                                "DELETE FROM moves WHERE session_id = ? AND seq = ?",
+                                (session_id, seq),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE moves SET dst = ?, updated_at = ? "
+                                "WHERE session_id = ? AND seq = ?",
+                                (dest_file_path, now, session_id, seq),
+                            )
+                        updated += 1
+            return updated
+
         def _write() -> int:
             from app.core.db_conn import get_db_connection
 
             conn = get_db_connection(str(db_path))
-            updated = 0
             now = time.time()
-            seen_keys: set[tuple[Any, Any]] = set()
-            chunk_size = 450
+            if has_status_updates and status_updates is not None:
+                updated = 0
+                with conn:
+                    Database._apply_quarantine_status_updates_on_conn(
+                        conn, status_updates
+                    )
+                    if has_ledger_sync:
+                        try:
+                            updated = _sync_moves_on_conn(conn, now)
+                        except DB_ERRORS:
+                            updated = 0
+                return updated
+
             try:
                 with conn:
-                    for idx in range(0, len(lookup_candidates), chunk_size):
-                        chunk = lookup_candidates[idx : idx + chunk_size]
-                        placeholders = ",".join("?" for _ in chunk)
-                        rows = conn.execute(
-                            f"""
-                            SELECT session_id, seq, src, dst, state
-                            FROM moves
-                            WHERE LOWER(dst) IN ({placeholders})
-                              AND state IN ('done', 'verified')
-                            """,
-                            chunk,
-                        ).fetchall()
-                        for session_id, seq, src, dst, _state in rows:
-                            key = (session_id, seq)
-                            if key in seen_keys or not dst:
-                                continue
-                            seen_keys.add(key)
-                            action = normalized_actions.get(
-                                os.path.normcase(os.path.abspath(str(dst)))
-                            )
-                            if action is None:
-                                continue
-                            mode, dest_file_path, norm_dest = action
-                            if mode == "trash":
-                                conn.execute(
-                                    "UPDATE moves SET state = 'exported_to_trash', updated_at = ? "
-                                    "WHERE session_id = ? AND seq = ?",
-                                    (now, session_id, seq),
-                                )
-                                updated += 1
-                            elif mode == "relocated" and dest_file_path:
-                                norm_src = (
-                                    os.path.normcase(os.path.abspath(str(src)))
-                                    if src
-                                    else None
-                                )
-                                if norm_src and norm_dest == norm_src:
-                                    conn.execute(
-                                        "DELETE FROM moves WHERE session_id = ? AND seq = ?",
-                                        (session_id, seq),
-                                    )
-                                else:
-                                    conn.execute(
-                                        "UPDATE moves SET dst = ?, updated_at = ? "
-                                        "WHERE session_id = ? AND seq = ?",
-                                        (dest_file_path, now, session_id, seq),
-                                    )
-                                updated += 1
+                    return _sync_moves_on_conn(conn, now)
             except DB_ERRORS:
                 return 0
-            return updated
+
+        if has_status_updates:
+            changed = worker.execute_write(_write) if worker is not None else _write()
+            if changed:
+                with contextlib.suppress(Exception):
+                    from app.core.moves import _session_summary_cache
+
+                    _session_summary_cache.clear()
+                if hasattr(self.db, "invalidate_cache"):
+                    with contextlib.suppress(Exception):
+                        self.db.invalidate_cache()
+            return
 
         try:
             changed = worker.execute_write(_write) if worker is not None else _write()
@@ -1952,186 +2195,320 @@ class QuarantineInterceptorService:
                     f"Invalid conflict policy: '{conflict_policy}'. Expected 'rename', 'skip', or 'overwrite'."
                 )
 
-        results = []
+        results: list[dict[str, Any]] = []
         pending_ledger_actions: list[tuple[str | None, str, str | None]] = []
         unique_ids = list(dict.fromkeys(job_ids))
-        for job_id in unique_ids:
-            try:
-                record = self.db.get_quarantine_record(job_id)
-                if not record:
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": f"Quarantine record not found for job ID '{job_id}'",
-                        }
-                    )
-                    continue
+        prefetched_records = self._prefetch_quarantine_records(unique_ids)
+        use_batch_commit = self._can_batch_commit_quarantine_updates()
+        settings_cache: dict[str, Any] = {}
+        policy_cache: dict[str, str] = {}
+        scan_filter_cache: dict[str, Any] = {}
+        chunk_size = self._BATCH_COMMIT_CHUNK_SIZE
 
-                if record.get("status") == "RELEASED":
-                    results.append(
-                        {
-                            "job_id": job_id,
+        for chunk_start in range(0, len(unique_ids), chunk_size):
+            chunk_ids = unique_ids[chunk_start : chunk_start + chunk_size]
+            chunk_status_updates: list[dict[str, Any]] = []
+            chunk_ledger_actions: list[tuple[str | None, str, str | None]] = []
+            chunk_rollbacks: list[dict[str, Any]] = []
+            chunk_affected_results: list[tuple[int, str]] = []
+            chunk_post_commit_chmod: list[tuple[str, dict[str, Any]]] = []
+
+            for job_id in chunk_ids:
+                record: dict[str, Any] | None = None
+                try:
+                    record = (
+                        prefetched_records.get(job_id)
+                        if prefetched_records is not None
+                        else self.db.get_quarantine_record(job_id)
+                    )
+                    if not record:
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": f"Quarantine record not found for job ID '{job_id}'",
+                            }
+                        )
+                        continue
+
+                    if record.get("status") == "RELEASED":
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "RELEASED",
+                                "details": f"Quarantine job '{job_id}' is already released",
+                            }
+                        )
+                        continue
+
+                    if record.get("status") == "DISMISSED":
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": f"Cannot release dismissed quarantine job '{job_id}'",
+                            }
+                        )
+                        continue
+
+                    base_dir = record.get("base_dir") or ""
+                    orig_rel = record.get("original_filepath") or "released_file"
+                    effective_base = (
+                        os.path.abspath(base_dir) if base_dir else os.getcwd()
+                    )
+                    normalized_conflict_policy = self._get_cached_conflict_policy(
+                        conflict_policy, effective_base, policy_cache, settings_cache
+                    )
+
+                    raw_staged_path = record.get("staged_filepath")
+                    staged_path = _resolve_staged_path(raw_staged_path, effective_base)
+
+                    if not staged_path or not os.path.exists(staged_path):
+                        err_msg = f"Staged file missing at '{raw_staged_path}'"
+                        missing_audit = {
+                            "timestamp": time.time(),
+                            "status": "MANUAL_REVIEW_REQUIRED",
+                            "details": f"Batch release failed: {err_msg}",
+                        }
+                        if use_batch_commit:
+                            chunk_status_updates.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "MANUAL_REVIEW_REQUIRED",
+                                    "error_message": err_msg,
+                                    "audit_entry": missing_audit,
+                                }
+                            )
+                        else:
+                            self.db.update_quarantine_status(
+                                job_id=job_id,
+                                status="MANUAL_REVIEW_REQUIRED",
+                                error_message=err_msg,
+                                audit_entry=missing_audit,
+                            )
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": err_msg,
+                            }
+                        )
+                        continue
+
+                    target_parent, candidate_dest = (
+                        self._resolve_release_candidate_path(
+                            effective_base, orig_rel, dest_dir
+                        )
+                    )
+
+                    if not allow_external and not is_subpath_or_equal(
+                        target_parent, effective_base
+                    ):
+                        err_msg = (
+                            f"Release destination directory '{target_parent}' escapes "
+                            f"base directory boundary '{effective_base}'"
+                        )
+                        boundary_audit = {
+                            "timestamp": time.time(),
+                            "status": "MANUAL_REVIEW_REQUIRED",
+                            "details": f"Batch release failed: {err_msg}",
+                        }
+                        if use_batch_commit:
+                            chunk_status_updates.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "MANUAL_REVIEW_REQUIRED",
+                                    "error_message": err_msg,
+                                    "audit_entry": boundary_audit,
+                                }
+                            )
+                        else:
+                            self.db.update_quarantine_status(
+                                job_id=job_id,
+                                status="MANUAL_REVIEW_REQUIRED",
+                                error_message=err_msg,
+                                audit_entry=boundary_audit,
+                            )
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": err_msg,
+                            }
+                        )
+                        continue
+
+                    if self._is_protected_destination_cached(
+                        candidate_dest,
+                        effective_base,
+                        scan_filter_cache,
+                        settings_cache,
+                    ):
+                        err_msg = f"Release destination '{candidate_dest}' is inside a protected path (PROTECTED_PATHS)"
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": err_msg,
+                            }
+                        )
+                        continue
+
+                    os.makedirs(target_parent, exist_ok=True)
+
+                    approved_hash = None
+                    with contextlib.suppress(Exception):
+                        approved_hash = resilient_file_hash(staged_path)
+                    if not approved_hash:
+                        approved_hash = record.get("file_hash")
+
+                    if use_batch_commit:
+                        actual_dest, rollback_info = self._relocate_for_batch_chunk(
+                            job_id=job_id,
+                            staged_path=staged_path,
+                            candidate_dest=candidate_dest,
+                            target_parent=target_parent,
+                            effective_base=effective_base,
+                            conflict_policy=normalized_conflict_policy,
+                        )
+                        audit_entry: dict[str, Any] = {
+                            "timestamp": time.time(),
                             "status": "RELEASED",
-                            "details": f"Quarantine job '{job_id}' is already released",
+                            "details": f"Released from quarantine modal review to {actual_dest}",
+                            "user_approved_release": True,
                         }
+                        if approved_hash:
+                            audit_entry["approved_file_hash"] = approved_hash
+                        chunk_rollbacks.append(rollback_info)
+                        chunk_status_updates.append(
+                            {
+                                "job_id": job_id,
+                                "status": "RELEASED",
+                                "policy_action": "release",
+                                "audit_entry": audit_entry,
+                            }
+                        )
+                        chunk_ledger_actions.append(
+                            (staged_path, "relocated", actual_dest)
+                        )
+                        chunk_post_commit_chmod.append((actual_dest, record))
+                        chunk_affected_results.append((len(results), job_id))
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "RELEASED",
+                                "destination": actual_dest,
+                            }
+                        )
+                    else:
+
+                        def _record_release(
+                            relocated_dest: str,
+                            *,
+                            _job_id: str = job_id,
+                            _approved_hash: str | None = approved_hash,
+                        ) -> None:
+                            entry: dict[str, Any] = {
+                                "timestamp": time.time(),
+                                "status": "RELEASED",
+                                "details": f"Released from quarantine modal review to {relocated_dest}",
+                                "user_approved_release": True,
+                            }
+                            if _approved_hash:
+                                entry["approved_file_hash"] = _approved_hash
+                            self.db.update_quarantine_status(
+                                job_id=_job_id,
+                                status="RELEASED",
+                                policy_action="release",
+                                audit_entry=entry,
+                            )
+
+                        actual_dest = self._relocate_with_conflict_policy(
+                            job_id=job_id,
+                            staged_path=staged_path,
+                            candidate_dest=candidate_dest,
+                            target_parent=target_parent,
+                            effective_base=effective_base,
+                            conflict_policy=normalized_conflict_policy,
+                            on_relocated=_record_release,
+                        )
+
+                        _restore_released_posix_mode(actual_dest, record)
+                        pending_ledger_actions.append(
+                            (staged_path, "relocated", actual_dest)
+                        )
+
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "RELEASED",
+                                "destination": actual_dest,
+                            }
+                        )
+                except Exception as e:
+                    logger.error(
+                        f"Batch release failure for job ID '{job_id}': {e}",
+                        exc_info=True,
                     )
-                    continue
-
-                if record.get("status") == "DISMISSED":
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": f"Cannot release dismissed quarantine job '{job_id}'",
-                        }
-                    )
-                    continue
-
-                base_dir = record.get("base_dir") or ""
-                orig_rel = record.get("original_filepath") or "released_file"
-                effective_base = os.path.abspath(base_dir) if base_dir else os.getcwd()
-                normalized_conflict_policy = self._resolve_conflict_policy(
-                    conflict_policy, effective_base
-                )
-
-                raw_staged_path = record.get("staged_filepath")
-                staged_path = _resolve_staged_path(raw_staged_path, effective_base)
-
-                if not staged_path or not os.path.exists(staged_path):
-                    err_msg = f"Staged file missing at '{raw_staged_path}'"
-                    self.db.update_quarantine_status(
-                        job_id=job_id,
-                        status="MANUAL_REVIEW_REQUIRED",
-                        error_message=err_msg,
-                        audit_entry={
-                            "timestamp": time.time(),
-                            "status": "MANUAL_REVIEW_REQUIRED",
-                            "details": f"Batch release failed: {err_msg}",
-                        },
-                    )
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": err_msg,
-                        }
-                    )
-                    continue
-
-                target_parent, candidate_dest = self._resolve_release_candidate_path(
-                    effective_base, orig_rel, dest_dir
-                )
-
-                if not allow_external and not is_subpath_or_equal(
-                    target_parent, effective_base
-                ):
-                    err_msg = (
-                        f"Release destination directory '{target_parent}' escapes "
-                        f"base directory boundary '{effective_base}'"
-                    )
-                    self.db.update_quarantine_status(
-                        job_id=job_id,
-                        status="MANUAL_REVIEW_REQUIRED",
-                        error_message=err_msg,
-                        audit_entry={
-                            "timestamp": time.time(),
-                            "status": "MANUAL_REVIEW_REQUIRED",
-                            "details": f"Batch release failed: {err_msg}",
-                        },
-                    )
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": err_msg,
-                        }
-                    )
-                    continue
-
-                if self._is_protected_destination(candidate_dest, effective_base):
-                    err_msg = f"Release destination '{candidate_dest}' is inside a protected path (PROTECTED_PATHS)"
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": err_msg,
-                        }
-                    )
-                    continue
-
-                os.makedirs(target_parent, exist_ok=True)
-
-                approved_hash = None
-                with contextlib.suppress(Exception):
-                    approved_hash = resilient_file_hash(staged_path)
-                if not approved_hash:
-                    approved_hash = record.get("file_hash")
-
-                def _record_release(
-                    relocated_dest: str,
-                    *,
-                    _job_id: str = job_id,
-                    _approved_hash: str | None = approved_hash,
-                ) -> None:
-                    audit_entry: dict[str, Any] = {
+                    err_audit = {
                         "timestamp": time.time(),
-                        "status": "RELEASED",
-                        "details": f"Released from quarantine modal review to {relocated_dest}",
-                        "user_approved_release": True,
+                        "status": "MANUAL_REVIEW_REQUIRED",
+                        "details": f"Batch release failed: {e}",
                     }
-                    if _approved_hash:
-                        audit_entry["approved_file_hash"] = _approved_hash
-                    self.db.update_quarantine_status(
-                        job_id=_job_id,
-                        status="RELEASED",
-                        policy_action="release",
-                        audit_entry=audit_entry,
+                    if use_batch_commit:
+                        if record is not None and record.get("status") not in (
+                            "RELEASED",
+                            "DISMISSED",
+                        ):
+                            chunk_status_updates.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "MANUAL_REVIEW_REQUIRED",
+                                    "error_message": str(e),
+                                    "audit_entry": err_audit,
+                                }
+                            )
+                    else:
+                        with contextlib.suppress(Exception):
+                            self.db.update_quarantine_status(
+                                job_id=job_id,
+                                status="MANUAL_REVIEW_REQUIRED",
+                                error_message=str(e),
+                                audit_entry=err_audit,
+                            )
+                    results.append(
+                        {
+                            "job_id": job_id,
+                            "status": "FAILED",
+                            "error": str(e),
+                        }
                     )
 
-                actual_dest = self._relocate_with_conflict_policy(
-                    job_id=job_id,
-                    staged_path=staged_path,
-                    candidate_dest=candidate_dest,
-                    target_parent=target_parent,
-                    effective_base=effective_base,
-                    conflict_policy=normalized_conflict_policy,
-                    on_relocated=_record_release,
-                )
-
-                _restore_released_posix_mode(actual_dest, record)
-                pending_ledger_actions.append((staged_path, "relocated", actual_dest))
-
-                results.append(
-                    {
-                        "job_id": job_id,
-                        "status": "RELEASED",
-                        "destination": actual_dest,
-                    }
-                )
-            except Exception as e:
-                logger.error(
-                    f"Batch release failure for job ID '{job_id}': {e}", exc_info=True
-                )
-                with contextlib.suppress(Exception):
-                    self.db.update_quarantine_status(
-                        job_id=job_id,
-                        status="MANUAL_REVIEW_REQUIRED",
-                        error_message=str(e),
-                        audit_entry={
-                            "timestamp": time.time(),
-                            "status": "MANUAL_REVIEW_REQUIRED",
-                            "details": f"Batch release failed: {e}",
-                        },
+            if use_batch_commit and (chunk_status_updates or chunk_ledger_actions):
+                try:
+                    self._sync_move_ledger_for_quarantine_actions(
+                        chunk_ledger_actions,
+                        status_updates=chunk_status_updates,
                     )
-                results.append(
-                    {
-                        "job_id": job_id,
-                        "status": "FAILED",
-                        "error": str(e),
-                    }
-                )
-        if pending_ledger_actions:
+                except Exception as commit_err:
+                    logger.error(
+                        "Batch release chunk commit failed for %d item(s): %s",
+                        len(chunk_status_updates),
+                        commit_err,
+                        exc_info=True,
+                    )
+                    self._rollback_chunk_relocations(chunk_rollbacks)
+                    for res_idx, failed_job_id in chunk_affected_results:
+                        results[res_idx] = {
+                            "job_id": failed_job_id,
+                            "status": "FAILED",
+                            "error": str(commit_err),
+                        }
+                else:
+                    for dest_path, rec in chunk_post_commit_chmod:
+                        _restore_released_posix_mode(dest_path, rec)
+
+        if not use_batch_commit and pending_ledger_actions:
             self._sync_move_ledger_for_quarantine_actions(pending_ledger_actions)
         return results
 
@@ -2150,70 +2527,91 @@ class QuarantineInterceptorService:
                 f"Invalid dismiss disposition: '{disposition}'. Expected 'restore' or 'trash'."
             )
 
-        results = []
+        results: list[dict[str, Any]] = []
         pending_ledger_actions: list[tuple[str | None, str, str | None]] = []
         unique_ids = list(dict.fromkeys(job_ids))
-        for job_id in unique_ids:
-            try:
-                record = self.db.get_quarantine_record(job_id)
-                if not record:
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": f"Quarantine record not found for job ID '{job_id}'",
-                        }
+        prefetched_records = self._prefetch_quarantine_records(unique_ids)
+        use_batch_commit = self._can_batch_commit_quarantine_updates()
+        settings_cache: dict[str, Any] = {}
+        policy_cache: dict[str, str] = {}
+        scan_filter_cache: dict[str, Any] = {}
+        chunk_size = self._BATCH_COMMIT_CHUNK_SIZE
+
+        for chunk_start in range(0, len(unique_ids), chunk_size):
+            chunk_ids = unique_ids[chunk_start : chunk_start + chunk_size]
+            chunk_status_updates: list[dict[str, Any]] = []
+            chunk_ledger_actions: list[tuple[str | None, str, str | None]] = []
+            chunk_rollbacks: list[dict[str, Any]] = []
+            chunk_affected_results: list[tuple[int, str]] = []
+            chunk_post_commit_chmod: list[tuple[str, dict[str, Any]]] = []
+            chunk_post_commit_removals: list[str] = []
+
+            for job_id in chunk_ids:
+                try:
+                    record = (
+                        prefetched_records.get(job_id)
+                        if prefetched_records is not None
+                        else self.db.get_quarantine_record(job_id)
                     )
-                    continue
+                    if not record:
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": f"Quarantine record not found for job ID '{job_id}'",
+                            }
+                        )
+                        continue
 
-                if record.get("status") == "DISMISSED":
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "DISMISSED",
-                            "details": f"Quarantine job '{job_id}' is already dismissed",
-                        }
+                    if record.get("status") == "DISMISSED":
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "DISMISSED",
+                                "details": f"Quarantine job '{job_id}' is already dismissed",
+                            }
+                        )
+                        continue
+
+                    if record.get("status") == "RELEASED":
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": f"Cannot dismiss already released quarantine job '{job_id}'",
+                            }
+                        )
+                        continue
+
+                    base_dir = record.get("base_dir") or ""
+                    orig_rel = record.get("original_filepath") or "restored_file"
+                    effective_base = (
+                        os.path.abspath(base_dir) if base_dir else os.getcwd()
                     )
-                    continue
 
-                if record.get("status") == "RELEASED":
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": f"Cannot dismiss already released quarantine job '{job_id}'",
-                        }
+                    staged_path = _resolve_staged_path(
+                        record.get("staged_filepath"), effective_base
                     )
-                    continue
 
-                base_dir = record.get("base_dir") or ""
-                orig_rel = record.get("original_filepath") or "restored_file"
-                effective_base = os.path.abspath(base_dir) if base_dir else os.getcwd()
+                    has_staged_file = bool(staged_path and os.path.exists(staged_path))
 
-                staged_path = _resolve_staged_path(
-                    record.get("staged_filepath"), effective_base
-                )
-
-                has_staged_file = bool(staged_path and os.path.exists(staged_path))
-
-                if normalized_disposition == "trash":
-                    if has_staged_file and staged_path:
-                        ok, trash_err = send_to_os_trash(staged_path, trash_fn=trash_fn)
-                        if not ok:
-                            err_msg = f"Could not move staged copy to OS Trash: {trash_err or 'unknown error'}"
-                            results.append(
-                                {
-                                    "job_id": job_id,
-                                    "status": "FAILED",
-                                    "error": err_msg,
-                                }
+                    if normalized_disposition == "trash":
+                        if has_staged_file and staged_path:
+                            ok, trash_err = send_to_os_trash(
+                                staged_path, trash_fn=trash_fn
                             )
-                            continue
+                            if not ok:
+                                err_msg = f"Could not move staged copy to OS Trash: {trash_err or 'unknown error'}"
+                                results.append(
+                                    {
+                                        "job_id": job_id,
+                                        "status": "FAILED",
+                                        "error": err_msg,
+                                    }
+                                )
+                                continue
 
-                    self.db.update_quarantine_status(
-                        job_id=job_id,
-                        status="DISMISSED",
-                        audit_entry={
+                        trash_audit = {
                             "timestamp": time.time(),
                             "status": "DISMISSED",
                             "disposition": "trash",
@@ -2222,115 +2620,222 @@ class QuarantineInterceptorService:
                                 if has_staged_file
                                 else "Dismissed manually via quarantine vault modal review (staged copy already absent)"
                             ),
-                        },
-                    )
-                    pending_ledger_actions.append((staged_path, "trash", None))
-                    item_res: dict[str, Any] = {
-                        "job_id": job_id,
-                        "status": "DISMISSED",
-                        "disposition": "trash",
-                    }
-                    if has_staged_file and staged_path:
-                        item_res["trashed_path"] = staged_path
-                    results.append(item_res)
-                    continue
-
-                # disposition == "restore"
-                target_parent, candidate_dest = self._resolve_release_candidate_path(
-                    effective_base, orig_rel, None
-                )
-                if self._is_protected_destination(candidate_dest, effective_base):
-                    err_msg = f"Restore destination '{candidate_dest}' is inside a protected path (PROTECTED_PATHS)"
-                    results.append(
-                        {
-                            "job_id": job_id,
-                            "status": "FAILED",
-                            "error": err_msg,
                         }
-                    )
-                    continue
+                        if use_batch_commit:
+                            chunk_status_updates.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "DISMISSED",
+                                    "audit_entry": trash_audit,
+                                }
+                            )
+                            chunk_ledger_actions.append((staged_path, "trash", None))
+                            chunk_affected_results.append((len(results), job_id))
+                        else:
+                            self.db.update_quarantine_status(
+                                job_id=job_id,
+                                status="DISMISSED",
+                                audit_entry=trash_audit,
+                            )
+                            pending_ledger_actions.append((staged_path, "trash", None))
+                        item_res: dict[str, Any] = {
+                            "job_id": job_id,
+                            "status": "DISMISSED",
+                            "disposition": "trash",
+                        }
+                        if has_staged_file and staged_path:
+                            item_res["trashed_path"] = staged_path
+                        results.append(item_res)
+                        continue
 
-                actual_dest: str | None = None
-                if has_staged_file and staged_path:
-                    normalized_conflict_policy = self._resolve_conflict_policy(
-                        conflict_policy, effective_base
+                    # disposition == "restore"
+                    target_parent, candidate_dest = (
+                        self._resolve_release_candidate_path(
+                            effective_base, orig_rel, None
+                        )
                     )
-                    os.makedirs(target_parent, exist_ok=True)
-                    if self._is_same_content(staged_path, candidate_dest):
-                        # Original file already exists identically in place; remove staged duplicate.
-                        self.db.update_quarantine_status(
-                            job_id=job_id,
-                            status="DISMISSED",
-                            audit_entry={
+                    if self._is_protected_destination_cached(
+                        candidate_dest,
+                        effective_base,
+                        scan_filter_cache,
+                        settings_cache,
+                    ):
+                        err_msg = f"Restore destination '{candidate_dest}' is inside a protected path (PROTECTED_PATHS)"
+                        results.append(
+                            {
+                                "job_id": job_id,
+                                "status": "FAILED",
+                                "error": err_msg,
+                            }
+                        )
+                        continue
+
+                    actual_dest: str | None = None
+                    if has_staged_file and staged_path:
+                        normalized_conflict_policy = self._get_cached_conflict_policy(
+                            conflict_policy,
+                            effective_base,
+                            policy_cache,
+                            settings_cache,
+                        )
+                        os.makedirs(target_parent, exist_ok=True)
+                        if self._is_same_content(staged_path, candidate_dest):
+                            # Original file already exists identically in place; remove staged duplicate.
+                            same_audit = {
                                 "timestamp": time.time(),
                                 "status": "DISMISSED",
                                 "disposition": "restore",
                                 "destination": candidate_dest,
                                 "details": f"Dismissed manually via quarantine vault modal review; original already at {candidate_dest}, removed staged copy",
-                            },
-                        )
-                        resilient_remove(staged_path)
-                        actual_dest = candidate_dest
-                    else:
-
-                        def _record_dismiss_restore(
-                            relocated_dest: str, *, _job_id: str = job_id
-                        ) -> None:
-                            self.db.update_quarantine_status(
-                                job_id=_job_id,
-                                status="DISMISSED",
-                                audit_entry={
-                                    "timestamp": time.time(),
-                                    "status": "DISMISSED",
-                                    "disposition": "restore",
-                                    "destination": relocated_dest,
-                                    "details": f"Dismissed manually via quarantine vault modal review; restored file to {relocated_dest}",
-                                },
+                            }
+                            if use_batch_commit:
+                                chunk_status_updates.append(
+                                    {
+                                        "job_id": job_id,
+                                        "status": "DISMISSED",
+                                        "audit_entry": same_audit,
+                                    }
+                                )
+                                chunk_post_commit_removals.append(staged_path)
+                            else:
+                                self.db.update_quarantine_status(
+                                    job_id=job_id,
+                                    status="DISMISSED",
+                                    audit_entry=same_audit,
+                                )
+                                resilient_remove(staged_path)
+                            actual_dest = candidate_dest
+                        elif use_batch_commit:
+                            actual_dest, rollback_info = self._relocate_for_batch_chunk(
+                                job_id=job_id,
+                                staged_path=staged_path,
+                                candidate_dest=candidate_dest,
+                                target_parent=target_parent,
+                                effective_base=effective_base,
+                                conflict_policy=normalized_conflict_policy,
                             )
+                            chunk_rollbacks.append(rollback_info)
+                            chunk_status_updates.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "DISMISSED",
+                                    "audit_entry": {
+                                        "timestamp": time.time(),
+                                        "status": "DISMISSED",
+                                        "disposition": "restore",
+                                        "destination": actual_dest,
+                                        "details": f"Dismissed manually via quarantine vault modal review; restored file to {actual_dest}",
+                                    },
+                                }
+                            )
+                            chunk_post_commit_chmod.append((actual_dest, record))
+                        else:
 
-                        actual_dest = self._relocate_with_conflict_policy(
-                            job_id=job_id,
-                            staged_path=staged_path,
-                            candidate_dest=candidate_dest,
-                            target_parent=target_parent,
-                            effective_base=effective_base,
-                            conflict_policy=normalized_conflict_policy,
-                            on_relocated=_record_dismiss_restore,
-                        )
-                        _restore_released_posix_mode(actual_dest, record)
-                else:
-                    self.db.update_quarantine_status(
-                        job_id=job_id,
-                        status="DISMISSED",
-                        audit_entry={
+                            def _record_dismiss_restore(
+                                relocated_dest: str, *, _job_id: str = job_id
+                            ) -> None:
+                                self.db.update_quarantine_status(
+                                    job_id=_job_id,
+                                    status="DISMISSED",
+                                    audit_entry={
+                                        "timestamp": time.time(),
+                                        "status": "DISMISSED",
+                                        "disposition": "restore",
+                                        "destination": relocated_dest,
+                                        "details": f"Dismissed manually via quarantine vault modal review; restored file to {relocated_dest}",
+                                    },
+                                )
+
+                            actual_dest = self._relocate_with_conflict_policy(
+                                job_id=job_id,
+                                staged_path=staged_path,
+                                candidate_dest=candidate_dest,
+                                target_parent=target_parent,
+                                effective_base=effective_base,
+                                conflict_policy=normalized_conflict_policy,
+                                on_relocated=_record_dismiss_restore,
+                            )
+                            _restore_released_posix_mode(actual_dest, record)
+                    else:
+                        absent_audit = {
                             "timestamp": time.time(),
                             "status": "DISMISSED",
                             "disposition": "restore",
                             "details": "Dismissed manually via quarantine vault modal review (staged copy already absent)",
-                        },
-                    )
-                    actual_dest = candidate_dest
+                        }
+                        if use_batch_commit:
+                            chunk_status_updates.append(
+                                {
+                                    "job_id": job_id,
+                                    "status": "DISMISSED",
+                                    "audit_entry": absent_audit,
+                                }
+                            )
+                        else:
+                            self.db.update_quarantine_status(
+                                job_id=job_id,
+                                status="DISMISSED",
+                                audit_entry=absent_audit,
+                            )
+                        actual_dest = candidate_dest
 
-                pending_ledger_actions.append((staged_path, "relocated", actual_dest))
-                restore_res: dict[str, Any] = {
-                    "job_id": job_id,
-                    "status": "DISMISSED",
-                    "disposition": "restore",
-                }
-                if actual_dest:
-                    restore_res["destination"] = actual_dest
-                results.append(restore_res)
-            except Exception as e:
-                logger.error(
-                    f"Batch dismiss failure for job ID '{job_id}': {e}", exc_info=True
-                )
-                results.append(
-                    {
+                    if use_batch_commit:
+                        chunk_ledger_actions.append(
+                            (staged_path, "relocated", actual_dest)
+                        )
+                        chunk_affected_results.append((len(results), job_id))
+                    else:
+                        pending_ledger_actions.append(
+                            (staged_path, "relocated", actual_dest)
+                        )
+                    restore_res: dict[str, Any] = {
                         "job_id": job_id,
-                        "status": "FAILED",
-                        "error": str(e),
+                        "status": "DISMISSED",
+                        "disposition": "restore",
                     }
-                )
-        if pending_ledger_actions:
+                    if actual_dest:
+                        restore_res["destination"] = actual_dest
+                    results.append(restore_res)
+                except Exception as e:
+                    logger.error(
+                        f"Batch dismiss failure for job ID '{job_id}': {e}",
+                        exc_info=True,
+                    )
+                    results.append(
+                        {
+                            "job_id": job_id,
+                            "status": "FAILED",
+                            "error": str(e),
+                        }
+                    )
+
+            if use_batch_commit and (chunk_status_updates or chunk_ledger_actions):
+                try:
+                    self._sync_move_ledger_for_quarantine_actions(
+                        chunk_ledger_actions,
+                        status_updates=chunk_status_updates,
+                    )
+                except Exception as commit_err:
+                    logger.error(
+                        "Batch dismiss chunk commit failed for %d item(s): %s",
+                        len(chunk_status_updates),
+                        commit_err,
+                        exc_info=True,
+                    )
+                    self._rollback_chunk_relocations(chunk_rollbacks)
+                    for res_idx, failed_job_id in chunk_affected_results:
+                        results[res_idx] = {
+                            "job_id": failed_job_id,
+                            "status": "FAILED",
+                            "error": str(commit_err),
+                        }
+                else:
+                    for dest_path, rec in chunk_post_commit_chmod:
+                        _restore_released_posix_mode(dest_path, rec)
+                    for remove_path in chunk_post_commit_removals:
+                        with contextlib.suppress(Exception):
+                            resilient_remove(remove_path)
+
+        if not use_batch_commit and pending_ledger_actions:
             self._sync_move_ledger_for_quarantine_actions(pending_ledger_actions)
         return results

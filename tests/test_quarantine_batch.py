@@ -357,3 +357,292 @@ def test_quarantine_vault_modal_multi_selection(test_db_and_dir):
             assert "Selected: 1/2" in str(count_lbl.render())
 
     asyncio.run(_test())
+
+
+def test_quarantine_batch_chunked_commits_prefetch_and_scanfilter_caching(
+    test_db_and_dir, monkeypatch
+):
+    """200-item batches use bounded 50-item commits, bulk prefetch, and 1 ScanFilter per base_dir."""
+    from app.core.scanner import ScanFilter
+
+    db, tmp_dir = test_db_and_dir
+    service = QuarantineInterceptorService(db=db)
+
+    base_a = os.path.join(tmp_dir, "ws_a")
+    base_b = os.path.join(tmp_dir, "ws_b")
+    os.makedirs(base_a, exist_ok=True)
+    os.makedirs(base_b, exist_ok=True)
+
+    release_ids: list[str] = []
+    for idx in range(200):
+        base = base_a if idx < 100 else base_b
+        q_dir = os.path.join(base, ".sortify_quarantine")
+        os.makedirs(q_dir, exist_ok=True)
+        staged = os.path.join(q_dir, f"rel_{idx}.txt")
+        with open(staged, "w", encoding="utf-8") as fh:
+            fh.write(f"release body {idx}\n")
+        jid = f"qjob_rel_{idx:03d}"
+        db.stage_quarantine_record(
+            job_id=jid,
+            base_dir=base,
+            original_filepath=f"rel_{idx}.txt",
+            staged_filepath=staged,
+            file_hash=f"rel_hash_{idx:03d}",
+        )
+        release_ids.append(jid)
+
+    write_calls = 0
+    orig_execute_write = db.worker.execute_write
+
+    def counting_execute_write(fn, *args, **kwargs):
+        nonlocal write_calls
+        write_calls += 1
+        return orig_execute_write(fn, *args, **kwargs)
+
+    per_item_read_calls = 0
+    orig_get_record = Database.get_quarantine_record
+
+    def counting_get_record(self, job_id):
+        nonlocal per_item_read_calls
+        per_item_read_calls += 1
+        return orig_get_record(self, job_id)
+
+    scan_filter_builds = 0
+    orig_from_settings = ScanFilter.from_settings
+
+    def counting_from_settings(cls, *args, **kwargs):
+        nonlocal scan_filter_builds
+        scan_filter_builds += 1
+        return orig_from_settings(*args, **kwargs)
+
+    monkeypatch.setattr(db.worker, "execute_write", counting_execute_write)
+    monkeypatch.setattr(Database, "get_quarantine_record", counting_get_record)
+    monkeypatch.setattr(
+        ScanFilter, "from_settings", classmethod(counting_from_settings)
+    )
+
+    rel_results = service.release_quarantine_batch(release_ids)
+    assert len(rel_results) == 200
+    assert all(r["status"] == "RELEASED" for r in rel_results)
+    assert write_calls == 4
+    assert per_item_read_calls == 0
+    assert scan_filter_builds == 2
+
+    # Spot-check DB state and files
+    assert os.path.exists(os.path.join(base_a, "rel_0.txt"))
+    assert os.path.exists(os.path.join(base_b, "rel_199.txt"))
+    rec_first = orig_get_record(db, release_ids[0])
+    assert rec_first is not None
+    assert rec_first["status"] == "RELEASED"
+    assert rec_first["policy_action"] == "release"
+
+    # --- 200-item dismiss (restore) in 1 base_dir ---
+    restore_ids: list[str] = []
+    q_dir_a = os.path.join(base_a, ".sortify_quarantine")
+    for idx in range(200):
+        staged = os.path.join(q_dir_a, f"rst_{idx}.txt")
+        with open(staged, "w", encoding="utf-8") as fh:
+            fh.write(f"restore body {idx}\n")
+        jid = f"qjob_rst_{idx:03d}"
+        db.stage_quarantine_record(
+            job_id=jid,
+            base_dir=base_a,
+            original_filepath=f"rst_{idx}.txt",
+            staged_filepath=staged,
+            file_hash=f"rst_hash_{idx:03d}",
+        )
+        restore_ids.append(jid)
+
+    write_calls = 0
+    per_item_read_calls = 0
+    scan_filter_builds = 0
+    rst_results = service.dismiss_quarantine_batch(restore_ids, disposition="restore")
+    assert len(rst_results) == 200
+    assert all(r["status"] == "DISMISSED" for r in rst_results)
+    assert write_calls == 4
+    assert per_item_read_calls == 0
+    assert scan_filter_builds == 1
+
+    # --- 200-item dismiss (trash) in 1 base_dir ---
+    trash_ids: list[str] = []
+    for idx in range(200):
+        staged = os.path.join(q_dir_a, f"tr_{idx}.txt")
+        with open(staged, "w", encoding="utf-8") as fh:
+            fh.write(f"trash body {idx}\n")
+        jid = f"qjob_tr_{idx:03d}"
+        db.stage_quarantine_record(
+            job_id=jid,
+            base_dir=base_a,
+            original_filepath=f"tr_{idx}.txt",
+            staged_filepath=staged,
+            file_hash=f"tr_hash_{idx:03d}",
+        )
+        trash_ids.append(jid)
+
+    write_calls = 0
+    per_item_read_calls = 0
+    tr_results = service.dismiss_quarantine_batch(
+        trash_ids, disposition="trash", trash_fn=lambda p: os.remove(p)
+    )
+    assert len(tr_results) == 200
+    assert all(r["status"] == "DISMISSED" for r in tr_results)
+    assert write_calls == 4
+    assert per_item_read_calls == 0
+
+
+def test_quarantine_batch_chunk_commit_failure_rolls_back_relocations_and_backups(
+    test_db_and_dir, monkeypatch
+):
+    """When a chunk DB commit fails, prior chunks stay committed and the failed chunk rolls back files and overwrite backups."""
+    db, tmp_dir = test_db_and_dir
+    service = QuarantineInterceptorService(db=db)
+    q_dir = os.path.join(tmp_dir, ".sortify_quarantine")
+    os.makedirs(q_dir, exist_ok=True)
+
+    # 60 items -> chunk 1 has 50 items, chunk 2 has 10 items
+    job_ids: list[str] = []
+    staged_paths: dict[str, str] = {}
+    dest_paths: dict[str, str] = {}
+    for idx in range(60):
+        staged = os.path.join(q_dir, f"rb_{idx}.txt")
+        with open(staged, "w", encoding="utf-8") as fh:
+            fh.write(f"new staged content {idx}\n")
+        dest = os.path.join(tmp_dir, f"rb_{idx}.txt")
+        if idx >= 50:
+            # Pre-existing destination file so overwrite creates a displaced backup
+            with open(dest, "w", encoding="utf-8") as fh:
+                fh.write(f"original displaced content {idx}\n")
+        jid = f"qjob_rb_{idx:03d}"
+        db.stage_quarantine_record(
+            job_id=jid,
+            base_dir=tmp_dir,
+            original_filepath=f"rb_{idx}.txt",
+            staged_filepath=staged,
+            file_hash=f"rb_hash_{idx:03d}",
+        )
+        job_ids.append(jid)
+        staged_paths[jid] = staged
+        dest_paths[jid] = dest
+
+    orig_execute_write = db.worker.execute_write
+    commit_attempt = 0
+
+    def fail_second_chunk(fn, *args, **kwargs):
+        nonlocal commit_attempt
+        commit_attempt += 1
+        if commit_attempt == 2:
+            raise RuntimeError("Simulated chunk 2 commit failure")
+        return orig_execute_write(fn, *args, **kwargs)
+
+    monkeypatch.setattr(db.worker, "execute_write", fail_second_chunk)
+
+    results = service.release_quarantine_batch(job_ids, conflict_policy="overwrite")
+    assert len(results) == 60
+    assert commit_attempt == 2
+
+    # Chunk 1 (0..49) remains committed and relocated
+    for idx in range(50):
+        jid = job_ids[idx]
+        assert results[idx]["status"] == "RELEASED"
+        assert os.path.exists(dest_paths[jid])
+        assert not os.path.exists(staged_paths[jid])
+        rec = db.get_quarantine_record(jid)
+        assert rec is not None and rec["status"] == "RELEASED"
+
+    # Chunk 2 (50..59) failed and rolled back both relocated files and displaced overwrite backups
+    for idx in range(50, 60):
+        jid = job_ids[idx]
+        assert results[idx]["status"] == "FAILED"
+        assert "Simulated chunk 2 commit failure" in results[idx]["error"]
+        assert os.path.exists(staged_paths[jid])
+        with open(staged_paths[jid], encoding="utf-8") as fh:
+            assert fh.read() == f"new staged content {idx}\n"
+        assert os.path.exists(dest_paths[jid])
+        with open(dest_paths[jid], encoding="utf-8") as fh:
+            assert fh.read() == f"original displaced content {idx}\n"
+        rec = db.get_quarantine_record(jid)
+        assert rec is not None and rec["status"] == "STAGED"
+
+    # Also verify dismiss_quarantine_batch(restore) rollback (overwrite backup + same-content staged copy preserved)
+    monkeypatch.setattr(db.worker, "execute_write", orig_execute_write)
+    dism_staged_ow = os.path.join(q_dir, "dism_ow.txt")
+    with open(dism_staged_ow, "w", encoding="utf-8") as fh:
+        fh.write("staged overwrite content\n")
+    dism_dest_ow = os.path.join(tmp_dir, "dism_ow.txt")
+    with open(dism_dest_ow, "w", encoding="utf-8") as fh:
+        fh.write("existing dest content\n")
+    db.stage_quarantine_record(
+        job_id="qjob_dism_ow",
+        base_dir=tmp_dir,
+        original_filepath="dism_ow.txt",
+        staged_filepath=dism_staged_ow,
+        file_hash="hash_dism_ow",
+    )
+
+    dism_staged_same = os.path.join(q_dir, "dism_same.txt")
+    dism_dest_same = os.path.join(tmp_dir, "dism_same.txt")
+    for p in (dism_staged_same, dism_dest_same):
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("identical content\n")
+    db.stage_quarantine_record(
+        job_id="qjob_dism_same",
+        base_dir=tmp_dir,
+        original_filepath="dism_same.txt",
+        staged_filepath=dism_staged_same,
+        file_hash="hash_dism_same",
+    )
+
+    def fail_always(fn, *args, **kwargs):
+        raise RuntimeError("Simulated dismiss commit failure")
+
+    monkeypatch.setattr(db.worker, "execute_write", fail_always)
+    dism_results = service.dismiss_quarantine_batch(
+        ["qjob_dism_ow", "qjob_dism_same"],
+        disposition="restore",
+        conflict_policy="overwrite",
+    )
+    assert all(r["status"] == "FAILED" for r in dism_results)
+    assert os.path.exists(dism_staged_ow)
+    with open(dism_dest_ow, encoding="utf-8") as fh:
+        assert fh.read() == "existing dest content\n"
+    # Same-content staged duplicate must NOT be deleted when commit fails
+    assert os.path.exists(dism_staged_same)
+    assert os.path.exists(dism_dest_same)
+
+
+def test_quarantine_batch_falls_back_when_db_methods_overridden(
+    test_db_and_dir, monkeypatch
+):
+    """Overridden get_quarantine_record / update_quarantine_status fall back to per-item calls."""
+    db, tmp_dir = test_db_and_dir
+    service = QuarantineInterceptorService(db=db)
+    job1 = stage_dummy_file(service, tmp_dir, "fb1.txt")
+    job2 = stage_dummy_file(service, tmp_dir, "fb2.txt")
+
+    read_calls: list[str] = []
+    update_calls: list[str] = []
+    orig_read = db.get_quarantine_record
+    orig_update = db.update_quarantine_status
+
+    def custom_read(job_id: str):
+        read_calls.append(job_id)
+        return orig_read(job_id)
+
+    def custom_update(job_id: str, *args, **kwargs):
+        update_calls.append(job_id)
+        return orig_update(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(db, "get_quarantine_record", custom_read)
+    monkeypatch.setattr(db, "update_quarantine_status", custom_update)
+
+    res = service.release_quarantine_batch([job1])
+    assert res[0]["status"] == "RELEASED"
+    assert read_calls == [job1]
+    assert update_calls == [job1]
+
+    read_calls.clear()
+    update_calls.clear()
+    res_dism = service.dismiss_quarantine_batch([job2], disposition="restore")
+    assert res_dism[0]["status"] == "DISMISSED"
+    assert read_calls == [job2]
+    assert update_calls == [job2]
