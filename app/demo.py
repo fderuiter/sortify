@@ -63,6 +63,60 @@ def ensure_demo_workspace(
     return target, []
 
 
+def activate_demo_starter_packs(
+    settings: Any,
+    target_dir: Path | str,
+) -> bool:
+    """Activate all built-in starter template packs scoped strictly to ``target_dir``.
+
+    Uses ``resolve_scoped_settings`` and a ``keep_existing`` conflict strategy so
+    global ``KEYWORD_RULES``, ``POLICIES``, and ``EXTENSION_CATEGORIES`` remain
+    untouched and custom user rules for the demo workspace are never overwritten.
+
+    Parameters
+    ----------
+    settings : Any
+        Active application configuration object supporting folder rule scoping.
+    target_dir : Path | str
+        Demo workspace directory path to scope the starter packs to.
+
+    Returns
+    -------
+    bool
+        ``True`` when folder-scoped starter packs were applied, ``False`` if
+        ``settings`` is ``None`` or does not support folder rule scoping.
+    """
+    if settings is None:
+        return False
+
+    from app.core.rule_scopes import ScopedSettingsView, resolve_scoped_settings
+    from app.core.rule_templates import (
+        BUILTIN_STARTER_TEMPLATES,
+        apply_starter_templates,
+    )
+
+    scoped_settings = resolve_scoped_settings(
+        settings,
+        target_dir,
+        fallback_to_global=True,
+    )
+    if not isinstance(scoped_settings, ScopedSettingsView):
+        return False
+
+    pack_ids = [pack.id for pack in BUILTIN_STARTER_TEMPLATES]
+    if not pack_ids:
+        return False
+
+    apply_starter_templates(
+        settings,
+        pack_ids,
+        folder=target_dir,
+        stage_disabled=False,
+        default_strategy="keep_existing",
+    )
+    return True
+
+
 def run_demo(
     settings: AppSettings,
     args: argparse.Namespace | None = None,
@@ -82,6 +136,7 @@ def run_demo(
 
     try:
         target_path, seeded_files = ensure_demo_workspace(DEMO_WORKSPACE_REL)
+        activate_demo_starter_packs(settings, target_path)
     except (OSError, ValueError) as exc:
         emit_cli_error(
             f"Error preparing demo workspace: {exc}",

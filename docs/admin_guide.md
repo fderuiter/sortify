@@ -457,7 +457,7 @@ Filesystem path to the primary rotating application log file (non-empty string; 
 
 ### `STOP_WORDS`
 - **Type**: `set[str]`
-- **Default**: 59 built-in entries (see `app/config.py`)
+- **Default**: 165 built-in entries (see `app/config.py`)
 
 Set of common noise and file-extension tokens excluded during TF-IDF keyword extraction and cluster folder naming.
 

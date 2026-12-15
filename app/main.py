@@ -596,13 +596,19 @@ def _maybe_provision_model_for_cli_consent(
     maybe_provision_model_for_cli_consent(args, settings)
 
 
-def _prompt_workspace_selection(args: argparse.Namespace) -> Path:
+def _prompt_workspace_selection(
+    args: argparse.Namespace,
+    settings: AppSettings | None = None,
+) -> Path:
     """Prompt user for target workspace selection when CLI arguments are absent.
 
     Parameters
     ----------
     args : argparse.Namespace
         Command-line arguments namespace.
+    settings : AppSettings | None, optional
+        Active application settings for activating workspace-scoped demo starter
+        packs when the Demo Workspace option is selected.
 
     Returns
     -------
@@ -646,9 +652,11 @@ def _prompt_workspace_selection(args: argparse.Namespace) -> Path:
             raise ValueError("Directory selection cancelled.")
 
         if choice in ("1", "demo"):
-            from app.demo import ensure_demo_workspace
+            from app.demo import activate_demo_starter_packs, ensure_demo_workspace
 
             target, _seeded = ensure_demo_workspace("sandbox/demo_workspace")
+            if settings is not None:
+                activate_demo_starter_packs(settings, target)
             return target
 
         if choice in ("2", "downloads"):
@@ -744,9 +752,11 @@ def resolve_preset_and_directory(
     if preset:
         preset_str = str(preset).lower()
         if preset_str == "demo":
-            from app.demo import ensure_demo_workspace
+            from app.demo import activate_demo_starter_packs, ensure_demo_workspace
 
             target, _seeded = ensure_demo_workspace("sandbox/demo_workspace")
+            if settings is not None:
+                activate_demo_starter_packs(settings, target)
             return target
         elif preset_str == "downloads":
             return (Path.home() / "Downloads").resolve()
@@ -786,7 +796,7 @@ def resolve_preset_and_directory(
     if not is_tty or is_non_interactive:
         raise ValueError("Either target directory or --preset must be specified.")
 
-    target = _prompt_workspace_selection(args)
+    target = _prompt_workspace_selection(args, settings=settings)
     args.directory = str(target)
     return target
 

@@ -2025,6 +2025,80 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 "match": cluster_terms or "none",
             }
 
+    MIN_RECURSIVE_SPLIT_DOCS: int = 6
+
+    @staticmethod
+    def _normalize_label_tokens(label: str) -> frozenset[str]:
+        """Return normalized lowercase token set for a cluster folder label."""
+        return frozenset(
+            tok for tok in re.split(r"[^a-z0-9]+", label.strip().lower()) if tok
+        )
+
+    @classmethod
+    def _dedup_nested_labels(
+        cls,
+        parent_label: str,
+        child_dict: dict,
+        *,
+        _ancestor_labels: frozenset[str] | None = None,
+        _ancestor_token_sets: frozenset[frozenset[str]] | None = None,
+    ) -> dict:
+        """Collapse child folders matching any ancestor label or reordered token set."""
+        if not isinstance(child_dict, dict):
+            return child_dict
+
+        def _deep_update(d: dict, u: dict) -> None:
+            for k, v in u.items():
+                if isinstance(v, dict) and k in d and isinstance(d[k], dict):
+                    _deep_update(d[k], v)
+                else:
+                    d[k] = v
+
+        norm_parent = parent_label.strip().lower()
+        parent_tokens = cls._normalize_label_tokens(parent_label)
+        ancestor_labels = (
+            _ancestor_labels
+            if _ancestor_labels is not None
+            else frozenset({norm_parent})
+        )
+        ancestor_token_sets = (
+            _ancestor_token_sets
+            if _ancestor_token_sets is not None
+            else (frozenset({parent_tokens}) if parent_tokens else frozenset())
+        )
+
+        deduped: dict = {}
+        for k, v in child_dict.items():
+            is_file_leaf = v is None or (
+                isinstance(v, dict) and v.get("__type__") == "file"
+            )
+            if not is_file_leaf and isinstance(v, dict):
+                norm_k = k.strip().lower()
+                tokens_k = cls._normalize_label_tokens(k)
+                is_duplicate = norm_k in ancestor_labels or (
+                    bool(tokens_k) and tokens_k in ancestor_token_sets
+                )
+                next_labels = ancestor_labels | {norm_k}
+                next_token_sets = (
+                    ancestor_token_sets | {tokens_k}
+                    if tokens_k
+                    else ancestor_token_sets
+                )
+                v = cls._dedup_nested_labels(
+                    k,
+                    v,
+                    _ancestor_labels=next_labels,
+                    _ancestor_token_sets=next_token_sets,
+                )
+                if is_duplicate:
+                    _deep_update(deduped, v)
+                    continue
+            if isinstance(v, dict) and k in deduped and isinstance(deduped[k], dict):
+                _deep_update(deduped[k], v)
+            else:
+                deduped[k] = v
+        return deduped
+
     def _cluster_recursive(
         self,
         filenames: list,
@@ -2039,7 +2113,8 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
 
         plan = {}
 
-        if depth >= self.max_depth or len(documents) < 3:
+        min_split_size = 3 if depth == 1 else self.MIN_RECURSIVE_SPLIT_DOCS
+        if depth >= self.max_depth or len(documents) < min_split_size:
             self._populate_cluster_leaf_nodes(plan, filenames, documents)
             return {"Miscellaneous": plan} if depth == 1 else plan
 
@@ -2185,31 +2260,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                         else:
                             d[k] = v
 
-                def _dedup_nested_labels(parent_label: str, child_dict: dict) -> dict:
-                    if not isinstance(child_dict, dict):
-                        return child_dict
-                    norm_parent = parent_label.strip().lower()
-                    deduped: dict = {}
-                    for k, v in child_dict.items():
-                        is_file_leaf = v is None or (
-                            isinstance(v, dict) and v.get("__type__") == "file"
-                        )
-                        if not is_file_leaf and isinstance(v, dict):
-                            v = _dedup_nested_labels(k, v)
-                            if k.strip().lower() == norm_parent:
-                                deep_update(deduped, v)
-                                continue
-                        if (
-                            isinstance(v, dict)
-                            and k in deduped
-                            and isinstance(deduped[k], dict)
-                        ):
-                            deep_update(deduped[k], v)
-                        else:
-                            deduped[k] = v
-                    return deduped
-
-                sub_plan = _dedup_nested_labels(folder_name, sub_plan)
+                sub_plan = self._dedup_nested_labels(folder_name, sub_plan)
 
                 if folder_name not in plan:
                     plan[folder_name] = sub_plan
