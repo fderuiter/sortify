@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve Smart AutoSorter AI Pro. This guide covers setting up a checkout, the checks every change has to pass, and how pull requests are reviewed.
+Thanks for helping improve Sortify. This guide covers setting up a checkout, the checks every change has to pass, and how pull requests are reviewed.
 
 ## Setup
 

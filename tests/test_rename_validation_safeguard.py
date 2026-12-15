@@ -165,3 +165,42 @@ def test_plan_verification_and_execution_succeeds_for_confirmed_valid_renames(te
     dest_file = Path(tmp_dir) / "meeting_notes_2026.docx"
     assert dest_file.exists()
     assert dest_file.read_text() == "meeting notes content"
+
+
+def test_sanitize_plan_disambiguated_key_without_target_filename_is_confirmed(
+    tmp_path: Path,
+) -> None:
+    """Disambiguating a colliding clean key without target_filename must mark it confirmed."""
+    from app.core.path_utils import _sanitize_plan_with_base
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "notes2.txt").write_text("from inbox", encoding="utf-8")
+    (tmp_path / "notes2.txt").write_text("from root", encoding="utf-8")
+
+    # First entry transforms 'inbox/notes2.txt' -> 'notes2.txt'; second entry has a
+    # clean key 'notes2.txt' without 'target_filename', which collides and is
+    # disambiguated to 'notes2_1.txt'.
+    raw_plan = {
+        "Tech": {
+            "inbox/notes2.txt": {
+                "__type__": "file",
+                "source_path": str(inbox / "notes2.txt"),
+            },
+            "notes2.txt": {
+                "__type__": "file",
+                "source_path": str(tmp_path / "notes2.txt"),
+            },
+        }
+    }
+
+    sanitized, _warnings = _sanitize_plan_with_base(raw_plan, base_dir=str(tmp_path))
+    tech_folder = sanitized["Tech"]
+    assert "notes2.txt" in tech_folder
+    assert "notes2_1.txt" in tech_folder
+    assert tech_folder["notes2_1.txt"].get("confirmed") is True
+
+    result = VerificationEngine.verify_plan_integrity(str(tmp_path), sanitized)
+    assert result["unconfirmed_renames"] == []
+    assert result["invalid_renames"] == []
+    assert result["success"] is True

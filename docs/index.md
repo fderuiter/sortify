@@ -1,6 +1,6 @@
-# Smart AutoSorter AI Pro
+# Sortify
 
-Smart AutoSorter AI Pro (package `smart-autosorter`, displayed as **Sortify AI Pro** in the terminal interface) is a local, offline-first document organizer. It scans a directory, extracts document text across common office and media formats, applies deterministic routing rules before content clustering, and moves files into a structured folder tree with full undo support.
+Sortify is a local, offline-first document organizer. It scans a directory, extracts document text across common office and media formats, applies deterministic routing rules before content clustering, and moves files into a structured folder tree with full undo support.
 
 ![Core Architecture Diagram](assets/diagrams/core_architecture.svg)
 
@@ -24,13 +24,15 @@ uv sync                 # core install (TF-IDF offline clustering)
 uv sync --extra ml      # optional: OCR, audio transcription, ONNX embeddings, local LLM naming
 ```
 
+**Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI.
+
 ### Terminal UI (TUI)
 
 Launch the full-screen terminal interface to browse directories, inspect and customize proposed folder trees, manage rules, and execute verified moves:
 
 ```bash
-uv run smart-autosorter
-uv run smart-autosorter --tui
+uv run sortify
+uv run sortify --tui
 ```
 
 Press `[Ctrl+B]` to choose a directory, `[Ctrl+S]` to scan and preview the plan, `[Ctrl+K]` to open the searchable Command Palette, `[Ctrl+E]` to execute verified moves, and `[?]` or `[F1]` to view shortcuts.
@@ -40,34 +42,34 @@ Press `[Ctrl+B]` to choose a directory, `[Ctrl+S]` to scan and preview the plan,
 Preview plans, run dry-run verifications, sort directories, or roll back the latest transaction directly from your shell:
 
 ```bash
-uv run smart-autosorter scan ~/Downloads            # print proposed folder tree without moving files
-uv run smart-autosorter sort ~/Downloads --dry-run  # run pre-flight verification without moving files
-uv run smart-autosorter sort ~/Downloads            # execute verified sort in place
-uv run smart-autosorter undo --latest               # roll back the most recent sort session
-uv run smart-autosorter --demo                      # run end-to-end demo on a generated sample corpus
-uv run smart-autosorter --help                      # list all subcommands and options
+uv run sortify scan ~/Downloads            # print proposed folder tree without moving files
+uv run sortify sort ~/Downloads --dry-run  # run pre-flight verification without moving files
+uv run sortify sort ~/Downloads            # execute verified sort in place
+uv run sortify undo --latest               # roll back the most recent sort session
+uv run sortify --demo                      # run end-to-end demo on a generated sample corpus
+uv run sortify --help                      # list all subcommands and options
 ```
 
 ## Documentation Guide
 
 ### User & Administrator Guides
 
-- [User Guide](user_guide.md) — First-run setup wizard, TUI workflows, CLI flags, rule management, imported rule migration, and undo history.
-- [Keyboard Shortcuts](keyboard_shortcuts.md) — Complete keybinding reference across the main TUI workspace and modal dialogs.
-- [Administrator Guide](admin_guide.md) — Layered configuration (`SORTIFY_` environment variables, `settings.json`, CLI flags), compliance policies, and enterprise deployment controls.
-- [Troubleshooting](troubleshooting.md) — Solutions for common setup, permission, model download, keyring, and recovery issues.
+- [User Guide](user_guide.md) - First-run setup wizard, TUI workflows, CLI flags, rule management, imported rule migration, and undo history.
+- [Keyboard Shortcuts](keyboard_shortcuts.md) - Complete keybinding reference across the main TUI workspace and modal dialogs.
+- [Administrator Guide](admin_guide.md) - Layered configuration (`SORTIFY_` environment variables, `settings.json`, CLI flags), compliance policies, and enterprise deployment controls.
+- [Troubleshooting](troubleshooting.md) - Solutions for common setup, permission, model download, keyring, and recovery issues.
 
 ### Interactive Tutorials & Runbooks
 
-- [Stateful ML Analyzer Clustering](tutorials/01_ml_analyzer_clustering.md) — Walkthrough of incremental TF-IDF / embedding ingestion and recursive clustering.
-- [Multi-Format Text Extraction](tutorials/02_multi_format_text_extraction.md) — How documents, spreadsheets, PDFs, images, and audio files are parsed into text chunks.
-- [Virtual Sorting Verification](tutorials/03_virtual_sorting_verification.md) — Pre-flight collision checks and dry-run simulation before physical moves.
-- [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md) — Operational recovery procedures for inspecting and reconciling move ledger states.
+- [Stateful ML Analyzer Clustering](tutorials/01_ml_analyzer_clustering.md) - Walkthrough of incremental TF-IDF / embedding ingestion and recursive clustering.
+- [Multi-Format Text Extraction](tutorials/02_multi_format_text_extraction.md) - How documents, spreadsheets, PDFs, images, and audio files are parsed into text chunks.
+- [Virtual Sorting Verification](tutorials/03_virtual_sorting_verification.md) - Pre-flight collision checks and dry-run simulation before physical moves.
+- [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md) - Operational recovery procedures for inspecting and reconciling move ledger states.
 
 ### Developer Reference
 
-- [Architecture & Internals](architecture.md) — End-to-end data flow, worker concurrency, state machines, and security boundaries.
-- [API Reference](api_reference.md) — Auto-generated Python module, class, and function reference.
-- [Contributor Guide](contributor.md) — Local development setup, test commands, and shared utility conventions.
-- [Core Developer Guide](core.md) & [UI Developer Guide](ui.md) — Deep dives into `app/core/` backend subsystems and `app/ui/` Textual components.
-- [Auto-Merge Policy](auto_merge_policy.md) & [Branch Protection Rules](branch_protection.md) — Repository risk tiers, CI gates, and merge governance.
+- [Architecture & Internals](architecture.md) - End-to-end data flow, worker concurrency, state machines, and security boundaries.
+- [API Reference](api_reference.md) - Auto-generated Python module, class, and function reference.
+- [Contributor Guide](contributor.md) - Local development setup, test commands, and shared utility conventions.
+- [Core Developer Guide](core.md) & [UI Developer Guide](ui.md) - Deep dives into `app/core/` backend subsystems and `app/ui/` Textual components.
+- [Auto-Merge Policy](auto_merge_policy.md) & [Branch Protection Rules](branch_protection.md) - Repository risk tiers, CI gates, and merge governance.

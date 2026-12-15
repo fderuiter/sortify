@@ -8,6 +8,7 @@ GitHub Alert counts across repository entry-point docs and top-level SVGs.
 from __future__ import annotations
 
 import argparse
+import html
 import re
 import sys
 from pathlib import Path
@@ -18,7 +19,21 @@ DEFAULT_MARKDOWN_TARGETS = [
     "README.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
+    "docs/index.md",
 ]
+
+# Retired product brand names that must not reappear in user-facing docs or SVGs.
+# Ordered longest-first so longer names match once rather than triggering duplicates.
+RETIRED_BRAND_NAMES: tuple[str, ...] = (
+    "Smart AutoSorter AI Pro API",
+    "Smart AutoSorter AI Pro",
+    "Sortify AI Pro",
+)
+
+RETIRED_BRAND_RE = re.compile(
+    "|".join(re.escape(name) for name in RETIRED_BRAND_NAMES),
+    re.IGNORECASE,
+)
 
 # Banned AI buzzwords (whole-word, case-insensitive).
 BANNED_WORDS = (
@@ -127,15 +142,27 @@ def collect_heading_slugs(markdown: str) -> set[str]:
 
 
 def lint_text_file(path: Path, is_readme: bool = False) -> list[str]:
-    """Check a Markdown or SVG file for typography, buzzword, and structure issues."""
+    """Check a Markdown or SVG file for typography, buzzword, brand drift, and structure issues."""
     errors: list[str] = []
-    rel = path.relative_to(REPO_ROOT).as_posix()
+    try:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        rel = path.as_posix()
     text = path.read_text(encoding="utf-8")
 
     for line_no, line in enumerate(text.splitlines(), start=1):
         for token, label in DASH_PATTERNS:
             if token in line:
                 errors.append(f"{rel}:{line_no}: forbidden {label}")
+        brand_line = (
+            html.unescape(line).replace("\u00a0", " ")
+            if path.suffix.lower() == ".svg"
+            else line
+        )
+        for match in RETIRED_BRAND_RE.finditer(brand_line):
+            errors.append(
+                f"{rel}:{line_no}: retired product name '{match.group(0)}' (use 'Sortify')"
+            )
 
     prose = strip_fenced_code(text) if path.suffix == ".md" else text
     word_re = re.compile(

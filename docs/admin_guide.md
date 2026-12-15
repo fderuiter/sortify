@@ -569,7 +569,7 @@ To resolve a blocked-save state, follow these recovery options:
 ## Maintenance Scripts and CLI Commands
 
 ### `app/main.py`
-Main command-line interface for Smart AutoSorter AI Pro.
+Main command-line interface for Sortify.
 
 #### Top-Level Usage
 ```text
@@ -585,7 +585,7 @@ usage: smart-autosorter [-h] [-q] [--no-color] [--demo] [--smoke-test]
                         {sort,scan,config,daemon,undo,drop,diagnostics,ledger,model,quarantine,rules}
                         ...
 
-Smart AutoSorter AI Pro: sort a folder of documents into topic
+Sortify: sort a folder of documents into topic
 folders, offline. Every move can be undone.
 
 positional arguments:

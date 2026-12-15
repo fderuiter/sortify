@@ -532,7 +532,7 @@ def _generate_admin_guide_impl():
         from app.main import build_parser
 
         main_parser = build_parser()
-        f.write("Main command-line interface for Smart AutoSorter AI Pro.\n\n")
+        f.write("Main command-line interface for Sortify.\n\n")
         f.write("#### Top-Level Usage\n```text\n")
         f.write(main_parser.format_help().replace("\r\n", "\n"))
         f.write("```\n\n")

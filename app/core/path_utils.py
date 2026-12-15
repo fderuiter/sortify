@@ -911,12 +911,9 @@ def _sanitize_plan_with_base(
                 is_explicit_overwrite = isinstance(file_content, dict) and bool(
                     file_content.get("overwrite") or file_content.get("allow_overwrite")
                 )
-                if (
-                    isinstance(file_content, dict)
-                    and "target_filename" in file_content
-                    and not is_explicit_overwrite
-                ):
-                    file_content["target_filename"] = safe_file_key
+                if isinstance(file_content, dict) and not is_explicit_overwrite:
+                    if "target_filename" in file_content:
+                        file_content["target_filename"] = safe_file_key
                     file_content["confirmed"] = True
 
             sanitized_plan[safe_file_key] = file_content

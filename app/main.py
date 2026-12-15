@@ -1,4 +1,4 @@
-"""Entry point for the Smart AutoSorter AI Pro application.
+"""Entry point for the Sortify application.
 
 This script imports and runs the main application GUI or CLI demo.
 """
@@ -2922,11 +2922,11 @@ class SortifyArgumentParser(argparse.ArgumentParser):
 
 
 def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentParser:
-    """Build and return the main command-line argument parser for Smart AutoSorter AI Pro."""
+    """Build and return the main command-line argument parser for Sortify."""
     parser = SortifyArgumentParser(
         prog=prog,
         description=(
-            "Smart AutoSorter AI Pro: sort a folder of documents into topic\n"
+            "Sortify: sort a folder of documents into topic\n"
             "folders, offline. Every move can be undone."
         ),
         epilog=_CLI_EXAMPLES,

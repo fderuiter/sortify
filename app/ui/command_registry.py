@@ -785,7 +785,7 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         id="quit",
         title="Quit Application",
         category="System",
-        description="Exit Smart AutoSorter AI Pro",
+        description="Exit Sortify",
         action_name="action_quit",
         bindings=(KeyBindingSpec("ctrl+q", "quit", "Quit", show=True),),
         cheat_sheet_section="Help & System",

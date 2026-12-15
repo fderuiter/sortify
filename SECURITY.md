@@ -2,7 +2,7 @@
 
 ## Security Posture
 
-Smart AutoSorter AI Pro runs locally. Text extraction, classification, clustering and file moves all happen on your machine, and extracted text and vectors are encrypted at rest (SQLCipher plus per-column encryption; see [PRIVACY.md](PRIVACY.md)).
+Sortify runs locally. Text extraction, classification, clustering and file moves all happen on your machine, and extracted text and vectors are encrypted at rest (SQLCipher plus per-column encryption; see [PRIVACY.md](PRIVACY.md)).
 
 ## Vulnerability Reporting
 
