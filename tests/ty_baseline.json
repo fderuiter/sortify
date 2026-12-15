@@ -5,7 +5,6 @@
       "missing-union-attribute": 2
     },
     "tests/test_active_rule_manager.py": {
-      "invalid-argument-type": 2,
       "missing-union-attribute": 4,
       "not-subscriptable": 1
     },

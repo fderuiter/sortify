@@ -8,7 +8,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import MappingProxyType
@@ -1032,7 +1032,7 @@ def _rule_attr(rule: Any, key: str, default: Any = None) -> Any:
 
 
 class _LazyFileAttributes:
-    """Per-evaluation lazy cache for os.stat, embedded header metadata, and lowercased text."""
+    """Per-evaluation lazy cache for os.stat, embedded header metadata, parsed path context, and lowercased text."""
 
     def __init__(self, disk_path: str | None) -> None:
         self.disk_path = disk_path
@@ -1042,6 +1042,31 @@ class _LazyFileAttributes:
         self._embedded_dt: datetime | None = None
         self._doc_text_source: str | None = None
         self._doc_text_lower: str | None = None
+        self._eval_ctx_fp: str | None = None
+        self._eval_ctx_doc: Any = None
+        self._eval_ctx_status: str | None = None
+        self._eval_ctx: _PolicyEvalContext | None = None
+
+    def get_eval_context(
+        self,
+        file_path: str,
+        doc_text: str,
+        status_match: str | None,
+    ) -> "_PolicyEvalContext":
+        """Lazily build and cache normalized path and pass-state context per file."""
+        if (
+            self._eval_ctx is not None
+            and self._eval_ctx_fp == file_path
+            and self._eval_ctx_doc is doc_text
+            and self._eval_ctx_status == status_match
+        ):
+            return self._eval_ctx
+        ctx = _create_eval_context(file_path, doc_text, status_match, attrs=self)
+        self._eval_ctx_fp = file_path
+        self._eval_ctx_doc = doc_text
+        self._eval_ctx_status = status_match
+        self._eval_ctx = ctx
+        return ctx
 
     def get_doc_text_lower(self, doc_text: str) -> str:
         """Lazily lowercase and cache ``doc_text`` keyed by object identity."""
@@ -1258,15 +1283,98 @@ class _PolicyEvalContext:
     """Normalized file path, text, and pass-state context for policy evaluation."""
 
     fp_str: str
+    fp_str_lower: str
     basename_raw: str
     fn_only: str
     ext_bare: str
+    ext_bare_lower: str
     path_norm: str
+    path_norm_lower: str
     full_path_norm: str
+    full_path_norm_lower: str
     doc_text_str: str
     get_doc_text_lower: Callable[[], str]
     is_static: bool
     has_extracted_text: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledConditionLeaf:
+    """Immutable pre-validated leaf condition clause for fast repeated evaluation."""
+
+    field: str
+    operator: str
+    value: str
+    negate: bool
+    case_sensitive: bool
+    compiled_regex: re.Pattern[str] | None
+    regex_ext_dot_prefix: bool
+    cmp_value: str
+    filename_glob_mode: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledConditionGroup:
+    """Immutable pre-validated nested condition group for fast repeated evaluation."""
+
+    match_mode: str
+    negate: bool
+    conditions: tuple["_CompiledConditionLeaf | _CompiledConditionGroup", ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledPolicyRule:
+    """Immutable pre-compiled policy rule for zero-recompilation batch evaluation."""
+
+    raw_rule: Any
+    enabled: bool
+    halting: bool
+    priority: int
+    type: str
+    expression: str
+    expr_lower: str
+    negate: bool
+    regex: bool
+    case_sensitive: bool
+    match_mode: str
+    effective_negate: bool
+    has_action: bool
+    action: str
+    target_path: str | None
+    parsed: _ParsedPolicyRule
+    has_conditions: bool
+    compiled_conditions: tuple[_CompiledConditionLeaf | _CompiledConditionGroup, ...]
+    compiled_regex: re.Pattern[str] | None
+    is_secret_rule: bool
+    inspects_content: bool
+    defers_static_compound: bool
+    pattern_mode: str
+    pattern_cmp: str
+    compile_error: ValueError | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledPolicySet:
+    """Immutable priority-ordered collection of compiled policy rules."""
+
+    rules: tuple[CompiledPolicyRule, ...]
+    is_sorted: bool = True
+
+    def __len__(self) -> int:
+        """Return the number of compiled rules in this policy set."""
+        return len(self.rules)
+
+    def __iter__(self) -> Iterator[CompiledPolicyRule]:
+        """Iterate over compiled rules in priority order."""
+        return iter(self.rules)
+
+    def __bool__(self) -> bool:
+        """Return True when this policy set contains at least one rule."""
+        return bool(self.rules)
+
+    def __getitem__(self, index: int) -> CompiledPolicyRule:
+        """Return the compiled rule at ``index``."""
+        return self.rules[index]
 
 
 @dataclass(frozen=True)
@@ -1320,17 +1428,20 @@ def _resolve_file_attributes(
     return _LazyFileAttributes(disk_path)
 
 
-def _build_eval_context(
+def _create_eval_context(
     file_path: str,
     doc_text: str,
     status_match: str | None,
     *,
     attrs: _LazyFileAttributes | None = None,
 ) -> _PolicyEvalContext:
-    """Normalize file paths, lazy lowercased text, and static-pass flags."""
+    """Construct a normalized file path, text, and pass-state context."""
     fp_str = str(file_path or "")
     clean_fp = fp_str.split("::", 1)[1] if "::" in fp_str else fp_str
     basename_raw = os.path.basename(clean_fp)
+    ext_bare = os.path.splitext(basename_raw)[1].lstrip(".")
+    path_norm = clean_fp.replace("\\", "/")
+    full_path_norm = fp_str.replace("\\", "/")
     doc_text_str = (
         doc_text if isinstance(doc_text, str) else (str(doc_text) if doc_text else "")
     )
@@ -1346,16 +1457,33 @@ def _build_eval_context(
 
     return _PolicyEvalContext(
         fp_str=fp_str,
+        fp_str_lower=fp_str.lower(),
         basename_raw=basename_raw,
         fn_only=basename_raw.lower(),
-        ext_bare=os.path.splitext(basename_raw)[1].lstrip("."),
-        path_norm=clean_fp.replace("\\", "/"),
-        full_path_norm=fp_str.replace("\\", "/"),
+        ext_bare=ext_bare,
+        ext_bare_lower=ext_bare.lower(),
+        path_norm=path_norm,
+        path_norm_lower=path_norm.lower(),
+        full_path_norm=full_path_norm,
+        full_path_norm_lower=full_path_norm.lower(),
         doc_text_str=doc_text_str,
         get_doc_text_lower=_get_doc_text_lower,
         is_static=PolicyEngine.is_static_status(status_match),
         has_extracted_text=not bool(status_match),
     )
+
+
+def _build_eval_context(
+    file_path: str,
+    doc_text: str,
+    status_match: str | None,
+    *,
+    attrs: _LazyFileAttributes | None = None,
+) -> _PolicyEvalContext:
+    """Normalize file paths, lazy lowercased text, and static-pass flags."""
+    if attrs is not None:
+        return attrs.get_eval_context(file_path, doc_text, status_match)
+    return _create_eval_context(file_path, doc_text, status_match, attrs=None)
 
 
 def _combine_match_results(results: Iterable[bool], match_mode: str) -> bool:
@@ -1721,6 +1849,427 @@ def _describe_simple_rule_trace(
     )
 
 
+def _classify_pattern_expression(
+    raw_expression: str,
+    *,
+    case_sensitive: bool,
+) -> tuple[str, str]:
+    """Pre-classify a filename pattern expression into ``(mode, comparison_value)``."""
+    expr_clean = str(raw_expression).strip()
+    if not expr_clean:
+        return "empty", ""
+    expr_cmp = expr_clean if case_sensitive else expr_clean.lower()
+    if _has_glob_wildcard(expr_cmp):
+        return "glob", expr_cmp
+    if _is_extension_mask(expr_cmp):
+        return "ext_mask", expr_cmp
+    return "substring", expr_cmp
+
+
+def _compile_condition_nodes(
+    nodes: Sequence[Mapping[str, Any]],
+    *,
+    default_case_sensitive: bool,
+    under_negation: bool,
+) -> tuple[tuple[_CompiledConditionLeaf | _CompiledConditionGroup, ...], bool, bool]:
+    """Compile validated condition nodes while computing content-inspection and static-defer flags."""
+    compiled: list[_CompiledConditionLeaf | _CompiledConditionGroup] = []
+    inspects_content = False
+    defers_static = False
+
+    for node in nodes:
+        sub = node.get("conditions")
+        if isinstance(sub, (list, tuple)):
+            grp_mode_raw = str(node.get("match_mode", "all") or "all").strip().lower()
+            grp_mode = grp_mode_raw if grp_mode_raw in VALID_MATCH_MODES else "all"
+            grp_negate = bool(node.get("negate", False))
+            child_under_neg = under_negation or grp_negate or grp_mode == "none"
+            child_nodes, child_inspects, child_defers = _compile_condition_nodes(
+                sub,
+                default_case_sensitive=default_case_sensitive,
+                under_negation=child_under_neg,
+            )
+            inspects_content = inspects_content or child_inspects
+            defers_static = defers_static or child_defers
+            compiled.append(
+                _CompiledConditionGroup(
+                    match_mode=grp_mode,
+                    negate=grp_negate,
+                    conditions=child_nodes,
+                )
+            )
+            continue
+
+        fld = str(node.get("field", "name")).strip().lower()
+        op = str(node.get("operator", "contains")).strip().lower()
+        val = str(node.get("value", ""))
+        clause_negate = bool(node.get("negate", False))
+        eff_case = (
+            bool(node["case_sensitive"])
+            if "case_sensitive" in node and node["case_sensitive"] is not None
+            else default_case_sensitive
+        )
+        if fld in ("content", "any_text"):
+            inspects_content = True
+            if under_negation or clause_negate:
+                defers_static = True
+
+        compiled_regex: re.Pattern[str] | None = None
+        regex_ext_dot_prefix = False
+        cmp_value = val
+        filename_glob_mode = ""
+
+        if op == "regex":
+            compiled_regex = validate_safe_regex(val, case_sensitive=eff_case)
+            regex_ext_dot_prefix = fld == "extension" and val.startswith(r"\.")
+        elif op == "metadata":
+            cmp_value = val
+        elif fld == "extension":
+            val_ext = val.strip()
+            if op == "glob":
+                pat = (
+                    val_ext.lstrip(".") if not val_ext.startswith("*.") else val_ext[2:]
+                )
+                cmp_value = pat if eff_case else pat.lower()
+            else:
+                stripped = val_ext.lstrip(".")
+                cmp_value = stripped if eff_case else stripped.lower()
+        elif op == "glob":
+            filename_glob_mode, cmp_value = _classify_pattern_expression(
+                val, case_sensitive=eff_case
+            )
+        else:
+            cmp_value = val if eff_case else val.lower()
+
+        compiled.append(
+            _CompiledConditionLeaf(
+                field=fld,
+                operator=op,
+                value=val,
+                negate=clause_negate,
+                case_sensitive=eff_case,
+                compiled_regex=compiled_regex,
+                regex_ext_dot_prefix=regex_ext_dot_prefix,
+                cmp_value=cmp_value,
+                filename_glob_mode=filename_glob_mode,
+            )
+        )
+
+    return tuple(compiled), inspects_content, defers_static
+
+
+def _resolve_candidate_text(
+    candidate: str,
+    candidate_lower: str | Callable[[], str],
+    *,
+    case_sensitive: bool,
+) -> str:
+    """Return candidate or its pre-computed/lazy lowercase form."""
+    if case_sensitive:
+        return candidate
+    if isinstance(candidate_lower, str):
+        return candidate_lower
+    return candidate_lower()
+
+
+def _match_compiled_text(
+    leaf: _CompiledConditionLeaf,
+    candidate: str,
+    candidate_lower: str | Callable[[], str],
+    *,
+    is_filename: bool = False,
+) -> bool:
+    """Evaluate a compiled text leaf against a candidate string."""
+    op = leaf.operator
+    if op == "regex":
+        return leaf.compiled_regex is not None and bool(
+            leaf.compiled_regex.search(candidate)
+        )
+    if op == "glob":
+        if is_filename:
+            if not candidate or leaf.filename_glob_mode == "empty":
+                return False
+            target = _resolve_candidate_text(
+                candidate, candidate_lower, case_sensitive=leaf.case_sensitive
+            )
+            if leaf.filename_glob_mode == "glob":
+                return fnmatch.fnmatchcase(target, leaf.cmp_value)
+            if leaf.filename_glob_mode == "ext_mask":
+                return fnmatch.fnmatchcase(target, f"*{leaf.cmp_value}")
+            return leaf.cmp_value in target
+        if not leaf.cmp_value:
+            return False
+        lhs = _resolve_candidate_text(
+            candidate, candidate_lower, case_sensitive=leaf.case_sensitive
+        )
+        return fnmatch.fnmatchcase(lhs, leaf.cmp_value)
+
+    rhs = leaf.cmp_value
+    if not rhs:
+        return False
+    lhs = _resolve_candidate_text(
+        candidate, candidate_lower, case_sensitive=leaf.case_sensitive
+    )
+    if op == "equals":
+        return lhs == rhs
+    if op == "starts_with":
+        return lhs.startswith(rhs)
+    if op == "ends_with":
+        return lhs.endswith(rhs)
+    return rhs in lhs
+
+
+def _match_compiled_extension(
+    leaf: _CompiledConditionLeaf,
+    ctx: _PolicyEvalContext,
+) -> bool:
+    """Evaluate a compiled extension leaf against the file's bare extension."""
+    ext_bare = ctx.ext_bare
+    if not ext_bare:
+        return False
+    op = leaf.operator
+    if op == "regex":
+        compiled = leaf.compiled_regex
+        if compiled is None:
+            return False
+        if leaf.regex_ext_dot_prefix and not ext_bare.startswith("."):
+            return bool(compiled.search(f".{ext_bare}") or compiled.search(ext_bare))
+        return bool(compiled.search(ext_bare))
+    lhs = ext_bare if leaf.case_sensitive else ctx.ext_bare_lower
+    rhs = leaf.cmp_value
+    if op == "glob":
+        return bool(lhs) and fnmatch.fnmatchcase(lhs, rhs)
+    if op == "equals":
+        return lhs == rhs
+    if op == "contains":
+        return bool(rhs) and rhs in lhs
+    if op == "starts_with":
+        return bool(rhs) and lhs.startswith(rhs)
+    return bool(rhs) and lhs.endswith(rhs)
+
+
+def _match_compiled_leaf(
+    leaf: _CompiledConditionLeaf,
+    ctx: _PolicyEvalContext,
+    *,
+    attrs: Callable[[], _LazyFileAttributes],
+    now: datetime | None = None,
+) -> bool:
+    """Evaluate a single pre-compiled leaf condition clause."""
+    fld = leaf.field
+    if fld == "name":
+        raw_matched = _match_compiled_text(
+            leaf, ctx.basename_raw, ctx.fn_only, is_filename=True
+        )
+    elif fld == "extension":
+        raw_matched = _match_compiled_extension(leaf, ctx)
+    elif fld == "content":
+        raw_matched = ctx.has_extracted_text and _match_compiled_text(
+            leaf, ctx.doc_text_str, ctx.get_doc_text_lower
+        )
+    elif fld == "path":
+        raw_matched = _match_compiled_text(
+            leaf, ctx.path_norm, ctx.path_norm_lower
+        ) or (
+            ctx.full_path_norm != ctx.path_norm
+            and _match_compiled_text(leaf, ctx.full_path_norm, ctx.full_path_norm_lower)
+        )
+    elif fld == "any_text":
+        raw_matched = (
+            _match_compiled_text(leaf, ctx.basename_raw, ctx.fn_only, is_filename=True)
+            or _match_compiled_text(leaf, ctx.path_norm, ctx.path_norm_lower)
+            or (
+                ctx.has_extracted_text
+                and _match_compiled_text(leaf, ctx.doc_text_str, ctx.get_doc_text_lower)
+            )
+        )
+    elif fld in METADATA_POLICY_TYPES:
+        raw_matched = PolicyEngine._match_metadata_rule(
+            fld, leaf.value, attrs(), now=now
+        )
+    else:
+        raw_matched = False
+
+    return (not raw_matched) if leaf.negate else raw_matched
+
+
+def _evaluate_compiled_condition_node(
+    node: _CompiledConditionLeaf | _CompiledConditionGroup,
+    ctx: _PolicyEvalContext,
+    *,
+    attrs: Callable[[], _LazyFileAttributes],
+    now: datetime | None = None,
+) -> bool:
+    """Evaluate a compiled leaf clause or nested group with short-circuiting."""
+    if isinstance(node, _CompiledConditionGroup):
+        res = _evaluate_compiled_condition_list(
+            node.conditions,
+            match_mode=node.match_mode,
+            ctx=ctx,
+            attrs=attrs,
+            now=now,
+        )
+        return (not res) if node.negate else res
+    return _match_compiled_leaf(node, ctx, attrs=attrs, now=now)
+
+
+def _evaluate_compiled_condition_list(
+    conditions: tuple[_CompiledConditionLeaf | _CompiledConditionGroup, ...],
+    *,
+    match_mode: str,
+    ctx: _PolicyEvalContext,
+    attrs: Callable[[], _LazyFileAttributes],
+    now: datetime | None = None,
+) -> bool:
+    """Combine compiled condition node outcomes with short-circuiting."""
+    results = (
+        _evaluate_compiled_condition_node(item, ctx, attrs=attrs, now=now)
+        for item in conditions
+    )
+    return _combine_match_results(results, match_mode)
+
+
+def _match_compiled_simple_rule(
+    rule: CompiledPolicyRule,
+    ctx: _PolicyEvalContext,
+) -> bool:
+    """Evaluate a compiled non-compound, non-metadata, non-secret policy rule."""
+    rule_type = rule.type
+    raw_expression = rule.expression
+    if rule_type == "duplicate":
+        return (
+            True
+            if not raw_expression or raw_expression == "*"
+            else PolicyEngine._match_simple_text(
+                raw_expression,
+                rule.expr_lower,
+                ctx.basename_raw,
+                ctx.fn_only,
+                ctx.doc_text_str,
+                ctx.get_doc_text_lower,
+                compiled_regex=rule.compiled_regex,
+                case_sensitive=rule.case_sensitive,
+                has_extracted_text=ctx.has_extracted_text,
+                allow_glob=True,
+            )
+        )
+    if rule_type in ("unarchive", "keyword", "action", "compliance", ""):
+        return (
+            PolicyEngine._match_simple_text(
+                raw_expression,
+                rule.expr_lower,
+                ctx.basename_raw,
+                ctx.fn_only,
+                ctx.doc_text_str,
+                ctx.get_doc_text_lower,
+                compiled_regex=rule.compiled_regex,
+                case_sensitive=rule.case_sensitive,
+                has_extracted_text=ctx.has_extracted_text,
+                allow_glob=(rule_type == "unarchive"),
+            )
+            if raw_expression
+            else rule.has_action
+        )
+    if rule_type == "pattern":
+        if not ctx.basename_raw or rule.pattern_mode == "empty":
+            return False
+        if rule.compiled_regex is not None:
+            return bool(rule.compiled_regex.search(ctx.basename_raw))
+        target_fn = ctx.basename_raw if rule.case_sensitive else ctx.fn_only
+        if rule.pattern_mode == "glob":
+            return fnmatch.fnmatchcase(target_fn, rule.pattern_cmp)
+        if rule.pattern_mode == "ext_mask":
+            return fnmatch.fnmatchcase(target_fn, f"*{rule.pattern_cmp}")
+        return rule.pattern_cmp in target_fn
+    if rule_type == "override":
+        if not raw_expression:
+            return rule.has_action
+        if rule.compiled_regex is not None:
+            return bool(
+                rule.compiled_regex.search(ctx.basename_raw)
+                or rule.compiled_regex.search(ctx.path_norm)
+                or rule.compiled_regex.search(ctx.full_path_norm)
+            )
+        if rule.case_sensitive:
+            return (
+                raw_expression in ctx.basename_raw
+                or raw_expression in ctx.fp_str
+                or raw_expression in ctx.path_norm
+            )
+        needle = rule.expr_lower
+        return (
+            needle in ctx.fn_only
+            or needle in ctx.fp_str_lower
+            or needle in ctx.path_norm_lower
+        )
+    return False
+
+
+def _match_compiled_policy(
+    rule: CompiledPolicyRule,
+    file_path: str,
+    doc_text: str,
+    status_match: str | None,
+    *,
+    abs_file_path: str | None = None,
+    now: datetime | None = None,
+    _attrs: _LazyFileAttributes | None = None,
+    is_duplicate: bool = False,
+) -> bool:
+    """Evaluate a pre-compiled policy rule against a file with per-file context reuse."""
+    if rule.type in METADATA_POLICY_TYPES and not rule.has_conditions:
+        attrs = _resolve_file_attributes(file_path, abs_file_path, _attrs)
+        meta_matched = PolicyEngine._match_metadata_rule(
+            rule.type, rule.expression, attrs, now=now
+        )
+        return (not meta_matched) if rule.effective_negate else meta_matched
+
+    ctx = _build_eval_context(file_path, doc_text, status_match, attrs=_attrs)
+
+    if rule.type == "duplicate" and not is_duplicate:
+        return False
+
+    if rule.compile_error is not None:
+        raise rule.compile_error
+
+    if rule.has_conditions:
+        if not ctx.has_extracted_text and rule.defers_static_compound:
+            return False
+
+        lazy_attrs: _LazyFileAttributes | None = _attrs
+
+        def _get_lazy_attrs() -> _LazyFileAttributes:
+            nonlocal lazy_attrs
+            if lazy_attrs is None:
+                lazy_attrs = _resolve_file_attributes(file_path, abs_file_path, None)
+            return lazy_attrs
+
+        tree_matched = _evaluate_compiled_condition_list(
+            rule.compiled_conditions,
+            match_mode=rule.match_mode,
+            ctx=ctx,
+            attrs=_get_lazy_attrs,
+            now=now,
+        )
+        return (not tree_matched) if rule.negate else tree_matched
+
+    if rule.is_secret_rule:
+        if ctx.is_static and rule.effective_negate:
+            return False
+        sec_match = _match_secret_rule(ctx)
+        return (not sec_match) if rule.effective_negate else sec_match
+
+    if (
+        ctx.is_static
+        and rule.effective_negate
+        and rule.type in _STATIC_DEFER_SIMPLE_RULE_TYPES
+    ):
+        return False
+
+    matched = _match_compiled_simple_rule(rule, ctx)
+    return (not matched) if rule.effective_negate else matched
+
+
 class PolicyEngine:
     """Standalone evaluation engine for enforcing compliance overrides on folder locks and lifecycle policy actions."""
 
@@ -1802,8 +2351,165 @@ class PolicyEngine:
         return _has_glob_wildcard(expression) or _is_extension_mask(expression)
 
     @classmethod
+    def compile_rule(cls, rule: Any) -> CompiledPolicyRule:
+        """Compile a single raw policy dict or model into an immutable ``CompiledPolicyRule``."""
+        if isinstance(rule, CompiledPolicyRule):
+            return rule
+
+        parsed = _parse_policy_rule(rule)
+        enabled = bool(_rule_attr(rule, "enabled", True))
+        halting = bool(_rule_attr(rule, "halting", False))
+        raw_priority = _rule_attr(rule, "priority", 0)
+        try:
+            priority = int(raw_priority or 0)
+        except (TypeError, ValueError):
+            priority = 0
+
+        action = str(_rule_attr(rule, "action", "") or "").strip().lower()
+        raw_target = _rule_attr(rule, "target_path", "")
+        target_path = str(raw_target) if raw_target else None
+        raw_expr_stripped = parsed.raw_expression.strip()
+        expr_stripped_lower = raw_expr_stripped.lower()
+        top_neg = parsed.negate or parsed.match_mode == "none"
+
+        compiled_conditions: tuple[
+            _CompiledConditionLeaf | _CompiledConditionGroup, ...
+        ] = ()
+        compiled_regex: re.Pattern[str] | None = None
+        conds_inspect_content = False
+        defers_static_compound = False
+        compile_error: ValueError | None = None
+
+        if parsed.has_conditions:
+            try:
+                normalized_conditions = validate_policy_conditions(
+                    parsed.raw_conditions
+                )
+                (
+                    compiled_conditions,
+                    conds_inspect_content,
+                    defers_static_compound,
+                ) = _compile_condition_nodes(
+                    normalized_conditions,
+                    default_case_sensitive=parsed.case_sensitive,
+                    under_negation=top_neg,
+                )
+            except ValueError as exc:
+                if enabled:
+                    raise
+                compile_error = exc
+        elif parsed.is_regex and parsed.raw_expression:
+            try:
+                compiled_regex = validate_safe_regex(
+                    parsed.raw_expression, case_sensitive=parsed.case_sensitive
+                )
+            except ValueError as exc:
+                if enabled:
+                    raise
+                compile_error = exc
+
+        if not enabled or (
+            parsed.rule_type in METADATA_POLICY_TYPES and not parsed.has_conditions
+        ):
+            inspects_content = False
+        elif (
+            parsed.rule_type in ("compliance", "secret", "credential")
+            or (
+                action in ("quarantine", "redact")
+                and parsed.rule_type not in METADATA_POLICY_TYPES
+            )
+            or expr_stripped_lower in ("secret", "credential")
+        ):
+            inspects_content = True
+        elif parsed.has_conditions:
+            inspects_content = conds_inspect_content
+        elif (
+            top_neg
+            and parsed.rule_type
+            in (
+                "keyword",
+                "action",
+                "compliance",
+                "unarchive",
+                "duplicate",
+                "",
+            )
+        ) or parsed.rule_type == "keyword":
+            inspects_content = True
+        elif parsed.rule_type in ("action", ""):
+            inspects_content = parsed.is_regex or bool(raw_expr_stripped)
+        elif parsed.rule_type == "unarchive":
+            inspects_content = parsed.is_regex or (
+                bool(raw_expr_stripped)
+                and not cls._is_static_filename_glob(raw_expr_stripped)
+            )
+        elif parsed.rule_type == "duplicate":
+            inspects_content = parsed.is_regex or (
+                bool(raw_expr_stripped)
+                and raw_expr_stripped != "*"
+                and not cls._is_static_filename_glob(raw_expr_stripped)
+            )
+        else:
+            inspects_content = False
+
+        pattern_mode, pattern_cmp = _classify_pattern_expression(
+            parsed.raw_expression, case_sensitive=parsed.case_sensitive
+        )
+
+        return CompiledPolicyRule(
+            raw_rule=rule,
+            enabled=enabled,
+            halting=halting,
+            priority=priority,
+            type=parsed.rule_type,
+            expression=parsed.raw_expression,
+            expr_lower=parsed.expr_lower,
+            negate=parsed.negate,
+            regex=parsed.is_regex,
+            case_sensitive=parsed.case_sensitive,
+            match_mode=parsed.match_mode,
+            effective_negate=parsed.effective_negate,
+            has_action=parsed.has_action,
+            action=action,
+            target_path=target_path,
+            parsed=parsed,
+            has_conditions=parsed.has_conditions,
+            compiled_conditions=compiled_conditions,
+            compiled_regex=compiled_regex,
+            is_secret_rule=_is_secret_rule(parsed),
+            inspects_content=inspects_content,
+            defers_static_compound=defers_static_compound,
+            pattern_mode=pattern_mode,
+            pattern_cmp=pattern_cmp,
+            compile_error=compile_error,
+        )
+
+    @classmethod
+    def compile_policies(
+        cls,
+        policies: Sequence[Any] | CompiledPolicySet | None,
+        *,
+        is_sorted: bool = False,
+    ) -> CompiledPolicySet:
+        """Compile a sequence of policy rules into an immutable priority-ordered ``CompiledPolicySet``."""
+        if isinstance(policies, CompiledPolicySet):
+            if policies.is_sorted or is_sorted:
+                return policies
+            ordered_rules = tuple(
+                sorted(policies.rules, key=lambda r: r.priority, reverse=True)
+            )
+            return CompiledPolicySet(rules=ordered_rules, is_sorted=True)
+        if not policies:
+            return CompiledPolicySet(rules=(), is_sorted=True)
+        ordered = policies if is_sorted else cls.sort_policies(list(policies))
+        compiled_rules = tuple(cls.compile_rule(rule) for rule in ordered)
+        return CompiledPolicySet(rules=compiled_rules, is_sorted=True)
+
+    @classmethod
     def rule_inspects_content(cls, rule: Any) -> bool:
         """Return True if an active policy rule inspects extracted text or enforces content compliance."""
+        if isinstance(rule, CompiledPolicyRule):
+            return rule.inspects_content
         if not (
             isinstance(rule, dict) or hasattr(rule, "get") or hasattr(rule, "type")
         ):
@@ -2123,7 +2829,7 @@ class PolicyEngine:
 
     @staticmethod
     def match_policy(
-        rule: dict,
+        rule: dict | CompiledPolicyRule,
         file_path: str,
         doc_text: str,
         status_match: str | None,
@@ -2134,6 +2840,18 @@ class PolicyEngine:
         is_duplicate: bool = False,
     ) -> bool:
         """Evaluate a single compliance or routing policy rule against a file."""
+        if isinstance(rule, CompiledPolicyRule):
+            return _match_compiled_policy(
+                rule,
+                file_path,
+                doc_text,
+                status_match,
+                abs_file_path=abs_file_path,
+                now=now,
+                _attrs=_attrs,
+                is_duplicate=is_duplicate,
+            )
+
         parsed = _parse_policy_rule(rule)
 
         if parsed.rule_type in METADATA_POLICY_TYPES and not parsed.has_conditions:
@@ -2366,7 +3084,7 @@ class PolicyEngine:
     @classmethod
     def explain_policy(
         cls,
-        rule: dict,
+        rule: dict | CompiledPolicyRule,
         file_path: str,
         doc_text: str,
         status_match: str | None,
@@ -2383,7 +3101,8 @@ class PolicyEngine:
         ``MAX_CONDITION_CLAUSES = 32``), while scrubbing secret tokens and user
         home directory paths from observed values.
         """
-        parsed = _parse_policy_rule(rule)
+        raw_rule = rule.raw_rule if isinstance(rule, CompiledPolicyRule) else rule
+        parsed = _parse_policy_rule(raw_rule)
 
         # 1. Metadata-based policy rule (size, age, modified_date, created_date, exif_date)
         if parsed.rule_type in METADATA_POLICY_TYPES and not parsed.has_conditions:
@@ -2587,10 +3306,20 @@ class PolicyEngine:
         )
 
     @staticmethod
-    def sort_policies(policies: list[dict] | None) -> list[dict]:
+    def sort_policies(
+        policies: Sequence[Any] | CompiledPolicySet | None,
+    ) -> list[Any]:
         """Sort policy rule list by priority descending."""
         if not policies:
             return []
+        if isinstance(policies, CompiledPolicySet):
+            if policies.is_sorted:
+                return list(policies.rules)
+            return sorted(
+                policies.rules,
+                key=lambda x: x.priority,
+                reverse=True,
+            )
         return sorted(
             policies,
             key=lambda x: (
@@ -2607,7 +3336,7 @@ class PolicyEngine:
         file_path: str,
         doc_text: str,
         status_match: str | None,
-        policies: list[dict],
+        policies: Sequence[Any] | CompiledPolicySet,
         return_halting: bool = False,
         is_sorted: bool = False,
         abs_file_path: str | None = None,
@@ -2618,7 +3347,14 @@ class PolicyEngine:
         """Find the highest priority matching compliance or routing policy rule for a file."""
         if not policies:
             return (None, False) if return_halting else None
-        if is_sorted:
+        sorted_policies: Sequence[Any]
+        if isinstance(policies, CompiledPolicySet):
+            sorted_policies = (
+                policies.rules
+                if (policies.is_sorted or is_sorted)
+                else sorted(policies.rules, key=lambda r: r.priority, reverse=True)
+            )
+        elif is_sorted:
             sorted_policies = policies
         else:
             sorted_policies = cls.sort_policies(policies)
@@ -2626,10 +3362,33 @@ class PolicyEngine:
         disk_path = abs_file_path or (file_path or None)
         attrs = _LazyFileAttributes(disk_path)
 
-        matched_policy = None
+        matched_policy: Any = None
         halt_evaluation = False
         is_static = cls.is_static_status(status_match)
         for rule in sorted_policies:
+            if isinstance(rule, CompiledPolicyRule):
+                if not rule.enabled:
+                    continue
+                if _match_compiled_policy(
+                    rule,
+                    file_path,
+                    doc_text,
+                    status_match,
+                    abs_file_path=disk_path,
+                    now=now,
+                    _attrs=attrs,
+                    is_duplicate=is_duplicate,
+                ):
+                    matched_policy = rule
+                    break
+                if rule.halting:
+                    halt_evaluation = True
+                    break
+                if is_static and rule.inspects_content:
+                    halt_evaluation = True
+                    break
+                continue
+
             is_enabled = _rule_attr(rule, "enabled", True)
             if not is_enabled:
                 continue
@@ -2660,10 +3419,15 @@ class PolicyEngine:
 
         matched_result = None
         if matched_policy:
+            raw_source = (
+                matched_policy.raw_rule
+                if isinstance(matched_policy, CompiledPolicyRule)
+                else matched_policy
+            )
             raw_data = (
-                dict(matched_policy)
-                if isinstance(matched_policy, dict)
-                else matched_policy.model_dump()
+                dict(raw_source)
+                if isinstance(raw_source, dict)
+                else raw_source.model_dump()
             )
             raw_data["halt_evaluation"] = halt_evaluation
             if "rename_pattern" not in raw_data or raw_data["rename_pattern"] is None:

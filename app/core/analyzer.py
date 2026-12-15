@@ -1463,18 +1463,19 @@ class IncrementalAnalyzer:
                 resolve_disk_file_date,
             )
             from app.core.policy_engine import (
+                CompiledPolicySet,
                 PolicyEngine,
                 PolicyEvaluationResult,
             )
             from app.core.rule_scopes import resolve_scoped_settings
 
             scope_rule_cache: dict[
-                str, tuple[Any, list[Any], list[Any], list[Any]]
+                str, tuple[Any, list[Any], CompiledPolicySet, CompiledPolicySet]
             ] = {}
 
             def _get_root_scope_rules(
                 root_dir: str,
-            ) -> tuple[Any, list[Any], list[Any], list[Any]]:
+            ) -> tuple[Any, list[Any], CompiledPolicySet, CompiledPolicySet]:
                 cache_key = root_dir or ""
                 cached_rules = scope_rule_cache.get(cache_key)
                 if cached_rules is not None:
@@ -1489,7 +1490,18 @@ class IncrementalAnalyzer:
                 sorted_pols, pre_pols, post_pols = _sort_and_partition_policies(
                     scoped_cfg
                 )
-                bundle = (scoped_cfg, sorted_pols, pre_pols, post_pols)
+                compiled_pre_pols = PolicyEngine.compile_policies(
+                    pre_pols, is_sorted=True
+                )
+                compiled_post_pols = PolicyEngine.compile_policies(
+                    post_pols, is_sorted=True
+                )
+                bundle = (
+                    scoped_cfg,
+                    sorted_pols,
+                    compiled_pre_pols,
+                    compiled_post_pols,
+                )
                 scope_rule_cache[cache_key] = bundle
                 return bundle
 
