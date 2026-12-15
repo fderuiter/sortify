@@ -719,6 +719,18 @@ def test_mkdocs_strict_build_generates_index_logo_links_and_sitemap(tmp_path):
     assert "Sortify" in index_html
     assert "assets/diagrams/core_architecture.svg" in index_html
 
+    # Verify Material theme features: repository source link, top navigation tabs,
+    # code copy configuration, edit action link, and light/dark palette toggle.
+    assert 'class="md-source"' in index_html
+    assert 'href="https://github.com/fderuiter/sortify"' in index_html
+    assert 'class="md-tabs"' in index_html
+    assert '"content.code.copy"' in index_html
+    assert '"clipboard.copy"' in index_html
+    assert 'data-md-component="palette"' in index_html
+    assert 'data-md-color-scheme="default"' in index_html
+    assert 'data-md-color-scheme="slate"' in index_html
+    assert "https://github.com/fderuiter/sortify/edit/main/docs/index.md" in index_html
+
 
 def test_main_no_build_flag():
     """Verify that --no-build skips running subprocess.run for mkdocs build."""

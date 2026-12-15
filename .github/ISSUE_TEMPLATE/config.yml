@@ -3,3 +3,6 @@ contact_links:
   - name: Report a security vulnerability privately
     url: https://github.com/fderuiter/sortify/security/advisories/new
     about: Use private vulnerability reporting for anything that shouldn't be public until fixed.
+  - name: Ask a question or share an idea in GitHub Discussions
+    url: https://github.com/fderuiter/sortify/discussions
+    about: Use GitHub Discussions for Q&A, feature ideas, and showcase posts.
