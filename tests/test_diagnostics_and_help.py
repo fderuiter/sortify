@@ -476,3 +476,307 @@ def test_cli_diagnostics_export_and_doctor(tmp_path: Path, monkeypatch: Any) -> 
     assert str(fake_home) not in serialized
     assert secret not in serialized
     assert "enc:" not in serialized
+
+
+def _extract_log_excerpt(payload: str) -> str:
+    """Return the application log excerpt section from a diagnostics payload."""
+    marker = "--- Application Log Excerpt ---\n"
+    assert marker in payload
+    return payload.split(marker, 1)[1]
+
+
+def test_tail_reader_byte_identical_to_full_file_slicing(tmp_path: Path) -> None:
+    """Reverse-chunk tail reader matches full-file slicing on small, UTF-8, CRLF, and large logs."""
+    from app.core.diagnostics import _read_tail_lines
+
+    # 1. Empty file
+    empty_log = tmp_path / "empty.log"
+    empty_log.write_bytes(b"")
+    assert _read_tail_lines(empty_log, 10) == []
+    payload, loaded = build_scrubbed_diagnostics_payload(
+        log_file=empty_log, max_log_lines=10
+    )
+    assert loaded is True
+    assert _extract_log_excerpt(payload) == ""
+
+    # 2. Small files: fewer lines, exact match, more lines, with and without trailing newline
+    for suffix in ("\n", ""):
+        small_log = tmp_path / f"small_{len(suffix)}.log"
+        lines = [f"2026-05-01 INFO line-{i}" for i in range(7)]
+        small_log.write_text("\n".join(lines) + suffix, encoding="utf-8")
+        for max_lines in (1, 3, 7, 15):
+            assert (
+                _read_tail_lines(small_log, max_lines, chunk_size=16)
+                == (lines[-max_lines:])
+            )
+            payload_tail, loaded_tail = build_scrubbed_diagnostics_payload(
+                log_file=small_log, max_log_lines=max_lines
+            )
+            assert loaded_tail is True
+            assert _extract_log_excerpt(payload_tail) == (
+                "\n".join(lines[-max_lines:]) + "\n"
+            )
+
+    # 3. Multi-byte UTF-8 characters spanning chunk boundaries (both small chunk_size and >64 KiB)
+    utf8_log = tmp_path / "utf8_boundary.log"
+    utf8_lines = [
+        f"2026-05-01 INFO idx={i:04d} 日本語🚀café€_payload_{'é' * 37}"
+        for i in range(1500)
+    ]
+    utf8_log.write_text("\n".join(utf8_lines) + "\n", encoding="utf-8")
+    assert utf8_log.stat().st_size > 128 * 1024
+    for chunk_size in (13, 64, 65536):
+        assert _read_tail_lines(utf8_log, 25, chunk_size=chunk_size) == utf8_lines[-25:]
+    payload_utf8, loaded_utf8 = build_scrubbed_diagnostics_payload(
+        log_file=utf8_log, max_log_lines=50
+    )
+    assert loaded_utf8 is True
+    assert _extract_log_excerpt(payload_utf8) == "\n".join(utf8_lines[-50:]) + "\n"
+
+    # 4. CRLF line endings including chunk boundaries splitting \r and \n
+    crlf_log = tmp_path / "crlf.log"
+    crlf_lines = [f"2026-05-01 WARNING win-line-{i:04d} payload" for i in range(200)]
+    crlf_log.write_bytes(("\r\n".join(crlf_lines) + "\r\n").encode("utf-8"))
+    for chunk_size in (7, 19, 64, 65536):
+        assert _read_tail_lines(crlf_log, 30, chunk_size=chunk_size) == crlf_lines[-30:]
+    payload_crlf, loaded_crlf = build_scrubbed_diagnostics_payload(
+        log_file=crlf_log, max_log_lines=30
+    )
+    assert loaded_crlf is True
+    assert _extract_log_excerpt(payload_crlf) == "\n".join(crlf_lines[-30:]) + "\n"
+
+
+def test_tail_reader_preserves_full_file_when_max_log_lines_non_positive(
+    tmp_path: Path,
+) -> None:
+    """Passing max_log_lines <= 0 preserves full-file log reading."""
+    log_path = tmp_path / "full_read.log"
+    all_lines = [f"2026-05-01 INFO entry-{i}" for i in range(25)]
+    log_path.write_text("\n".join(all_lines) + "\n", encoding="utf-8")
+
+    for non_positive in (0, -1):
+        payload, loaded = build_scrubbed_diagnostics_payload(
+            log_file=log_path, max_log_lines=non_positive
+        )
+        assert loaded is True
+        assert _extract_log_excerpt(payload) == "\n".join(all_lines) + "\n"
+
+
+def test_tail_reader_caps_newline_free_corrupted_log_at_4mib(tmp_path: Path) -> None:
+    """Newline-free corrupted logs stop at the 4 MiB cap and decode safely with replacement chars."""
+    from app.core.diagnostics import _TAIL_READ_MAX_BYTES, _read_tail_lines
+
+    corrupted_log = tmp_path / "newline_free.log"
+    # 5 MiB without any newlines, plus invalid UTF-8 bytes inside the tail window
+    prefix = b"Z" * (1024 * 1024)
+    tail_body = b"B" * (_TAIL_READ_MAX_BYTES - 16) + b"\xff\xfeTAIL_END_MARK!"
+    corrupted_log.write_bytes(prefix + tail_body)
+    assert corrupted_log.stat().st_size == 5 * 1024 * 1024
+
+    lines = _read_tail_lines(corrupted_log, 500)
+    assert len(lines) == 1
+    assert len(lines[0].encode("utf-8")) <= _TAIL_READ_MAX_BYTES + 16
+    assert "\ufffd" in lines[0]
+    assert lines[0].endswith("TAIL_END_MARK!")
+    assert "Z" not in lines[0]
+
+    payload, loaded = build_scrubbed_diagnostics_payload(
+        log_file=corrupted_log, max_log_lines=500
+    )
+    assert loaded is True
+    assert "TAIL_END_MARK!" in payload
+
+
+def test_diagnostics_payload_seeks_tail_without_reading_full_large_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression test: diagnostics export seeks to the tail instead of reading an entire large log."""
+    large_log = tmp_path / "large.log"
+    line_template = "2026-05-01 INFO [worker.py:42] Processed document batch item {:06d} successfully.\n"
+    total_lines = 80_000  # ~6.4 MiB
+    with large_log.open("w", encoding="utf-8") as fh:
+        for i in range(total_lines):
+            fh.write(line_template.format(i))
+    file_size = large_log.stat().st_size
+    assert file_size > 5 * 1024 * 1024
+
+    bytes_read_total = 0
+    orig_open = Path.open
+
+    class _CountingBinaryReader:
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+
+        def read(self, size: int = -1) -> bytes:
+            nonlocal bytes_read_total
+            data = self._wrapped.read(size)
+            bytes_read_total += len(data)
+            return data
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._wrapped, name)
+
+        def __enter__(self) -> _CountingBinaryReader:
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+            return self._wrapped.__exit__(exc_type, exc, tb)
+
+    def _spy_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_open(self, mode, *args, **kwargs)
+        if self == large_log and "b" in mode:
+            return _CountingBinaryReader(fh)
+        return fh
+
+    monkeypatch.setattr(Path, "open", _spy_open)
+
+    payload, loaded = build_scrubbed_diagnostics_payload(
+        log_file=large_log, max_log_lines=500
+    )
+    assert loaded is True
+    # Must read only the tail chunks, far less than the full >5 MiB file
+    assert 0 < bytes_read_total < 512 * 1024
+    assert bytes_read_total < file_size // 10
+
+    excerpt_lines = _extract_log_excerpt(payload).splitlines()
+    assert len(excerpt_lines) == 500
+    assert f"{total_lines - 500:06d}" in excerpt_lines[0]
+    assert f"{total_lines - 1:06d}" in excerpt_lines[-1]
+
+
+def test_rotating_file_handler_configuration_rollover_guard_and_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """main.py attaches a UTF-8 RotatingFileHandler (10 MiB, 3 backups), tolerates rollover OSError, and closes on exit."""
+    import logging
+    import logging.handlers
+    from types import SimpleNamespace
+
+    from app.main import (
+        _LOG_BACKUP_COUNT,
+        _LOG_MAX_BYTES,
+        _close_tracked_log_handlers,
+        _configure_settings_and_logging,
+        _SafeRotatingFileHandler,
+    )
+
+    app_dir = tmp_path / "rot_app_dir"
+    keys_dir = tmp_path / "rot_keys_dir"
+    app_dir.mkdir()
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+    monkeypatch.setenv("SORTIFY_KEYS_DIR", str(keys_dir))
+
+    tracked_handlers: list[logging.Handler] = []
+    tracked_filters: list[tuple[logging.Filterer, logging.Filter]] = []
+    args = SimpleNamespace(
+        max_workers=None,
+        max_folders=None,
+        max_depth=None,
+        max_features=None,
+        contextual_renaming=None,
+        preserve_hierarchy=None,
+        cleanup_empty_folders=None,
+        conflict_policy=None,
+        sorting_strategy=None,
+        coherence_threshold=None,
+        vision_engine=None,
+        ocr_languages=None,
+        ocr_gpu_enabled=None,
+        audio_gpu_enabled=None,
+        audio_max_workers=None,
+        accept_ai_consent=False,
+        decline_ai_consent=False,
+        non_interactive=True,
+        skip_wizard=True,
+    )
+
+    loaded_settings = None
+    try:
+        loaded_settings = _configure_settings_and_logging(
+            args,
+            tracked_handlers=tracked_handlers,
+            tracked_filters=tracked_filters,
+        )
+        expected_log = os.path.normcase(os.path.abspath(loaded_settings.LOG_FILE))
+        matching = [
+            h
+            for h in tracked_handlers
+            if isinstance(h, logging.FileHandler)
+            and os.path.normcase(os.path.abspath(getattr(h, "baseFilename", "")))
+            == expected_log
+        ]
+        assert len(matching) == 1
+        handler = matching[0]
+        assert isinstance(handler, logging.handlers.RotatingFileHandler)
+        assert isinstance(handler, logging.FileHandler)
+        assert handler.encoding == "utf-8"
+        assert handler.maxBytes == _LOG_MAX_BYTES == 10 * 1024 * 1024
+        assert handler.backupCount == _LOG_BACKUP_COUNT == 3
+    finally:
+        if loaded_settings is not None and loaded_settings._save_timer is not None:
+            loaded_settings._save_timer.cancel()
+        _close_tracked_log_handlers(tracked_handlers, tracked_filters)
+
+    # Verify handler was detached and closed on cleanup
+    assert all(h not in logging.getLogger().handlers for h in tracked_handlers)
+    assert all(getattr(h, "stream", None) is None for h in tracked_handlers)
+
+    # Verify rollover caps backups at backupCount=3 and tolerates concurrent Windows OSError
+    rot_log = tmp_path / "rollover_test.log"
+    safe_handler = _SafeRotatingFileHandler(
+        str(rot_log), maxBytes=128, backupCount=3, encoding="utf-8"
+    )
+    safe_handler.setFormatter(logging.Formatter("%(message)s"))
+    try:
+        for i in range(20):
+            rec = logging.LogRecord(
+                name="test",
+                level=logging.INFO,
+                pathname=__file__,
+                lineno=1,
+                msg=f"entry-{i:02d}-" + ("x" * 60),
+                args=(),
+                exc_info=None,
+            )
+            safe_handler.emit(rec)
+        assert (tmp_path / "rollover_test.log.1").exists()
+        assert (tmp_path / "rollover_test.log.3").exists()
+        assert not (tmp_path / "rollover_test.log.4").exists()
+
+        # Simulate Windows concurrent-process PermissionError during rollover
+        def _locked_rotate(source: str, dest: str) -> None:
+            raise PermissionError("file in use by another process")
+
+        monkeypatch.setattr(safe_handler, "rotate", _locked_rotate)
+        locked_rec = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="after-locked-rollover-" + ("y" * 140),
+            args=(),
+            exc_info=None,
+        )
+        safe_handler.emit(locked_rec)
+        assert safe_handler.stream is not None
+        safe_handler.flush()
+        assert "after-locked-rollover-" in rot_log.read_text(encoding="utf-8")
+    finally:
+        safe_handler.close()
+
+
+def test_daemon_ignores_rotated_autosorter_log_backups(tmp_path: Path) -> None:
+    """Daemon ignore rules continue to ignore autosorter.log and rotated backups .1 through .3."""
+    from app.core.daemon import ContinuousWatchdogDaemon
+
+    daemon = ContinuousWatchdogDaemon.__new__(ContinuousWatchdogDaemon)
+    daemon.settings = AppSettings()
+    daemon.base_dir = str(tmp_path)
+
+    for name in (
+        "autosorter.log",
+        "autosorter.log.1",
+        "autosorter.log.2",
+        "autosorter.log.3",
+    ):
+        assert daemon._should_ignore_path_with_filter(str(tmp_path / name)) is True

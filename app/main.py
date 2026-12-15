@@ -6,8 +6,10 @@ This script imports and runs the main application GUI or CLI demo.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
+import logging.handlers
 import os
 import re
 import sys
@@ -3536,6 +3538,22 @@ def _run_configured_main(args: Any, parser: Any, settings: AppSettings) -> None:
         )
 
 
+_LOG_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
+_LOG_BACKUP_COUNT = 3
+
+
+class _SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """RotatingFileHandler that tolerates concurrent-process rollover OSErrors."""
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except OSError:
+            if self.stream is None and not self.delay:
+                with contextlib.suppress(OSError):
+                    self.stream = self._open()
+
+
 def _configure_settings_and_logging(
     args: Any,
     tracked_handlers: list[logging.Handler] | None = None,
@@ -3612,27 +3630,30 @@ def _configure_settings_and_logging(
             pass
 
     log_format = "%(asctime)s - %(levelname)s - [%(filename)s:%(lineno)d] - %(message)s"
-    logging.basicConfig(
-        filename=settings.LOG_FILE,
-        level=logging.INFO,
-        format=log_format,
-    )
+    if not root_logger.handlers:
+        root_logger.setLevel(logging.INFO)
 
-    norm_log_file = os.path.normcase(os.path.abspath(settings.LOG_FILE))
-    has_target_file_handler = any(
-        isinstance(h, logging.FileHandler)
-        and os.path.normcase(os.path.abspath(getattr(h, "baseFilename", "")))
-        == norm_log_file
-        for h in root_logger.handlers
-    )
-    if not has_target_file_handler:
-        try:
-            file_handler = logging.FileHandler(settings.LOG_FILE, encoding="utf-8")
-            file_handler.setLevel(logging.INFO)
-            file_handler.setFormatter(logging.Formatter(log_format))
-            root_logger.addHandler(file_handler)
-        except OSError:
-            pass
+    if settings.LOG_FILE:
+        norm_log_file = os.path.normcase(os.path.abspath(settings.LOG_FILE))
+        has_target_file_handler = any(
+            isinstance(h, logging.FileHandler)
+            and os.path.normcase(os.path.abspath(getattr(h, "baseFilename", "")))
+            == norm_log_file
+            for h in root_logger.handlers
+        )
+        if not has_target_file_handler:
+            try:
+                file_handler = _SafeRotatingFileHandler(
+                    settings.LOG_FILE,
+                    maxBytes=_LOG_MAX_BYTES,
+                    backupCount=_LOG_BACKUP_COUNT,
+                    encoding="utf-8",
+                )
+                file_handler.setLevel(logging.INFO)
+                file_handler.setFormatter(logging.Formatter(log_format))
+                root_logger.addHandler(file_handler)
+            except OSError:
+                pass
 
     from app.log_filter import LogScrubbingFilter
 
