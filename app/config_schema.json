@@ -5,32 +5,38 @@
       "description": "Typed dictionary schema for a single compound policy condition clause.",
       "properties": {
         "field": {
-          "description": "File or document target inspected by this clause: 'name' (basename), 'extension' (file suffix), 'content' (extracted text), 'path' (relative/full path), or 'any_text' (basename, path, or extracted text).",
+          "description": "File or document target inspected by this clause: 'name' (basename), 'extension' (file suffix), 'content' (extracted text), 'path' (relative/full path), 'any_text' (basename, path, or extracted text), or metadata fields 'size', 'age', 'modified_date', 'created_date', and 'exif_date'.",
           "enum": [
             "name",
             "extension",
             "content",
             "path",
-            "any_text"
+            "any_text",
+            "size",
+            "age",
+            "modified_date",
+            "created_date",
+            "exif_date"
           ],
           "title": "Field",
           "type": "string"
         },
         "operator": {
-          "description": "Comparison operator applied to the target field: 'contains', 'equals', 'starts_with', 'ends_with', 'glob' wildcard matching, or bounded 'regex'.",
+          "description": "Comparison operator applied to the target field: 'contains', 'equals', 'starts_with', 'ends_with', 'glob' wildcard matching, bounded 'regex', or 'metadata' expression matching for metadata fields.",
           "enum": [
             "contains",
             "equals",
             "starts_with",
             "ends_with",
             "glob",
-            "regex"
+            "regex",
+            "metadata"
           ],
           "title": "Operator",
           "type": "string"
         },
         "value": {
-          "description": "Non-empty string, wildcard mask, or bounded regular expression (<= 256 chars) to match.",
+          "description": "Non-empty string, wildcard mask, bounded regular expression (<= 256 chars), or metadata expression (e.g. '> 5MB', '> 30d', '>= 2025-01-01') to match.",
           "minLength": 1,
           "title": "Value",
           "type": "string"

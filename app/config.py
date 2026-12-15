@@ -274,12 +274,24 @@ class PolicyCondition(TypedDict):
     """Typed dictionary schema for a single compound policy condition clause."""
 
     field: Annotated[
-        Literal["name", "extension", "content", "path", "any_text"],
+        Literal[
+            "name",
+            "extension",
+            "content",
+            "path",
+            "any_text",
+            "size",
+            "age",
+            "modified_date",
+            "created_date",
+            "exif_date",
+        ],
         Field(
             description=(
                 "File or document target inspected by this clause: 'name' (basename), "
                 "'extension' (file suffix), 'content' (extracted text), 'path' (relative/full path), "
-                "or 'any_text' (basename, path, or extracted text)."
+                "'any_text' (basename, path, or extracted text), or metadata fields "
+                "'size', 'age', 'modified_date', 'created_date', and 'exif_date'."
             )
         ),
     ]
@@ -291,11 +303,13 @@ class PolicyCondition(TypedDict):
             "ends_with",
             "glob",
             "regex",
+            "metadata",
         ],
         Field(
             description=(
                 "Comparison operator applied to the target field: 'contains', 'equals', "
-                "'starts_with', 'ends_with', 'glob' wildcard matching, or bounded 'regex'."
+                "'starts_with', 'ends_with', 'glob' wildcard matching, bounded 'regex', "
+                "or 'metadata' expression matching for metadata fields."
             )
         ),
     ]
@@ -303,7 +317,10 @@ class PolicyCondition(TypedDict):
         str,
         Field(
             min_length=1,
-            description="Non-empty string, wildcard mask, or bounded regular expression (<= 256 chars) to match.",
+            description=(
+                "Non-empty string, wildcard mask, bounded regular expression (<= 256 chars), "
+                "or metadata expression (e.g. '> 5MB', '> 30d', '>= 2025-01-01') to match."
+            ),
         ),
     ]
     negate: NotRequired[

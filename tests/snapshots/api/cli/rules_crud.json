@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "951451a3680438f425bbdbf1068b3f3faebd34d2e89456ad247849eaef7d87bf"
+    "checksum": "15bf25d0c6c27b8abc575584762d0e0117b5c93943acab7f9dbe298fc463b04a"
   },
   "classes": [],
   "cli": [
@@ -197,6 +197,38 @@
         "default": null,
         "help": "Optional rename template when --kind=policy",
         "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--match-mode"
+      ],
+      "caller": "p_add",
+      "keywords": {
+        "choices": [
+          "all",
+          "any",
+          "none"
+        ],
+        "default": null,
+        "dest": "match_mode",
+        "help": "Compound boolean combinator when --kind=policy with --condition (all, any, none)",
+        "type": "str"
+      },
+      "method": "add_argument"
+    },
+    {
+      "args": [
+        "--condition"
+      ],
+      "caller": "p_add",
+      "keywords": {
+        "action": "append",
+        "default": null,
+        "dest": "conditions",
+        "help": "Repeatable compound condition clause when --kind=policy, formatted as 'field:operator:value' (prefix with '!' to negate; e.g. 'extension:equals:pdf', 'size:metadata:> 5MB')",
+        "metavar": "FIELD:OPERATOR:VALUE"
       },
       "method": "add_argument"
     },

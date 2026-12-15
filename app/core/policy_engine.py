@@ -393,7 +393,18 @@ def evaluate_date_expression(
 
 
 VALID_MATCH_MODES = ("all", "any", "none")
-VALID_CONDITION_FIELDS = ("name", "extension", "content", "path", "any_text")
+VALID_CONDITION_FIELDS = (
+    "name",
+    "extension",
+    "content",
+    "path",
+    "any_text",
+    "size",
+    "age",
+    "modified_date",
+    "created_date",
+    "exif_date",
+)
 VALID_CONDITION_OPERATORS = (
     "contains",
     "equals",
@@ -401,6 +412,7 @@ VALID_CONDITION_OPERATORS = (
     "ends_with",
     "glob",
     "regex",
+    "metadata",
 )
 
 
@@ -758,8 +770,21 @@ def validate_policy_conditions(
                         "Policy condition 'negate' property must be a boolean."
                     )
 
-            if op_norm == "regex":
-                validate_safe_regex(raw_val, case_sensitive=clause_case)
+            if field_norm in METADATA_POLICY_TYPES:
+                if op_norm != "metadata":
+                    raise ValueError(
+                        f"Metadata policy condition field '{field_norm}' requires operator "
+                        f"'metadata', got '{op_norm}'."
+                    )
+                validate_metadata_expression(field_norm, raw_val)
+            else:
+                if op_norm == "metadata":
+                    raise ValueError(
+                        f"Policy condition operator 'metadata' is only valid for metadata fields "
+                        f"{sorted(METADATA_POLICY_TYPES)}, not '{field_norm}'."
+                    )
+                if op_norm == "regex":
+                    validate_safe_regex(raw_val, case_sensitive=clause_case)
 
             clause_out: dict[str, Any] = {
                 "field": field_norm,
@@ -870,10 +895,13 @@ def summarize_policy_conditions(
         fld = str(item.get("field", "name")).lower()
         op = str(item.get("operator", "contains")).lower()
         val = str(item.get("value", ""))
-        op_disp = op_labels.get(op, op)
-        cs_tag = " [Aa]" if item.get("case_sensitive") else ""
         prefix = "NOT " if item.get("negate") else ""
-        parts.append(f"{prefix}{fld} {op_disp} '{val}'{cs_tag}")
+        if fld in METADATA_POLICY_TYPES or op == "metadata":
+            parts.append(f"{prefix}{fld} '{val}'")
+        else:
+            op_disp = op_labels.get(op, op)
+            cs_tag = " [Aa]" if item.get("case_sensitive") else ""
+            parts.append(f"{prefix}{fld} {op_disp} '{val}'{cs_tag}")
 
     mode_upper = str(match_mode or "all").strip().upper()
     if mode_upper not in ("ALL", "ANY", "NONE"):
@@ -1354,6 +1382,8 @@ def _match_condition_leaf(
     get_doc_text_lower: Callable[[], str] | None = None,
     include_observed: bool = False,
     capture_errors: bool = False,
+    attrs: _LazyFileAttributes | Callable[[], _LazyFileAttributes] | None = None,
+    now: datetime | None = None,
 ) -> _LeafConditionResult:
     """Evaluate a leaf ``PolicyCondition`` and optionally collect scrubbed observed text and errors."""
     fld = str(node.get("field", "name")).strip().lower()
@@ -1483,6 +1513,29 @@ def _match_condition_leaf(
                         )
                     else:
                         observed = base_clean
+        elif fld in METADATA_POLICY_TYPES:
+            if op != "metadata":
+                raise ValueError(
+                    f"Metadata policy condition field '{fld}' requires operator "
+                    f"'metadata', got '{op}'."
+                )
+            resolved_attrs: _LazyFileAttributes | None
+            if attrs is None or isinstance(attrs, _LazyFileAttributes):
+                resolved_attrs = attrs
+            else:
+                resolved_attrs = attrs()
+            if include_observed:
+                observed = (
+                    PolicyEngine._observe_metadata_value(fld, resolved_attrs, now=now)
+                    if resolved_attrs is not None
+                    else "(unavailable)"
+                )
+            validate_metadata_expression(fld, val)
+            raw_matched = (
+                PolicyEngine._match_metadata_rule(fld, val, resolved_attrs, now=now)
+                if resolved_attrs is not None
+                else False
+            )
         else:
             if include_observed:
                 observed = "(unknown field)"
@@ -1916,6 +1969,8 @@ class PolicyEngine:
         has_extracted_text: bool,
         default_case_sensitive: bool,
         get_doc_text_lower: Callable[[], str] | None = None,
+        attrs: _LazyFileAttributes | Callable[[], _LazyFileAttributes] | None = None,
+        now: datetime | None = None,
     ) -> bool:
         """Evaluate a leaf ``PolicyCondition`` or nested ``PolicyConditionGroup``."""
         sub = node.get("conditions")
@@ -1933,6 +1988,8 @@ class PolicyEngine:
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
                 get_doc_text_lower=get_doc_text_lower,
+                attrs=attrs,
+                now=now,
             )
             return (not res) if grp_negate else res
 
@@ -1948,6 +2005,8 @@ class PolicyEngine:
             get_doc_text_lower=get_doc_text_lower,
             include_observed=False,
             capture_errors=False,
+            attrs=attrs,
+            now=now,
         ).matched
 
     @classmethod
@@ -1964,6 +2023,8 @@ class PolicyEngine:
         has_extracted_text: bool,
         default_case_sensitive: bool,
         get_doc_text_lower: Any = None,
+        attrs: _LazyFileAttributes | Callable[[], _LazyFileAttributes] | None = None,
+        now: datetime | None = None,
     ) -> bool:
         """Combine child condition results using ``all``, ``any``, or ``none``."""
         results = (
@@ -1977,6 +2038,8 @@ class PolicyEngine:
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
                 get_doc_text_lower=get_doc_text_lower,
+                attrs=attrs,
+                now=now,
             )
             for item in conditions
         )
@@ -2093,6 +2156,16 @@ class PolicyEngine:
             if _should_defer_compound_conditions(parsed, ctx, normalized_conditions):
                 return False
 
+            lazy_attrs: _LazyFileAttributes | None = _attrs
+
+            def _get_lazy_attrs() -> _LazyFileAttributes:
+                nonlocal lazy_attrs
+                if lazy_attrs is None:
+                    lazy_attrs = _resolve_file_attributes(
+                        file_path, abs_file_path, None
+                    )
+                return lazy_attrs
+
             tree_matched = PolicyEngine._evaluate_condition_list(
                 normalized_conditions,
                 match_mode=parsed.match_mode,
@@ -2104,6 +2177,8 @@ class PolicyEngine:
                 has_extracted_text=ctx.has_extracted_text,
                 default_case_sensitive=parsed.case_sensitive,
                 get_doc_text_lower=ctx.get_doc_text_lower,
+                attrs=_get_lazy_attrs,
+                now=now,
             )
             return (not tree_matched) if parsed.negate else tree_matched
 
@@ -2139,6 +2214,8 @@ class PolicyEngine:
         has_extracted_text: bool,
         default_case_sensitive: bool,
         get_doc_text_lower: Callable[[], str] | None = None,
+        attrs: _LazyFileAttributes | Callable[[], _LazyFileAttributes] | None = None,
+        now: datetime | None = None,
     ) -> PolicyClauseTrace:
         """Evaluate a leaf ``PolicyCondition`` or nested group without short-circuiting."""
         sub = node.get("conditions")
@@ -2157,6 +2234,8 @@ class PolicyEngine:
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
                 get_doc_text_lower=get_doc_text_lower,
+                attrs=attrs,
+                now=now,
             )
             final_matched = (not raw_matched) if grp_negate else raw_matched
             passed_cnt = sum(1 for c in child_traces if c.matched)
@@ -2184,6 +2263,8 @@ class PolicyEngine:
             get_doc_text_lower=get_doc_text_lower,
             include_observed=True,
             capture_errors=True,
+            attrs=attrs,
+            now=now,
         )
         return PolicyClauseTrace(
             node_type="clause",
@@ -2212,6 +2293,8 @@ class PolicyEngine:
         has_extracted_text: bool,
         default_case_sensitive: bool,
         get_doc_text_lower: Callable[[], str] | None = None,
+        attrs: _LazyFileAttributes | Callable[[], _LazyFileAttributes] | None = None,
+        now: datetime | None = None,
     ) -> tuple[bool, list[PolicyClauseTrace]]:
         """Evaluate every condition in ``conditions`` without short-circuiting."""
         child_traces = [
@@ -2225,6 +2308,8 @@ class PolicyEngine:
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
                 get_doc_text_lower=get_doc_text_lower,
+                attrs=attrs,
+                now=now,
             )
             for item in conditions
         ]
@@ -2249,13 +2334,14 @@ class PolicyEngine:
             mtime = attrs.get_mtime()
             if mtime is None:
                 return "(unavailable)"
-            ref_now = now or datetime.now()
-            delta_sec = max(0.0, (ref_now - mtime).total_seconds())
+            ref_now = _to_local_naive(now) if now is not None else datetime.now()
+            norm_mtime = _to_local_naive(mtime)
+            delta_sec = max(0.0, (ref_now - norm_mtime).total_seconds())
             days = delta_sec / 86400.0
             if days >= 1.0:
-                return f"{days:.1f}d ({mtime.strftime('%Y-%m-%d')})"
+                return f"{days:.1f}d ({norm_mtime.strftime('%Y-%m-%d')})"
             hours = delta_sec / 3600.0
-            return f"{hours:.1f}h ({mtime.strftime('%Y-%m-%d %H:%M')})"
+            return f"{hours:.1f}h ({norm_mtime.strftime('%Y-%m-%d %H:%M')})"
         if rule_type == "modified_date":
             mtime = attrs.get_mtime()
             return (
@@ -2377,6 +2463,16 @@ class PolicyEngine:
             deferred = _should_defer_compound_conditions(
                 parsed, ctx, normalized_conditions
             )
+            explain_attrs: _LazyFileAttributes | None = _attrs
+
+            def _get_explain_attrs() -> _LazyFileAttributes:
+                nonlocal explain_attrs
+                if explain_attrs is None:
+                    explain_attrs = _resolve_file_attributes(
+                        file_path, abs_file_path, None
+                    )
+                return explain_attrs
+
             tree_matched, child_traces = cls._explain_condition_list(
                 normalized_conditions,
                 match_mode=parsed.match_mode,
@@ -2388,6 +2484,8 @@ class PolicyEngine:
                 has_extracted_text=ctx.has_extracted_text,
                 default_case_sensitive=parsed.case_sensitive,
                 get_doc_text_lower=ctx.get_doc_text_lower,
+                attrs=_get_explain_attrs,
+                now=now,
             )
             final_matched = (
                 False

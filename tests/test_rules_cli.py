@@ -30,10 +30,14 @@ def test_rules_import_dry_run_default_disabled_and_enable_flag(tmp_path):
                 "NSRuleActions": [{"DestinationPath": "/Users/alice/Finance/Invoices"}],
             },
             {
-                "NSRuleName": "Oversized Skip",
+                "NSRuleName": "Unsupported Opened Skip",
                 "NSRuleConditions": [
                     {"target": "Name", "operator": "contains", "value": "huge"},
-                    {"target": "Size", "operator": "greater than", "value": "5MB"},
+                    {
+                        "target": "Date Last Opened",
+                        "operator": "is after",
+                        "value": "2025-01-01",
+                    },
                 ],
                 "NSRuleActions": [{"DestinationPath": "Finance/Oversized"}],
             },
@@ -84,7 +88,7 @@ def test_rules_import_dry_run_default_disabled_and_enable_flag(tmp_path):
     assert preview["conflicts"][0]["identifier"] == "invoice"
     assert preview["conflicts"][0]["resolution"] == "keep_existing"
     assert any("converted destination path" in w.lower() for w in preview["warnings"])
-    assert any("size" in w.lower() for w in preview["warnings"])
+    assert any("date last opened" in w.lower() for w in preview["warnings"])
 
     reloaded_after_dry = AppSettings(filepath=str(settings_path))
     assert reloaded_after_dry.KEYWORD_RULES == {"invoice": "Existing/Invoices"}
@@ -1525,3 +1529,149 @@ def test_rules_add_policy_validation_error_formatting(tmp_path: Path) -> None:
     assert "errors.pydantic.dev" not in data["message"].lower()
     assert "input_value=" not in data["message"]
     assert AppSettings(filepath=str(settings_path)).POLICIES == []
+
+
+@pytest.mark.xdist_group(name="rules_cli")
+def test_rules_add_compound_text_and_metadata_conditions(tmp_path):
+    """Verify `rules add --kind policy --match-mode ... --condition ...` creates and validates compound text+metadata policies."""
+    import os
+    from datetime import datetime
+
+    from app.core.policy_engine import PolicyEngine
+
+    settings_path = tmp_path / "compound_cli_settings.json"
+    AppSettings(filepath=str(settings_path)).flush()
+
+    # 1. Add compound policy with text, metadata (including ISO datetime with colons), and negated clause
+    code, stdout, stderr = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--match-mode",
+            "all",
+            "--condition",
+            "extension:equals:pdf",
+            "--condition",
+            "size:metadata:> 2KB",
+            "--condition",
+            "modified_date:metadata:>= 2025-01-01T00:00:00",
+            "--condition",
+            "!name:contains:draft",
+            "--target",
+            "Archive/LargeInvoices",
+            "--priority",
+            "85",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert payload["status"] == "added"
+    rule_out = payload["rule"]
+    assert rule_out["kind"] == "policy"
+    assert rule_out["match_mode"] == "all"
+    assert len(rule_out["conditions"]) == 4
+    assert rule_out["conditions"][1] == {
+        "field": "size",
+        "operator": "metadata",
+        "value": "> 2KB",
+    }
+    assert rule_out["conditions"][2] == {
+        "field": "modified_date",
+        "operator": "metadata",
+        "value": ">= 2025-01-01T00:00:00",
+    }
+    assert rule_out["conditions"][3] == {
+        "field": "name",
+        "operator": "contains",
+        "value": "draft",
+        "negate": True,
+    }
+    assert "size '> 2KB'" in rule_out["pattern"]
+
+    reloaded = AppSettings(filepath=str(settings_path))
+    assert len(reloaded.POLICIES) == 1
+    saved_pol = reloaded.POLICIES[0]
+    assert saved_pol["match_mode"] == "all"
+    assert saved_pol["target_path"] == "Archive/LargeInvoices"
+
+    # Evaluate persisted policy against real files
+    big_pdf = tmp_path / "invoice_final.pdf"
+    big_pdf.write_bytes(b"x" * 4096)
+    ts_2025 = datetime(2025, 6, 1, 10, 0, 0).timestamp()
+    os.utime(big_pdf, (ts_2025, ts_2025))
+    draft_pdf = tmp_path / "invoice_draft.pdf"
+    draft_pdf.write_bytes(b"x" * 4096)
+    os.utime(draft_pdf, (ts_2025, ts_2025))
+
+    assert (
+        PolicyEngine.match_policy(
+            saved_pol, "invoice_final.pdf", "", None, abs_file_path=str(big_pdf)
+        )
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(
+            saved_pol, "invoice_draft.pdf", "", None, abs_file_path=str(draft_pdf)
+        )
+        is False
+    )
+
+    # 2. Validation errors: --condition on non-policy kind, --match-mode without --condition, bad metadata expr
+    code_bad_kind, out_bad_kind, _ = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "keyword",
+            "--condition",
+            "size:metadata:> 5MB",
+            "--target",
+            "Archive",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_bad_kind == 2
+    assert "only supported with --kind=policy" in json.loads(out_bad_kind)["message"]
+
+    code_no_cond, out_no_cond, _ = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--match-mode",
+            "any",
+            "invoice",
+            "Archive",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_no_cond == 2
+    assert "requires at least one --condition" in json.loads(out_no_cond)["message"]
+
+    code_bad_meta, out_bad_meta, _ = run_cli(
+        [
+            "rules",
+            "add",
+            "--kind",
+            "policy",
+            "--condition",
+            "size:metadata:not-a-size",
+            "--target",
+            "Archive",
+            "--settings-file",
+            str(settings_path),
+            "--json",
+        ]
+    )
+    assert code_bad_meta == 2
+    assert "Invalid size literal" in json.loads(out_bad_meta)["message"]

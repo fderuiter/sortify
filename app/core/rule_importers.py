@@ -3556,26 +3556,58 @@ class HazelRuleImporter(BaseRuleImporter):
 
             attr_filter_kind = _classify_condition_attribute(raw_attr)
             if attr_filter_kind is not None:
-                if depth > 1:
-                    result.warnings.append(
-                        f"Hazel rule '{rule_name}' skipped: {attr_filter_kind} filter clause ('{raw_attr}') is not supported in nested boolean condition groups."
-                    )
-                    result.unsupported.append(
+                raw_op_meta = str(
+                    cond.get("operator")
+                    or cond.get("qualifier")
+                    or cond.get("Operator")
+                    or cond.get("Qualifier")
+                    or cond.get("NSRuleConditionOperator")
+                    or ""
+                )
+                negated_meta = _is_truthy_flag(
+                    cond.get("negated")
+                    or cond.get("isNegated")
+                    or cond.get("Negated")
+                    or cond.get("NSRuleConditionNegated")
+                    or cond.get("not")
+                )
+                val_meta = (
+                    cond.get("value")
+                    or cond.get("pattern")
+                    or cond.get("Value")
+                    or cond.get("Pattern")
+                    or cond.get("NSRuleConditionValue")
+                    or cond.get("string")
+                    or cond.get("String")
+                )
+                meta_type, meta_expr, meta_err = _map_hazel_metadata_condition(
+                    raw_attr,
+                    raw_op_meta,
+                    val_meta,
+                    negated_flag=negated_meta,
+                )
+                if meta_type and meta_expr and meta_err is None:
+                    parsed_nodes.append(
                         {
-                            "rule": rule_name,
-                            "reason": f"Nested boolean {attr_filter_kind} filter attribute '{raw_attr}' omitted (rule skipped).",
+                            "field": meta_type,
+                            "operator": "metadata",
+                            "value": meta_expr,
                         }
                     )
-                else:
-                    result.warnings.append(
-                        f"Hazel rule '{rule_name}' skipped: {attr_filter_kind} filter clause ('{raw_attr}') cannot be combined with multiple conditions or compound modes."
-                    )
-                    result.unsupported.append(
-                        {
-                            "rule": rule_name,
-                            "reason": f"Multi-condition {attr_filter_kind} filter attribute '{raw_attr}' omitted (rule skipped).",
-                        }
-                    )
+                    continue
+                reason_msg = (
+                    meta_err
+                    or f"Unsupported {attr_filter_kind} filter attribute '{raw_attr}' omitted (rule skipped)."
+                )
+                result.warnings.append(
+                    f"Hazel rule '{rule_name}' skipped unsupported {attr_filter_kind} filter clause ('{raw_attr}'): {reason_msg}"
+                )
+                result.unsupported.append(
+                    {
+                        "rule": rule_name,
+                        "reason": reason_msg,
+                    }
+                )
                 return [], False, True
 
             raw_op = str(
@@ -3734,18 +3766,59 @@ class DropItRuleImporter(BaseRuleImporter):
         else:
             return self._parse_json(content_strip, p.name, result)
 
+    @staticmethod
+    def _map_dropit_metadata_filter(
+        k_norm: str, raw_k: str, v_str: str
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Convert a supported DropIt size or date extra filter into a metadata PolicyCondition."""
+        from app.core.policy_engine import validate_metadata_expression
+
+        if k_norm in _DROPIT_SIZE_KEYS:
+            if k_norm in ("minsize", "min_size"):
+                expr = v_str if v_str.startswith((">", "<", "=")) else f">= {v_str}"
+            elif k_norm in ("maxsize", "max_size"):
+                expr = v_str if v_str.startswith((">", "<", "=")) else f"<= {v_str}"
+            else:
+                expr = v_str
+            try:
+                validate_metadata_expression("size", expr)
+            except ValueError as exc:
+                return None, f"Unsupported size filter '{raw_k}={v_str}': {exc}"
+            return {"field": "size", "operator": "metadata", "value": expr}, None
+
+        if k_norm in _DROPIT_DATE_KEYS:
+            if k_norm in ("dateopened", "date_opened", "dateaccessed", "date_accessed"):
+                return (
+                    None,
+                    f"Unsupported date filter '{raw_k}={v_str}' (access/open timestamps are not supported).",
+                )
+            if k_norm in ("datecreated", "date_created", "created"):
+                field_name = "created_date"
+            elif k_norm == "age":
+                field_name = "age"
+            else:
+                field_name = "modified_date"
+            try:
+                validate_metadata_expression(field_name, v_str)
+            except ValueError as exc:
+                return None, f"Unsupported date filter '{raw_k}={v_str}': {exc}"
+            return {"field": field_name, "operator": "metadata", "value": v_str}, None
+
+        return None, None
+
     def _inspect_dropit_extra_filters(
         self,
         rule_name: str,
         extra_fields: dict[str, Any],
         result: ImportResult,
     ) -> tuple[bool, dict[str, Any]]:
-        """Inspect DropIt rule metadata keys for exclusions, regex/case flags, or unsupported size/date filters.
+        """Inspect DropIt rule metadata keys for exclusions, regex/case flags, and size/date filters.
 
         Returns ``(abort_entire_rule, parsed_modifiers)``.
         """
         modifiers: dict[str, Any] = {
             "exclude_masks": [],
+            "metadata_clauses": [],
             "negate": False,
             "regex": False,
             "case_sensitive": False,
@@ -3761,26 +3834,23 @@ class DropItRuleImporter(BaseRuleImporter):
                 continue
             k_norm = raw_k.strip().lower().replace("-", "_")
 
-            if k_norm in _DROPIT_SIZE_KEYS:
-                result.warnings.append(
-                    f"DropIt rule '{rule_name}' skipped: unsupported size filter ('{raw_k}={v_str}')."
+            if k_norm in _DROPIT_SIZE_KEYS or k_norm in _DROPIT_DATE_KEYS:
+                meta_clause, meta_err = self._map_dropit_metadata_filter(
+                    k_norm, raw_k, v_str
                 )
+                if meta_clause is not None:
+                    modifiers["metadata_clauses"].append(meta_clause)
+                    continue
+                kind_label = "size" if k_norm in _DROPIT_SIZE_KEYS else "date"
+                reason = (
+                    meta_err
+                    or f"Unsupported {kind_label} filter '{raw_k}={v_str}' (rule skipped)."
+                )
+                result.warnings.append(f"DropIt rule '{rule_name}' skipped: {reason}")
                 result.unsupported.append(
                     {
                         "rule": rule_name,
-                        "reason": f"Unsupported size filter '{raw_k}={v_str}' (rule skipped).",
-                    }
-                )
-                return True, modifiers
-
-            if k_norm in _DROPIT_DATE_KEYS:
-                result.warnings.append(
-                    f"DropIt rule '{rule_name}' skipped: unsupported date filter ('{raw_k}={v_str}')."
-                )
-                result.unsupported.append(
-                    {
-                        "rule": rule_name,
-                        "reason": f"Unsupported date filter '{raw_k}={v_str}' (rule skipped).",
+                        "reason": reason,
                     }
                 )
                 return True, modifiers
@@ -4202,6 +4272,9 @@ class DropItRuleImporter(BaseRuleImporter):
         """Convert DropIt pattern, `/` or `#` exclusions, `<Exclude>` tags, and regexes into Sortify rules."""
         mods = modifiers or {}
         extra_excludes: list[str] = list(mods.get("exclude_masks") or [])
+        metadata_clauses: list[dict[str, Any]] = list(
+            mods.get("metadata_clauses") or []
+        )
         rule_negate = bool(mods.get("negate", False))
         rule_regex = bool(mods.get("regex", False))
         rule_case = bool(mods.get("case_sensitive", False))
@@ -4316,7 +4389,7 @@ class DropItRuleImporter(BaseRuleImporter):
             ):
                 return
 
-            if not extra_excludes:
+            if not extra_excludes and not metadata_clauses:
                 pol_rx: dict[str, Any] = {
                     "type": sortify_policy_type
                     or (
@@ -4360,6 +4433,7 @@ class DropItRuleImporter(BaseRuleImporter):
                         **({"case_sensitive": True} if rule_case else {}),
                     }
                 )
+            rx_conds.extend(metadata_clauses)
             mode_val = explicit_mode if explicit_mode in VALID_MATCH_MODES else "all"
             pol_rx_comp: dict[str, Any] = {
                 "type": sortify_policy_type
@@ -4392,7 +4466,12 @@ class DropItRuleImporter(BaseRuleImporter):
         exclude_masks: list[str] = []
 
         if not pattern_clean:
-            if allow_name_fallback and not extra_excludes and rule_name.strip():
+            if (
+                allow_name_fallback
+                and not extra_excludes
+                and not metadata_clauses
+                and rule_name.strip()
+            ):
                 include_masks.append(rule_name.strip())
         else:
             # Split # exclusion block first, then DropIt / exclusion separator
@@ -4449,12 +4528,13 @@ class DropItRuleImporter(BaseRuleImporter):
 
         exclude_masks.extend(extra_excludes)
 
-        if not include_masks and not exclude_masks:
+        if not include_masks and not exclude_masks and not metadata_clauses:
             return
 
-        # Legacy simple rules when there are no exclusions or compound flags
+        # Legacy simple rules when there are no exclusions, metadata filters, or compound flags
         if (
             not exclude_masks
+            and not metadata_clauses
             and not rule_negate
             and not rule_case
             and explicit_mode not in ("all", "none")
@@ -4496,7 +4576,19 @@ class DropItRuleImporter(BaseRuleImporter):
         pos_clauses = [_mask_to_clause(m, negated=False) for m in include_masks]
         neg_clauses = [_mask_to_clause(m, negated=True) for m in exclude_masks]
 
-        if not pos_clauses:
+        if metadata_clauses:
+            resolved_mode = "all"
+            if not pos_clauses:
+                cond_tree = [*neg_clauses, *metadata_clauses]
+            elif len(pos_clauses) == 1:
+                cond_tree = [pos_clauses[0], *neg_clauses, *metadata_clauses]
+            else:
+                cond_tree = [
+                    {"match_mode": "any", "conditions": pos_clauses},
+                    *neg_clauses,
+                    *metadata_clauses,
+                ]
+        elif not pos_clauses:
             resolved_mode = "none"
             cond_tree: list[dict[str, Any]] = [
                 _mask_to_clause(m, negated=False) for m in exclude_masks
