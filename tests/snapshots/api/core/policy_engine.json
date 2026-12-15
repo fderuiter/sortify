@@ -1,8 +1,22 @@
 {
   "_metadata": {
-    "checksum": "a2c1e43668567b43194f20c7dd085c8b3453c8e570c69947d01604223c3eed9d"
+    "checksum": "a53783e18cb6d3598442aab10853b4b44796c0b0282d46eda0e5bcb97894ea68"
   },
   "classes": [
+    {
+      "class_name": "CompiledPolicyRule",
+      "decorators": [
+        "@dataclass(frozen=True, slots=True)"
+      ],
+      "methods": []
+    },
+    {
+      "class_name": "CompiledPolicySet",
+      "decorators": [
+        "@dataclass(frozen=True, slots=True)"
+      ],
+      "methods": []
+    },
     {
       "class_name": "PolicyClauseTrace",
       "decorators": [
@@ -28,6 +42,51 @@
       "class_name": "PolicyEngine",
       "decorators": [],
       "methods": [
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "compile_policies",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "Sequence[Any] | CompiledPolicySet | None",
+              "default": null,
+              "name": "policies"
+            },
+            {
+              "annotation": "bool",
+              "default": "False",
+              "name": "is_sorted"
+            }
+          ],
+          "returns": "CompiledPolicySet"
+        },
+        {
+          "async": false,
+          "decorators": [
+            "@classmethod"
+          ],
+          "name": "compile_rule",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "cls"
+            },
+            {
+              "annotation": "Any",
+              "default": null,
+              "name": "rule"
+            }
+          ],
+          "returns": "CompiledPolicyRule"
+        },
         {
           "async": false,
           "decorators": [
@@ -71,7 +130,7 @@
               "name": "status_match"
             },
             {
-              "annotation": "list[dict]",
+              "annotation": "Sequence[Any] | CompiledPolicySet",
               "default": null,
               "name": "policies"
             },
@@ -116,7 +175,7 @@
               "name": "cls"
             },
             {
-              "annotation": "dict",
+              "annotation": "dict | CompiledPolicyRule",
               "default": null,
               "name": "rule"
             },
@@ -181,7 +240,7 @@
           "name": "match_policy",
           "parameters": [
             {
-              "annotation": "dict",
+              "annotation": "dict | CompiledPolicyRule",
               "default": null,
               "name": "rule"
             },
@@ -251,12 +310,12 @@
           "name": "sort_policies",
           "parameters": [
             {
-              "annotation": "list[dict] | None",
+              "annotation": "Sequence[Any] | CompiledPolicySet | None",
               "default": null,
               "name": "policies"
             }
           ],
-          "returns": "list[dict]"
+          "returns": "list[Any]"
         },
         {
           "async": false,

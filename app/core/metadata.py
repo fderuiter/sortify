@@ -14,6 +14,8 @@ from app.core.extractor import get_file_hash
 from app.core.extractor_strategies import registry
 from app.core.network_guard import block_external_network
 from app.core.policy_engine import (
+    CompiledPolicyRule,
+    CompiledPolicySet,
     PolicyClauseTrace,
     PolicyEngine,
     _extract_observed_snippet,
@@ -427,7 +429,7 @@ def _sort_and_partition_policies(
 
 
 def _evaluate_metadata_policy_tier(
-    policies: Sequence[Any],
+    policies: Sequence[Any] | CompiledPolicySet,
     item_path: str,
     eval_status: str,
     *,
@@ -437,6 +439,23 @@ def _evaluate_metadata_policy_tier(
     """Evaluate one pre-pass policy tier and return match, target, action, halt, and defer flags."""
     attrs = _attrs if _attrs is not None else _LazyFileAttributes(item_path)
     for pol_cand in policies:
+        if isinstance(pol_cand, CompiledPolicyRule):
+            if not pol_cand.enabled:
+                continue
+            if PolicyEngine.match_policy(
+                pol_cand,
+                item_path,
+                "",
+                eval_status,
+                abs_file_path=item_path,
+                _attrs=attrs,
+            ):
+                return True, pol_cand.target_path, pol_cand.action, False, False
+            if is_supported and pol_cand.inspects_content:
+                return False, None, "", True, True
+            if pol_cand.halting:
+                return False, None, "", True, False
+            continue
         if not _policy_field(pol_cand, "enabled", True):
             continue
         if PolicyEngine.match_policy(
@@ -1116,11 +1135,13 @@ class MetadataPass:
             if isinstance(r, str) and r.strip()
         ]
 
-        scope_bundle_cache: dict[str, tuple[Any, list[Any], list[Any], bool]] = {}
+        scope_bundle_cache: dict[
+            str, tuple[Any, CompiledPolicySet, CompiledPolicySet, bool]
+        ] = {}
 
         def _get_scope_bundle(
             root_dir: str,
-        ) -> tuple[Any, list[Any], list[Any], bool]:
+        ) -> tuple[Any, CompiledPolicySet, CompiledPolicySet, bool]:
             cache_key = root_dir or ""
             cached = scope_bundle_cache.get(cache_key)
             if cached is not None:
@@ -1131,6 +1152,10 @@ class MetadataPass:
                 else settings
             )
             _, pre_pols, post_pols = _sort_and_partition_policies(scoped_cfg)
+            compiled_pre_pols = PolicyEngine.compile_policies(pre_pols, is_sorted=True)
+            compiled_post_pols = PolicyEngine.compile_policies(
+                post_pols, is_sorted=True
+            )
             raw_scoped_aq = (
                 getattr(scoped_cfg, "AUTO_QUARANTINE_RATINGS", None)
                 if scoped_cfg
@@ -1142,7 +1167,12 @@ class MetadataPass:
                 else auto_quarantine_ratings
             )
             has_auto_quarantine = bool(scoped_aq)
-            bundle = (scoped_cfg, pre_pols, post_pols, has_auto_quarantine)
+            bundle = (
+                scoped_cfg,
+                compiled_pre_pols,
+                compiled_post_pols,
+                has_auto_quarantine,
+            )
             scope_bundle_cache[cache_key] = bundle
             return bundle
 

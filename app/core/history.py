@@ -797,6 +797,35 @@ class HistoryManager:
             (cutoff_timestamp,),
         )
         old_sessions = cur.fetchall()
+        compiled_retention_rules = []
+        policy_engine_cls = None
+        lazy_attrs_cls = None
+        if policies and old_sessions:
+            try:
+                from app.core.policy_engine import PolicyEngine, _LazyFileAttributes
+
+                policy_engine_cls = PolicyEngine
+                lazy_attrs_cls = _LazyFileAttributes
+                for rule in policies:
+                    act = (
+                        str(rule.get("action", "") or "").lower()
+                        if isinstance(rule, dict)
+                        else str(getattr(rule, "action", "") or "").lower()
+                    )
+                    if act in ("retain", "archive"):
+                        expr = (
+                            rule.get("expression", "")
+                            if isinstance(rule, dict)
+                            else getattr(rule, "expression", "")
+                        )
+                        if not expr:
+                            continue
+                        compiled_retention_rules.append(PolicyEngine.compile_rule(rule))
+            except (ValueError, TypeError, AttributeError) as ex:
+                logging.warning(
+                    f"Error compiling policies during session pruning: {ex}"
+                )
+
         for sid, base_dir, status in old_sessions:
             if status and str(status).lower() in (
                 "active",
@@ -812,11 +841,9 @@ class HistoryManager:
                 if os.path.exists(branch_dir) and os.listdir(branch_dir):
                     continue
 
-            if policies:
+            if compiled_retention_rules and policy_engine_cls is not None:
                 retained_by_policy = False
                 try:
-                    from app.core.policy_engine import PolicyEngine
-
                     cur_moves = conn.execute(
                         "SELECT src, dst FROM moves WHERE session_id = ?",
                         (sid,),
@@ -830,24 +857,16 @@ class HistoryManager:
                     if not file_paths and base_dir:
                         file_paths = [base_dir]
 
-                    for rule in policies:
-                        act = (
-                            rule.get("action", "").lower()
-                            if isinstance(rule, dict)
-                            else getattr(rule, "action", "").lower()
+                    for fp in file_paths:
+                        fp_attrs = (
+                            lazy_attrs_cls(fp) if lazy_attrs_cls is not None else None
                         )
-                        if act in ("retain", "archive"):
-                            expr = (
-                                rule.get("expression", "")
-                                if isinstance(rule, dict)
-                                else getattr(rule, "expression", "")
-                            )
-                            if not expr:
-                                continue
-                            for fp in file_paths:
-                                if PolicyEngine.match_policy(rule, fp, "", ""):
-                                    retained_by_policy = True
-                                    break
+                        for compiled_rule in compiled_retention_rules:
+                            if policy_engine_cls.match_policy(
+                                compiled_rule, fp, "", "", _attrs=fp_attrs
+                            ):
+                                retained_by_policy = True
+                                break
                         if retained_by_policy:
                             break
                 except Exception as ex:
