@@ -3246,6 +3246,18 @@ class Database:
 
     def get_tfidf_stats(self, base_dir: str):
         """Retrieve total document count, vocabulary and document-term frequencies for TF-IDF calculations."""
+        return self._get_tfidf_stats_selective(
+            base_dir, include_doc_terms=True, include_metadata=True
+        )
+
+    def _get_tfidf_stats_selective(
+        self,
+        base_dir: str,
+        *,
+        include_doc_terms: bool = True,
+        include_metadata: bool = True,
+    ):
+        """Retrieve TF-IDF statistics while optionally skipping doc-term or metadata full scans."""
         conn = get_db_connection(self.db_path)
         with conn:
             cursor = conn.execute(
@@ -3267,19 +3279,25 @@ class Database:
             )
             top_terms = cursor.fetchall()
 
-            cursor = conn.execute(
-                "SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?",
-                (base_dir,),
-            )
-            doc_terms = cursor.fetchall()
+            if include_doc_terms:
+                cursor = conn.execute(
+                    "SELECT filepath, term, tf FROM tfidf_doc_terms WHERE base_dir = ?",
+                    (base_dir,),
+                )
+                doc_terms = cursor.fetchall()
+            else:
+                doc_terms = []
 
-            cursor = conn.execute(
-                "SELECT filepath, user_verified_target_path FROM documents WHERE base_dir = ? AND user_verified_target_path IS NOT NULL AND user_verified_target_path != ''",
-                (base_dir,),
-            )
-            doc_metadata = {
-                row[0].replace("\\", "/"): row[1] for row in cursor.fetchall()
-            }
+            if include_metadata:
+                cursor = conn.execute(
+                    "SELECT filepath, user_verified_target_path FROM documents WHERE base_dir = ? AND user_verified_target_path IS NOT NULL AND user_verified_target_path != ''",
+                    (base_dir,),
+                )
+                doc_metadata = {
+                    row[0].replace("\\", "/"): row[1] for row in cursor.fetchall()
+                }
+            else:
+                doc_metadata = {}
 
             return N, top_terms, doc_terms, doc_metadata
 
