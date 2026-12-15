@@ -881,3 +881,145 @@ class TestEmbeddingAndExemplarHelpers:
         assert res2 is mock_mgr
         assert mock_cls.call_args_list[0].kwargs["model_path"] == "/path/one"
         assert mock_cls.call_args_list[1].kwargs["model_path"] == "/path/two"
+
+
+class TestSmallBatchClusteringHardening:
+    def test_dedup_nested_labels_collapses_token_swapped_and_grandparent_repeats(self):
+        file_leaf = {
+            "__type__": "file",
+            "relative_source": "doc.txt",
+            "source_path": "doc.txt",
+            "routed_by": "clustering",
+            "match": "renewal",
+        }
+        nested = {
+            "Includes-Annual": {
+                "Renewal-Plan": {
+                    "Annual-Includes": {
+                        "Plan-Renewal": {
+                            "doc.txt": file_leaf,
+                        }
+                    }
+                }
+            }
+        }
+        deduped = RecursiveKMeansStrategy._dedup_nested_labels(
+            "Annual-Includes", nested
+        )
+        assert deduped == {"Renewal-Plan": {"doc.txt": file_leaf}}
+
+    def test_cluster_recursive_respects_minimum_split_threshold(self):
+        strategy = RecursiveKMeansStrategy()
+        strategy.max_folders = 3
+        strategy.max_depth = 5
+        strategy.max_features = 3
+        strategy.stop_words = set()
+        strategy._error = 0.0
+
+        assert strategy.MIN_RECURSIVE_SPLIT_DOCS >= 6
+
+        five_fns = [f"doc_{i}.txt" for i in range(5)]
+        five_docs = [
+            "invoice ledger payment tax",
+            "invoice receipt tax accounting",
+            "kernel compiler assembly memory",
+            "kernel driver syscall memory",
+            "medical clinic patient prescription",
+        ]
+        # Below MIN_RECURSIVE_SPLIT_DOCS at depth >= 2, must stop recursing (flat leaves)
+        flat_plan = strategy._cluster_recursive(five_fns, five_docs, depth=2)
+        assert set(flat_plan.keys()) == set(five_fns)
+        assert all(
+            isinstance(v, dict) and v.get("__type__") == "file"
+            for v in flat_plan.values()
+        )
+
+        # At MIN_RECURSIVE_SPLIT_DOCS (6 docs) with depth < max_depth, splitting is permitted
+        six_fns = [*five_fns, "doc_5.txt"]
+        six_docs = [*five_docs, "medical hospital surgery prescription"]
+        split_plan = strategy._cluster_recursive(six_fns, six_docs, depth=2)
+        assert any(
+            isinstance(v, dict) and v.get("__type__") != "file"
+            for v in split_plan.values()
+        )
+
+    def test_nine_doc_short_text_corpus_has_no_repeated_ancestors_or_glue_stop_words(
+        self,
+    ):
+        from app.config import Settings
+
+        default_stop_words = Settings.model_fields["STOP_WORDS"].default
+        for required_stop in (
+            "includes",
+            "between",
+            "annual",
+            "monthly",
+            "quarterly",
+            "notes",
+            "summary",
+            "review",
+        ):
+            assert required_stop in default_stop_words
+
+        filenames = [f"sample_{i}.txt" for i in range(9)]
+        documents = [
+            "Annual summary includes vendor invoice ledger between quarterly review notes",
+            "Monthly review notes includes tax withholding invoice summary between cycles",
+            "Quarterly summary includes payroll ledger reconciliation review notes",
+            "Annual notes includes patient pharmacy prescription between clinic review",
+            "Monthly summary includes radiology diagnosis prescription review notes",
+            "Quarterly notes includes hospital cardiology clinic review summary",
+            "Annual review includes kubernetes container deployment between notes",
+            "Monthly notes includes docker pipeline telemetry summary review",
+            "Quarterly summary includes terraform cluster infrastructure review notes",
+        ]
+
+        strategy = RecursiveKMeansStrategy()
+        strategy.run_in_subprocess = False
+        plan, _error = strategy.generate_plan(
+            filenames=filenames,
+            documents=documents,
+            max_folders=4,
+            stop_words=set(default_stop_words),
+            max_depth=5,
+            max_features=3,
+        )
+        plan_dict = plan.plan if hasattr(plan, "plan") else plan
+
+        banned_tokens = {
+            "includes",
+            "between",
+            "annual",
+            "monthly",
+            "quarterly",
+            "notes",
+            "summary",
+            "review",
+        }
+        seen_leaves: set[str] = set()
+
+        def _walk(
+            node: dict[str, Any],
+            ancestors: list[str],
+            ancestor_tokens: list[frozenset[str]],
+        ) -> None:
+            for key, value in node.items():
+                if isinstance(value, dict) and value.get("__type__") == "file":
+                    seen_leaves.add(key)
+                    continue
+                assert isinstance(value, dict)
+                norm_key = key.strip().lower()
+                tokens = RecursiveKMeansStrategy._normalize_label_tokens(key)
+                assert norm_key not in ancestors, (
+                    f"Repeated ancestor label '{key}' under {ancestors}"
+                )
+                assert tokens not in ancestor_tokens, (
+                    f"Token-swapped ancestor label '{key}' under {ancestors}"
+                )
+                assert not (tokens & banned_tokens), (
+                    f"Generic stop word leaked into folder label '{key}'"
+                )
+                _walk(value, [*ancestors, norm_key], [*ancestor_tokens, tokens])
+
+        _walk(plan_dict, [], [])
+        assert seen_leaves == set(filenames)

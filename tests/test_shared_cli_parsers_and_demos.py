@@ -582,3 +582,179 @@ def test_demo_and_preset_demo_seed_execute_undo_and_preserve_user_files(
     )
     assert selected_target == (prompt_cwd / "sandbox" / "demo_workspace").resolve()
     assert (selected_target / "demo_finance.txt").is_file()
+
+
+def _flatten_plan_paths(
+    plan: dict[str, Any], prefix: tuple[str, ...] = ()
+) -> dict[str, str]:
+    """Flatten nested SortingPlan dict into ``{filename: relative_folder_path}``."""
+    out: dict[str, str] = {}
+    for key, value in plan.items():
+        if isinstance(value, dict) and value.get("__type__") == "file":
+            out[key] = "/".join(prefix)
+        elif isinstance(value, dict):
+            out.update(_flatten_plan_paths(value, (*prefix, key)))
+    return out
+
+
+def test_demo_starter_packs_scope_routing_consistency_and_keep_existing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Demo entry points activate scoped starter packs, leave globals clean, and preserve custom rules."""
+    from app.core.rule_scopes import normalize_folder_scope_key, resolve_scoped_settings
+
+    app_dir = tmp_path / "app_state"
+    keys_dir = tmp_path / "app_keys"
+
+    # 1. --demo --decline-ai-consent --no-color routes 10 non-empty files to depth <= 2 domain folders
+    demo_cwd = tmp_path / "demo_run"
+    demo_cwd.mkdir()
+    code_demo, out_demo, err_demo = _invoke_cli(
+        ["--demo", "--decline-ai-consent", "--no-color"],
+        cwd=demo_cwd,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_demo == 0, err_demo
+    assert "Taxes/" in out_demo
+    assert "Work/" in out_demo
+    assert "Medical/" in out_demo
+    assert "Legal/" in out_demo
+    assert "Dev/" in out_demo
+    assert "Media/" in out_demo
+
+    demo_ws = (demo_cwd / "sandbox" / "demo_workspace").resolve()
+    moved_files = {
+        p.name: p.relative_to(demo_ws).parent.as_posix()
+        for p in demo_ws.rglob("*")
+        if p.is_file() and not p.name.startswith(".")
+    }
+    assert set(moved_files.keys()) == set(SAMPLE_CORPUS_ITEMS.keys())
+    assert moved_files["empty.txt"] == "Miscellaneous"
+    for filename, rel_folder in moved_files.items():
+        if filename == "empty.txt":
+            continue
+        assert rel_folder != "Miscellaneous"
+        assert len(rel_folder.split("/")) <= 2
+
+    # 2. Global settings.json KEYWORD_RULES and POLICIES remain untouched; rules exist only under demo scope
+    settings_path = app_dir / "settings.json"
+    assert settings_path.is_file()
+    raw_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert raw_settings.get("KEYWORD_RULES", {}) == {}
+    assert raw_settings.get("POLICIES", []) == []
+    assert raw_settings.get("EXTENSION_CATEGORIES", {}) == {}
+    scopes = raw_settings.get("FOLDER_RULE_SCOPES", {})
+    demo_scope_key = normalize_folder_scope_key(demo_ws)
+    assert demo_scope_key in scopes
+    assert scopes[demo_scope_key].get("KEYWORD_RULES")
+    assert scopes[demo_scope_key].get("POLICIES")
+
+    # 3. undo --latest --yes restores all 11 sample files to the workspace root
+    code_undo, out_undo, err_undo = _invoke_cli(
+        ["undo", "--latest", "--yes", "--json"],
+        cwd=demo_cwd,
+        app_dir=app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_undo == 0, err_undo
+    assert json.loads(out_undo)["status"] == "success"
+    root_files = {
+        p.name for p in demo_ws.iterdir() if p.is_file() and not p.name.startswith(".")
+    }
+    assert root_files == set(SAMPLE_CORPUS_ITEMS.keys())
+
+    # 4. scan --preset demo produces identical deterministic routing as --demo --dry-run
+    preset_cwd = tmp_path / "preset_run"
+    preset_cwd.mkdir()
+    preset_app_dir = tmp_path / "preset_app_state"
+    code_scan, out_scan, err_scan = _invoke_cli(
+        ["scan", "--preset", "demo", "--decline-ai-consent", "--json"],
+        cwd=preset_cwd,
+        app_dir=preset_app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_scan == 0, err_scan
+    scan_plan = _flatten_plan_paths(json.loads(out_scan)["plan"])
+
+    demo_json_cwd = tmp_path / "demo_json_run"
+    demo_json_cwd.mkdir()
+    demo_json_app_dir = tmp_path / "demo_json_app_state"
+    code_demo_json, out_demo_json, err_demo_json = _invoke_cli(
+        ["--demo", "--decline-ai-consent", "--json"],
+        cwd=demo_json_cwd,
+        app_dir=demo_json_app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_demo_json == 0, err_demo_json
+    demo_json_plan = _flatten_plan_paths(json.loads(out_demo_json)["plan"])
+    assert scan_plan == demo_json_plan
+
+    preset_raw = json.loads(
+        (preset_app_dir / "settings.json").read_text(encoding="utf-8")
+    )
+    assert preset_raw.get("KEYWORD_RULES", {}) == {}
+    assert preset_raw.get("POLICIES", []) == []
+
+    # 5. Interactive demo selection activates the same workspace-scoped starter packs
+    interactive_cwd = tmp_path / "interactive_run"
+    interactive_cwd.mkdir()
+    interactive_app_dir = tmp_path / "interactive_app_state"
+    interactive_app_dir.mkdir()
+    monkeypatch.chdir(interactive_cwd)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+    interactive_settings = AppSettings(
+        filepath=str(interactive_app_dir / "settings.json")
+    )
+    selected_ws = _prompt_workspace_selection(
+        argparse.Namespace(quiet=True, no_color=True),
+        settings=interactive_settings,
+    )
+    assert interactive_settings.KEYWORD_RULES == {}
+    assert interactive_settings.POLICIES == []
+    scoped_interactive = resolve_scoped_settings(
+        interactive_settings, selected_ws, fallback_to_global=False
+    )
+    assert scoped_interactive.KEYWORD_RULES
+    assert scoped_interactive.POLICIES
+
+    # 6. Custom user rules in sandbox/demo_workspace are preserved (keep_existing)
+    custom_cwd = tmp_path / "custom_rule_run"
+    custom_cwd.mkdir()
+    custom_app_dir = tmp_path / "custom_app_state"
+    custom_app_dir.mkdir()
+    custom_ws = (custom_cwd / "sandbox" / "demo_workspace").resolve()
+    custom_ws.mkdir(parents=True)
+    custom_settings_path = custom_app_dir / "settings.json"
+    custom_settings = AppSettings(filepath=str(custom_settings_path))
+    custom_scoped = resolve_scoped_settings(
+        custom_settings, custom_ws, fallback_to_global=False
+    )
+    custom_scoped.KEYWORD_RULES = {"audiobook": "Custom/MyAudiobooks"}
+    custom_settings._save()
+
+    code_custom, out_custom, err_custom = _invoke_cli(
+        ["scan", "--preset", "demo", "--decline-ai-consent", "--json"],
+        cwd=custom_cwd,
+        app_dir=custom_app_dir,
+        keys_dir=keys_dir,
+        monkeypatch=monkeypatch,
+    )
+    assert code_custom == 0, err_custom
+    custom_plan = _flatten_plan_paths(json.loads(out_custom)["plan"])
+    assert custom_plan["demo_downloads_audio.txt"] == "Custom/MyAudiobooks"
+    reloaded_custom = json.loads(custom_settings_path.read_text(encoding="utf-8"))
+    custom_scope_key = normalize_folder_scope_key(custom_ws)
+    assert (
+        reloaded_custom["FOLDER_RULE_SCOPES"][custom_scope_key]["KEYWORD_RULES"][
+            "audiobook"
+        ]
+        == "Custom/MyAudiobooks"
+    )
+    assert reloaded_custom.get("KEYWORD_RULES", {}) == {}
+    assert reloaded_custom.get("POLICIES", []) == []
