@@ -1,7 +1,24 @@
 site_name: Sortify
 site_url: https://fderuiter.github.io/sortify/
+repo_url: https://github.com/fderuiter/sortify
+repo_name: fderuiter/sortify
+edit_uri: edit/main/docs/
 theme:
   name: material
+  features:
+    - navigation.tabs
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
 
 markdown_extensions:
   - pymdownx.superfences:
