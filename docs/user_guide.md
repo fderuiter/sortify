@@ -196,6 +196,8 @@ smart-autosorter config --set AI_CONSENT_GRANTED null
 
 Sortify allows you to import existing rules from competitor automation tools—such as macOS Hazel, DropIt for Windows, Organize (`.yaml`/`.yml`), and TagSpaces—as well as export active rules for backup or cross-tool compatibility.
 
+For runnable, offline CLI walkthroughs using bundled fixtures and sample rule packs (`examples/rules/downloads_starter.json`, `examples/rules/hazel_invoices.hazelrules`, `examples/rules/dropit_media.ini`, and `examples/rules/organize_cleanup.yaml`), see [Cookbook: Downloads Cleanup and Safe Rollback](tutorials/cookbook_downloads_cleanup.md) and [Cookbook: Rule Migration and Export](tutorials/cookbook_rule_migration.md).
+
 ### Accessing the Template Gallery and Rule Migration Tools
 
 During first-run setup, you can launch rule migration directly from the **Model Onboarding Wizard** (`[Ctrl+W]`) by selecting **Import External Rules** (`#btn-import-rules`).
@@ -344,6 +346,8 @@ Destination paths are validated before writing:
 - Parent directories are automatically created if they do not yet exist, provided write permissions are available.
 
 ## Background Folder Monitoring
+
+For an end-to-end offline walkthrough of `daemon run-all --dry-run`, `daemon start`, `daemon status`, and `daemon stop` in an isolated sandbox, see [Cookbook: Background Daemon Monitoring](tutorials/cookbook_daemon_monitoring.md).
 
 The daemon watches a folder and sorts new files as they arrive:
 ```bash

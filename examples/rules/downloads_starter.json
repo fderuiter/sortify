@@ -1,0 +1,45 @@
+{
+  "format": "sortify",
+  "version": 2,
+  "KEYWORD_RULES": {
+    "ebook": "Ebooks",
+    "audiobook": "Media/Audiobooks",
+    "podcast": "Media/Audio",
+    "invoice": "Financial/Invoices",
+    "receipt": "Financial/Receipts"
+  },
+  "DISABLED_KEYWORD_RULES": {
+    "setup": "Installers"
+  },
+  "EXTENSION_CATEGORIES": {
+    "Ebooks": [".epub", ".mobi", ".azw3"],
+    "Fonts": [".ttf", ".otf", ".woff", ".woff2"],
+    "Torrents": [".torrent"]
+  },
+  "POLICIES": [
+    {
+      "type": "pattern",
+      "expression": "*.mp3",
+      "target_path": "Media/Audio",
+      "priority": 72,
+      "halting": false,
+      "enabled": true
+    },
+    {
+      "type": "pattern",
+      "expression": "*.mp4",
+      "target_path": "Media/Video",
+      "priority": 72,
+      "halting": false,
+      "enabled": true
+    },
+    {
+      "type": "pattern",
+      "expression": "Screenshot*",
+      "target_path": "Media/Screenshots",
+      "priority": 82,
+      "halting": false,
+      "enabled": true
+    }
+  ]
+}

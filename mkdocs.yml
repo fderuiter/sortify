@@ -46,14 +46,18 @@ nav:
   - User Guide: user_guide.md
   - Keyboard Shortcuts: keyboard_shortcuts.md
   - Administrator Guide: admin_guide.md
-  - Interactive Tutorials:
-    - Stateful ML Analyzer Clustering: tutorials/01_ml_analyzer_clustering.md
-    - Multi-Format Text Extraction: tutorials/02_multi_format_text_extraction.md
-    - Virtual Sorting Verification: tutorials/03_virtual_sorting_verification.md
+  - Workflow Cookbooks:
+    - Downloads Cleanup & Rollback: tutorials/cookbook_downloads_cleanup.md
+    - Rule Migration & Export: tutorials/cookbook_rule_migration.md
+    - Background Daemon Monitoring: tutorials/cookbook_daemon_monitoring.md
   - Troubleshooting: troubleshooting.md
   - Operational Runbooks:
     - Ledger Reconciliation: runbooks/ledger_reconciliation.md
   - Developer Reference:
+    - Internal API Tutorials:
+      - Stateful ML Analyzer Clustering: tutorials/01_ml_analyzer_clustering.md
+      - Multi-Format Text Extraction: tutorials/02_multi_format_text_extraction.md
+      - Virtual Sorting Verification: tutorials/03_virtual_sorting_verification.md
     - API Reference: api_reference.md
     - Architecture & Internals: architecture.md
     - Architecture Decisions:

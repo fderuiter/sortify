@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Rules</key>
+  <array>
+    <dict>
+      <key>NSRuleName</key>
+      <string>PDF Invoices</string>
+      <key>NSRuleConditions</key>
+      <array>
+        <dict>
+          <key>target</key>
+          <string>Name</string>
+          <key>operator</key>
+          <string>contains</string>
+          <key>value</key>
+          <string>invoice</string>
+        </dict>
+        <dict>
+          <key>target</key>
+          <string>Extension</string>
+          <key>operator</key>
+          <string>is</string>
+          <key>value</key>
+          <string>pdf</string>
+        </dict>
+      </array>
+      <key>NSRuleActions</key>
+      <array>
+        <dict>
+          <key>DestinationPath</key>
+          <string>Financial/Invoices</string>
+        </dict>
+      </array>
+    </dict>
+    <dict>
+      <key>NSRuleName</key>
+      <string>Expense Receipts</string>
+      <key>NSRuleConditions</key>
+      <array>
+        <dict>
+          <key>target</key>
+          <string>Name</string>
+          <key>operator</key>
+          <string>contains</string>
+          <key>value</key>
+          <string>receipt</string>
+        </dict>
+      </array>
+      <key>NSRuleActions</key>
+      <array>
+        <dict>
+          <key>DestinationPath</key>
+          <string>Financial/Receipts</string>
+        </dict>
+      </array>
+    </dict>
+    <dict>
+      <key>NSRuleName</key>
+      <string>Tax 1099 Forms</string>
+      <key>NSRuleConditions</key>
+      <array>
+        <dict>
+          <key>target</key>
+          <string>Name</string>
+          <key>operator</key>
+          <string>contains</string>
+          <key>value</key>
+          <string>1099</string>
+        </dict>
+      </array>
+      <key>NSRuleActions</key>
+      <array>
+        <dict>
+          <key>DestinationPath</key>
+          <string>Taxes/1099</string>
+        </dict>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

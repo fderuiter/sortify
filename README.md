@@ -92,7 +92,7 @@
 | **`organize`** | Windows, macOS, Linux | Rule-based YAML filters | `--sim` dry-run simulation; no built-in session undo | Plaintext YAML config | CLI (YAML config) |
 | **Sparkle** | macOS | AI-assisted sorting (cloud-backed) | Automatic background sorting with undo | Managed app state (not SQLCipher local-only) | macOS menu bar GUI |
 
-Migrating from another tool? Sortify imports existing rule files from Hazel (`.hazelrules`), DropIt (`.ini`, `.xml`, `.json`), and `organize` (`.yaml`/`.yml`) via `sortify rules import`.
+Migrating from another tool? Sortify imports existing rule files from Hazel (`.hazelrules`), DropIt (`.ini`, `.xml`, `.json`), and `organize` (`.yaml`/`.yml`) via `sortify rules import`. Try the bundled sample rule packs in `examples/rules/`: [downloads_starter.json](examples/rules/downloads_starter.json), [hazel_invoices.hazelrules](examples/rules/hazel_invoices.hazelrules), [dropit_media.ini](examples/rules/dropit_media.ini), and [organize_cleanup.yaml](examples/rules/organize_cleanup.yaml).
 
 ## Quick Start
 
@@ -168,6 +168,12 @@ uv run sortify undo --latest              # roll back the most recent sort sessi
 > [!TIP]
 > Always test new rules or folder layouts with `sortify scan <dir>` or `sort <dir> --dry-run` first. If you change your mind after a real run, `sortify undo --latest` replays the move ledger in reverse.
 
+For step-by-step offline CLI workflows using bundled fixtures and sample rule packs, see the workflow cookbooks:
+
+- [Downloads Cleanup and Safe Rollback](docs/tutorials/cookbook_downloads_cleanup.md)
+- [Rule Migration and Export](docs/tutorials/cookbook_rule_migration.md)
+- [Background Daemon Monitoring](docs/tutorials/cookbook_daemon_monitoring.md)
+
 <details>
 <summary>All 10 CLI subcommands</summary>
 
@@ -240,7 +246,8 @@ In headless or CI environments without a desktop keyring daemon, set `PYTHON_KEY
 | `app/config.py` | Pydantic settings model paired with `app/config_schema.json` |
 | `scripts/` | Build, docs generation, diagram toolchain, asset capture, and repository validators |
 | `tests/` | Pytest suite including deterministic Textual SVG snapshots under `tests/snapshots/` |
-| `docs/` | MkDocs documentation source, ADRs, tutorials, and runbooks |
+| `examples/rules/` | Sample rule packs for Sortify JSON v2, Hazel, DropIt, and Organize |
+| `docs/` | MkDocs documentation source, ADRs, workflow cookbooks, tutorials, and runbooks |
 
 Browse the full searchable documentation at [fderuiter.github.io/sortify](https://fderuiter.github.io/sortify/), or read the source guides under `docs/`: [Architecture & Internals](docs/architecture.md), [Architecture Decision Records](docs/adr/0001-local-first-no-cloud-processing.md), [User Guide](docs/user_guide.md), [Keyboard Shortcuts](docs/keyboard_shortcuts.md), [Administrator Guide](docs/admin_guide.md), and [Troubleshooting](docs/troubleshooting.md).
 

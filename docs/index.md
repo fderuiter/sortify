@@ -52,18 +52,20 @@ uv run sortify --help                      # list all subcommands and options
 
 ## Documentation Guide
 
+### Workflow Cookbooks
+
+Reproducible, offline CLI walkthroughs using bundled fixtures (`sandbox/dataset_golden`) and sample rule packs (`examples/rules/downloads_starter.json`, `examples/rules/hazel_invoices.hazelrules`, `examples/rules/dropit_media.ini`, `examples/rules/organize_cleanup.yaml`):
+
+- [Downloads Cleanup and Safe Rollback](tutorials/cookbook_downloads_cleanup.md) - Inspect starter templates, preview and execute a verified sort, and roll back with `undo --latest`.
+- [Rule Migration and Export](tutorials/cookbook_rule_migration.md) - Dry-run import Sortify JSON v2, Hazel, DropIt, and Organize rule packs into a named profile and export rules.
+- [Background Daemon Monitoring](tutorials/cookbook_daemon_monitoring.md) - Preview a one-shot sweep (`daemon run-all --dry-run`), start a sandbox watcher, inspect health, and stop it cleanly.
+
 ### User & Administrator Guides
 
 - [User Guide](user_guide.md) - First-run setup wizard, TUI workflows, CLI flags, rule management, imported rule migration, and undo history.
 - [Keyboard Shortcuts](keyboard_shortcuts.md) - Complete keybinding reference across the main TUI workspace and modal dialogs.
 - [Administrator Guide](admin_guide.md) - Layered configuration (`SORTIFY_` environment variables, `settings.json`, CLI flags), compliance policies, and enterprise deployment controls.
 - [Troubleshooting](troubleshooting.md) - Solutions for common setup, permission, model download, keyring, and recovery issues.
-
-### Interactive Tutorials & Runbooks
-
-- [Stateful ML Analyzer Clustering](tutorials/01_ml_analyzer_clustering.md) - Walkthrough of incremental TF-IDF / embedding ingestion and recursive clustering.
-- [Multi-Format Text Extraction](tutorials/02_multi_format_text_extraction.md) - How documents, spreadsheets, PDFs, images, and audio files are parsed into text chunks.
-- [Virtual Sorting Verification](tutorials/03_virtual_sorting_verification.md) - Pre-flight collision checks and dry-run simulation before physical moves.
 - [Ledger Reconciliation Runbook](runbooks/ledger_reconciliation.md) - Operational recovery procedures for inspecting and reconciling move ledger states.
 
 ### Developer Reference
@@ -73,3 +75,7 @@ uv run sortify --help                      # list all subcommands and options
 - [Contributor Guide](contributor.md) - Local development setup, test commands, and shared utility conventions.
 - [Core Developer Guide](core.md) & [UI Developer Guide](ui.md) - Deep dives into `app/core/` backend subsystems and `app/ui/` Textual components.
 - [Auto-Merge Policy](auto_merge_policy.md) & [Branch Protection Rules](branch_protection.md) - Repository risk tiers, CI gates, and merge governance.
+- **Internal API Tutorials**:
+  - [Stateful ML Analyzer Clustering](tutorials/01_ml_analyzer_clustering.md) - Walkthrough of incremental TF-IDF / embedding ingestion and recursive clustering.
+  - [Multi-Format Text Extraction](tutorials/02_multi_format_text_extraction.md) - How documents, spreadsheets, PDFs, images, and audio files are parsed into text chunks.
+  - [Virtual Sorting Verification](tutorials/03_virtual_sorting_verification.md) - Pre-flight collision checks and dry-run simulation before physical moves.
