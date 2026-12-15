@@ -8,7 +8,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import MappingProxyType
@@ -1202,6 +1202,472 @@ class PolicyExplainResult:
         return data
 
 
+_STATIC_DEFER_SIMPLE_RULE_TYPES: frozenset[str] = frozenset(
+    {"keyword", "action", "compliance", "unarchive", ""}
+)
+
+
+@dataclass(frozen=True)
+class _ParsedPolicyRule:
+    """Normalized rule attributes shared by ``match_policy`` and ``explain_policy``."""
+
+    rule_type: str
+    raw_expression: str
+    expr_lower: str
+    negate: bool
+    is_regex: bool
+    case_sensitive: bool
+    raw_match_mode: str
+    match_mode: str
+    raw_conditions: Any
+    has_conditions: bool
+    has_action: bool
+    effective_negate: bool
+
+
+@dataclass(frozen=True)
+class _PolicyEvalContext:
+    """Normalized file path, text, and pass-state context for policy evaluation."""
+
+    fp_str: str
+    basename_raw: str
+    fn_only: str
+    ext_bare: str
+    path_norm: str
+    full_path_norm: str
+    doc_text_str: str
+    get_doc_text_lower: Callable[[], str]
+    is_static: bool
+    has_extracted_text: bool
+
+
+@dataclass(frozen=True)
+class _LeafConditionResult:
+    """Evaluation result for a single leaf condition clause."""
+
+    field: str
+    operator: str
+    value: str
+    negate: bool
+    case_sensitive: bool
+    raw_matched: bool
+    matched: bool
+    observed: str = ""
+    error: str | None = None
+
+
+def _parse_policy_rule(rule: Any) -> _ParsedPolicyRule:
+    """Extract and normalize common attributes from a policy rule dict or model."""
+    rule_type = str(_rule_attr(rule, "type", "") or "").lower()
+    raw_expression = str(_rule_attr(rule, "expression", "") or "")
+    negate = bool(_rule_attr(rule, "negate", False))
+    raw_match_mode = str(_rule_attr(rule, "match_mode", "all") or "all").strip().lower()
+    match_mode = raw_match_mode if raw_match_mode in VALID_MATCH_MODES else "all"
+    raw_conditions = _rule_attr(rule, "conditions", None)
+    return _ParsedPolicyRule(
+        rule_type=rule_type,
+        raw_expression=raw_expression,
+        expr_lower=raw_expression.lower(),
+        negate=negate,
+        is_regex=bool(_rule_attr(rule, "regex", False)),
+        case_sensitive=bool(_rule_attr(rule, "case_sensitive", False)),
+        raw_match_mode=raw_match_mode,
+        match_mode=match_mode,
+        raw_conditions=raw_conditions,
+        has_conditions=isinstance(raw_conditions, list) and bool(raw_conditions),
+        has_action=bool(_rule_attr(rule, "action")),
+        effective_negate=negate ^ (match_mode == "none"),
+    )
+
+
+def _resolve_file_attributes(
+    file_path: str,
+    abs_file_path: str | None,
+    attrs: _LazyFileAttributes | None,
+) -> _LazyFileAttributes:
+    """Return an existing ``_LazyFileAttributes`` cache or construct one for disk metadata."""
+    if attrs is not None:
+        return attrs
+    disk_path = abs_file_path or (file_path or None)
+    return _LazyFileAttributes(disk_path)
+
+
+def _build_eval_context(
+    file_path: str,
+    doc_text: str,
+    status_match: str | None,
+    *,
+    attrs: _LazyFileAttributes | None = None,
+) -> _PolicyEvalContext:
+    """Normalize file paths, lazy lowercased text, and static-pass flags."""
+    fp_str = str(file_path or "")
+    clean_fp = fp_str.split("::", 1)[1] if "::" in fp_str else fp_str
+    basename_raw = os.path.basename(clean_fp)
+    doc_text_str = (
+        doc_text if isinstance(doc_text, str) else (str(doc_text) if doc_text else "")
+    )
+    local_dl_lower: str | None = None
+
+    def _get_doc_text_lower() -> str:
+        if attrs is not None:
+            return attrs.get_doc_text_lower(doc_text_str)
+        nonlocal local_dl_lower
+        if local_dl_lower is None:
+            local_dl_lower = doc_text_str.lower()
+        return local_dl_lower
+
+    return _PolicyEvalContext(
+        fp_str=fp_str,
+        basename_raw=basename_raw,
+        fn_only=basename_raw.lower(),
+        ext_bare=os.path.splitext(basename_raw)[1].lstrip("."),
+        path_norm=clean_fp.replace("\\", "/"),
+        full_path_norm=fp_str.replace("\\", "/"),
+        doc_text_str=doc_text_str,
+        get_doc_text_lower=_get_doc_text_lower,
+        is_static=PolicyEngine.is_static_status(status_match),
+        has_extracted_text=not bool(status_match),
+    )
+
+
+def _combine_match_results(results: Iterable[bool], match_mode: str) -> bool:
+    """Reduce boolean condition outcomes using normalized ``all``, ``any``, or ``none`` mode."""
+    mode = match_mode if match_mode in VALID_MATCH_MODES else "all"
+    if mode == "all":
+        return all(results)
+    if mode == "any":
+        return any(results)
+    # mode == "none"
+    return not any(results)
+
+
+def _match_condition_leaf(
+    node: Mapping[str, Any],
+    *,
+    basename_raw: str,
+    ext_bare: str,
+    path_norm: str,
+    full_path_norm: str,
+    doc_text_str: str,
+    has_extracted_text: bool,
+    default_case_sensitive: bool,
+    get_doc_text_lower: Callable[[], str] | None = None,
+    include_observed: bool = False,
+    capture_errors: bool = False,
+) -> _LeafConditionResult:
+    """Evaluate a leaf ``PolicyCondition`` and optionally collect scrubbed observed text and errors."""
+    fld = str(node.get("field", "name")).strip().lower()
+    op = str(node.get("operator", "contains")).strip().lower()
+    val = str(node.get("value", ""))
+    clause_negate = bool(node.get("negate", False))
+    eff_case = (
+        bool(node["case_sensitive"])
+        if "case_sensitive" in node and node["case_sensitive"] is not None
+        else default_case_sensitive
+    )
+
+    observed = ""
+    error_msg: str | None = None
+    try:
+        if fld == "name":
+            if include_observed:
+                observed = sanitize_observed_value(basename_raw)
+            raw_matched = PolicyEngine._match_text_operator(
+                op,
+                val,
+                basename_raw,
+                case_sensitive=eff_case,
+                is_filename=True,
+            )
+        elif fld == "extension":
+            if include_observed:
+                observed = ext_bare if ext_bare else "(none)"
+            raw_matched = bool(ext_bare) and PolicyEngine._match_text_operator(
+                op,
+                val,
+                ext_bare,
+                case_sensitive=eff_case,
+                is_extension=True,
+            )
+        elif fld == "content":
+            if not has_extracted_text:
+                if include_observed:
+                    observed = "[not extracted]"
+                raw_matched = False
+            else:
+                if include_observed:
+                    observed = (
+                        _extract_observed_snippet(doc_text_str, val)
+                        if doc_text_str
+                        else "(empty)"
+                    )
+                raw_matched = PolicyEngine._match_text_operator(
+                    op,
+                    val,
+                    doc_text_str,
+                    case_sensitive=eff_case,
+                    candidate_lower=get_doc_text_lower,
+                )
+        elif fld == "path":
+            if include_observed:
+                observed = sanitize_observed_value(path_norm)
+            raw_matched = PolicyEngine._match_text_operator(
+                op,
+                val,
+                path_norm,
+                case_sensitive=eff_case,
+            ) or (
+                full_path_norm != path_norm
+                and PolicyEngine._match_text_operator(
+                    op,
+                    val,
+                    full_path_norm,
+                    case_sensitive=eff_case,
+                )
+            )
+        elif fld == "any_text":
+            name_hit = PolicyEngine._match_text_operator(
+                op,
+                val,
+                basename_raw,
+                case_sensitive=eff_case,
+                is_filename=True,
+            )
+            if not include_observed:
+                raw_matched = (
+                    name_hit
+                    or PolicyEngine._match_text_operator(
+                        op,
+                        val,
+                        path_norm,
+                        case_sensitive=eff_case,
+                    )
+                    or (
+                        has_extracted_text
+                        and PolicyEngine._match_text_operator(
+                            op,
+                            val,
+                            doc_text_str,
+                            case_sensitive=eff_case,
+                            candidate_lower=get_doc_text_lower,
+                        )
+                    )
+                )
+            else:
+                path_hit = PolicyEngine._match_text_operator(
+                    op,
+                    val,
+                    path_norm,
+                    case_sensitive=eff_case,
+                )
+                content_hit = has_extracted_text and PolicyEngine._match_text_operator(
+                    op,
+                    val,
+                    doc_text_str,
+                    case_sensitive=eff_case,
+                    candidate_lower=get_doc_text_lower,
+                )
+                raw_matched = name_hit or path_hit or content_hit
+                if content_hit and not name_hit:
+                    observed = _extract_observed_snippet(doc_text_str, val)
+                elif path_hit and not name_hit:
+                    observed = sanitize_observed_value(path_norm)
+                else:
+                    base_clean = sanitize_observed_value(basename_raw, max_len=60)
+                    if has_extracted_text and doc_text_str:
+                        snippet = _extract_observed_snippet(
+                            doc_text_str, val, max_len=56
+                        )
+                        observed = (
+                            f"{base_clean} | {snippet}" if snippet else base_clean
+                        )
+                    else:
+                        observed = base_clean
+        else:
+            if include_observed:
+                observed = "(unknown field)"
+            raw_matched = False
+    except ValueError as exc:
+        if not capture_errors:
+            raise
+        raw_matched = False
+        error_msg = str(exc)
+
+    final_matched = (not raw_matched) if clause_negate else raw_matched
+    return _LeafConditionResult(
+        field=fld,
+        operator=op,
+        value=val,
+        negate=clause_negate,
+        case_sensitive=eff_case,
+        raw_matched=raw_matched,
+        matched=final_matched,
+        observed=observed,
+        error=error_msg,
+    )
+
+
+def _is_secret_rule(parsed: _ParsedPolicyRule) -> bool:
+    """Return True when a non-regex rule targets secret/credential detection."""
+    return not parsed.is_regex and (
+        parsed.rule_type in ("secret", "credential")
+        or parsed.expr_lower in ("secret", "credential")
+    )
+
+
+def _should_defer_compound_conditions(
+    parsed: _ParsedPolicyRule,
+    ctx: _PolicyEvalContext,
+    normalized_conditions: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return True when a negated content-inspecting condition tree must defer without extracted text."""
+    top_neg = parsed.negate or parsed.match_mode == "none"
+    return not ctx.has_extracted_text and PolicyEngine._conditions_inspect_content(
+        normalized_conditions,
+        under_negation=top_neg,
+        require_static_defer=True,
+    )
+
+
+def _should_defer_secret_rule(
+    parsed: _ParsedPolicyRule, ctx: _PolicyEvalContext
+) -> bool:
+    """Return True when a negated secret rule must defer during the static pass."""
+    return ctx.is_static and parsed.effective_negate
+
+
+def _should_defer_simple_rule(
+    parsed: _ParsedPolicyRule, ctx: _PolicyEvalContext
+) -> bool:
+    """Return True when a negated simple content rule must defer during the static pass."""
+    return (
+        ctx.is_static
+        and parsed.effective_negate
+        and parsed.rule_type in _STATIC_DEFER_SIMPLE_RULE_TYPES
+    )
+
+
+def _match_secret_rule(ctx: _PolicyEvalContext) -> bool:
+    """Return True when filename/path or extracted document text contains secrets."""
+    return PolicyEngine.contains_secrets(ctx.fp_str) or (
+        ctx.has_extracted_text and PolicyEngine.contains_secrets(ctx.doc_text_str)
+    )
+
+
+def _match_simple_rule(
+    parsed: _ParsedPolicyRule,
+    ctx: _PolicyEvalContext,
+    *,
+    compiled_regex: re.Pattern[str] | None,
+) -> bool:
+    """Evaluate a simple policy rule across duplicate, unarchive, keyword, action, compliance, pattern, and override."""
+    rule_type = parsed.rule_type
+    raw_expression = parsed.raw_expression
+    if rule_type == "duplicate":
+        return (
+            True
+            if not raw_expression or raw_expression == "*"
+            else PolicyEngine._match_simple_text(
+                raw_expression,
+                parsed.expr_lower,
+                ctx.basename_raw,
+                ctx.fn_only,
+                ctx.doc_text_str,
+                ctx.get_doc_text_lower,
+                compiled_regex=compiled_regex,
+                case_sensitive=parsed.case_sensitive,
+                has_extracted_text=ctx.has_extracted_text,
+                allow_glob=True,
+            )
+        )
+    if rule_type in ("unarchive", "keyword", "action", "compliance", ""):
+        return (
+            PolicyEngine._match_simple_text(
+                raw_expression,
+                parsed.expr_lower,
+                ctx.basename_raw,
+                ctx.fn_only,
+                ctx.doc_text_str,
+                ctx.get_doc_text_lower,
+                compiled_regex=compiled_regex,
+                case_sensitive=parsed.case_sensitive,
+                has_extracted_text=ctx.has_extracted_text,
+                allow_glob=(rule_type == "unarchive"),
+            )
+            if raw_expression
+            else parsed.has_action
+        )
+    if rule_type == "pattern":
+        return match_pattern_expression(
+            raw_expression,
+            ctx.basename_raw,
+            regex=parsed.is_regex,
+            case_sensitive=parsed.case_sensitive,
+        )
+    if rule_type == "override":
+        if not raw_expression:
+            return parsed.has_action
+        if compiled_regex is not None:
+            return bool(
+                compiled_regex.search(ctx.basename_raw)
+                or compiled_regex.search(ctx.path_norm)
+                or compiled_regex.search(ctx.full_path_norm)
+            )
+        needle = raw_expression if parsed.case_sensitive else parsed.expr_lower
+        candidates = (
+            (ctx.basename_raw, ctx.fp_str, ctx.path_norm)
+            if parsed.case_sensitive
+            else (ctx.fn_only, ctx.fp_str.lower(), ctx.path_norm.lower())
+        )
+        return any(needle in candidate for candidate in candidates)
+    return False
+
+
+def _describe_simple_rule_trace(
+    parsed: _ParsedPolicyRule, ctx: _PolicyEvalContext
+) -> tuple[str, str, str]:
+    """Return ``(field, operator, scrubbed_observed)`` metadata for a simple rule trace."""
+    rule_type = parsed.rule_type
+    if rule_type == "duplicate":
+        return (
+            "duplicate",
+            "glob" if not parsed.is_regex else "regex",
+            f"duplicate ({sanitize_observed_value(ctx.basename_raw, max_len=60)})",
+        )
+    if rule_type in ("unarchive", "keyword", "action", "compliance", ""):
+        trace_op = (
+            "regex"
+            if parsed.is_regex
+            else ("glob" if rule_type == "unarchive" else "contains")
+        )
+        if ctx.has_extracted_text and ctx.doc_text_str:
+            snippet = _extract_observed_snippet(
+                ctx.doc_text_str, parsed.raw_expression, max_len=56
+            )
+            base_clean = sanitize_observed_value(ctx.basename_raw, max_len=56)
+            observed_val = f"{base_clean} | {snippet}" if snippet else base_clean
+        else:
+            observed_val = sanitize_observed_value(ctx.basename_raw)
+        return ("any_text", trace_op, observed_val)
+    if rule_type == "pattern":
+        return (
+            "name",
+            "regex" if parsed.is_regex else "glob",
+            sanitize_observed_value(ctx.basename_raw),
+        )
+    if rule_type == "override":
+        return (
+            "path",
+            "regex" if parsed.is_regex else "contains",
+            sanitize_observed_value(ctx.path_norm),
+        )
+    return (
+        rule_type or "any_text",
+        "regex" if parsed.is_regex else "contains",
+        sanitize_observed_value(ctx.basename_raw),
+    )
+
+
 class PolicyEngine:
     """Standalone evaluation engine for enforcing compliance overrides on folder locks and lifecycle policy actions."""
 
@@ -1470,88 +1936,19 @@ class PolicyEngine:
             )
             return (not res) if grp_negate else res
 
-        fld = str(node.get("field", "name")).strip().lower()
-        op = str(node.get("operator", "contains")).strip().lower()
-        val = str(node.get("value", ""))
-        clause_negate = bool(node.get("negate", False))
-        eff_case = (
-            bool(node["case_sensitive"])
-            if "case_sensitive" in node and node["case_sensitive"] is not None
-            else default_case_sensitive
-        )
-
-        if fld == "name":
-            matched = cls._match_text_operator(
-                op,
-                val,
-                basename_raw,
-                case_sensitive=eff_case,
-                is_filename=True,
-            )
-        elif fld == "extension":
-            matched = bool(ext_bare) and cls._match_text_operator(
-                op,
-                val,
-                ext_bare,
-                case_sensitive=eff_case,
-                is_extension=True,
-            )
-        elif fld == "content":
-            if not has_extracted_text:
-                matched = False
-            else:
-                matched = cls._match_text_operator(
-                    op,
-                    val,
-                    doc_text_str,
-                    case_sensitive=eff_case,
-                    candidate_lower=get_doc_text_lower,
-                )
-        elif fld == "path":
-            matched = cls._match_text_operator(
-                op,
-                val,
-                path_norm,
-                case_sensitive=eff_case,
-            ) or (
-                full_path_norm != path_norm
-                and cls._match_text_operator(
-                    op,
-                    val,
-                    full_path_norm,
-                    case_sensitive=eff_case,
-                )
-            )
-        elif fld == "any_text":
-            matched = (
-                cls._match_text_operator(
-                    op,
-                    val,
-                    basename_raw,
-                    case_sensitive=eff_case,
-                    is_filename=True,
-                )
-                or cls._match_text_operator(
-                    op,
-                    val,
-                    path_norm,
-                    case_sensitive=eff_case,
-                )
-                or (
-                    has_extracted_text
-                    and cls._match_text_operator(
-                        op,
-                        val,
-                        doc_text_str,
-                        case_sensitive=eff_case,
-                        candidate_lower=get_doc_text_lower,
-                    )
-                )
-            )
-        else:
-            matched = False
-
-        return (not matched) if clause_negate else matched
+        return _match_condition_leaf(
+            node,
+            basename_raw=basename_raw,
+            ext_bare=ext_bare,
+            path_norm=path_norm,
+            full_path_norm=full_path_norm,
+            doc_text_str=doc_text_str,
+            has_extracted_text=has_extracted_text,
+            default_case_sensitive=default_case_sensitive,
+            get_doc_text_lower=get_doc_text_lower,
+            include_observed=False,
+            capture_errors=False,
+        ).matched
 
     @classmethod
     def _evaluate_condition_list(
@@ -1569,7 +1966,6 @@ class PolicyEngine:
         get_doc_text_lower: Any = None,
     ) -> bool:
         """Combine child condition results using ``all``, ``any``, or ``none``."""
-        mode = match_mode if match_mode in VALID_MATCH_MODES else "all"
         results = (
             cls._evaluate_condition_node(
                 item,
@@ -1584,12 +1980,7 @@ class PolicyEngine:
             )
             for item in conditions
         )
-        if mode == "all":
-            return all(results)
-        if mode == "any":
-            return any(results)
-        # mode == "none"
-        return not any(results)
+        return _combine_match_results(results, match_mode)
 
     @staticmethod
     def _match_metadata_rule(
@@ -1680,187 +2071,65 @@ class PolicyEngine:
         is_duplicate: bool = False,
     ) -> bool:
         """Evaluate a single compliance or routing policy rule against a file."""
-        rule_type = str(_rule_attr(rule, "type", "") or "").lower()
-        raw_expression = str(_rule_attr(rule, "expression", "") or "")
-        expr_lower = raw_expression.lower()
+        parsed = _parse_policy_rule(rule)
 
-        negate = bool(_rule_attr(rule, "negate", False))
-        is_regex = bool(_rule_attr(rule, "regex", False))
-        case_sensitive = bool(_rule_attr(rule, "case_sensitive", False))
-        raw_match_mode = (
-            str(_rule_attr(rule, "match_mode", "all") or "all").strip().lower()
-        )
-        match_mode = raw_match_mode if raw_match_mode in VALID_MATCH_MODES else "all"
-        raw_conditions = _rule_attr(rule, "conditions", None)
-
-        if rule_type in METADATA_POLICY_TYPES and not (
-            isinstance(raw_conditions, list) and raw_conditions
-        ):
-            if _attrs is not None:
-                attrs = _attrs
-            else:
-                disk_path = abs_file_path or (file_path or None)
-                attrs = _LazyFileAttributes(disk_path)
+        if parsed.rule_type in METADATA_POLICY_TYPES and not parsed.has_conditions:
+            attrs = _resolve_file_attributes(file_path, abs_file_path, _attrs)
             meta_matched = PolicyEngine._match_metadata_rule(
-                rule_type, raw_expression, attrs, now=now
+                parsed.rule_type, parsed.raw_expression, attrs, now=now
             )
-            eff_neg = negate ^ (match_mode == "none")
-            return (not meta_matched) if eff_neg else meta_matched
+            return (not meta_matched) if parsed.effective_negate else meta_matched
 
-        fp_str = str(file_path or "")
-        clean_fp = fp_str.split("::", 1)[1] if "::" in fp_str else fp_str
-        basename_raw = os.path.basename(clean_fp)
-        fn_only = basename_raw.lower()
-        ext_bare = os.path.splitext(basename_raw)[1].lstrip(".")
-        path_norm = clean_fp.replace("\\", "/")
-        full_path_norm = fp_str.replace("\\", "/")
+        ctx = _build_eval_context(file_path, doc_text, status_match, attrs=_attrs)
 
-        doc_text_str = (
-            doc_text
-            if isinstance(doc_text, str)
-            else (str(doc_text) if doc_text else "")
-        )
-        local_dl_lower: str | None = None
-
-        def _get_doc_text_lower() -> str:
-            if _attrs is not None:
-                return _attrs.get_doc_text_lower(doc_text_str)
-            nonlocal local_dl_lower
-            if local_dl_lower is None:
-                local_dl_lower = doc_text_str.lower()
-            return local_dl_lower
-
-        is_static = PolicyEngine.is_static_status(status_match)
-        has_extracted_text = not bool(status_match)
-
-        if rule_type == "duplicate" and not is_duplicate:
+        if parsed.rule_type == "duplicate" and not is_duplicate:
             return False
 
         # Compound condition tree evaluation
-        if isinstance(raw_conditions, list) and raw_conditions:
-            normalized_conditions = _get_validated_policy_conditions(raw_conditions)
-            top_neg = negate or match_mode == "none"
-            if not has_extracted_text and PolicyEngine._conditions_inspect_content(
-                normalized_conditions,
-                under_negation=top_neg,
-                require_static_defer=True,
-            ):
+        if parsed.has_conditions:
+            normalized_conditions = _get_validated_policy_conditions(
+                parsed.raw_conditions
+            )
+            if _should_defer_compound_conditions(parsed, ctx, normalized_conditions):
                 return False
 
             tree_matched = PolicyEngine._evaluate_condition_list(
                 normalized_conditions,
-                match_mode=match_mode,
-                basename_raw=basename_raw,
-                ext_bare=ext_bare,
-                path_norm=path_norm,
-                full_path_norm=full_path_norm,
-                doc_text_str=doc_text_str,
-                has_extracted_text=has_extracted_text,
-                default_case_sensitive=case_sensitive,
-                get_doc_text_lower=_get_doc_text_lower,
+                match_mode=parsed.match_mode,
+                basename_raw=ctx.basename_raw,
+                ext_bare=ctx.ext_bare,
+                path_norm=ctx.path_norm,
+                full_path_norm=ctx.full_path_norm,
+                doc_text_str=ctx.doc_text_str,
+                has_extracted_text=ctx.has_extracted_text,
+                default_case_sensitive=parsed.case_sensitive,
+                get_doc_text_lower=ctx.get_doc_text_lower,
             )
-            return (not tree_matched) if negate else tree_matched
+            return (not tree_matched) if parsed.negate else tree_matched
 
         # Validate regex upfront when regex=True
         compiled_regex: re.Pattern[str] | None = None
-        if is_regex and raw_expression:
+        if parsed.is_regex and parsed.raw_expression:
             compiled_regex = validate_safe_regex(
-                raw_expression, case_sensitive=case_sensitive
+                parsed.raw_expression, case_sensitive=parsed.case_sensitive
             )
 
-        effective_negate = negate ^ (match_mode == "none")
-
-        if not is_regex and (
-            rule_type in ("secret", "credential")
-            or expr_lower in ("secret", "credential")
-        ):
-            if is_static and effective_negate:
+        if _is_secret_rule(parsed):
+            if _should_defer_secret_rule(parsed, ctx):
                 return False
-            sec_match = PolicyEngine.contains_secrets(fp_str) or (
-                has_extracted_text and PolicyEngine.contains_secrets(doc_text_str)
-            )
-            return (not sec_match) if effective_negate else sec_match
+            sec_match = _match_secret_rule(ctx)
+            return (not sec_match) if parsed.effective_negate else sec_match
 
-        if (
-            is_static
-            and effective_negate
-            and rule_type
-            in (
-                "keyword",
-                "action",
-                "compliance",
-                "unarchive",
-                "",
-            )
-        ):
+        if _should_defer_simple_rule(parsed, ctx):
             return False
 
-        matched = False
-        if rule_type == "duplicate":
-            matched = (
-                True
-                if not raw_expression or raw_expression == "*"
-                else PolicyEngine._match_simple_text(
-                    raw_expression,
-                    expr_lower,
-                    basename_raw,
-                    fn_only,
-                    doc_text_str,
-                    _get_doc_text_lower,
-                    compiled_regex=compiled_regex,
-                    case_sensitive=case_sensitive,
-                    has_extracted_text=has_extracted_text,
-                    allow_glob=True,
-                )
-            )
-        elif rule_type in ("unarchive", "keyword", "action", "compliance", ""):
-            matched = (
-                PolicyEngine._match_simple_text(
-                    raw_expression,
-                    expr_lower,
-                    basename_raw,
-                    fn_only,
-                    doc_text_str,
-                    _get_doc_text_lower,
-                    compiled_regex=compiled_regex,
-                    case_sensitive=case_sensitive,
-                    has_extracted_text=has_extracted_text,
-                    allow_glob=(rule_type == "unarchive"),
-                )
-                if raw_expression
-                else bool(_rule_attr(rule, "action"))
-            )
-        elif rule_type == "pattern":
-            matched = match_pattern_expression(
-                raw_expression,
-                basename_raw,
-                regex=is_regex,
-                case_sensitive=case_sensitive,
-            )
-        elif rule_type == "override":
-            if not raw_expression:
-                matched = bool(_rule_attr(rule, "action"))
-            elif compiled_regex is not None:
-                matched = bool(
-                    compiled_regex.search(basename_raw)
-                    or compiled_regex.search(path_norm)
-                    or compiled_regex.search(full_path_norm)
-                )
-            else:
-                needle = raw_expression if case_sensitive else expr_lower
-                candidates = (
-                    (basename_raw, fp_str, path_norm)
-                    if case_sensitive
-                    else (fn_only, fp_str.lower(), path_norm.lower())
-                )
-                matched = any(needle in candidate for candidate in candidates)
-
-        return (not matched) if effective_negate else matched
+        matched = _match_simple_rule(parsed, ctx, compiled_regex=compiled_regex)
+        return (not matched) if parsed.effective_negate else matched
 
     @classmethod
     def _explain_condition_node(
         cls,
-        node: dict[str, Any],
+        node: Mapping[str, Any],
         *,
         basename_raw: str,
         ext_bare: str,
@@ -1869,10 +2138,11 @@ class PolicyEngine:
         doc_text_str: str,
         has_extracted_text: bool,
         default_case_sensitive: bool,
+        get_doc_text_lower: Callable[[], str] | None = None,
     ) -> PolicyClauseTrace:
         """Evaluate a leaf ``PolicyCondition`` or nested group without short-circuiting."""
         sub = node.get("conditions")
-        if isinstance(sub, list):
+        if isinstance(sub, (list, tuple)):
             grp_mode_raw = str(node.get("match_mode", "all") or "all").strip().lower()
             grp_mode = grp_mode_raw if grp_mode_raw in VALID_MATCH_MODES else "all"
             grp_negate = bool(node.get("negate", False))
@@ -1886,6 +2156,7 @@ class PolicyEngine:
                 doc_text_str=doc_text_str,
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
+                get_doc_text_lower=get_doc_text_lower,
             )
             final_matched = (not raw_matched) if grp_negate else raw_matched
             passed_cnt = sum(1 for c in child_traces if c.matched)
@@ -1901,130 +2172,36 @@ class PolicyEngine:
                 children=child_traces,
             )
 
-        fld = str(node.get("field", "name")).strip().lower()
-        op = str(node.get("operator", "contains")).strip().lower()
-        val = str(node.get("value", ""))
-        clause_negate = bool(node.get("negate", False))
-        eff_case = (
-            bool(node["case_sensitive"])
-            if "case_sensitive" in node and node["case_sensitive"] is not None
-            else default_case_sensitive
+        leaf = _match_condition_leaf(
+            node,
+            basename_raw=basename_raw,
+            ext_bare=ext_bare,
+            path_norm=path_norm,
+            full_path_norm=full_path_norm,
+            doc_text_str=doc_text_str,
+            has_extracted_text=has_extracted_text,
+            default_case_sensitive=default_case_sensitive,
+            get_doc_text_lower=get_doc_text_lower,
+            include_observed=True,
+            capture_errors=True,
         )
-
-        error_msg: str | None = None
-        observed = ""
-        try:
-            if fld == "name":
-                observed = sanitize_observed_value(basename_raw)
-                raw_matched = cls._match_text_operator(
-                    op,
-                    val,
-                    basename_raw,
-                    case_sensitive=eff_case,
-                    is_filename=True,
-                )
-            elif fld == "extension":
-                observed = ext_bare if ext_bare else "(none)"
-                raw_matched = bool(ext_bare) and cls._match_text_operator(
-                    op,
-                    val,
-                    ext_bare,
-                    case_sensitive=eff_case,
-                    is_extension=True,
-                )
-            elif fld == "content":
-                if not has_extracted_text:
-                    observed = "[not extracted]"
-                    raw_matched = False
-                else:
-                    observed = (
-                        _extract_observed_snippet(doc_text_str, val)
-                        if doc_text_str
-                        else "(empty)"
-                    )
-                    raw_matched = cls._match_text_operator(
-                        op,
-                        val,
-                        doc_text_str,
-                        case_sensitive=eff_case,
-                    )
-            elif fld == "path":
-                observed = sanitize_observed_value(path_norm)
-                raw_matched = cls._match_text_operator(
-                    op,
-                    val,
-                    path_norm,
-                    case_sensitive=eff_case,
-                ) or (
-                    full_path_norm != path_norm
-                    and cls._match_text_operator(
-                        op,
-                        val,
-                        full_path_norm,
-                        case_sensitive=eff_case,
-                    )
-                )
-            elif fld == "any_text":
-                name_hit = cls._match_text_operator(
-                    op,
-                    val,
-                    basename_raw,
-                    case_sensitive=eff_case,
-                    is_filename=True,
-                )
-                path_hit = cls._match_text_operator(
-                    op,
-                    val,
-                    path_norm,
-                    case_sensitive=eff_case,
-                )
-                content_hit = has_extracted_text and cls._match_text_operator(
-                    op,
-                    val,
-                    doc_text_str,
-                    case_sensitive=eff_case,
-                )
-                raw_matched = name_hit or path_hit or content_hit
-                if content_hit and not name_hit:
-                    observed = _extract_observed_snippet(doc_text_str, val)
-                elif path_hit and not name_hit:
-                    observed = sanitize_observed_value(path_norm)
-                else:
-                    base_clean = sanitize_observed_value(basename_raw, max_len=60)
-                    if has_extracted_text and doc_text_str:
-                        snippet = _extract_observed_snippet(
-                            doc_text_str, val, max_len=56
-                        )
-                        observed = (
-                            f"{base_clean} | {snippet}" if snippet else base_clean
-                        )
-                    else:
-                        observed = base_clean
-            else:
-                observed = "(unknown field)"
-                raw_matched = False
-        except ValueError as exc:
-            raw_matched = False
-            error_msg = str(exc)
-
-        final_matched = (not raw_matched) if clause_negate else raw_matched
         return PolicyClauseTrace(
             node_type="clause",
-            field=fld,
-            operator=op,
-            expected=val,
-            negate=clause_negate,
-            case_sensitive=eff_case,
-            raw_matched=raw_matched,
-            matched=final_matched,
-            observed=observed,
-            error=error_msg,
+            field=leaf.field,
+            operator=leaf.operator,
+            expected=leaf.value,
+            negate=leaf.negate,
+            case_sensitive=leaf.case_sensitive,
+            raw_matched=leaf.raw_matched,
+            matched=leaf.matched,
+            observed=leaf.observed,
+            error=leaf.error,
         )
 
     @classmethod
     def _explain_condition_list(
         cls,
-        conditions: list[dict[str, Any]],
+        conditions: Sequence[Mapping[str, Any]],
         *,
         match_mode: str,
         basename_raw: str,
@@ -2034,9 +2211,9 @@ class PolicyEngine:
         doc_text_str: str,
         has_extracted_text: bool,
         default_case_sensitive: bool,
+        get_doc_text_lower: Callable[[], str] | None = None,
     ) -> tuple[bool, list[PolicyClauseTrace]]:
         """Evaluate every condition in ``conditions`` without short-circuiting."""
-        mode = match_mode if match_mode in VALID_MATCH_MODES else "all"
         child_traces = [
             cls._explain_condition_node(
                 item,
@@ -2047,15 +2224,11 @@ class PolicyEngine:
                 doc_text_str=doc_text_str,
                 has_extracted_text=has_extracted_text,
                 default_case_sensitive=default_case_sensitive,
+                get_doc_text_lower=get_doc_text_lower,
             )
             for item in conditions
         ]
-        if mode == "all":
-            combined = all(c.matched for c in child_traces)
-        elif mode == "any":
-            combined = any(c.matched for c in child_traces)
-        else:
-            combined = not any(c.matched for c in child_traces)
+        combined = _combine_match_results((c.matched for c in child_traces), match_mode)
         return combined, child_traces
 
     @staticmethod
@@ -2124,52 +2297,37 @@ class PolicyEngine:
         ``MAX_CONDITION_CLAUSES = 32``), while scrubbing secret tokens and user
         home directory paths from observed values.
         """
-        rule_type = str(_rule_attr(rule, "type", "") or "").lower()
-        raw_expression = str(_rule_attr(rule, "expression", "") or "")
-        expr_lower = raw_expression.lower()
-
-        negate = bool(_rule_attr(rule, "negate", False))
-        is_regex = bool(_rule_attr(rule, "regex", False))
-        case_sensitive = bool(_rule_attr(rule, "case_sensitive", False))
-        raw_match_mode = (
-            str(_rule_attr(rule, "match_mode", "all") or "all").strip().lower()
-        )
-        match_mode = raw_match_mode if raw_match_mode in VALID_MATCH_MODES else "all"
-        raw_conditions = _rule_attr(rule, "conditions", None)
+        parsed = _parse_policy_rule(rule)
 
         # 1. Metadata-based policy rule (size, age, modified_date, created_date, exif_date)
-        if rule_type in METADATA_POLICY_TYPES and not (
-            isinstance(raw_conditions, list) and raw_conditions
-        ):
-            disk_path = abs_file_path or (
-                file_path if file_path and os.path.isfile(file_path) else None
-            )
-            attrs = _attrs or _LazyFileAttributes(disk_path)
-            observed = cls._observe_metadata_value(rule_type, attrs, now=now)
+        if parsed.rule_type in METADATA_POLICY_TYPES and not parsed.has_conditions:
+            attrs = _resolve_file_attributes(file_path, abs_file_path, _attrs)
+            observed = cls._observe_metadata_value(parsed.rule_type, attrs, now=now)
             err_msg: str | None = None
             try:
-                validate_metadata_expression(rule_type, raw_expression)
+                validate_metadata_expression(parsed.rule_type, parsed.raw_expression)
                 raw_matched = cls._match_metadata_rule(
-                    rule_type, raw_expression, attrs, now=now
+                    parsed.rule_type, parsed.raw_expression, attrs, now=now
                 )
             except ValueError as exc:
                 raw_matched = False
                 err_msg = str(exc)
-            eff_neg = negate ^ (match_mode == "none")
-            final_matched = (not raw_matched) if eff_neg else raw_matched
+            final_matched = (
+                (not raw_matched) if parsed.effective_negate else raw_matched
+            )
             return PolicyExplainResult(
                 matched=final_matched,
                 match_mode="simple"
-                if raw_match_mode not in VALID_MATCH_MODES
-                else match_mode,
-                negate=eff_neg,
+                if parsed.raw_match_mode not in VALID_MATCH_MODES
+                else parsed.match_mode,
+                negate=parsed.effective_negate,
                 clauses=[
                     PolicyClauseTrace(
                         node_type="clause",
-                        field=rule_type,
+                        field=parsed.rule_type,
                         operator="metadata",
-                        expected=raw_expression,
-                        negate=eff_neg,
+                        expected=parsed.raw_expression,
+                        negate=parsed.effective_negate,
                         case_sensitive=False,
                         raw_matched=raw_matched,
                         matched=final_matched,
@@ -2180,32 +2338,21 @@ class PolicyEngine:
                 error=err_msg,
             )
 
-        fp_str = str(file_path or "")
-        clean_fp = fp_str.split("::", 1)[1] if "::" in fp_str else fp_str
-        basename_raw = os.path.basename(clean_fp)
-        fn_only = basename_raw.lower()
-        ext_bare = os.path.splitext(basename_raw)[1].lstrip(".")
-        path_norm = clean_fp.replace("\\", "/")
-        full_path_norm = fp_str.replace("\\", "/")
+        ctx = _build_eval_context(file_path, doc_text, status_match, attrs=_attrs)
 
-        doc_text_str = str(doc_text) if doc_text else ""
-        dl_lower = doc_text_str.lower()
-        is_static = cls.is_static_status(status_match)
-        has_extracted_text = not bool(status_match)
-
-        if rule_type == "duplicate" and not is_duplicate:
+        if parsed.rule_type == "duplicate" and not is_duplicate:
             return PolicyExplainResult(
                 matched=False,
                 match_mode="simple",
-                negate=negate,
+                negate=parsed.negate,
                 clauses=[
                     PolicyClauseTrace(
                         node_type="clause",
                         field="duplicate",
                         operator="equals",
-                        expected=raw_expression or "*",
-                        negate=negate,
-                        case_sensitive=case_sensitive,
+                        expected=parsed.raw_expression or "*",
+                        negate=parsed.negate,
+                        case_sensitive=parsed.case_sensitive,
                         raw_matched=False,
                         matched=False,
                         observed="not duplicate",
@@ -2214,101 +2361,97 @@ class PolicyEngine:
             )
 
         # 2. Compound condition tree (non-short-circuiting across all leaves & nested groups)
-        if isinstance(raw_conditions, list) and raw_conditions:
+        if parsed.has_conditions:
             try:
-                normalized_conditions = validate_policy_conditions(raw_conditions)
+                normalized_conditions = _get_validated_policy_conditions(
+                    parsed.raw_conditions
+                )
             except ValueError as exc:
                 return PolicyExplainResult(
                     matched=False,
-                    match_mode=match_mode,
-                    negate=negate,
+                    match_mode=parsed.match_mode,
+                    negate=parsed.negate,
                     clauses=[],
                     error=str(exc),
                 )
-            top_neg = negate or match_mode == "none"
-            deferred = not has_extracted_text and cls._conditions_inspect_content(
-                normalized_conditions,
-                under_negation=top_neg,
-                require_static_defer=True,
+            deferred = _should_defer_compound_conditions(
+                parsed, ctx, normalized_conditions
             )
             tree_matched, child_traces = cls._explain_condition_list(
                 normalized_conditions,
-                match_mode=match_mode,
-                basename_raw=basename_raw,
-                ext_bare=ext_bare,
-                path_norm=path_norm,
-                full_path_norm=full_path_norm,
-                doc_text_str=doc_text_str,
-                has_extracted_text=has_extracted_text,
-                default_case_sensitive=case_sensitive,
+                match_mode=parsed.match_mode,
+                basename_raw=ctx.basename_raw,
+                ext_bare=ctx.ext_bare,
+                path_norm=ctx.path_norm,
+                full_path_norm=ctx.full_path_norm,
+                doc_text_str=ctx.doc_text_str,
+                has_extracted_text=ctx.has_extracted_text,
+                default_case_sensitive=parsed.case_sensitive,
+                get_doc_text_lower=ctx.get_doc_text_lower,
             )
             final_matched = (
-                False if deferred else ((not tree_matched) if negate else tree_matched)
+                False
+                if deferred
+                else ((not tree_matched) if parsed.negate else tree_matched)
             )
             return PolicyExplainResult(
                 matched=final_matched,
-                match_mode=match_mode,
-                negate=negate,
+                match_mode=parsed.match_mode,
+                negate=parsed.negate,
                 clauses=child_traces,
                 deferred=deferred,
             )
 
         # 3. Simple / legacy policy rule
-        effective_negate = negate ^ (match_mode == "none")
         compiled_regex: re.Pattern[str] | None = None
-        if is_regex and raw_expression:
+        if parsed.is_regex and parsed.raw_expression:
             try:
                 compiled_regex = validate_safe_regex(
-                    raw_expression, case_sensitive=case_sensitive
+                    parsed.raw_expression, case_sensitive=parsed.case_sensitive
                 )
             except ValueError as exc:
                 return PolicyExplainResult(
                     matched=False,
                     match_mode="simple",
-                    negate=effective_negate,
+                    negate=parsed.effective_negate,
                     clauses=[
                         PolicyClauseTrace(
                             node_type="clause",
-                            field=rule_type or "keyword",
+                            field=parsed.rule_type or "keyword",
                             operator="regex",
-                            expected=raw_expression,
-                            negate=effective_negate,
-                            case_sensitive=case_sensitive,
+                            expected=parsed.raw_expression,
+                            negate=parsed.effective_negate,
+                            case_sensitive=parsed.case_sensitive,
                             raw_matched=False,
                             matched=False,
-                            observed=sanitize_observed_value(basename_raw),
+                            observed=sanitize_observed_value(ctx.basename_raw),
                             error=str(exc),
                         )
                     ],
                     error=str(exc),
                 )
 
-        if not is_regex and (
-            rule_type in ("secret", "credential")
-            or expr_lower in ("secret", "credential")
-        ):
-            deferred = is_static and effective_negate
-            sec_match = cls.contains_secrets(fp_str) or (
-                has_extracted_text and cls.contains_secrets(doc_text_str)
-            )
+        if _is_secret_rule(parsed):
+            deferred = _should_defer_secret_rule(parsed, ctx)
+            sec_match = _match_secret_rule(ctx)
             final_matched = (
                 False
                 if deferred
-                else ((not sec_match) if effective_negate else sec_match)
+                else ((not sec_match) if parsed.effective_negate else sec_match)
             )
             observed_sec = "[REDACTED]" if sec_match else "no secrets detected"
             return PolicyExplainResult(
                 matched=final_matched,
                 match_mode="simple",
-                negate=effective_negate,
+                negate=parsed.effective_negate,
                 deferred=deferred,
                 clauses=[
                     PolicyClauseTrace(
                         node_type="clause",
                         field="secret",
                         operator="contains_secrets",
-                        expected=raw_expression or "secret",
-                        negate=effective_negate,
+                        expected=parsed.raw_expression or "secret",
+                        negate=parsed.effective_negate,
                         case_sensitive=False,
                         raw_matched=sec_match,
                         matched=final_matched,
@@ -2317,117 +2460,27 @@ class PolicyEngine:
                 ],
             )
 
-        deferred_static = (
-            is_static
-            and effective_negate
-            and rule_type in ("keyword", "action", "compliance", "unarchive", "")
-        )
-
-        raw_matched = False
-        trace_field = rule_type or "any_text"
-        trace_op = "regex" if is_regex else "contains"
-        observed_val = sanitize_observed_value(basename_raw)
-
-        if rule_type == "duplicate":
-            trace_field = "duplicate"
-            trace_op = "glob" if not is_regex else "regex"
-            raw_matched = (
-                True
-                if not raw_expression or raw_expression == "*"
-                else cls._match_simple_text(
-                    raw_expression,
-                    expr_lower,
-                    basename_raw,
-                    fn_only,
-                    doc_text_str,
-                    dl_lower,
-                    compiled_regex=compiled_regex,
-                    case_sensitive=case_sensitive,
-                    has_extracted_text=has_extracted_text,
-                    allow_glob=True,
-                )
-            )
-            observed_val = (
-                f"duplicate ({sanitize_observed_value(basename_raw, max_len=60)})"
-            )
-        elif rule_type in ("unarchive", "keyword", "action", "compliance", ""):
-            trace_field = "any_text"
-            trace_op = (
-                "regex"
-                if is_regex
-                else ("glob" if rule_type == "unarchive" else "contains")
-            )
-            raw_matched = (
-                cls._match_simple_text(
-                    raw_expression,
-                    expr_lower,
-                    basename_raw,
-                    fn_only,
-                    doc_text_str,
-                    dl_lower,
-                    compiled_regex=compiled_regex,
-                    case_sensitive=case_sensitive,
-                    has_extracted_text=has_extracted_text,
-                    allow_glob=(rule_type == "unarchive"),
-                )
-                if raw_expression
-                else bool(_rule_attr(rule, "action"))
-            )
-            if has_extracted_text and doc_text_str:
-                snippet = _extract_observed_snippet(
-                    doc_text_str, raw_expression, max_len=56
-                )
-                base_clean = sanitize_observed_value(basename_raw, max_len=56)
-                observed_val = f"{base_clean} | {snippet}" if snippet else base_clean
-        elif rule_type == "pattern":
-            trace_field = "name"
-            trace_op = "regex" if is_regex else "glob"
-            raw_matched = match_pattern_expression(
-                raw_expression,
-                basename_raw,
-                regex=is_regex,
-                case_sensitive=case_sensitive,
-            )
-            observed_val = sanitize_observed_value(basename_raw)
-        elif rule_type == "override":
-            trace_field = "path"
-            trace_op = "regex" if is_regex else "contains"
-            if not raw_expression:
-                raw_matched = bool(_rule_attr(rule, "action"))
-            elif compiled_regex is not None:
-                raw_matched = bool(
-                    compiled_regex.search(basename_raw)
-                    or compiled_regex.search(path_norm)
-                    or compiled_regex.search(full_path_norm)
-                )
-            else:
-                needle = raw_expression if case_sensitive else expr_lower
-                candidates = (
-                    (basename_raw, fp_str, path_norm)
-                    if case_sensitive
-                    else (fn_only, fp_str.lower(), path_norm.lower())
-                )
-                raw_matched = any(needle in candidate for candidate in candidates)
-            observed_val = sanitize_observed_value(path_norm)
-
+        deferred_static = _should_defer_simple_rule(parsed, ctx)
+        raw_matched = _match_simple_rule(parsed, ctx, compiled_regex=compiled_regex)
+        trace_field, trace_op, observed_val = _describe_simple_rule_trace(parsed, ctx)
         final_matched = (
             False
             if deferred_static
-            else ((not raw_matched) if effective_negate else raw_matched)
+            else ((not raw_matched) if parsed.effective_negate else raw_matched)
         )
         return PolicyExplainResult(
             matched=final_matched,
             match_mode="simple",
-            negate=effective_negate,
+            negate=parsed.effective_negate,
             deferred=deferred_static,
             clauses=[
                 PolicyClauseTrace(
                     node_type="clause",
                     field=trace_field,
                     operator=trace_op,
-                    expected=raw_expression,
-                    negate=effective_negate,
-                    case_sensitive=case_sensitive,
+                    expected=parsed.raw_expression,
+                    negate=parsed.effective_negate,
+                    case_sensitive=parsed.case_sensitive,
                     raw_matched=raw_matched,
                     matched=final_matched,
                     observed=observed_val,

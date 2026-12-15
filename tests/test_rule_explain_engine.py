@@ -146,6 +146,315 @@ def test_explain_policy_scrubs_secrets_and_home_paths() -> None:
     assert "[REDACTED]" in content_obs
 
 
+def test_explain_policy_metadata_parity(tmp_path: Path) -> None:
+    """explain_policy matches match_policy across metadata rule types, negation, and invalid expressions."""
+    from datetime import datetime
+
+    sample = tmp_path / "report_2026.txt"
+    sample.write_bytes(b"x" * 2048)
+    fixed_ts = datetime(2026, 3, 15, 12, 0, 0).timestamp()
+    os.utime(sample, (fixed_ts, fixed_ts))
+    ref_now = datetime(2026, 4, 15, 12, 0, 0)
+
+    cases = [
+        {"type": "size", "expression": ">= 1KB"},
+        {"type": "size", "expression": "> 10MB"},
+        {"type": "size", "expression": ">= 1KB", "negate": True},
+        {"type": "size", "expression": ">= 1KB", "match_mode": "none"},
+        {"type": "age", "expression": "> 10d"},
+        {"type": "age", "expression": "< 5d"},
+        {"type": "modified_date", "expression": "since 2026-01-01"},
+        {"type": "modified_date", "expression": "before 2025-01-01"},
+        {"type": "created_date", "expression": "since 2020-01-01"},
+        {"type": "exif_date", "expression": "since 2020-01-01"},
+    ]
+    for rule in cases:
+        expected = PolicyEngine.match_policy(
+            rule, str(sample), "", None, abs_file_path=str(sample), now=ref_now
+        )
+        exp = PolicyEngine.explain_policy(
+            rule, str(sample), "", None, abs_file_path=str(sample), now=ref_now
+        )
+        assert exp.matched is expected, f"Parity mismatch for metadata rule {rule!r}"
+        assert exp.error is None
+        assert len(exp.clauses) == 1
+
+    # Invalid metadata expression: match_policy returns False (or True if negated),
+    # while explain_policy preserves boolean parity and records the error.
+    bad_rule = {"type": "size", "expression": "> not_a_size"}
+    assert (
+        PolicyEngine.match_policy(
+            bad_rule, str(sample), "", None, abs_file_path=str(sample), now=ref_now
+        )
+        is False
+    )
+    bad_exp = PolicyEngine.explain_policy(
+        bad_rule, str(sample), "", None, abs_file_path=str(sample), now=ref_now
+    )
+    assert bad_exp.matched is False
+    assert bad_exp.error is not None
+    assert bad_exp.clauses[0].error == bad_exp.error
+
+
+def test_explain_policy_secret_and_duplicate_parity() -> None:
+    """explain_policy matches match_policy for secret, credential, and duplicate rules."""
+    secret_tok = make_openai_key()
+    secret_doc = f"token={secret_tok}"
+
+    secret_cases = [
+        ({"type": "secret", "expression": "secret"}, "notes.txt", secret_doc, None),
+        ({"type": "credential", "expression": ""}, "notes.txt", secret_doc, None),
+        ({"type": "keyword", "expression": "secret"}, "notes.txt", secret_doc, None),
+        ({"type": "secret", "expression": "secret"}, "notes.txt", "clean text", None),
+        (
+            {"type": "secret", "expression": "secret", "negate": True},
+            "notes.txt",
+            "clean text",
+            None,
+        ),
+        (
+            {"type": "secret", "expression": "secret", "negate": True},
+            "notes.txt",
+            "",
+            "[STATUS:STATIC]",
+        ),
+        (
+            {"type": "secret", "expression": "secret", "match_mode": "none"},
+            "notes.txt",
+            "",
+            "[STATUS:STATIC]",
+        ),
+    ]
+    for rule, fp, text, status in secret_cases:
+        expected = PolicyEngine.match_policy(rule, fp, text, status)
+        exp = PolicyEngine.explain_policy(rule, fp, text, status)
+        assert exp.matched is expected, f"Parity mismatch for secret rule {rule!r}"
+        assert secret_tok not in exp.clauses[0].observed
+        if status == "[STATUS:STATIC]" and (
+            rule.get("negate") or rule.get("match_mode") == "none"
+        ):
+            assert exp.deferred is True
+            assert exp.matched is False
+
+    dup_cases = [
+        ({"type": "duplicate", "expression": "*"}, "invoice.pdf", "", False),
+        ({"type": "duplicate", "expression": "*"}, "invoice.pdf", "", True),
+        ({"type": "duplicate", "expression": ""}, "invoice.pdf", "", True),
+        ({"type": "duplicate", "expression": "*.pdf"}, "invoice.pdf", "", True),
+        ({"type": "duplicate", "expression": "*.docx"}, "invoice.pdf", "", True),
+        (
+            {"type": "duplicate", "expression": r"^invoice_\d+\.pdf$", "regex": True},
+            "invoice_42.pdf",
+            "",
+            True,
+        ),
+        (
+            {"type": "duplicate", "expression": "*.docx", "negate": True},
+            "invoice.pdf",
+            "",
+            True,
+        ),
+    ]
+    for rule, fp, text, is_dup in dup_cases:
+        expected = PolicyEngine.match_policy(rule, fp, text, None, is_duplicate=is_dup)
+        exp = PolicyEngine.explain_policy(rule, fp, text, None, is_duplicate=is_dup)
+        assert exp.matched is expected, (
+            f"Parity mismatch for duplicate rule {rule!r} (is_duplicate={is_dup})"
+        )
+
+
+def test_explain_policy_override_and_simple_rule_parity() -> None:
+    """explain_policy matches match_policy for override and simple rule types."""
+    cases = [
+        (
+            {"type": "override", "expression": "Clients/Acme", "case_sensitive": True},
+            r"Clients\Acme\contract.pdf",
+            "",
+        ),
+        (
+            {"type": "override", "expression": "Clients/Acme", "case_sensitive": True},
+            r"clients\acme\contract.pdf",
+            "",
+        ),
+        (
+            {"type": "override", "expression": "Clients/Acme", "case_sensitive": False},
+            r"clients\acme\contract.pdf",
+            "",
+        ),
+        (
+            {
+                "type": "override",
+                "expression": r"Clients/Acme/.*\.pdf$",
+                "regex": True,
+            },
+            r"Clients\Acme\contract.pdf",
+            "",
+        ),
+        (
+            {"type": "override", "expression": "", "action": "retain"},
+            "Clients/Acme/contract.pdf",
+            "",
+        ),
+        (
+            {"type": "override", "expression": ""},
+            "Clients/Acme/contract.pdf",
+            "",
+        ),
+        (
+            {"type": "unarchive", "expression": "*.zip"},
+            "archive_2026.zip",
+            "",
+        ),
+        (
+            {"type": "keyword", "expression": "quarterly", "action": "archive"},
+            "notes.txt",
+            "Quarterly earnings summary",
+        ),
+        (
+            {"type": "action", "expression": "", "action": "retain"},
+            "notes.txt",
+            "",
+        ),
+        (
+            {"type": "compliance", "expression": "confidential"},
+            "memo.txt",
+            "Strictly confidential document",
+        ),
+        (
+            {"type": "pattern", "expression": "invoice_*.pdf"},
+            "invoice_2026.pdf",
+            "",
+        ),
+    ]
+    for rule, fp, text in cases:
+        expected = PolicyEngine.match_policy(rule, fp, text, None)
+        exp = PolicyEngine.explain_policy(rule, fp, text, None)
+        assert exp.matched is expected, f"Parity mismatch for rule {rule!r} on {fp!r}"
+        assert exp.error is None
+
+
+def test_explain_policy_any_text_and_static_deferral_parity() -> None:
+    """explain_policy matches match_policy for any_text clauses and static deferral guards."""
+    any_text_cases = [
+        # Name hit
+        ("invoice_q1.pdf", "plain body", "invoice", None),
+        # Path hit only
+        ("Clients/Acme/doc.txt", "plain body", "Acme", None),
+        # Content hit only
+        ("notes.txt", "Contains special_token inside body", "special_token", None),
+        # Miss everywhere
+        ("notes.txt", "plain body", "absent_term", None),
+        # Static pass: content is not extracted so content-only term does not match
+        ("notes.txt", "special_token", "special_token", "[STATUS:STATIC]"),
+    ]
+    for fp, text, val, status in any_text_cases:
+        rule = {
+            "type": "keyword",
+            "expression": "any_text_test",
+            "match_mode": "all",
+            "conditions": [{"field": "any_text", "operator": "contains", "value": val}],
+        }
+        expected = PolicyEngine.match_policy(rule, fp, text, status)
+        exp = PolicyEngine.explain_policy(rule, fp, text, status)
+        assert exp.matched is expected, (
+            f"Parity mismatch for any_text {val!r} on {fp!r} (status={status!r})"
+        )
+
+    # Negated compound content/any_text rules defer on static pass
+    static_compound_rules = [
+        {
+            "type": "keyword",
+            "expression": "neg_content",
+            "match_mode": "all",
+            "conditions": [
+                {
+                    "field": "content",
+                    "operator": "contains",
+                    "value": "secret",
+                    "negate": True,
+                }
+            ],
+        },
+        {
+            "type": "keyword",
+            "expression": "none_any_text",
+            "match_mode": "none",
+            "conditions": [
+                {"field": "any_text", "operator": "contains", "value": "draft"}
+            ],
+        },
+    ]
+    for rule in static_compound_rules:
+        assert (
+            PolicyEngine.match_policy(rule, "doc.txt", "", "[STATUS:STATIC]") is False
+        )
+        exp = PolicyEngine.explain_policy(rule, "doc.txt", "", "[STATUS:STATIC]")
+        assert exp.matched is False
+        assert exp.deferred is True
+
+    # Negated simple content-inspecting rules defer on static pass
+    for rtype in ("keyword", "action", "compliance", "unarchive", ""):
+        rule = {
+            "type": rtype,
+            "expression": "draft",
+            "negate": True,
+        }
+        assert (
+            PolicyEngine.match_policy(rule, "doc.txt", "", "[STATUS:STATIC]") is False
+        )
+        exp = PolicyEngine.explain_policy(rule, "doc.txt", "", "[STATUS:STATIC]")
+        assert exp.matched is False
+        assert exp.deferred is True
+
+
+def test_explain_policy_invalid_regex_error_capture() -> None:
+    """match_policy raises ValueError on invalid/unsafe regex while explain_policy captures it into error."""
+    bad_simple_rules = [
+        {"type": "keyword", "expression": "[unclosed", "regex": True},
+        {"type": "keyword", "expression": "(a+)+$", "regex": True},
+    ]
+    for rule in bad_simple_rules:
+        with pytest.raises(ValueError):
+            PolicyEngine.match_policy(rule, "invoice.pdf", "body", None)
+        exp = PolicyEngine.explain_policy(rule, "invoice.pdf", "body", None)
+        assert exp.matched is False
+        assert exp.error is not None
+        assert len(exp.clauses) == 1
+        assert exp.clauses[0].error == exp.error
+
+    bad_compound = {
+        "type": "keyword",
+        "expression": "bad_compound_regex",
+        "match_mode": "all",
+        "conditions": [
+            {"field": "name", "operator": "regex", "value": "[unclosed"},
+        ],
+    }
+    with pytest.raises(ValueError):
+        PolicyEngine.match_policy(bad_compound, "invoice.pdf", "body", None)
+    exp_compound = PolicyEngine.explain_policy(
+        bad_compound, "invoice.pdf", "body", None
+    )
+    assert exp_compound.matched is False
+    assert exp_compound.error is not None
+
+    # Direct _explain_condition_node captures ValueError into PolicyClauseTrace.error
+    trace = PolicyEngine._explain_condition_node(
+        {"field": "name", "operator": "regex", "value": "[unclosed"},
+        basename_raw="invoice.pdf",
+        ext_bare="pdf",
+        path_norm="invoice.pdf",
+        full_path_norm="invoice.pdf",
+        doc_text_str="",
+        has_extracted_text=True,
+        default_case_sensitive=False,
+    )
+    assert trace.matched is False
+    assert trace.raw_matched is False
+    assert trace.error is not None
+    assert trace.observed == "invoice.pdf"
+
+
 # ---------------------------------------------------------------------------
 # 2. explain_file_routing: five-tier parity, enabled, halting, FOLDER_RULE_SCOPES
 # ---------------------------------------------------------------------------
