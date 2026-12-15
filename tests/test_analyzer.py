@@ -904,3 +904,215 @@ def test_incremental_analyzer_unspecified_sentinel_vs_explicit_none(
     assert explicit_str_analyzer.model_path == custom_path
 
     assert seen_model_paths == [str(bundle_model_dir), None, custom_path]
+
+
+def test_generate_sorting_plan_caches_scoped_rule_snapshots_per_root(
+    tmp_path: Path, monkeypatch
+):
+    """Verify generate_sorting_plan resolves scoped rules and deep-copies EXTENSION_CATEGORIES once per unique root."""
+    from unittest.mock import MagicMock
+
+    import app.core.rule_scopes as rs
+    from app.config import AppSettings
+    from app.core.rule_scopes import ScopedSettingsView
+
+    root_a = tmp_path / "root_a"
+    root_b = tmp_path / "root_b"
+    root_a.mkdir()
+    root_b.mkdir()
+
+    docs_single = []
+    docs_multi = []
+    jev_results_multi: dict[str, dict[str, object]] = {}
+    for i in range(6):
+        fa = root_a / f"item_a_{i}.zzz"
+        fb = root_b / f"item_b_{i}.zzz"
+        fa.write_bytes(b"a")
+        fb.write_bytes(b"b")
+        docs_single.append((fa.name, f"body a {i}", f"ha_{i}", None))
+        docs_multi.append((f"{root_a}::{fa.name}", f"body a {i}", f"ha_{i}", None))
+        docs_multi.append((f"{root_b}::{fb.name}", f"body b {i}", f"hb_{i}", None))
+
+        ja = root_a / f"jev_a_{i}.zzz"
+        jb = root_b / f"jev_b_{i}.zzz"
+        ja.write_bytes(b"ja")
+        jb.write_bytes(b"jb")
+        jev_results_multi[f"{root_a}::{ja.name}"] = {
+            "is_classified": True,
+            "category": "JevCat",
+            "confidence": 0.9,
+            "sensitivity_rating": "LOW",
+        }
+        jev_results_multi[f"{root_b}::{jb.name}"] = {
+            "is_classified": True,
+            "category": "JevCat",
+            "confidence": 0.9,
+            "sensitivity_rating": "LOW",
+        }
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.POLICIES = []
+    settings.LEARNED_RULES = {"alpha": "LearnedA"}
+    settings.KEYWORD_RULES = {"beta": "KeywordB"}
+    settings.EXTENSION_CATEGORIES = {"CustomExt": [".custom"]}
+    settings.FOLDER_RULE_SCOPES = {}
+
+    db = MagicMock()
+    db.get_all_documents.return_value = docs_single
+    db.get_all_document_ratings.return_value = {}
+    db.get_all_locked_files.return_value = {}
+
+    analyzer = IncrementalAnalyzer(
+        max_folders=3, stop_words=set(), db=db, model_path=None, strategy_name="default"
+    )
+
+    read_tables: list[str] = []
+    deepcopy_calls = 0
+    orig_read = ScopedSettingsView._read_scoped_rule_table
+    orig_deepcopy = rs.copy.deepcopy
+
+    def _counting_read(self, name: str):
+        read_tables.append(name)
+        return orig_read(self, name)
+
+    def _counting_deepcopy(obj, memo=None):
+        nonlocal deepcopy_calls
+        deepcopy_calls += 1
+        return orig_deepcopy(obj, memo)
+
+    monkeypatch.setattr(ScopedSettingsView, "_read_scoped_rule_table", _counting_read)
+    monkeypatch.setattr(rs.copy, "deepcopy", _counting_deepcopy)
+
+    # Single root across 6 docs: 4 table reads and 1 deepcopy
+    analyzer.generate_sorting_plan(str(root_a), runtime_settings=settings)
+    assert len(read_tables) == 4
+    assert set(read_tables) == {
+        "POLICIES",
+        "LEARNED_RULES",
+        "KEYWORD_RULES",
+        "EXTENSION_CATEGORIES",
+    }
+    assert deepcopy_calls == 1
+
+    # Two roots across 12 docs + 12 jev_results: 8 table reads and 2 deepcopies
+    db.get_all_documents.return_value = docs_multi
+    read_tables.clear()
+    deepcopy_calls = 0
+    analyzer.generate_sorting_plan(
+        str(root_a),
+        runtime_settings=settings,
+        source_dirs=[str(root_a), str(root_b)],
+        jev_results=jev_results_multi,
+    )
+    assert len(read_tables) == 8
+    assert deepcopy_calls == 2
+
+
+def test_generate_sorting_plan_scoped_snapshot_equivalence(tmp_path: Path):
+    """Verify scoped rule snapshot preserves exact precedence, overrides, disabled rules, and None/empty fallbacks."""
+    from unittest.mock import MagicMock
+
+    from app.config import AppSettings
+    from app.core.rule_scopes import normalize_folder_scope_key
+
+    root_a = tmp_path / "root_a"
+    root_b = tmp_path / "root_b"
+    root_a.mkdir()
+    root_b.mkdir()
+
+    files_spec = [
+        ("learned_match.zzz", "plain"),
+        ("policy_match.zzz", "plain"),
+        ("kw_match.zzz", "plain"),
+        ("ext_match.exta", "plain"),
+    ]
+    docs = []
+    for root in (root_a, root_b):
+        for fname, text in files_spec:
+            (root / fname).write_bytes(b"data")
+            docs.append((f"{root}::{fname}", text, f"h_{root.name}_{fname}", None))
+
+    jev_only_a = root_a / "jev_ext_a.exta"
+    jev_only_b = root_b / "jev_ext_b.exta"
+    jev_only_a.write_bytes(b"ja")
+    jev_only_b.write_bytes(b"jb")
+    jev_results = {
+        f"{root_a}::jev_ext_a.exta": {
+            "is_classified": True,
+            "category": "JevFallback",
+            "confidence": 0.9,
+            "sensitivity_rating": "LOW",
+        },
+        f"{root_b}::jev_ext_b.exta": {
+            "is_classified": True,
+            "category": "JevFallback",
+            "confidence": 0.9,
+            "sensitivity_rating": "LOW",
+        },
+    }
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    settings.LEARNED_RULES = {"learned_match": "GlobalLearned"}
+    settings.POLICIES = [
+        {
+            "type": "pattern",
+            "expression": "*policy_match*",
+            "target_path": "GlobalPostPolicy",
+            "priority": 70,
+            "precedence": "post_learned",
+        }
+    ]
+    settings.KEYWORD_RULES = {
+        "policy_match": "KeywordLowerThanPolicy",
+        "kw_match": "GlobalKeyword",
+    }
+    settings.EXTENSION_CATEGORIES = {"GlobalExt": [".exta"]}
+    settings.FOLDER_RULE_SCOPES = {
+        normalize_folder_scope_key(str(root_a)): {
+            "LEARNED_RULES": {"learned_match": "RootALearned"},
+            "DISABLED_KEYWORD_RULES": {"kw_match": "GlobalKeyword"},
+            "DISABLED_EXTENSION_CATEGORIES": {"GlobalExt": [".exta"]},
+            "EXTENSION_CATEGORIES": {"RootAExt": [".exta"]},
+        },
+        normalize_folder_scope_key(str(root_b)): {
+            "DISABLED_LEARNED_RULES": {"learned_match": "GlobalLearned"},
+        },
+    }
+
+    db = MagicMock()
+    db.get_all_documents.return_value = docs
+    db.get_all_document_ratings.return_value = {}
+    db.get_all_locked_files.return_value = {}
+
+    analyzer = IncrementalAnalyzer(
+        max_folders=3, stop_words=set(), db=db, model_path=None, strategy_name="default"
+    )
+    plan = analyzer.generate_sorting_plan(
+        str(root_a),
+        runtime_settings=settings,
+        source_dirs=[str(root_a), str(root_b)],
+        jev_results=jev_results,
+    )
+
+    def _find_folder(sorting_plan: dict, file_key: str) -> str | None:
+        for folder, contents in sorting_plan.items():
+            if isinstance(contents, dict) and file_key in contents:
+                return str(folder)
+        return None
+
+    assert _find_folder(plan, f"{root_a}::learned_match.zzz") == "RootALearned"
+    assert _find_folder(plan, f"{root_a}::policy_match.zzz") == "GlobalPostPolicy"
+    assert _find_folder(plan, f"{root_a}::ext_match.exta") == "RootAExt"
+    assert _find_folder(plan, f"{root_a}::jev_ext_a.exta") == "RootAExt"
+    assert _find_folder(plan, f"{root_a}::kw_match.zzz") != "GlobalKeyword"
+
+    assert _find_folder(plan, f"{root_b}::learned_match.zzz") != "GlobalLearned"
+    assert _find_folder(plan, f"{root_b}::policy_match.zzz") == "GlobalPostPolicy"
+    assert _find_folder(plan, f"{root_b}::kw_match.zzz") == "GlobalKeyword"
+    assert _find_folder(plan, f"{root_b}::ext_match.exta") == "GlobalExt"
+    assert _find_folder(plan, f"{root_b}::jev_ext_b.exta") == "GlobalExt"
+
+    # Verify runtime_settings=None and empty base_dir fallbacks succeed
+    db.get_all_documents.return_value = [("plain.zzz", "body", "h_plain", None)]
+    none_plan = analyzer.generate_sorting_plan("", runtime_settings=None)
+    assert _find_folder(none_plan, "plain.zzz") is not None

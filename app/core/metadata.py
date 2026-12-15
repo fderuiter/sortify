@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 from app.core.extractor import get_file_hash
@@ -475,6 +476,17 @@ def _evaluate_metadata_policy_tier(
         if _policy_field(pol_cand, "halting", False):
             return False, None, "", True, False
     return False, None, "", False, False
+
+
+def _snapshot_scoped_post_tier_rules(scoped_cfg: object) -> SimpleNamespace | None:
+    """Materialize post-sensitivity rule tables once for read-only per-root reuse."""
+    if scoped_cfg is None:
+        return None
+    return SimpleNamespace(
+        LEARNED_RULES=getattr(scoped_cfg, "LEARNED_RULES", {}),
+        KEYWORD_RULES=getattr(scoped_cfg, "KEYWORD_RULES", {}),
+        EXTENSION_CATEGORIES=getattr(scoped_cfg, "EXTENSION_CATEGORIES", {}),
+    )
 
 
 def _evaluate_post_sensitivity_tiers(
@@ -1167,8 +1179,9 @@ class MetadataPass:
                 else auto_quarantine_ratings
             )
             has_auto_quarantine = bool(scoped_aq)
+            scoped_post_rules = _snapshot_scoped_post_tier_rules(scoped_cfg)
             bundle = (
-                scoped_cfg,
+                scoped_post_rules,
                 compiled_pre_pols,
                 compiled_post_pols,
                 has_auto_quarantine,
