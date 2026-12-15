@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.db_worker import DBWorker
+from app.core.migrations import _migration_scope
 from app.core.store import STORE_FILENAME, Store, open_store
 
 _condition = threading.Condition(threading.RLock())
@@ -28,6 +29,7 @@ class _Services:
 
 
 _services: dict[str, _Services] = {}
+_initializing: set[str] = set()
 
 
 class ServiceLease:
@@ -121,13 +123,23 @@ def acquire_services(
     path = Path(os.path.normcase(str(Path(path).expanduser().resolve())))
     key = str(path)
     with _condition:
-        while key in _services and _services[key].closing:
+        while key in _initializing or (key in _services and _services[key].closing):
             _condition.wait()
         graph = _services.get(key)
-        if graph is None:
-            worker = DBWorker()
+        if graph is not None:
+            if db_path is None and graph.history is None:
+                raise ValueError("This database is already open as a standalone store")
+            graph.users += 1
+            return ServiceLease(key, graph)
+        _initializing.add(key)
 
-            def build():
+    worker: DBWorker | None = None
+    try:
+        worker = DBWorker()
+        active_worker = worker
+
+        def build() -> _Services:
+            with _migration_scope():
                 if db_path is not None:
                     from app.core.cache import CacheManager
                     from app.core.db import MAIN_DB_MIGRATIONS, Database
@@ -151,9 +163,11 @@ def acquire_services(
                             _store_initial(conn)
                             migrate_moves_exported_to_trash(conn)
                             _create_key_audit_ledger_schema(conn)
-                        db = Database(path, worker, migrations=MAIN_DB_MIGRATIONS)
+                        db = Database(
+                            path, active_worker, migrations=MAIN_DB_MIGRATIONS
+                        )
                         cache = CacheManager(
-                            str(path), worker, migrations=MAIN_DB_MIGRATIONS
+                            str(path), active_worker, migrations=MAIN_DB_MIGRATIONS
                         )
                         history = HistoryManager(
                             db,
@@ -161,14 +175,16 @@ def acquire_services(
                             db_path=str(path),
                             migrations=MAIN_DB_MIGRATIONS,
                         )
-                        return _Services(custom_store, worker, db, cache, history)
+                        return _Services(
+                            custom_store, active_worker, db, cache, history
+                        )
                     with conn:
                         _store_initial(conn)
-                    db = custom_store.database(worker)
-                    cache = custom_store.cache(worker)
+                    db = custom_store.database(active_worker)
+                    cache = custom_store.cache(active_worker)
                     return _Services(
                         custom_store,
-                        worker,
+                        active_worker,
                         db,
                         cache,
                         custom_store.history(db, cache),
@@ -176,19 +192,30 @@ def acquire_services(
                 canonical = store or open_store(path.parent)
                 if canonical.path != path:
                     canonical = Store(canonical.app_dir, path)
-                db = canonical.database(worker)
-                cache = canonical.cache(worker)
+                db = canonical.database(active_worker)
+                cache = canonical.cache(active_worker)
                 return _Services(
-                    canonical, worker, db, cache, canonical.history(db, cache)
+                    canonical,
+                    active_worker,
+                    db,
+                    cache,
+                    canonical.history(db, cache),
                 )
 
-            try:
-                graph = worker.execute_write(build)
-            except BaseException:
+        graph = active_worker.execute_write(build)
+    except BaseException:
+        try:
+            if worker is not None:
                 worker.stop(stop_embeddings=False)
-                raise
-            _services[key] = graph
-        if db_path is None and graph.history is None:
-            raise ValueError("This database is already open as a standalone store")
+        finally:
+            with _condition:
+                _initializing.discard(key)
+                _condition.notify_all()
+        raise
+
+    with _condition:
+        _services[key] = graph
         graph.users += 1
+        _initializing.discard(key)
+        _condition.notify_all()
         return ServiceLease(key, graph)

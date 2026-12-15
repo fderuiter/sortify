@@ -16,7 +16,13 @@ from typing import (
 )
 
 from app.core.exceptions import CacheError
-from app.core.migrations import Migration, add_missing_columns, migrate
+from app.core.migrations import (
+    Migration,
+    _is_migrated_in_scope,
+    _mark_migrated_in_scope,
+    add_missing_columns,
+    migrate,
+)
 
 if TYPE_CHECKING:
     from app.core.db_worker import DBWorker
@@ -328,6 +334,8 @@ class CacheManager:
         return conn
 
     def _init_db(self):
+        if _is_migrated_in_scope(self.db_path, self.migrations):
+            return
         conn = self._get_conn()
         try:
             with conn:
@@ -339,6 +347,7 @@ class CacheManager:
             if not isinstance(e, CacheError):
                 raise CacheError(f"Failed to initialize cache database: {e}") from e
             raise
+        _mark_migrated_in_scope(self.db_path, self.migrations)
 
     def load_cache(self, source_directory: str):
         """Load cached analysis results from the database for a specific directory."""

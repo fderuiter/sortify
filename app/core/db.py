@@ -19,7 +19,14 @@ from app.core.db_conn import (
     filepath_where_clause as _filepath_where_clause,
 )
 from app.core.db_worker import DBWorker
-from app.core.migrations import Migration, add_missing_columns, migrate, table_columns
+from app.core.migrations import (
+    Migration,
+    _is_migrated_in_scope,
+    _mark_migrated_in_scope,
+    add_missing_columns,
+    migrate,
+    table_columns,
+)
 
 AUDIO_EXTENSIONS = (
     ".mp3",
@@ -871,9 +878,12 @@ class Database:
 
     def init_db(self):
         """Initialize the core database and create tables if they do not exist."""
+        if _is_migrated_in_scope(self.db_path, self.migrations):
+            return
         conn = get_db_connection(self.db_path)
         with conn:
             migrate(conn, self.migrations, label=f"Database {self.db_path}")
+        _mark_migrated_in_scope(self.db_path, self.migrations)
 
     def invalidate_cache(self, base_dir: str | None = None):
         """Invalidate the in-memory decrypted documents cache and matrix LRU cache."""
