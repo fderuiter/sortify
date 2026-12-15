@@ -347,8 +347,12 @@ jobs:
       if: needs.changes.outputs.run_readme_lint == 'true'
       uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
       with:
-        args: --verbose --no-progress --include-fragments --exclude-path '^docs/assets/diagrams/' README.md CONTRIBUTING.md SECURITY.md
+        # Validate local file paths, relative assets, and #fragment anchors
+        # deterministically offline on PRs; live external URL probing runs
+        # nightly in .github/workflows/maintenance.yml (link-audit).
+        args: --offline --verbose --no-progress --include-fragments --exclude-path '^docs/assets/diagrams/' README.md CONTRIBUTING.md SECURITY.md
         fail: true
+        token: ""
 
     - name: Validate Executable Quick Start
       if: needs.changes.outputs.run_readme_lint == 'true'
