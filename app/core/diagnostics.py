@@ -13,6 +13,58 @@ from app.core.path_utils import get_app_dir
 from app.core.resilient_file_ops import _set_posix_mode
 from app.log_filter import scrub_diagnostic_text
 
+_TAIL_READ_CHUNK_BYTES = 64 * 1024
+_TAIL_READ_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _read_tail_lines(
+    log_path: Path,
+    max_lines: int,
+    *,
+    chunk_size: int = _TAIL_READ_CHUNK_BYTES,
+    max_bytes: int = _TAIL_READ_MAX_BYTES,
+) -> list[str]:
+    """Read up to ``max_lines`` trailing lines from ``log_path`` in bounded reverse chunks.
+
+    Seeks to EOF and reads binary chunks backward until ``max_lines + 1`` newline
+    bytes are collected, byte offset 0 is reached, or ``max_bytes`` have been read.
+    Raw byte chunks are joined in forward order before UTF-8 decoding with
+    ``errors="replace"`` so multi-byte characters and CRLF pairs spanning chunk
+    boundaries are not corrupted.
+    """
+    if max_lines <= 0:
+        return log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+    with log_path.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        file_size = fh.tell()
+        if file_size == 0:
+            return []
+
+        pos = file_size
+        bytes_read = 0
+        newline_count = 0
+        target_newlines = max_lines + 1
+        chunks: list[bytes] = []
+
+        while pos > 0 and bytes_read < max_bytes and newline_count < target_newlines:
+            read_size = min(chunk_size, pos, max_bytes - bytes_read)
+            pos -= read_size
+            fh.seek(pos)
+            chunk = fh.read(read_size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            bytes_read += len(chunk)
+            newline_count += chunk.count(b"\n")
+
+    chunks.reverse()
+    decoded = b"".join(chunks).decode("utf-8", errors="replace")
+    lines = decoded.splitlines()
+    if pos > 0 and len(lines) > 1:
+        lines = lines[1:]
+    return lines[-max_lines:]
+
 
 @dataclass(frozen=True)
 class DiagnosticExportResult:
@@ -138,11 +190,12 @@ def build_scrubbed_diagnostics_payload(
         try:
             log_path = Path(str(log_file_val))
             if log_path.is_file():
-                raw_lines = log_path.read_text(
-                    encoding="utf-8", errors="replace"
-                ).splitlines()
                 tail_lines = (
-                    raw_lines[-max_log_lines:] if max_log_lines > 0 else raw_lines
+                    _read_tail_lines(log_path, max_log_lines)
+                    if max_log_lines > 0
+                    else log_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()
                 )
                 for raw_line in tail_lines:
                     if "enc:" in raw_line:
