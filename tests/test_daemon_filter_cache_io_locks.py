@@ -488,3 +488,384 @@ def test_scan_filter_concurrent_cache_lookups_are_thread_safe(tmp_path: Path):
 
     expected = results[0]
     assert all(res == expected for res in results)
+
+
+@pytest.mark.anyio
+async def test_slow_settings_reload_does_not_block_telemetry_on_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Slow settings disk I/O during reload must not hold self._lock or block IPC telemetry."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    settings._save()
+    daemon = ContinuousWatchdogDaemon(settings, str(ws))
+    daemon.state = DaemonState.RUNNING
+
+    entered_load = threading.Event()
+    release_load = threading.Event()
+    orig_load = AppSettings.load
+
+    def _slow_load(self: AppSettings) -> None:
+        entered_load.set()
+        assert release_load.wait(timeout=5.0), "Timed out waiting to release slow load"
+        orig_load(self)
+
+    monkeypatch.setattr(AppSettings, "load", _slow_load)
+
+    reload_task = asyncio.create_task(
+        asyncio.to_thread(daemon._reload_settings_if_needed)
+    )
+    assert await asyncio.to_thread(entered_load.wait, 5.0)
+
+    # Telemetry methods acquire self._lock on the event loop; they must return immediately
+    # while settings.load() is still blocked in the worker thread.
+    t0 = time.perf_counter()
+    status = daemon.get_status_telemetry()
+    health = daemon.get_health_telemetry()
+    metrics = daemon.get_metrics_telemetry()
+    elapsed = time.perf_counter() - t0
+
+    release_load.set()
+    await reload_task
+
+    assert elapsed < 0.5
+    assert status["is_running"] is True
+    assert health["status"] == "ok"
+    assert metrics["queue_depth"] == 0
+    assert daemon._scan_filter_cache is None
+
+
+@pytest.mark.anyio
+async def test_concurrent_settings_reloads_coalesce_and_keep_telemetry_responsive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Four concurrent worker reloads coalesce to one disk load while keeping telemetry unblocked."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    settings._save()
+    daemon = ContinuousWatchdogDaemon(settings, str(ws))
+    daemon.state = DaemonState.RUNNING
+
+    # Prime initial stat cache
+    daemon._reload_settings_if_needed()
+
+    # Mutate settings on disk with a new DEDUP_WINDOW so stat changes
+    updated = AppSettings(filepath=str(tmp_path / "settings.json"))
+    updated.DEDUP_WINDOW = 1.25
+    updated._save()
+    # Ensure mtime_ns advances even on coarse filesystems
+    settings_path = tmp_path / "settings.json"
+    st = settings_path.stat()
+    os.utime(settings_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+    entered_load = threading.Event()
+    release_load = threading.Event()
+    load_calls = 0
+    orig_load = AppSettings.load
+
+    def _gated_load(self: AppSettings) -> None:
+        nonlocal load_calls
+        load_calls += 1
+        entered_load.set()
+        assert release_load.wait(timeout=5.0)
+        orig_load(self)
+
+    monkeypatch.setattr(AppSettings, "load", _gated_load)
+
+    worker_tasks = [
+        asyncio.create_task(asyncio.to_thread(daemon._reload_settings_if_needed))
+        for _ in range(4)
+    ]
+    assert await asyncio.to_thread(entered_load.wait, 5.0)
+
+    t0 = time.perf_counter()
+    status = daemon.get_status_telemetry()
+    health = daemon.get_health_telemetry()
+    metrics = daemon.get_metrics_telemetry()
+    elapsed = time.perf_counter() - t0
+
+    release_load.set()
+    await asyncio.gather(*worker_tasks)
+
+    assert elapsed < 0.5
+    assert status["is_running"] is True
+    assert health["status"] == "ok"
+    assert metrics["queue_depth"] == 0
+    assert load_calls == 1
+    assert daemon.dedup_window == pytest.approx(1.25)
+
+
+@pytest.mark.anyio
+async def test_slow_spawn_sorting_process_does_not_block_telemetry_and_clears_flag_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Slow proc.start() must not hold self._lock, queues concurrent runs, and clears _spawn_in_progress on error."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    daemon = ContinuousWatchdogDaemon(settings, str(ws))
+    daemon.state = DaemonState.RUNNING
+
+    entered_start = threading.Event()
+    release_start = threading.Event()
+    finish_proc = threading.Event()
+    spawn_count = 0
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.exitcode: int | None = None
+            self.closed = False
+            self._alive = False
+
+        def start(self) -> None:
+            nonlocal spawn_count
+            spawn_count += 1
+            entered_start.set()
+            assert release_start.wait(timeout=5.0)
+            self._alive = True
+
+        def is_alive(self) -> bool:
+            return self._alive and not self.closed
+
+        def join(self, timeout: float | None = None) -> None:
+            finish_proc.wait(timeout=timeout if timeout is not None else 5.0)
+            self._alive = False
+            self.exitcode = 0
+
+        def terminate(self) -> None:
+            self._alive = False
+            self.exitcode = -15
+            finish_proc.set()
+
+        def kill(self) -> None:
+            self._alive = False
+            self.exitcode = -9
+            finish_proc.set()
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeContext:
+        def Event(self) -> threading.Event:
+            return threading.Event()
+
+        def Process(self, *args, **kwargs) -> _FakeProc:
+            return _FakeProc()
+
+    monkeypatch.setattr(
+        "app.core.daemon.multiprocessing.get_context", lambda _mode: _FakeContext()
+    )
+
+    spawn_task = asyncio.create_task(
+        asyncio.to_thread(daemon._schedule_run, threading.Event())
+    )
+    assert await asyncio.to_thread(entered_start.wait, 5.0)
+    assert daemon._spawn_in_progress is True
+
+    # Event-loop telemetry must stay responsive while proc.start() is blocked
+    t0 = time.perf_counter()
+    status = daemon.get_status_telemetry()
+    health = daemon.get_health_telemetry()
+    metrics = daemon.get_metrics_telemetry()
+    elapsed = time.perf_counter() - t0
+
+    # A second _schedule_run while spawn is in progress must coalesce into _rerun_pending
+    daemon._schedule_run(threading.Event())
+    assert daemon._rerun_pending is True
+
+    release_start.set()
+    await spawn_task
+    assert daemon._spawn_in_progress is False
+    assert spawn_count == 1
+    assert elapsed < 0.5
+    assert status["is_running"] is True
+    assert health["status"] == "ok"
+    assert metrics["queue_depth"] == 0
+
+    # Let the fake monitor finish cleanly
+    daemon._rerun_pending = False
+    finish_proc.set()
+    deadline = time.monotonic() + 5.0
+    while daemon._sorting_process is not None and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert daemon._sorting_process is None
+
+    # Verify _spawn_in_progress is always cleared if proc.start() raises
+    class _FailingProc(_FakeProc):
+        def start(self) -> None:
+            raise OSError("simulated spawn failure")
+
+    class _FailingContext(_FakeContext):
+        def Process(self, *args, **kwargs) -> _FailingProc:
+            return _FailingProc()
+
+    monkeypatch.setattr(
+        "app.core.daemon.multiprocessing.get_context", lambda _mode: _FailingContext()
+    )
+    with pytest.raises(OSError, match="simulated spawn failure"):
+        daemon._spawn_sorting_process()
+    assert daemon._spawn_in_progress is False
+    assert daemon._sorting_process is None
+
+
+def test_concurrent_stop_during_spawn_terminates_joins_and_closes_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Concurrent stop() during proc.start() records _stopped_proc_ids and cleans up proc outside self._lock."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    daemon = ContinuousWatchdogDaemon(settings, str(ws))
+    daemon.state = DaemonState.RUNNING
+
+    entered_start = threading.Event()
+    release_start = threading.Event()
+    created_events: list[threading.Event] = []
+    lock_free_during_cleanup: dict[str, bool] = {}
+
+    def _is_daemon_lock_free() -> bool:
+        result = [False]
+
+        def _probe() -> None:
+            acquired = daemon._lock.acquire(blocking=False)
+            if acquired:
+                daemon._lock.release()
+                result[0] = True
+
+        t = threading.Thread(target=_probe)
+        t.start()
+        t.join(timeout=2.0)
+        return result[0]
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.alive = False
+            self.terminated = False
+            self.joined = False
+            self.closed = False
+            self.exitcode: int | None = None
+
+        def start(self) -> None:
+            entered_start.set()
+            assert release_start.wait(timeout=5.0)
+            self.alive = True
+
+        def is_alive(self) -> bool:
+            return self.alive and not self.closed
+
+        def terminate(self) -> None:
+            lock_free_during_cleanup["terminate"] = _is_daemon_lock_free()
+            self.terminated = True
+            self.alive = False
+            self.exitcode = -15
+
+        def join(self, timeout: float | None = None) -> None:
+            lock_free_during_cleanup["join"] = _is_daemon_lock_free()
+            self.joined = True
+
+        def kill(self) -> None:
+            self.alive = False
+            self.exitcode = -9
+
+        def close(self) -> None:
+            lock_free_during_cleanup["close"] = _is_daemon_lock_free()
+            self.closed = True
+
+    created_procs: list[_FakeProc] = []
+
+    class _FakeContext:
+        def Event(self) -> threading.Event:
+            ev = threading.Event()
+            created_events.append(ev)
+            return ev
+
+        def Process(self, *args, **kwargs) -> _FakeProc:
+            p = _FakeProc()
+            created_procs.append(p)
+            return p
+
+    monkeypatch.setattr(
+        "app.core.daemon.multiprocessing.get_context", lambda _mode: _FakeContext()
+    )
+
+    spawn_thread = threading.Thread(target=daemon._spawn_sorting_process)
+    spawn_thread.start()
+    assert entered_start.wait(timeout=5.0)
+
+    # stop() must complete promptly without waiting on proc.start()
+    t0 = time.perf_counter()
+    daemon.stop()
+    stop_elapsed = time.perf_counter() - t0
+    assert stop_elapsed < 1.0
+    assert daemon.state == DaemonState.STOPPED
+
+    release_start.set()
+    spawn_thread.join(timeout=5.0)
+    assert not spawn_thread.is_alive()
+
+    assert len(created_procs) == 1
+    fake_proc = created_procs[0]
+    assert id(fake_proc) in daemon._stopped_proc_ids
+    assert id(fake_proc) in daemon._closed_proc_ids
+    assert fake_proc.terminated is True
+    assert fake_proc.joined is True
+    assert fake_proc.closed is True
+    assert created_events[0].is_set() is True
+    assert daemon._sorting_process is None
+    assert daemon._proc_cancel_event is None
+    assert daemon._spawn_in_progress is False
+    assert lock_free_during_cleanup == {
+        "terminate": True,
+        "join": True,
+        "close": True,
+    }
+
+
+def test_stop_closes_app_session_outside_daemon_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """stop() must detach _app_session under self._lock and call session.close() outside self._lock."""
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    settings = _make_settings(tmp_path)
+    daemon = ContinuousWatchdogDaemon(settings, str(ws))
+    daemon.state = DaemonState.RUNNING
+
+    entered_close = threading.Event()
+    release_close = threading.Event()
+
+    class _SlowSession:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            entered_close.set()
+            assert release_close.wait(timeout=5.0)
+            self.closed = True
+
+    session = _SlowSession()
+    monkeypatch.setattr(daemon, "_app_session", session)
+
+    stop_thread = threading.Thread(target=daemon.stop)
+    stop_thread.start()
+    assert entered_close.wait(timeout=5.0)
+
+    # Telemetry methods acquire self._lock and must not block while session.close() runs
+    t0 = time.perf_counter()
+    status = daemon.get_status_telemetry()
+    health = daemon.get_health_telemetry()
+    metrics = daemon.get_metrics_telemetry()
+    elapsed = time.perf_counter() - t0
+
+    release_close.set()
+    stop_thread.join(timeout=5.0)
+    assert not stop_thread.is_alive()
+
+    assert elapsed < 0.5
+    assert status["is_running"] is False
+    assert health["status"] == "ok"
+    assert metrics["queue_depth"] == 0
+    assert session.closed is True
+    assert daemon._app_session is None
