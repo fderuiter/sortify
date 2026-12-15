@@ -1,0 +1,132 @@
+name: Publish to PyPI
+
+# Builds and smoke-tests Python distributions in a read-only job, then publishes
+# to PyPI via OIDC Trusted Publishing in an isolated job on published releases.
+on:
+  release:
+    types: [published]
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/actions/setup-python-uv/**'
+      - '.github/workflows/pypi.yml'
+      - 'LICENSE'
+      - 'README.md'
+      - 'pyproject.toml'
+      - 'uv.lock'
+  workflow_dispatch:
+
+# Supersede in-progress PR dry-runs while letting published releases and manual
+# dispatches finish without cancellation.
+concurrency:
+  group: pypi-${{ github.event.pull_request.number || github.event.release.tag_name || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Least privilege: deny all permissions at workflow level; each job requests only what it needs.
+permissions: {}
+
+jobs:
+  build-pypi:
+    name: Build and Smoke-Test Distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup-python-uv
+        with:
+          cache-suffix: "pypi-build"
+
+      - name: Validate release tag matches pyproject.toml version
+        if: github.event_name == 'release'
+        shell: python
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          with Path("pyproject.toml").open("rb") as fh:
+              pyproject = tomllib.load(fh)
+          version = str(pyproject.get("project", {}).get("version", "")).strip()
+          if not version:
+              print("ERROR: Missing [project].version in pyproject.toml", file=sys.stderr)
+              sys.exit(1)
+          if tag not in {version, f"v{version}"}:
+              print(
+                  f"ERROR: Release tag {tag!r} does not match pyproject.toml version {version!r} "
+                  f"(expected {version!r} or {f'v{version}'!r})",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"Verified release tag {tag!r} matches pyproject.toml version {version!r}.")
+
+      - name: Build wheel and sdist
+        run: |
+          rm -rf dist
+          uv build
+
+      - name: Smoke-test wheel in clean virtual environment
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          sdists=(dist/*.tar.gz)
+          if [ "${#wheels[@]}" -ne 1 ] || [ "${#sdists[@]}" -ne 1 ]; then
+            echo "Expected 1 wheel and 1 sdist in dist/, found ${#wheels[@]} wheel(s) and ${#sdists[@]} sdist(s)" >&2
+            ls -la dist
+            exit 1
+          fi
+          wheel_path="$(realpath "${wheels[0]}")"
+          smoke_venv="${RUNNER_TEMP}/pypi-smoke-venv"
+          rm -rf "$smoke_venv"
+          uv venv "$smoke_venv"
+          uv pip install --python "${smoke_venv}/bin/python" "$wheel_path"
+          (
+            cd "$RUNNER_TEMP"
+            "${smoke_venv}/bin/smart-autosorter" --help >/dev/null
+            "${smoke_venv}/bin/sortify" --help >/dev/null
+            "${smoke_venv}/bin/python" -c "import app, pathlib, sys; assert pathlib.Path(app.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())"
+          )
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build-pypi]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/smart-autosorter
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-dist
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/

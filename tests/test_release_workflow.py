@@ -1071,3 +1071,218 @@ def test_check_release_changes_skips_tool_only_pyproject_and_builds_packaging_ed
     assert evaluate_git_range(base_sha, pkg_sha, repo_dir=repo_dir) is True
     # Unknown/missing git SHA fails closed
     assert evaluate_git_range("deadbeef", pkg_sha, repo_dir=repo_dir) is True
+
+
+def _load_pypi_workflow():
+    workflow_path = os.path.join(".github", "workflows", "pypi.yml")
+    assert os.path.exists(workflow_path), f"Workflow file missing: {workflow_path}"
+    with open(workflow_path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def test_pypi_workflow_triggers_permissions_pinning_and_oidc_isolation():
+    """Verify .github/workflows/pypi.yml isolates read-only wheel builds from OIDC PyPI publishing."""
+    import re
+
+    full_sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+    workflow = _load_pypi_workflow()
+
+    # Triggers: published releases, PR packaging dry-runs, and manual dispatch (no push)
+    triggers = workflow.get("on", workflow.get(True))
+    assert isinstance(triggers, dict)
+    assert "push" not in triggers
+    assert triggers.get("release") == {"types": ["published"]}
+    assert "workflow_dispatch" in triggers
+    pr_trigger = triggers.get("pull_request") or {}
+    assert pr_trigger.get("branches") == ["main"]
+    pr_paths = set(pr_trigger.get("paths") or [])
+    for required_path in (
+        ".github/actions/setup-python-uv/**",
+        ".github/workflows/pypi.yml",
+        "pyproject.toml",
+        "uv.lock",
+    ):
+        assert required_path in pr_paths
+
+    # Top-level least privilege and PR-only cancellation concurrency
+    assert workflow.get("permissions") == {}
+    concurrency = workflow.get("concurrency") or {}
+    assert (
+        concurrency.get("group")
+        == "pypi-${{ github.event.pull_request.number || github.event.release.tag_name || github.run_id }}"
+    )
+    assert (
+        concurrency.get("cancel-in-progress")
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+
+    jobs = workflow.get("jobs") or {}
+    assert set(jobs) == {"build-pypi", "publish-pypi"}
+
+    # 1. Read-only build-pypi job
+    build_job = jobs["build-pypi"]
+    assert build_job.get("runs-on") == "ubuntu-latest"
+    assert build_job.get("timeout-minutes") == 15
+    assert build_job.get("permissions") == {"contents": "read"}
+
+    build_steps = build_job.get("steps") or []
+    checkout_steps = _steps_using(build_steps, "actions/checkout@")
+    assert len(checkout_steps) == 1
+    assert full_sha_re.match(checkout_steps[0]["uses"])
+    assert (checkout_steps[0].get("with") or {}).get("persist-credentials") is False
+
+    setup_steps = [
+        s for s in build_steps if s.get("uses") == "./.github/actions/setup-python-uv"
+    ]
+    assert len(setup_steps) == 1
+    assert (setup_steps[0].get("with") or {}).get("cache-suffix") == "pypi-build"
+
+    tag_step = next(
+        (
+            s
+            for s in build_steps
+            if "tag" in s.get("name", "").lower()
+            and "pyproject.toml" in s.get("run", "")
+        ),
+        None,
+    )
+    assert tag_step is not None
+    assert tag_step.get("if") == "github.event_name == 'release'"
+    assert tag_step.get("shell") == "python"
+    assert (tag_step.get("env") or {}).get(
+        "RELEASE_TAG"
+    ) == "${{ github.event.release.tag_name }}"
+
+    build_step = next(
+        (s for s in build_steps if "uv build" in s.get("run", "")),
+        None,
+    )
+    assert build_step is not None
+
+    smoke_step = next(
+        (
+            s
+            for s in build_steps
+            if "smoke" in s.get("name", "").lower() and "uv venv" in s.get("run", "")
+        ),
+        None,
+    )
+    assert smoke_step is not None
+    assert (smoke_step.get("env") or {}).get(
+        "PYTHON_KEYRING_BACKEND"
+    ) == "keyring.backends.fail.Keyring"
+    smoke_run = smoke_step.get("run", "")
+    assert "smart-autosorter" in smoke_run
+    assert "sortify" in smoke_run
+    assert "--help" in smoke_run
+
+    upload_steps = _steps_using(build_steps, "actions/upload-artifact@")
+    assert len(upload_steps) == 1
+    assert full_sha_re.match(upload_steps[0]["uses"])
+    upload_with = upload_steps[0].get("with") or {}
+    assert upload_with.get("name") == "pypi-dist"
+    assert str(upload_with.get("path", "")).rstrip("/") == "dist"
+    assert upload_with.get("if-no-files-found") == "error"
+
+    assert (
+        build_steps.index(checkout_steps[0])
+        < build_steps.index(setup_steps[0])
+        < build_steps.index(tag_step)
+        < build_steps.index(build_step)
+        < build_steps.index(smoke_step)
+        < build_steps.index(upload_steps[0])
+    )
+
+    # 2. Isolated OIDC publish-pypi job
+    publish_job = jobs["publish-pypi"]
+    assert publish_job.get("runs-on") == "ubuntu-latest"
+    assert publish_job.get("timeout-minutes") == 15
+    assert publish_job.get("needs") == ["build-pypi"]
+    assert publish_job.get("if") == "github.event_name == 'release'"
+    assert publish_job.get("permissions") == {"id-token": "write"}
+
+    env_cfg = publish_job.get("environment")
+    if isinstance(env_cfg, dict):
+        assert env_cfg.get("name") == "pypi"
+    else:
+        assert env_cfg == "pypi"
+
+    publish_steps = publish_job.get("steps") or []
+    forbidden_uses = (
+        "actions/checkout",
+        "astral-sh/setup-uv",
+        "actions/setup-python",
+        "./.github/actions/setup-python-uv",
+    )
+    for step in publish_steps:
+        uses = step.get("uses", "")
+        assert not any(action in uses for action in forbidden_uses), (
+            f"publish-pypi must not check out repo or install toolchains, found {uses!r}"
+        )
+        assert not (step.get("run") or "").strip(), (
+            f"publish-pypi must not execute shell commands, found {step.get('run')!r}"
+        )
+        assert full_sha_re.match(uses), (
+            f"publish-pypi action must be pinned to 40-char SHA, got {uses!r}"
+        )
+
+    download_steps = _steps_using(publish_steps, "actions/download-artifact@")
+    assert len(download_steps) == 1
+    assert (download_steps[0].get("with") or {}).get("name") == "pypi-dist"
+    assert (
+        str((download_steps[0].get("with") or {}).get("path", "")).rstrip("/") == "dist"
+    )
+
+    pypi_steps = _steps_using(publish_steps, "pypa/gh-action-pypi-publish@")
+    assert len(pypi_steps) == 1
+    assert (
+        str((pypi_steps[0].get("with") or {}).get("packages-dir", "")).rstrip("/")
+        == "dist"
+    )
+    assert publish_steps.index(download_steps[0]) < publish_steps.index(pypi_steps[0])
+
+
+def test_pypi_workflow_tag_version_validation_script(tmp_path):
+    """Verify the release tag validation step accepts matching tags and rejects mismatches."""
+    import subprocess
+    import sys
+
+    workflow = _load_pypi_workflow()
+    build_steps = workflow["jobs"]["build-pypi"]["steps"]
+    tag_step = next(
+        s
+        for s in build_steps
+        if "tag" in s.get("name", "").lower() and "pyproject.toml" in s.get("run", "")
+    )
+    script = tag_step["run"]
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "smart-autosorter"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+
+    for valid_tag in ("v0.1.0", "0.1.0"):
+        env = os.environ.copy()
+        env["RELEASE_TAG"] = valid_tag
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr or res.stdout
+
+    for invalid_tag in ("", "v0.1.1", "v0.2.0", "vv0.1.0", "release-0.1.0"):
+        env = os.environ.copy()
+        env["RELEASE_TAG"] = invalid_tag
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"Expected failure for invalid tag {invalid_tag!r}"
