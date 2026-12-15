@@ -2697,6 +2697,8 @@ usage: smart-autosorter rules add [-h]
                                   [--action ACTION] [--priority PRIORITY]
                                   [--halting | --no-halting]
                                   [--rename-pattern RENAME_PATTERN]
+                                  [--match-mode {all,any,none}]
+                                  [--condition FIELD:OPERATOR:VALUE]
                                   [--disabled]
                                   [PATTERN] [TARGET]
 
@@ -2752,6 +2754,14 @@ options:
                         policy does not match (default)
   --rename-pattern RENAME_PATTERN
                         Optional rename template when --kind=policy
+  --match-mode {all,any,none}
+                        Compound boolean combinator when --kind=policy with
+                        --condition (all, any, none)
+  --condition FIELD:OPERATOR:VALUE
+                        Repeatable compound condition clause when
+                        --kind=policy, formatted as 'field:operator:value'
+                        (prefix with '!' to negate; e.g.
+                        'extension:equals:pdf', 'size:metadata:> 5MB')
   --disabled            Create the rule in disabled state
 ```
 

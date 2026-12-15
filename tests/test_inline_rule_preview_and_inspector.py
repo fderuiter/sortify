@@ -933,3 +933,96 @@ def test_read_preview_text_offline_fast_preview_caps_pdf_pages_and_uses_fast_tri
     extractor_mod._read_preview_text_offline(str(txt_path), fast_preview=True)
     extractor_mod._read_preview_text_offline(str(txt_path), fast_preview=False)
     assert triage_flags == [True, False]
+
+
+@pytest.mark.anyio
+async def test_rule_edit_modal_compound_metadata_clauses_preview_and_save(
+    tmp_path: Path,
+):
+    """Verify _PolicyClauseRow locks operator/case for metadata fields, shows observed metadata badges, and saves."""
+    import datetime
+    import os
+
+    from textual.widgets import Button
+
+    ws = tmp_path / "meta_compound_ws"
+    ws.mkdir()
+    big_pdf = ws / "invoice_large.pdf"
+    big_pdf.write_bytes(b"%PDF-1.4\n" + b"a" * 4096)
+    old_ts = datetime.datetime(2024, 6, 1, 12, 0, 0).timestamp()
+    os.utime(big_pdf, (old_ts, old_ts))
+
+    small_txt = ws / "note.txt"
+    small_txt.write_text("tiny note", encoding="utf-8")
+
+    settings = AppSettings(filepath=str(tmp_path / "settings.json"))
+    app = AutoSorterTUI(settings=settings, base_dir=str(ws))
+    saved_result: list[dict | None] = []
+
+    async with app.run_test(size=(110, 38)) as pilot:
+        await pilot.pause()
+        editor = RuleEditModal(
+            title="New Compound Metadata Rule",
+            settings=settings,
+            base_dir=str(ws),
+        )
+        app.push_screen(editor, callback=lambda res: saved_result.append(res))
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # Switch to policy rule kind, then compound 'all' mode and add a second clause row
+        editor.query_one("#select-rule-kind", Select).value = "policy"
+        await pilot.pause()
+        editor.query_one("#sel-rule-match-mode", Select).value = "all"
+        await pilot.pause()
+        editor.query_one("#btn-add-clause", Button).press()
+        await pilot.pause()
+
+        # Row 0: extension == pdf
+        editor.query_one("#sel-clause-field-0", Select).value = "extension"
+        editor.query_one("#sel-clause-op-0", Select).value = "equals"
+        editor.query_one("#input-clause-val-0", Input).value = "pdf"
+
+        # Row 1: switch to metadata field 'size' -> operator locks to 'metadata', Case-sensitive disabled, placeholder updated
+        editor.query_one("#sel-clause-field-1", Select).value = "size"
+        await pilot.pause()
+
+        op_sel_1 = editor.query_one("#sel-clause-op-1", Select)
+        case_chk_1 = editor.query_one("#chk-clause-case-1", Checkbox)
+        val_inp_1 = editor.query_one("#input-clause-val-1", Input)
+        assert str(op_sel_1.value) == "metadata"
+        assert op_sel_1.disabled is True
+        assert case_chk_1.disabled is True
+        assert case_chk_1.value is False
+        assert "MB" in val_inp_1.placeholder
+
+        val_inp_1.value = "> 2KB"
+        editor.query_one("#input-rule-target", Input).value = "Archive/LargePDFs"
+        editor.query_one("#select-sample-file", Select).value = "invoice_large.pdf"
+        await pilot.pause(0.25)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        preview_text = str(editor.query_one("#lbl-rule-preview", Label).render())
+        assert "✓ MATCH" in preview_text
+        assert "1 of 2" in preview_text
+
+        badge_1 = str(editor.query_one("#lbl-clause-badge-1", Label).render())
+        assert "✓ PASS" in badge_1
+        assert "KB" in badge_1
+
+        # Save rule and verify normalized compound policy
+        editor.query_one("#btn-save-rule", Button).press()
+        await pilot.pause()
+
+    assert len(saved_result) == 1
+    res = saved_result[0]
+    assert res is not None
+    pol = res["policy"]
+    assert pol["match_mode"] == "all"
+    assert pol["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": "pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 2KB"},
+    ]
+    assert pol["target_path"] == "Archive/LargePDFs"

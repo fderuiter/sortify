@@ -2077,9 +2077,14 @@ class _PolicyClauseRow(Vertical):
         ("File Content", "content"),
         ("Relative Path", "path"),
         ("Filename or Content", "any_text"),
+        ("File Size (size)", "size"),
+        ("File Age (age)", "age"),
+        ("Modified Date (modified_date)", "modified_date"),
+        ("Created Date (created_date)", "created_date"),
+        ("EXIF / Photo Date (exif_date)", "exif_date"),
     ]
 
-    OPERATOR_OPTIONS: list[tuple[str, str]] = [
+    TEXT_OPERATOR_OPTIONS: list[tuple[str, str]] = [
         ("contains", "contains"),
         ("equals", "equals"),
         ("starts_with", "starts_with"),
@@ -2087,6 +2092,33 @@ class _PolicyClauseRow(Vertical):
         ("glob (* / ?)", "glob"),
         ("regex", "regex"),
     ]
+
+    METADATA_OPERATOR_OPTIONS: list[tuple[str, str]] = [
+        ("metadata expression", "metadata"),
+    ]
+
+    OPERATOR_OPTIONS: list[tuple[str, str]] = [
+        *TEXT_OPERATOR_OPTIONS,
+        *METADATA_OPERATOR_OPTIONS,
+    ]
+
+    METADATA_FIELDS: frozenset[str] = frozenset(
+        {"size", "age", "modified_date", "created_date", "exif_date"}
+    )
+
+    _FIELD_PLACEHOLDERS: dict[str, str] = {
+        "size": "e.g. > 5MB, < 100KB, 1MB..50MB",
+        "age": "e.g. > 30d, <= 7d, older than 90d",
+        "modified_date": "e.g. < 2025-01-01, in the last 30d, 2024",
+        "created_date": "e.g. >= 2025-01-01, older than 1y, 2025-06",
+        "exif_date": "e.g. 2024, 2024-01-01..2024-12-31, >= 2025-01-01",
+    }
+    _DEFAULT_TEXT_PLACEHOLDER = "Clause match value (e.g. pdf, invoice, ^inv_\\d+$)"
+
+    @classmethod
+    def _placeholder_for_field(cls, field_val: str) -> str:
+        """Return a field-specific placeholder example for the clause value input."""
+        return cls._FIELD_PLACEHOLDERS.get(field_val, cls._DEFAULT_TEXT_PLACEHOLDER)
 
     def __init__(
         self,
@@ -2096,17 +2128,27 @@ class _PolicyClauseRow(Vertical):
         super().__init__(classes="clause-row", id=f"clause-row-{row_index}")
         self.row_index = row_index
         data = clause or {}
-        field_val = str(data.get("field", "name"))
+        field_val = str(data.get("field", "name")).strip().lower()
         if field_val not in {opt[1] for opt in self.FIELD_OPTIONS}:
             field_val = "name"
-        op_val = str(data.get("operator", "contains"))
-        if op_val not in {opt[1] for opt in self.OPERATOR_OPTIONS}:
+        is_meta = field_val in self.METADATA_FIELDS
+        op_val = (
+            str(data.get("operator", "metadata" if is_meta else "contains"))
+            .strip()
+            .lower()
+        )
+        if is_meta:
+            op_val = "metadata"
+        elif op_val not in {opt[1] for opt in self.TEXT_OPERATOR_OPTIONS}:
             op_val = "contains"
         self.initial_field = field_val
         self.initial_operator = op_val
         self.initial_value = str(data.get("value", ""))
         self.initial_negate = bool(data.get("negate", False))
-        self.initial_case = bool(data.get("case_sensitive", False))
+        self.initial_case = (
+            False if is_meta else bool(data.get("case_sensitive", False))
+        )
+        self._is_metadata_mode = is_meta
         self._pending_initial_select_values: dict[str, str] = {
             f"sel-clause-field-{row_index}": field_val,
             f"sel-clause-op-{row_index}": op_val,
@@ -2118,6 +2160,10 @@ class _PolicyClauseRow(Vertical):
     def compose(self) -> ComposeResult:
         """Compose clause field, operator, value, and modifier controls."""
         idx = self.row_index
+        is_meta = self._is_metadata_mode
+        op_options = (
+            self.METADATA_OPERATOR_OPTIONS if is_meta else self.TEXT_OPERATOR_OPTIONS
+        )
         with Horizontal(classes="clause-selects-row"):
             sel_field = Select(
                 self.FIELD_OPTIONS,
@@ -2126,12 +2172,15 @@ class _PolicyClauseRow(Vertical):
                 id=f"sel-clause-field-{idx}",
                 classes="clause-field-select",
             )
-            sel_field.tooltip = "Select document field to inspect in this clause"
+            sel_field.tooltip = (
+                "Select document or metadata field to inspect in this clause"
+            )
             yield sel_field
             sel_op = Select(
-                self.OPERATOR_OPTIONS,
+                op_options,
                 value=self.initial_operator,
                 allow_blank=False,
+                disabled=is_meta,
                 id=f"sel-clause-op-{idx}",
                 classes="clause-op-select",
             )
@@ -2139,11 +2188,11 @@ class _PolicyClauseRow(Vertical):
             yield sel_op
         inp_val = Input(
             value=self.initial_value,
-            placeholder="Clause match value (e.g. pdf, invoice, ^inv_\\d+$)",
+            placeholder=self._placeholder_for_field(self.initial_field),
             id=f"input-clause-val-{idx}",
             classes="clause-val-input",
         )
-        inp_val.tooltip = "Enter value or pattern to compare against the selected field"
+        inp_val.tooltip = "Enter value, pattern, or metadata expression to compare against the selected field"
         yield inp_val
         with Horizontal(classes="clause-flags-row"):
             chk_neg = Checkbox(
@@ -2156,6 +2205,7 @@ class _PolicyClauseRow(Vertical):
             chk_case = Checkbox(
                 "Case-sensitive",
                 value=self.initial_case,
+                disabled=is_meta,
                 id=f"chk-clause-case-{idx}",
             )
             chk_case.tooltip = "Preserve character casing when evaluating this clause"
@@ -2165,6 +2215,31 @@ class _PolicyClauseRow(Vertical):
             id=f"lbl-clause-badge-{idx}",
             classes="clause-badge hidden",
         )
+
+    def sync_field_controls(self, field_val: str) -> None:
+        """Sync operator options, value placeholder, and case-sensitive state for ``field_val``."""
+        idx = self.row_index
+        norm_field = str(field_val or "name").strip().lower()
+        is_meta = norm_field in self.METADATA_FIELDS
+        with contextlib.suppress(NoMatches):
+            sel_op = self.query_one(f"#sel-clause-op-{idx}", Select)
+            inp_val = self.query_one(f"#input-clause-val-{idx}", Input)
+            chk_case = self.query_one(f"#chk-clause-case-{idx}", Checkbox)
+            inp_val.placeholder = self._placeholder_for_field(norm_field)
+            if is_meta:
+                if not self._is_metadata_mode:
+                    sel_op.set_options(self.METADATA_OPERATOR_OPTIONS)
+                sel_op.value = "metadata"
+                sel_op.disabled = True
+                chk_case.value = False
+                chk_case.disabled = True
+            else:
+                if self._is_metadata_mode:
+                    sel_op.set_options(self.TEXT_OPERATOR_OPTIONS)
+                    sel_op.value = "contains"
+                sel_op.disabled = False
+                chk_case.disabled = False
+            self._is_metadata_mode = is_meta
 
     def set_trace_badge(self, trace: Any | None) -> None:
         """Update the live pass/fail badge and observed value for this clause row."""
@@ -2223,10 +2298,15 @@ class _PolicyClauseRow(Vertical):
             if _is_select_blank(field_sel.value)
             else str(field_sel.value)
         )
+        is_meta = field_str in self.METADATA_FIELDS
         op_str = (
-            self.initial_operator
-            if _is_select_blank(op_sel.value)
-            else str(op_sel.value)
+            "metadata"
+            if is_meta
+            else (
+                self.initial_operator
+                if _is_select_blank(op_sel.value)
+                else str(op_sel.value)
+            )
         )
         cond = {
             "field": field_str,
@@ -2235,7 +2315,7 @@ class _PolicyClauseRow(Vertical):
         }
         if neg_chk.value:
             cond["negate"] = True
-        if case_chk.value:
+        if not is_meta and case_chk.value:
             cond["case_sensitive"] = True
         return cond
 
@@ -3134,10 +3214,17 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                 )
             )
             if (
-                not is_compound
-                and kind == "policy"
-                and pol_type in METADATA_POLICY_TYPES
-            ) or (not wants_policy and kind == "extension"):
+                (
+                    not is_compound
+                    and kind == "policy"
+                    and pol_type in METADATA_POLICY_TYPES
+                )
+                or (
+                    is_compound
+                    and not PolicyEngine._conditions_inspect_content(conditions)
+                )
+                or (not wants_policy and kind == "extension")
+            ):
                 doc_text = ""
                 status_tag: str | None = None
             else:
@@ -4191,6 +4278,10 @@ class RuleEditModal(ResponsiveModalScreen[dict | None]):
                     pending_val = ancestor._pending_initial_select_values.pop(
                         sel_id, None
                     )
+                    if sel_id.startswith("sel-clause-field-") and not _is_select_blank(
+                        event.value
+                    ):
+                        ancestor.sync_field_controls(str(event.value))
                     if pending_val is not None and str(event.value) == pending_val:
                         return
                     break

@@ -888,7 +888,7 @@ def test_rule_editor_settings_modal_and_hazel_sortify_roundtrip(tmp_path):
     assert imported_by_type["age"]["rename_pattern"] == "{date}_{stem}{extension}"
     assert imported_by_type["exif_date"]["rename_pattern"] == "{date}_{stem}{extension}"
 
-    # 5. Multi-condition and nested boolean Hazel rules emit clear user-facing warnings
+    # 5. Multi-condition and nested boolean Hazel rules with supported metadata import as compound policies
     nested_hazel_path = tmp_path / "nested_boolean.hazelrules"
     nested_payload = {
         "Rules": [
@@ -912,8 +912,18 @@ def test_rule_editor_settings_modal_and_hazel_sortify_roundtrip(tmp_path):
         plistlib.dump(nested_payload, f)
 
     nested_res = HazelRuleImporter().parse_file(nested_hazel_path)
-    assert nested_res.policies == []
-    assert any("nested boolean" in w.lower() for w in nested_res.warnings)
+    assert len(nested_res.policies) == 1
+    assert nested_res.warnings == []
+    assert nested_res.policies[0]["match_mode"] == "all"
+    assert nested_res.policies[0]["conditions"] == [
+        {
+            "match_mode": "any",
+            "conditions": [
+                {"field": "size", "operator": "metadata", "value": "> 10MB"},
+                {"field": "age", "operator": "metadata", "value": "> 30d"},
+            ],
+        }
+    ]
 
     multi_cond_path = tmp_path / "multi_cond.hazelrules"
     multi_cond_payload = {
@@ -933,8 +943,12 @@ def test_rule_editor_settings_modal_and_hazel_sortify_roundtrip(tmp_path):
         plistlib.dump(multi_cond_payload, f)
 
     multi_res = HazelRuleImporter().parse_file(multi_cond_path)
-    assert multi_res.policies == []
-    assert any("multiple conditions" in w.lower() for w in multi_res.warnings)
+    assert len(multi_res.policies) == 1
+    assert multi_res.warnings == []
+    assert multi_res.policies[0]["conditions"] == [
+        {"field": "size", "operator": "metadata", "value": "> 25MB"},
+        {"field": "age", "operator": "metadata", "value": "> 90d"},
+    ]
 
 
 def test_validate_metadata_expression_helper():
@@ -945,6 +959,242 @@ def test_validate_metadata_expression_helper():
 
     with pytest.raises(ValueError, match="Unsupported metadata policy rule type"):
         validate_metadata_expression("unknown_type", "> 10")
+
+
+def test_compound_metadata_conditions_validation_eval_explain_and_lazy_short_circuit(
+    tmp_path: Path,
+):
+    """Verify compound PolicyCondition clauses support all 5 metadata fields with lazy short-circuiting and explain parity."""
+    import json
+
+    import jsonschema
+
+    from app.core.policy_engine import (
+        _LazyFileAttributes,
+        summarize_policy_conditions,
+        validate_policy_conditions,
+    )
+
+    # 1. Validation accepts all 5 metadata fields with operator='metadata'
+    all_meta_clauses = [
+        {"field": "extension", "operator": "equals", "value": "pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 1KB"},
+        {"field": "age", "operator": "metadata", "value": "> 10d"},
+        {"field": "modified_date", "operator": "metadata", "value": "< 2026-01-01"},
+        {"field": "created_date", "operator": "metadata", "value": ">= 2020-01-01"},
+        {"field": "exif_date", "operator": "metadata", "value": "2024"},
+    ]
+    normalized = validate_policy_conditions(all_meta_clauses)
+    assert len(normalized) == 6
+
+    # Reject metadata field with non-metadata operator
+    with pytest.raises(ValueError, match="requires operator 'metadata'"):
+        validate_policy_conditions(
+            [{"field": "size", "operator": "equals", "value": "> 5MB"}]
+        )
+
+    # Reject text field with metadata operator
+    with pytest.raises(ValueError, match="only valid for metadata fields"):
+        validate_policy_conditions(
+            [{"field": "name", "operator": "metadata", "value": "invoice"}]
+        )
+
+    # Reject malformed metadata expression
+    with pytest.raises(ValueError, match="Invalid size literal"):
+        validate_policy_conditions(
+            [{"field": "size", "operator": "metadata", "value": "not-a-size"}]
+        )
+
+    # 2. JSON schema sync check for mixed text + metadata compound policy
+    schema_path = Path(__file__).resolve().parents[1] / "app" / "config_schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    sample_policy = {
+        "type": "pattern",
+        "expression": summarize_policy_conditions(
+            all_meta_clauses[:3], match_mode="all"
+        ),
+        "match_mode": "all",
+        "conditions": all_meta_clauses[:3],
+        "target_path": "Archive/LargeOldPDFs",
+        "priority": 80,
+    }
+    jsonschema.validate(instance={"POLICIES": [sample_policy]}, schema=schema)
+    assert (
+        Settings.validate_policies([sample_policy])[0]["conditions"] == normalized[:3]
+    )
+
+    # 3. Summary rendering and content inspection
+    summary = summarize_policy_conditions(
+        [
+            {"field": "extension", "operator": "equals", "value": "pdf"},
+            {"field": "size", "operator": "metadata", "value": "> 5MB"},
+            {"field": "age", "operator": "metadata", "value": "> 30d", "negate": True},
+        ],
+        match_mode="all",
+    )
+    assert summary == "ALL(extension == 'pdf', size '> 5MB', NOT age '> 30d')"
+    assert PolicyEngine.rule_inspects_content(sample_policy) is False
+    content_plus_meta = {
+        **sample_policy,
+        "conditions": [
+            {"field": "content", "operator": "contains", "value": "invoice"},
+            {"field": "size", "operator": "metadata", "value": "> 1KB"},
+        ],
+    }
+    assert PolicyEngine.rule_inspects_content(content_plus_meta) is True
+
+    # 4. Mixed text + metadata evaluation, nested groups, negation, and explain_policy parity
+    now = datetime.datetime(2026, 6, 15, 12, 0, 0)
+    big_old_pdf = tmp_path / "invoice_2025.pdf"
+    big_old_pdf.write_bytes(b"x" * 4096)
+    old_ts = datetime.datetime(2025, 11, 1, 9, 0, 0).timestamp()
+    os.utime(big_old_pdf, (old_ts, old_ts))
+
+    small_new_txt = tmp_path / "memo.txt"
+    small_new_txt.write_text("short note", encoding="utf-8")
+    recent_ts = datetime.datetime(2026, 6, 14, 12, 0, 0).timestamp()
+    os.utime(small_new_txt, (recent_ts, recent_ts))
+
+    nested_rule = {
+        "type": "pattern",
+        "expression": "mixed",
+        "match_mode": "all",
+        "conditions": [
+            {"field": "extension", "operator": "equals", "value": "pdf"},
+            {
+                "match_mode": "any",
+                "conditions": [
+                    {"field": "size", "operator": "metadata", "value": "> 2KB"},
+                    {"field": "age", "operator": "metadata", "value": "> 365d"},
+                ],
+            },
+            {
+                "field": "modified_date",
+                "operator": "metadata",
+                "value": ">= 2026-01-01",
+                "negate": True,
+            },
+        ],
+        "target_path": "Archive",
+        "priority": 75,
+    }
+    assert (
+        PolicyEngine.match_policy(
+            nested_rule,
+            "invoice_2025.pdf",
+            "",
+            None,
+            abs_file_path=str(big_old_pdf),
+            now=now,
+        )
+        is True
+    )
+    exp = PolicyEngine.explain_policy(
+        nested_rule,
+        "invoice_2025.pdf",
+        "",
+        None,
+        abs_file_path=str(big_old_pdf),
+        now=now,
+    )
+    assert exp.matched is True
+    assert exp.error is None
+    assert len(exp.clauses) == 3
+    assert exp.clauses[0].matched is True
+    assert exp.clauses[1].node_type == "group"
+    assert exp.clauses[1].matched is True
+    assert "4.0 KB" in exp.clauses[1].children[0].observed
+    assert exp.clauses[1].children[0].matched is True
+    assert exp.clauses[2].field == "modified_date"
+    assert "2025-11-01" in exp.clauses[2].observed
+    assert exp.clauses[2].raw_matched is False
+    assert exp.clauses[2].matched is True
+
+    # 5. Lazy short-circuiting: failing text clause MUST NOT trigger stat or EXIF parsing
+    class _SpyAttrs(_LazyFileAttributes):
+        def __init__(self, disk_path: str | None) -> None:
+            super().__init__(disk_path)
+            self.stat_calls = 0
+            self.exif_calls = 0
+
+        def get_stat(self):
+            self.stat_calls += 1
+            return super().get_stat()
+
+        def get_embedded_date(self):
+            self.exif_calls += 1
+            return super().get_embedded_date()
+
+    short_circuit_rule = {
+        "type": "pattern",
+        "expression": "pdf + size + exif",
+        "match_mode": "all",
+        "conditions": [
+            {"field": "extension", "operator": "equals", "value": "pdf"},
+            {"field": "size", "operator": "metadata", "value": "> 1KB"},
+            {"field": "exif_date", "operator": "metadata", "value": "2025"},
+        ],
+        "target_path": "Archive",
+        "priority": 75,
+    }
+    spy_skip = _SpyAttrs(str(small_new_txt))
+    assert (
+        PolicyEngine.match_policy(
+            short_circuit_rule,
+            "memo.txt",
+            "",
+            None,
+            abs_file_path=str(small_new_txt),
+            now=now,
+            _attrs=spy_skip,
+        )
+        is False
+    )
+    assert spy_skip.stat_calls == 0
+    assert spy_skip.exif_calls == 0
+
+    # When text clause passes, stat IS called
+    spy_hit = _SpyAttrs(str(big_old_pdf))
+    PolicyEngine.match_policy(
+        short_circuit_rule,
+        "invoice_2025.pdf",
+        "",
+        None,
+        abs_file_path=str(big_old_pdf),
+        now=now,
+        _attrs=spy_hit,
+    )
+    assert spy_hit.stat_calls >= 1
+
+    # 6. Direct node error handling: _evaluate_condition_node raises ValueError, _explain_condition_node captures it
+    bad_leaf = {"field": "size", "operator": "metadata", "value": "bad_expr"}
+    with pytest.raises(ValueError, match="Invalid size literal"):
+        PolicyEngine._evaluate_condition_node(
+            bad_leaf,
+            basename_raw="a.pdf",
+            ext_bare="pdf",
+            path_norm="a.pdf",
+            full_path_norm="a.pdf",
+            doc_text_str="",
+            has_extracted_text=False,
+            default_case_sensitive=False,
+            attrs=spy_hit,
+            now=now,
+        )
+    bad_trace = PolicyEngine._explain_condition_node(
+        bad_leaf,
+        basename_raw="a.pdf",
+        ext_bare="pdf",
+        path_norm="a.pdf",
+        full_path_norm="a.pdf",
+        doc_text_str="",
+        has_extracted_text=False,
+        default_case_sensitive=False,
+        attrs=spy_hit,
+        now=now,
+    )
+    assert bad_trace.matched is False
+    assert bad_trace.error is not None and "Invalid size literal" in bad_trace.error
 
 
 def test_metadata_policies_coexist_with_trash_action_and_byte_duplicates(

@@ -1334,10 +1334,10 @@ def test_hazel_importer_normalizes_paths_filters_clauses_and_maps_unarchive(tmp_
     assert pol["expression"] == "*.zip"
     assert pol["target_path"] == "Downloads/Unpacked"
 
-    # 3. Warnings emitted for path conversion, fail-closed size filter, copy, and unsafe root path
+    # 3. Warnings emitted for path conversion, fail-closed unsupported date filter, copy, and unsafe root path
     joined_warnings = "\n".join(res.warnings)
     assert "converted destination path" in joined_warnings.lower()
-    assert "size" in joined_warnings.lower()
+    assert "date added" in joined_warnings.lower()
     assert "copy" in joined_warnings.lower()
     assert "Unsafe Root Destination" in joined_warnings
 
@@ -2627,3 +2627,155 @@ rules:
     assert mixed_pol["target_path"] == "Sorted/Mixed"
     assert len(res.warnings) >= 18
     assert len(res.unsupported) >= 18
+
+
+def test_hazel_and_dropit_import_combined_text_and_metadata_rules(tmp_path):
+    """Verify Hazel and DropIt importers convert supported size/date filters into compound metadata clauses."""
+    import os
+    from datetime import datetime
+
+    from app.core.policy_engine import PolicyEngine
+
+    # 1. Hazel multi-condition + nested group with text and metadata clauses
+    hazel_path = tmp_path / "combined_meta.hazelrules"
+    hazel_payload = {
+        "Rules": [
+            {
+                "NSRuleName": "Large Old PDFs",
+                "NSRuleConditionMode": "all",
+                "NSRuleConditions": [
+                    {"target": "Extension", "operator": "is", "value": "pdf"},
+                    {"target": "Size", "operator": "greater than", "value": "2KB"},
+                    {"target": "Age", "operator": "older than", "value": "30d"},
+                ],
+                "NSRuleActions": [{"DestinationPath": "Archive/LargeOldPDFs"}],
+            },
+            {
+                "NSRuleName": "Nested Photo Metadata",
+                "NSRuleConditionMode": "all",
+                "NSRuleConditions": [
+                    {"target": "Name", "operator": "contains", "value": "img"},
+                    {
+                        "NSRuleConditionMode": "any",
+                        "NSRuleSubconditions": [
+                            {"target": "Size", "operator": ">=", "value": "1MB"},
+                            {
+                                "target": "Date Modified",
+                                "operator": "is before",
+                                "value": "2025-01-01",
+                            },
+                        ],
+                    },
+                ],
+                "NSRuleActions": [{"DestinationPath": "Photos/Archive"}],
+            },
+            {
+                "NSRuleName": "Unsupported Opened Filter",
+                "NSRuleConditionMode": "all",
+                "NSRuleConditions": [
+                    {"target": "Extension", "operator": "is", "value": "pdf"},
+                    {
+                        "target": "Date Last Opened",
+                        "operator": "is after",
+                        "value": "2025-01-01",
+                    },
+                ],
+                "NSRuleActions": [{"DestinationPath": "ShouldSkip"}],
+            },
+        ]
+    }
+    with open(hazel_path, "wb") as f:
+        plistlib.dump(hazel_payload, f)
+
+    h_res = HazelRuleImporter().parse_file(hazel_path)
+    assert len(h_res.policies) == 2
+    by_target = {p["target_path"]: p for p in h_res.policies}
+    pdf_pol = by_target["Archive/LargeOldPDFs"]
+    assert pdf_pol["match_mode"] == "all"
+    assert pdf_pol["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": "pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 2KB"},
+        {"field": "age", "operator": "metadata", "value": "> 30d"},
+    ]
+    nested_pol = by_target["Photos/Archive"]
+    assert nested_pol["conditions"][1] == {
+        "match_mode": "any",
+        "conditions": [
+            {"field": "size", "operator": "metadata", "value": ">= 1MB"},
+            {"field": "modified_date", "operator": "metadata", "value": "< 2025-01-01"},
+        ],
+    }
+    # Unsupported Date Last Opened still fails closed
+    assert "ShouldSkip" not in by_target
+    assert any("date last opened" in w.lower() for w in h_res.warnings)
+
+    # 2. DropIt INI with combined filename mask + size & date filters
+    dropit_ini = tmp_path / "combined_dropit.ini"
+    dropit_ini.write_text(
+        "[LargePDFs]\n"
+        "Name = Large PDFs\n"
+        "Rules = *.pdf\n"
+        "Destination = Archive/LargePDFs\n"
+        "Action = Move\n"
+        "MinSize = 2KB\n"
+        "MaxSize = 50MB\n"
+        "DateModified = < 2026-01-01\n\n"
+        "[MultiExtAge]\n"
+        "Name = Old Docs\n"
+        "Rules = *.doc;*.docx\n"
+        "Destination = Archive/OldDocs\n"
+        "Action = Move\n"
+        "Age = > 30d\n\n"
+        "[UnsupportedOpened]\n"
+        "Name = Opened Skip\n"
+        "Rules = *.txt\n"
+        "Destination = ShouldSkipDropIt\n"
+        "Action = Move\n"
+        "DateOpened = > 2025-01-01\n",
+        encoding="utf-8",
+    )
+    d_res = DropItRuleImporter().parse_file(dropit_ini)
+    assert len(d_res.policies) == 2
+    d_by_target = {p["target_path"]: p for p in d_res.policies}
+    d_pdf = d_by_target["Archive/LargePDFs"]
+    assert d_pdf["match_mode"] == "all"
+    assert d_pdf["conditions"] == [
+        {"field": "name", "operator": "glob", "value": "*.pdf"},
+        {"field": "size", "operator": "metadata", "value": ">= 2KB"},
+        {"field": "size", "operator": "metadata", "value": "<= 50MB"},
+        {"field": "modified_date", "operator": "metadata", "value": "< 2026-01-01"},
+    ]
+    d_docs = d_by_target["Archive/OldDocs"]
+    assert d_docs["match_mode"] == "all"
+    assert d_docs["conditions"] == [
+        {
+            "match_mode": "any",
+            "conditions": [
+                {"field": "name", "operator": "glob", "value": "*.doc"},
+                {"field": "name", "operator": "glob", "value": "*.docx"},
+            ],
+        },
+        {"field": "age", "operator": "metadata", "value": "> 30d"},
+    ]
+    assert "ShouldSkipDropIt" not in d_by_target
+    assert any("dateopened" in w.lower() for w in d_res.warnings)
+
+    # 3. Verify imported DropIt & Hazel policies evaluate accurately on real files
+    sample_pdf = tmp_path / "statement.pdf"
+    sample_pdf.write_bytes(b"x" * 4096)
+    old_ts = datetime(2025, 3, 1, 10, 0, 0).timestamp()
+    os.utime(sample_pdf, (old_ts, old_ts))
+    now = datetime(2026, 6, 1, 10, 0, 0)
+
+    assert (
+        PolicyEngine.match_policy(
+            pdf_pol, "statement.pdf", "", None, abs_file_path=str(sample_pdf), now=now
+        )
+        is True
+    )
+    assert (
+        PolicyEngine.match_policy(
+            d_pdf, "statement.pdf", "", None, abs_file_path=str(sample_pdf), now=now
+        )
+        is True
+    )

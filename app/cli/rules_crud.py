@@ -228,6 +228,26 @@ def register_crud_subparsers(
         help="Optional rename template when --kind=policy",
     )
     p_add.add_argument(
+        "--match-mode",
+        dest="match_mode",
+        type=str,
+        choices=["all", "any", "none"],
+        default=None,
+        help="Compound boolean combinator when --kind=policy with --condition (all, any, none)",
+    )
+    p_add.add_argument(
+        "--condition",
+        dest="conditions",
+        action="append",
+        default=None,
+        metavar="FIELD:OPERATOR:VALUE",
+        help=(
+            "Repeatable compound condition clause when --kind=policy, formatted as "
+            "'field:operator:value' (prefix with '!' to negate; e.g. 'extension:equals:pdf', "
+            "'size:metadata:> 5MB')"
+        ),
+    )
+    p_add.add_argument(
         "--disabled",
         action="store_true",
         default=False,
@@ -567,6 +587,42 @@ def _collect_rule_rows(
     return [*ordered_active, *disabled_rows]
 
 
+def _parse_cli_condition(raw_clause: str) -> dict[str, Any]:
+    """Parse a CLI ``--condition`` string formatted as ``[!]field:operator:value``."""
+    cleaned = str(raw_clause or "").strip()
+    if not cleaned:
+        raise ValueError(
+            "Condition clause cannot be empty. Expected 'field:operator:value'."
+        )
+    negate = False
+    if cleaned.startswith("!"):
+        negate = True
+        cleaned = cleaned[1:].strip()
+    parts = cleaned.split(":", 2)
+    if len(parts) != 3:
+        raise ValueError(
+            f"Invalid --condition '{raw_clause}'. Expected 'field:operator:value' "
+            "(e.g. 'extension:equals:pdf' or 'size:metadata:> 5MB')."
+        )
+    field_str, op_str, val_str = (
+        parts[0].strip().lower(),
+        parts[1].strip().lower(),
+        parts[2].strip(),
+    )
+    if not field_str or not op_str or not val_str:
+        raise ValueError(
+            f"Invalid --condition '{raw_clause}'. Field, operator, and value must all be non-empty."
+        )
+    clause: dict[str, Any] = {
+        "field": field_str,
+        "operator": op_str,
+        "value": val_str,
+    }
+    if negate:
+        clause["negate"] = True
+    return clause
+
+
 def _extract_pattern_arg(
     args: argparse.Namespace, *, subcmd: str, json_mode: bool
 ) -> str:
@@ -685,13 +741,36 @@ def handle_rules_crud_subcommand(
         sys.exit(0)
 
     if rules_cmd == "add":
-        pattern = _extract_pattern_arg(args, subcmd="add", json_mode=is_json)
+        kind = str(getattr(args, "kind", "keyword") or "keyword").lower()
+        raw_conditions = getattr(args, "conditions", None)
+        raw_match_mode = getattr(args, "match_mode", None)
+
+        if (raw_conditions or raw_match_mode) and kind != "policy":
+            emit_cli_error(
+                "Error: --condition and --match-mode are only supported with --kind=policy.",
+                json_mode=is_json,
+                exit_code=2,
+            )
+        if raw_match_mode and not raw_conditions:
+            emit_cli_error(
+                "Error: --match-mode requires at least one --condition clause.",
+                json_mode=is_json,
+                exit_code=2,
+            )
+
+        is_compound_policy = kind == "policy" and bool(raw_conditions)
+        if is_compound_policy:
+            raw_pat = getattr(args, "pattern_opt", None)
+            if raw_pat is None:
+                raw_pat = getattr(args, "pattern_pos", None)
+            pattern = str(raw_pat).strip() if raw_pat is not None else ""
+        else:
+            pattern = _extract_pattern_arg(args, subcmd="add", json_mode=is_json)
         raw_target = getattr(args, "target_opt", None)
         if raw_target is None:
             raw_target = getattr(args, "target_pos", None)
         target_str = str(raw_target).strip() if raw_target is not None else ""
 
-        kind = str(getattr(args, "kind", "keyword") or "keyword").lower()
         as_disabled = bool(getattr(args, "disabled", False))
 
         if kind == "extension" and as_disabled:
@@ -824,7 +903,32 @@ def handle_rules_crud_subcommand(
 
                 is_regex_policy = raw_pol_type_lower == "regex"
                 policy_expression = pattern
-                if is_regex_policy:
+                validated_conditions: list[dict[str, Any]] | None = None
+                compound_match_mode: str | None = None
+                if is_compound_policy:
+                    from app.core.policy_engine import (
+                        summarize_policy_conditions,
+                        validate_policy_conditions,
+                    )
+
+                    compound_match_mode = str(raw_match_mode or "all").strip().lower()
+                    try:
+                        parsed_conds = [
+                            _parse_cli_condition(c) for c in (raw_conditions or [])
+                        ]
+                        validated_conditions = validate_policy_conditions(parsed_conds)
+                    except ValueError as exc:
+                        emit_cli_error(
+                            str(exc),
+                            json_mode=is_json,
+                            exit_code=2,
+                        )
+                    if not policy_expression:
+                        policy_expression = summarize_policy_conditions(
+                            validated_conditions,
+                            match_mode=compound_match_mode,
+                        )
+                elif is_regex_policy:
                     from app.core.policy_engine import validate_safe_regex
 
                     try:
@@ -855,7 +959,10 @@ def handle_rules_crud_subcommand(
                     "halting": bool(getattr(args, "halting", False)),
                     "enabled": not as_disabled,
                 }
-                if is_regex_policy:
+                if validated_conditions is not None and compound_match_mode is not None:
+                    pol_dict["match_mode"] = compound_match_mode
+                    pol_dict["conditions"] = validated_conditions
+                elif is_regex_policy:
                     pol_dict["regex"] = True
                 if pol_action:
                     pol_dict["action"] = str(pol_action)
@@ -868,7 +975,18 @@ def handle_rules_crud_subcommand(
                 ]
                 replaced = False
                 for idx, ex_p in enumerate(policies):
-                    if (
+                    if validated_conditions is not None:
+                        if (
+                            ex_p.get("conditions") == validated_conditions
+                            and str(ex_p.get("match_mode", "all")).strip().lower()
+                            == compound_match_mode
+                            and str(ex_p.get("type", "")).strip().lower()
+                            == pol_type.lower()
+                        ):
+                            policies[idx] = pol_dict
+                            replaced = True
+                            break
+                    elif (
                         not ex_p.get("conditions")
                         and str(ex_p.get("type", "")).strip().lower()
                         == pol_type.lower()
@@ -892,7 +1010,10 @@ def handle_rules_crud_subcommand(
                     "status": "disabled" if as_disabled else "active",
                     "scope": scope_label,
                 }
-                if is_regex_policy:
+                if validated_conditions is not None and compound_match_mode is not None:
+                    created_entry["match_mode"] = compound_match_mode
+                    created_entry["conditions"] = validated_conditions
+                elif is_regex_policy:
                     created_entry["regex"] = True
 
             root_settings.flush()

@@ -6,6 +6,7 @@ import json
 import plistlib
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 from textual.widgets import Checkbox, DataTable, Input, Label, Select
@@ -390,7 +391,7 @@ def test_condition_list_short_circuit_and_active_rule_masking_tiers(monkeypatch)
         {"field": "name", "operator": "contains", "value": "first"},
         {"field": "name", "operator": "contains", "value": "second"},
     ]
-    base_kwargs = {
+    base_kwargs: dict[str, Any] = {
         "basename_raw": "second_doc.txt",
         "ext_bare": "txt",
         "path_norm": "second_doc.txt",
@@ -816,10 +817,16 @@ def test_req10_importers_fail_closed_on_size_date_and_xattr_filters(tmp_path):
         plistlib.dump(hazel_data, f)
     hz_res = HazelRuleImporter().parse_file(hz_file)
     assert hz_res.keyword_rules == {}
-    assert hz_res.policies == []
-    assert len(hz_res.warnings) >= 2
+    assert len(hz_res.policies) == 1
+    assert hz_res.policies[0]["match_mode"] == "all"
+    assert hz_res.policies[0]["conditions"] == [
+        {"field": "extension", "operator": "equals", "value": "pdf"},
+        {"field": "size", "operator": "metadata", "value": "> 10MB"},
+    ]
+    assert any("kmditemwherefroms" in w.lower() for w in hz_res.warnings)
 
-    # 2. DropIt XML pairing *.pdf with <Size> filter
+    # 2. DropIt XML pairing *.pdf with supported <Size> filter imports cleanly,
+    #    while unsupported <DateOpened> filter fails closed with a warning.
     dropit_xml = """<?xml version="1.0" encoding="UTF-8"?>
     <Profile>
         <Association>
@@ -829,14 +836,26 @@ def test_req10_importers_fail_closed_on_size_date_and_xattr_filters(tmp_path):
             <Destination>Archive/LargePDFs</Destination>
             <Action>Move</Action>
         </Association>
+        <Association>
+            <Name>Opened PDFs</Name>
+            <Pattern>*.pdf</Pattern>
+            <DateOpened>&gt;2026-01-01</DateOpened>
+            <Destination>Archive/OpenedPDFs</Destination>
+            <Action>Move</Action>
+        </Association>
     </Profile>
     """
     di_file = tmp_path / "fail_closed.xml"
     di_file.write_text(dropit_xml, encoding="utf-8")
     di_res = DropItRuleImporter().parse_file(di_file)
     assert di_res.keyword_rules == {}
-    assert di_res.policies == []
-    assert any("size" in w.lower() for w in di_res.warnings)
+    assert len(di_res.policies) == 1
+    assert di_res.policies[0]["match_mode"] == "all"
+    assert di_res.policies[0]["conditions"] == [
+        {"field": "name", "operator": "glob", "value": "*.pdf"},
+        {"field": "size", "operator": "metadata", "value": ">5MB"},
+    ]
+    assert any("dateopened" in w.lower() for w in di_res.warnings)
 
     # 3. TagSpaces smart rule pairing *.pdf with modified date filter
     ts_data = {
@@ -1322,8 +1341,6 @@ async def test_rule_edit_modal_clause_limit_errors_and_compound_to_simple_cleanu
 
 def test_cached_conditions_mutation_safety_and_error_propagation(monkeypatch):
     """Verify condition caching prevents redundant validation, stays safe under in-place mutations, and propagates ValueError."""
-    from typing import Any
-
     import app.core.policy_engine as pe
 
     pe._validate_policy_conditions_from_json.cache_clear()
