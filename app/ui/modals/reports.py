@@ -357,25 +357,6 @@ class ExtractionPreviewModal(ResponsiveModalScreen[int | None]):
             scrubbed = scrubbed[: self.MAX_PREVIEW_CHARS] + "\n... [Preview truncated]"
         return scrubbed, source_kind, None, False
 
-    def _load_sanitized_text(self) -> str:
-        """Read and scrub extracted document text without network calls."""
-        eff_db = self.db if self.db is not None else getattr(self.app, "db", None)
-        eff_base = (
-            self.base_dir
-            if self.base_dir is not None
-            else getattr(self.app, "base_dir", None)
-        )
-        text, source_kind, status_tag, is_enc = self._compute_sanitized_text(
-            eff_db=eff_db,
-            eff_base=eff_base,
-        )
-        self.text_source = source_kind
-        if status_tag is not None:
-            self.extraction_status = status_tag
-        if is_enc:
-            self.is_encrypted = True
-        return text
-
     def _render_pdf_live_preview_text(self) -> str:
         """Build live per-page scrubbed preview text reflecting the current density threshold."""
         if not self.page_data:

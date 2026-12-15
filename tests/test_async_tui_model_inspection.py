@@ -290,10 +290,12 @@ def test_wizard_modal_20_unchanged_ticks_zero_stat_and_zero_label_updates(
 
         async with app.run_test(size=(100, 34)) as pilot:
             modal = WizardModal(settings)
-            app.push_screen(modal)
-            await pilot.pause(0.05)
+            await app.push_screen(modal)
+            await pilot.pause()
             await app.workers.wait_for_complete()
-            await pilot.pause(0.05)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            assert modal._last_model_status_token is not None
 
             status_lbl = modal.query_one("#lbl-wizard-model-status", Label)
             with (
@@ -306,9 +308,12 @@ def test_wizard_modal_20_unchanged_ticks_zero_stat_and_zero_label_updates(
                 for _ in range(20):
                     modal._refresh_model_status_label()
                 await app.workers.wait_for_complete()
-                assert mock_stat.call_count == 0
-                assert mock_lstat.call_count == 0
-                assert mock_update.call_count == 0
+                stat_calls = mock_stat.call_count
+                lstat_calls = mock_lstat.call_count
+                update_calls = mock_update.call_count
+            assert stat_calls == 0
+            assert lstat_calls == 0
+            assert update_calls == 0
 
             # Toggling defer-download checkbox changes the token and refreshes off-thread
             chk_defer = modal.query_one("#chk-defer-download", Checkbox)
