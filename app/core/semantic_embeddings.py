@@ -542,6 +542,7 @@ class SemanticEmbeddingManager:
             from app.core.shared_registry import block_external_network
 
             with block_external_network(reason="background vector reconstruction"):
+                last_filepath: str | None = None
                 while True:
                     with self._lock:
                         if self._stop_requested:
@@ -552,11 +553,13 @@ class SemanticEmbeddingManager:
                         limit=50,
                         offset=0,
                         active_model_signature=self.signature,
+                        after_filepath=last_filepath,
                     )
                     if not docs:
                         break
                     if not self._reconstruct_doc_batch(base_dir, docs):
                         break
+                    last_filepath = docs[-1][0]
 
                 # Process in-memory tracked corrupted vectors for this base_dir
                 corrupted_paths = self.db.get_corrupted_vectors_by_base_dir(base_dir)

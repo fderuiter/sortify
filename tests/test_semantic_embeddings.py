@@ -1430,3 +1430,247 @@ def test_missing_onnxruntime_after_weight_error_preserves_re_download_model(
     health = SharedModelRegistry.get_instance().get_model_health("onnx_embeddings")
     assert health["status"] == "DEGRADED_FALLBACK"
     assert health["suggested_recovery_action"] == "RE_DOWNLOAD_MODEL"
+
+
+def test_get_documents_missing_vectors_keyset_pagination_and_offset_compat(db):
+    """Verify multi-batch keyset pagination returns ordered non-overlapping batches and preserves offset compatibility."""
+    base_dir = "/base_keyset"
+    all_paths = [f"doc_{i:03d}.txt" for i in range(125)]
+    # Insert in reverse order to ensure ORDER BY d.filepath ASC is enforced
+    db.upsert_documents(
+        [
+            (base_dir, fp, f"hash_{fp}", f"Content for {fp}")
+            for fp in reversed(all_paths)
+        ]
+    )
+
+    # Mark some docs as already up-to-date and some as outdated
+    up_to_date = {f"doc_{i:03d}.txt" for i in range(0, 125, 10)}
+    outdated = {f"doc_{i:03d}.txt" for i in range(5, 125, 10)}
+    db.upsert_document_vectors(
+        base_dir,
+        [(fp, [0.1, 0.2]) for fp in sorted(up_to_date)],
+        model_signature="sig_v2",
+    )
+    db.upsert_document_vectors(
+        base_dir,
+        [(fp, [0.3, 0.4]) for fp in sorted(outdated)],
+        model_signature="sig_v1",
+    )
+
+    expected_missing = [fp for fp in all_paths if fp not in up_to_date]
+
+    # Paginate with keyset cursor in batches of 30
+    collected: list[str] = []
+    cursor: str | None = None
+    batch_sizes: list[int] = []
+    while True:
+        batch = db.get_documents_missing_vectors(
+            base_dir,
+            limit=30,
+            offset=0,
+            active_model_signature="sig_v2",
+            after_filepath=cursor,
+        )
+        if not batch:
+            break
+        batch_paths = [fp for fp, _ in batch]
+        assert batch_paths == sorted(batch_paths)
+        collected.extend(batch_paths)
+        batch_sizes.append(len(batch))
+        cursor = batch_paths[-1]
+
+    assert collected == expected_missing
+    assert len(collected) == len(set(collected))
+    assert batch_sizes == [30, 30, 30, 22]
+
+    # Verify existing offset pagination remains compatible when after_filepath is omitted
+    offset_page = db.get_documents_missing_vectors(
+        base_dir,
+        limit=5,
+        offset=10,
+        active_model_signature="sig_v2",
+    )
+    assert [fp for fp, _ in offset_page] == expected_missing[10:15]
+
+
+def test_get_documents_missing_vectors_empty_string_cursor(db):
+    """Verify after_filepath='' applies d.filepath > '' (checking is not None, not truthiness)."""
+    base_dir = "/base_empty_cursor"
+    db.upsert_documents(
+        [
+            (base_dir, "", "hash_empty", "Empty filepath doc"),
+            (base_dir, "a.txt", "hash_a", "Doc A"),
+            (base_dir, "b.txt", "hash_b", "Doc B"),
+        ]
+    )
+
+    without_cursor = db.get_documents_missing_vectors(
+        base_dir, active_model_signature="sig_v1", after_filepath=None
+    )
+    assert [fp for fp, _ in without_cursor] == ["", "a.txt", "b.txt"]
+
+    with_empty_cursor = db.get_documents_missing_vectors(
+        base_dir, active_model_signature="sig_v1", after_filepath=""
+    )
+    assert [fp for fp, _ in with_empty_cursor] == ["a.txt", "b.txt"]
+
+
+def test_reconstruction_multi_batch_keyset_cursor_advancement(db, temp_dir):
+    """Verify _run_reconstruction advances after_filepath across multiple 50-doc batches."""
+    base_dir = str(temp_dir)
+    manager = SemanticEmbeddingManager(db, model_path=None)
+
+    all_paths = [f"doc_{i:03d}.txt" for i in range(115)]
+    db.upsert_documents(
+        [(base_dir, fp, f"hash_{fp}", f"Text for {fp}") for fp in reversed(all_paths)]
+    )
+
+    recorded_cursors: list[str | None] = []
+    original_get_missing = db.get_documents_missing_vectors
+
+    def spied_get_missing(*args, **kwargs):
+        recorded_cursors.append(kwargs.get("after_filepath"))
+        return original_get_missing(*args, **kwargs)
+
+    db.get_documents_missing_vectors = spied_get_missing
+    try:
+        with patch("app.core.semantic_embeddings.time.sleep"):
+            manager._run_reconstruction(base_dir)
+    finally:
+        db.get_documents_missing_vectors = original_get_missing
+        manager.stop()
+
+    assert recorded_cursors == [None, "doc_049.txt", "doc_099.txt", "doc_114.txt"]
+    assert (
+        db.get_documents_missing_vectors(
+            base_dir, limit=50, active_model_signature=manager.signature
+        )
+        == []
+    )
+    assert db.get_document_vector(base_dir, "doc_000.txt") is not None
+    assert db.get_document_vector(base_dir, "doc_114.txt") is not None
+
+
+def test_reconstruction_cooperative_stop_mid_pass_preserves_uncommitted_batch(
+    db, temp_dir
+):
+    """Verify cooperative stop mid-batch exits without committing or skipping the stopped batch."""
+    base_dir = str(temp_dir)
+    manager = SemanticEmbeddingManager(db, model_path=None)
+
+    all_paths = [f"doc_{i:03d}.txt" for i in range(110)]
+    db.upsert_documents(
+        [(base_dir, fp, f"hash_{fp}", f"Text for {fp}") for fp in all_paths]
+    )
+
+    recorded_cursors: list[str | None] = []
+    original_get_missing = db.get_documents_missing_vectors
+    original_generate = manager.generate_embedding
+    embed_calls = 0
+
+    def spied_get_missing(*args, **kwargs):
+        recorded_cursors.append(kwargs.get("after_filepath"))
+        return original_get_missing(*args, **kwargs)
+
+    def stopping_generate(text):
+        nonlocal embed_calls
+        embed_calls += 1
+        if embed_calls == 60:
+            with manager._lock:
+                manager._stop_requested = True
+        return original_generate(text)
+
+    db.get_documents_missing_vectors = spied_get_missing
+    try:
+        with (
+            patch("app.core.semantic_embeddings.time.sleep"),
+            patch.object(manager, "generate_embedding", side_effect=stopping_generate),
+        ):
+            manager._run_reconstruction(base_dir)
+
+        # Batch 1 (0..49) committed; batch 2 stopped mid-way so nothing from 50..109 committed
+        assert recorded_cursors == [None, "doc_049.txt"]
+        assert db.get_document_vector(base_dir, "doc_049.txt") is not None
+        assert db.get_document_vector(base_dir, "doc_050.txt") is None
+        assert db.get_document_vector(base_dir, "doc_109.txt") is None
+
+        # A subsequent reconstruction pass picks up all remaining 60 docs cleanly
+        with manager._lock:
+            manager._stop_requested = False
+        recorded_cursors.clear()
+        with patch("app.core.semantic_embeddings.time.sleep"):
+            manager._run_reconstruction(base_dir)
+
+        assert recorded_cursors == [None, "doc_099.txt", "doc_109.txt"]
+        assert (
+            db.get_documents_missing_vectors(
+                base_dir, limit=50, active_model_signature=manager.signature
+            )
+            == []
+        )
+    finally:
+        db.get_documents_missing_vectors = original_get_missing
+        manager.stop()
+
+
+def test_get_documents_missing_vectors_explain_query_plan_uses_primary_key_seek(db):
+    """Verify EXPLAIN QUERY PLAN seeks on the (base_dir, filepath) primary key without temp sorting."""
+    from app.core.db_conn import get_db_connection
+
+    base_dir = "/base_plan"
+    db.upsert_documents(
+        [(base_dir, f"doc_{i:04d}.txt", f"h_{i}", f"text {i}") for i in range(200)]
+    )
+    db.upsert_document_vectors(
+        base_dir,
+        [(f"doc_{i:04d}.txt", [0.1, 0.2]) for i in range(100)],
+        model_signature="sig_v1",
+    )
+
+    conn = get_db_connection(db.db_path)
+    with conn:
+        plan_with_cursor = [
+            row[3]
+            for row in conn.execute(
+                """
+                EXPLAIN QUERY PLAN
+                SELECT d.filepath, d.extracted_text
+                FROM documents d
+                LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                WHERE d.base_dir = ? AND d.filepath > ?
+                  AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                ORDER BY d.filepath ASC
+                LIMIT ? OFFSET ?
+                """,
+                (base_dir, "doc_0099.txt", "sig_v1", 50, 0),
+            ).fetchall()
+        ]
+        plan_without_cursor = [
+            row[3]
+            for row in conn.execute(
+                """
+                EXPLAIN QUERY PLAN
+                SELECT d.filepath, d.extracted_text
+                FROM documents d
+                LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                WHERE d.base_dir = ?
+                  AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                ORDER BY d.filepath ASC
+                LIMIT ? OFFSET ?
+                """,
+                (base_dir, "sig_v1", 50, 0),
+            ).fetchall()
+        ]
+
+    cursor_plan_text = "\n".join(plan_with_cursor)
+    no_cursor_plan_text = "\n".join(plan_without_cursor)
+
+    assert "sqlite_autoindex_documents_1" in cursor_plan_text
+    assert "base_dir=? AND filepath>?" in cursor_plan_text
+    assert "idx_documents_file_hash" not in cursor_plan_text
+    assert "TEMP B-TREE" not in cursor_plan_text
+
+    assert "sqlite_autoindex_documents_1" in no_cursor_plan_text
+    assert "idx_documents_file_hash" not in no_cursor_plan_text
+    assert "TEMP B-TREE" not in no_cursor_plan_text
