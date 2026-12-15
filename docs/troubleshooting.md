@@ -14,7 +14,7 @@ The message names a network, connection or timeout error. A firewall, antivirus,
 - Check your internet connection, and try again with the VPN off.
 - Behind a corporate proxy, enter the proxy URL directly in the Onboarding Wizard (`#input-wizard-proxy`), in the Model Manager (`[Ctrl+G]`), or on the CLI via `smart-autosorter model download --proxy http://proxy.example.com:8080`.
 - On metered or offline networks, enable **Defer model download** in the Onboarding Wizard (or pass `--defer-model-download` on the CLI) to skip background transfers and sort immediately in `[AI: Fallback]` mode.
-- If verified weights are present on disk but the badge still shows `[AI: Fallback]`, run `smart-autosorter model status` to check `ONNX Runtime:`; install `smart-autosorter[ml]` (`uv sync --extra ml` or `pip install 'smart-autosorter[ml]'`) so `onnxruntime` can execute local semantic inference.
+- If verified weights are present on disk but the badge still shows `[AI: Fallback]`, run `smart-autosorter model status` to check `ONNX Runtime:`; install `smart-autosorter[ml]` (`uv tool install 'smart-autosorter[ml]'`, `pipx install 'smart-autosorter[ml]' --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"`, `uv sync --extra ml` from source, or `pip install --extra-index-url https://download.pytorch.org/whl/cpu 'smart-autosorter[ml]'` since `pip` ignores `tool.uv.sources`) so `onnxruntime` can execute local semantic inference.
 - If the network can't be opened, ask your administrator for the offline deployment bundle, which includes the pre-verified model files.
 
 ### "Insufficient disk space"

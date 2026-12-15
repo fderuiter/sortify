@@ -96,15 +96,26 @@ Migrating from another tool? Sortify imports existing rule files from Hazel (`.h
 
 ## Quick Start
 
-Install from source with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
+Install from PyPI in an isolated environment with [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/) (Python 3.12+):
+
+```bash
+uv tool install smart-autosorter
+# or: pipx install smart-autosorter
+# or run once without installing:
+uvx smart-autosorter --help
+```
+
+Standalone binaries for Windows, macOS, and Linux (with `.sha256` checksums, CycloneDX SBOMs, and provenance attestations) are published on [GitHub Releases](https://github.com/fderuiter/sortify/releases).
+
+**Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI. Prefer isolated tool installs (`uv tool install`, `pipx`, or `uvx`) over installing into a shared Python environment, as the `v0.1.0` wheel exposes the top-level `app` package.
+
+To run from source (or try the bundled `sandbox/demo_workspace` fixture directly), clone the repository with [uv](https://docs.astral.sh/uv/) (uv reads `.python-version` and installs Python 3.12 automatically):
 
 ```bash
 git clone https://github.com/fderuiter/sortify.git
 cd sortify
 uv sync
 ```
-
-**Package name note:** The Python distribution package name is `smart-autosorter`, which installs both the `sortify` and `smart-autosorter` CLI commands. Do not install the unrelated `sortify` package on PyPI.
 
 Preview the built-in demo workspace (`sandbox/demo_workspace`) without moving any files or downloading optional models:
 
@@ -202,7 +213,17 @@ Core installs handle `.txt`, `.md`, `.rst`, `.log`, `.docx`, `.pptx`, `.odt`, `.
 To add image OCR (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.webp` via offline EasyOCR), audio transcription (`.mp3`, `.wav`, `.m4a` via Whisper + `ffmpeg` on `PATH`), ONNX sentence embeddings, and local LLM folder naming:
 
 ```bash
+uv tool install 'smart-autosorter[ml]'
+# or with pipx:
+pipx install 'smart-autosorter[ml]' --pip-args="--extra-index-url https://download.pytorch.org/whl/cpu"
+# or from a source checkout:
 uv sync --extra ml
+```
+
+If you install the `ml` extra directly with `pip` on Linux or Windows, pass `--extra-index-url https://download.pytorch.org/whl/cpu` because `pip` ignores `tool.uv.sources` in `pyproject.toml`:
+
+```bash
+pip install --extra-index-url https://download.pytorch.org/whl/cpu 'smart-autosorter[ml]'
 ```
 
 EasyOCR looks for local `.pth` weights in `~/.EasyOCR/model` or `EASYOCR_MODULE_PATH`.
@@ -253,7 +274,7 @@ Browse the full searchable documentation at [fderuiter.github.io/sortify](https:
 
 ## Roadmap and Status
 
-Sortify is currently at `0.1.0` (Alpha) and runs from source via `uv`. Once tagged releases are cut, the release workflow (`.github/workflows/release.yml`) publishes self-contained Windows, Linux, and macOS archives (`smart-autosorter-<OS>`) with SHA-256 checksums, provenance attestations, and SBOMs.
+Sortify is at `0.1.0` (Alpha). Tagged releases publish the `smart-autosorter` package to PyPI via OIDC Trusted Publishing (`.github/workflows/pypi.yml`) and self-contained Windows, Linux, and macOS archives (`smart-autosorter-<OS>`) with SHA-256 checksums, provenance attestations, and SBOMs on [GitHub Releases](https://github.com/fderuiter/sortify/releases) (`.github/workflows/release.yml`).
 
 Current focus areas:
 

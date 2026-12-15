@@ -2295,6 +2295,7 @@ def test_setup_python_uv_cache_suffixes_match_distinct_sync_profiles():
         ("maintenance.yml", "nightly-heavy-tests"): {"ml"},
         ("maintenance.yml", "nightly-verify-offline-bundle"): {"offline-bundle"},
         ("maintenance.yml", "refresh-readme-assets"): {"dev"},
+        ("pypi.yml", "build-pypi"): {"pypi-build"},
         ("release.yml", "build-binaries"): {"ml-build"},
     }
 
