@@ -7,11 +7,13 @@ import textwrap
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 
+from app.core.analyzer import IncrementalAnalyzer
 from app.core.analyzer_strategies import GenerativeNamingStrategy
 from app.core.db import _ENGLISH_STOP_WORDS, Database
 from app.core.db_conn import clear_connection_cache, get_db_connection
@@ -649,3 +651,323 @@ def test_compute_term_frequencies_and_sort_pipeline_execute_avoid_sklearn_and_sc
         f"Subprocess failed (rc={proc.returncode}):\n"
         f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     )
+
+
+def test_get_tfidf_stats_selective_skips_unused_scans():
+    """Verify _get_tfidf_stats_selective skips doc_terms and metadata SQL scans when disabled."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        with managed_sqlite_db(tmp_dir, "test_selective.db") as (
+            db,
+            db_path,
+            db_worker,
+        ):
+            base_dir = "selective_base"
+
+            # Empty workspace returns immediately after COUNT query
+            conn = get_db_connection(db_path)
+            empty_sql: list[str] = []
+            conn.set_trace_callback(empty_sql.append)
+            try:
+                assert db._get_tfidf_stats_selective(
+                    base_dir, include_doc_terms=False, include_metadata=False
+                ) == (0, [], [], {})
+            finally:
+                conn.set_trace_callback(None)
+            assert any("COUNT(DISTINCT filepath)" in q for q in empty_sql)
+            assert not any("FROM documents" in q for q in empty_sql)
+
+            # Populate workspace
+            db.upsert_document(
+                base_dir, "docs/doc1.txt", "h1", "quantum photonics laser optics"
+            )
+            db.set_user_verified_target_path(base_dir, "docs/doc1.txt", "Physics")
+            db.upsert_document(
+                base_dir, "docs/doc2.txt", "h2", "baking chocolate cake recipe"
+            )
+            db.set_user_verified_target_path(base_dir, "docs/doc2.txt", "Recipes")
+            db_worker.q.join()
+
+            full_n, full_top, full_doc_terms, full_meta = db.get_tfidf_stats(base_dir)
+            assert full_n == 2
+            assert len(full_top) > 0
+            assert len(full_doc_terms) > 0
+            assert full_meta == {
+                "docs/doc1.txt": "Physics",
+                "docs/doc2.txt": "Recipes",
+            }
+
+            # Skip both doc_terms and metadata scans
+            warm_sql: list[str] = []
+            conn.set_trace_callback(warm_sql.append)
+            try:
+                n, top, doc_terms, meta = db._get_tfidf_stats_selective(
+                    base_dir, include_doc_terms=False, include_metadata=False
+                )
+            finally:
+                conn.set_trace_callback(None)
+            assert (n, top, doc_terms, meta) == (full_n, full_top, [], {})
+            assert not any(
+                "SELECT filepath, term, tf FROM tfidf_doc_terms" in q for q in warm_sql
+            )
+            assert not any("FROM documents" in q for q in warm_sql)
+
+            # Skip doc_terms only (keep metadata)
+            meta_only_sql: list[str] = []
+            conn.set_trace_callback(meta_only_sql.append)
+            try:
+                n, top, doc_terms, meta = db._get_tfidf_stats_selective(
+                    base_dir, include_doc_terms=False, include_metadata=True
+                )
+            finally:
+                conn.set_trace_callback(None)
+            assert (n, top, doc_terms, meta) == (full_n, full_top, [], full_meta)
+            assert not any(
+                "SELECT filepath, term, tf FROM tfidf_doc_terms" in q
+                for q in meta_only_sql
+            )
+            assert any("FROM documents" in q for q in meta_only_sql)
+
+            # Skip metadata only (keep doc_terms)
+            terms_only_sql: list[str] = []
+            conn.set_trace_callback(terms_only_sql.append)
+            try:
+                n, top, doc_terms, meta = db._get_tfidf_stats_selective(
+                    base_dir, include_doc_terms=True, include_metadata=False
+                )
+            finally:
+                conn.set_trace_callback(None)
+            assert (n, top, doc_terms, meta) == (full_n, full_top, full_doc_terms, {})
+            assert any(
+                "SELECT filepath, term, tf FROM tfidf_doc_terms" in q
+                for q in terms_only_sql
+            )
+            assert not any("FROM documents" in q for q in terms_only_sql)
+
+
+def test_generate_sorting_plan_warm_cache_skips_unused_scans_and_matches_cold():
+    """Verify generate_sorting_plan checks cache first, skips unused scans on warm hits, and matches cold scores."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        with managed_sqlite_db(tmp_dir, "test_plan_warm.db") as (
+            db,
+            db_path,
+            db_worker,
+        ):
+            base_dir = "plan_warm_base"
+            corpus = {
+                "hist/file1.txt": "apple banana orange orange citrus",
+                "hist/file2.txt": "banana grape grape orange melon",
+                "hist/file3.txt": "quarterly ledger invoice balance sheet",
+            }
+            targets = {
+                "hist/file1.txt": "Fruit Basket",
+                "hist/file2.txt": "Fruit Basket",
+                "hist/file3.txt": "Finance",
+            }
+            for filepath, content in corpus.items():
+                db.upsert_document(base_dir, filepath, f"{filepath}_hash", content)
+                db.set_user_verified_target_path(base_dir, filepath, targets[filepath])
+            db_worker.q.join()
+
+            candidate_corpus = {"candidate.txt": "apple banana orange citrus"}
+            conn = get_db_connection(db_path)
+
+            # 1. Cold cache run: cache is empty, should fetch doc_terms=True, metadata=False and warm the cache
+            cold_calls: list[tuple[bool, bool]] = []
+            cold_sql: list[str] = []
+            orig_selective = db._get_tfidf_stats_selective
+
+            def spy_cold(
+                b_dir: str,
+                *,
+                include_doc_terms: bool = True,
+                include_metadata: bool = True,
+            ):
+                cold_calls.append((include_doc_terms, include_metadata))
+                conn.set_trace_callback(cold_sql.append)
+                try:
+                    return orig_selective(
+                        b_dir,
+                        include_doc_terms=include_doc_terms,
+                        include_metadata=include_metadata,
+                    )
+                finally:
+                    conn.set_trace_callback(None)
+
+            cold_analyzer = IncrementalAnalyzer(
+                max_folders=3, stop_words={"the", "and"}, db=db, strategy_name=""
+            )
+            cold_analyzer.partial_fit(base_dir, candidate_corpus)
+            with patch.object(db, "_get_tfidf_stats_selective", side_effect=spy_cold):
+                cold_plan = cold_analyzer.generate_sorting_plan(base_dir)
+            db_worker.q.join()
+
+            assert cold_calls == [(True, False)]
+            assert any(
+                "SELECT filepath, term, tf FROM tfidf_doc_terms" in q for q in cold_sql
+            )
+            assert not any("FROM documents" in q for q in cold_sql)
+            assert len(db.get_tfidf_matrix_cache(base_dir)) > 0
+
+            # 2. Warm cache run: should skip both doc_terms and metadata scans and produce identical plan
+            warm_calls: list[tuple[bool, bool]] = []
+            warm_sql: list[str] = []
+
+            def spy_warm(
+                b_dir: str,
+                *,
+                include_doc_terms: bool = True,
+                include_metadata: bool = True,
+            ):
+                warm_calls.append((include_doc_terms, include_metadata))
+                conn.set_trace_callback(warm_sql.append)
+                try:
+                    return orig_selective(
+                        b_dir,
+                        include_doc_terms=include_doc_terms,
+                        include_metadata=include_metadata,
+                    )
+                finally:
+                    conn.set_trace_callback(None)
+
+            warm_analyzer = IncrementalAnalyzer(
+                max_folders=3, stop_words={"the", "and"}, db=db, strategy_name=""
+            )
+            warm_analyzer.partial_fit(base_dir, candidate_corpus)
+            with patch.object(db, "_get_tfidf_stats_selective", side_effect=spy_warm):
+                warm_plan = warm_analyzer.generate_sorting_plan(base_dir)
+
+            assert warm_calls == [(False, False)]
+            assert not any(
+                "SELECT filepath, term, tf FROM tfidf_doc_terms" in q for q in warm_sql
+            )
+            assert not any("FROM documents" in q for q in warm_sql)
+            assert warm_plan == cold_plan
+            assert "Fruit Basket" in warm_plan
+            assert (
+                warm_plan["Fruit Basket"]["candidate.txt"]["routed_by"] == "similarity"
+            )
+
+
+def test_cluster_keywords_warm_cache_skips_doc_terms_and_matches_cold():
+    """Verify _get_cluster_keywords uses selective stats on warm hits, preserves cold spy, and matches cold prompts."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        with managed_sqlite_db(tmp_dir, "test_keywords_warm.db") as (
+            db,
+            db_path,
+            db_worker,
+        ):
+            base_dir = "keywords_warm_base"
+            corpus = {
+                "file1.txt": "baking recipe sweet cookies chocolate cake",
+                "file2.txt": "corporate finance reports balance sheets quarterly",
+                "file3.txt": "sweet corporate earnings quarterly sheets baking finance",
+            }
+            for filepath, content in corpus.items():
+                db.upsert_document(base_dir, filepath, f"{filepath}_hash", content)
+                db.set_user_verified_target_path(
+                    base_dir, filepath, "Historical Folder"
+                )
+            db_worker.q.join()
+
+            strategy = GenerativeNamingStrategy()
+            strategy.set_db_context(db, base_dir)
+            strategy._model_initialized = True
+            strategy.generator = np.ones(1)
+
+            target_docs = ["baking sweet cookies corporate finance sheets"]
+            conn = get_db_connection(db_path)
+
+            # 1. Cold run: calls db.get_tfidf_stats and populates matrix cache
+            cold_prompts: list[str] = []
+
+            def capture_cold(prompt, max_tokens, grammar=None, **kwargs):
+                cold_prompts.append(prompt)
+                return "Mock Folder"
+
+            with (
+                patch.object(
+                    db, "get_tfidf_stats", wraps=db.get_tfidf_stats
+                ) as spy_cold_stats,
+                patch.object(strategy, "_run_prompt", side_effect=capture_cold),
+            ):
+                assert strategy._get_cluster_keywords(target_docs) == "Mock Folder"
+            db_worker.q.join()
+
+            assert spy_cold_stats.call_count == 1
+            assert len(cold_prompts) == 1
+            assert len(db.get_tfidf_matrix_cache(base_dir)) > 0
+
+            # 2. Warm run: skips db.get_tfidf_stats and doc_terms scan, produces identical prompt
+            warm_prompts: list[str] = []
+            warm_calls: list[tuple[bool, bool]] = []
+            warm_sql: list[str] = []
+            orig_selective = db._get_tfidf_stats_selective
+
+            def spy_warm_selective(
+                b_dir: str,
+                *,
+                include_doc_terms: bool = True,
+                include_metadata: bool = True,
+            ):
+                warm_calls.append((include_doc_terms, include_metadata))
+                conn.set_trace_callback(warm_sql.append)
+                try:
+                    return orig_selective(
+                        b_dir,
+                        include_doc_terms=include_doc_terms,
+                        include_metadata=include_metadata,
+                    )
+                finally:
+                    conn.set_trace_callback(None)
+
+            def capture_warm(prompt, max_tokens, grammar=None, **kwargs):
+                warm_prompts.append(prompt)
+                return "Mock Folder"
+
+            with (
+                patch.object(
+                    db, "get_tfidf_stats", wraps=db.get_tfidf_stats
+                ) as spy_warm_stats,
+                patch.object(
+                    db, "_get_tfidf_stats_selective", side_effect=spy_warm_selective
+                ),
+                patch.object(strategy, "_run_prompt", side_effect=capture_warm),
+            ):
+                assert strategy._get_cluster_keywords(target_docs) == "Mock Folder"
+
+            assert spy_warm_stats.call_count == 0
+            assert warm_calls == [(False, True)]
+            assert not any(
+                "SELECT filepath, term, tf FROM tfidf_doc_terms" in q for q in warm_sql
+            )
+            assert any("FROM documents" in q for q in warm_sql)
+            assert warm_prompts == cold_prompts
+
+            # 3. Edge case: warm cache rows exist, but doc_metadata is empty
+            empty_meta_prompts: list[str] = []
+
+            def capture_empty_meta(prompt, max_tokens, grammar=None, **kwargs):
+                empty_meta_prompts.append(prompt)
+                return "Fallback Folder"
+
+            def selective_empty_meta(
+                b_dir: str,
+                *,
+                include_doc_terms: bool = True,
+                include_metadata: bool = True,
+            ):
+                n, top, doc_terms, _meta = orig_selective(
+                    b_dir,
+                    include_doc_terms=include_doc_terms,
+                    include_metadata=include_metadata,
+                )
+                return n, top, doc_terms, {}
+
+            with (
+                patch.object(
+                    db, "_get_tfidf_stats_selective", side_effect=selective_empty_meta
+                ),
+                patch.object(strategy, "_run_prompt", side_effect=capture_empty_meta),
+            ):
+                assert strategy._get_cluster_keywords(target_docs) == "Fallback Folder"
+            assert len(empty_meta_prompts) == 1

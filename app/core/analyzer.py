@@ -2553,8 +2553,13 @@ class IncrementalAnalyzer:
                     from sklearn.preprocessing import normalize
 
                     # Database TF-IDF Statistics Retrieval
-                    N, top_terms, doc_terms, _doc_metadata = self.db.get_tfidf_stats(
-                        base_dir
+                    cached_matrix_rows = self.db.get_tfidf_matrix_cache(base_dir)
+                    N, top_terms, doc_terms, _doc_metadata = (
+                        self.db._get_tfidf_stats_selective(
+                            base_dir,
+                            include_doc_terms=not bool(cached_matrix_rows),
+                            include_metadata=False,
+                        )
                     )
 
                     # Restrict vocabulary to the top 1,000 terms matching the database query constraints
@@ -2599,7 +2604,6 @@ class IncrementalAnalyzer:
                         cols = []
                         data = []
 
-                        cached_matrix_rows = self.db.get_tfidf_matrix_cache(base_dir)
                         if cached_matrix_rows:
                             for filepath, term, weight in cached_matrix_rows:
                                 norm_fp = filepath.replace("\\", "/")

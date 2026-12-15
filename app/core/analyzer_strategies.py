@@ -4392,10 +4392,22 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                     import numpy as np
 
-                    # 1. Retrieve the incremental TF-IDF statistics from DB
-                    N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(base_dir)
+                    # 1. Retrieve the incremental TF-IDF matrix cache before stats
+                    cached_matrix_rows = db.get_tfidf_matrix_cache(base_dir)
+                    if cached_matrix_rows:
+                        N, top_terms, doc_terms, doc_metadata = (
+                            db._get_tfidf_stats_selective(
+                                base_dir,
+                                include_doc_terms=False,
+                                include_metadata=True,
+                            )
+                        )
+                    else:
+                        N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(
+                            base_dir
+                        )
 
-                    if N > 0 and top_terms and doc_terms:
+                    if N > 0 and top_terms:
                         # Build vocabulary mapping and IDF weights
                         vocab = {term: idx for idx, (term, df) in enumerate(top_terms)}
                         idf_weights = {
@@ -4407,7 +4419,6 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                         hist_vectors = []
                         historical_examples_meta = []
-                        cached_matrix_rows = db.get_tfidf_matrix_cache(base_dir)
 
                         if cached_matrix_rows:
                             doc_weights = defaultdict(list)
