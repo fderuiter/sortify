@@ -13,7 +13,54 @@ from app.core.moves import _build_post_move_db_updates
 from app.core.path_utils import safe_relpath
 
 
-def record_partial_commit_failure(
+def _flush_partial_commit_failures(
+    moves: Any,
+    session_id: str | None,
+    failures: list[tuple[str, str, str | None, int | None, str | None]],
+) -> None:
+    """Commit buffered partial-commit failure entries to ``MoveLedger`` in one batch."""
+    if not (moves is not None and session_id and failures):
+        return
+    try:
+        if hasattr(moves, "_record_failed_moves"):
+            moves._record_failed_moves(session_id, failures)
+            return
+        from app.core.mover import (
+            MoveOpState,
+            _record_move_intent,
+            _record_move_state,
+        )
+
+        existing_failed: set[str] = set()
+        if hasattr(moves, "list_moves"):
+            existing_failed = {
+                os.path.normcase(os.path.abspath(getattr(m, "src", "")))
+                for m in moves.list_moves(session_id)
+                if getattr(m, "state", None) == MoveOpState.FAILED.value
+            }
+        for source_path, planned_dst, pre_hash, _size, err_msg in failures:
+            norm_src = os.path.normcase(os.path.abspath(source_path))
+            if norm_src in existing_failed:
+                continue
+            seq = _record_move_intent(
+                moves, session_id, source_path, planned_dst, pre_hash or ""
+            )
+            _record_move_state(
+                moves,
+                session_id,
+                seq,
+                MoveOpState.FAILED,
+                required=False,
+                error=err_msg,
+            )
+            existing_failed.add(norm_src)
+    except Exception as ledger_err:  # noqa: BLE001 - ledger recording must never mask partial-commit recovery
+        logging.debug(
+            f"Could not record failed move ledger state for session {session_id}: {ledger_err}"
+        )
+
+
+def _record_partial_commit_failure_impl(
     *,
     base_dir: str,
     item: dict[str, Any],
@@ -25,37 +72,12 @@ def record_partial_commit_failure(
     chunk_hash_map: dict[str, str] | None = None,
     path_map: dict[str, str] | None = None,
     pending_links: list[dict[str, Any]] | None = None,
+    pending_failures: list[tuple[str, str, str | None, int | None, str | None]]
+    | None = None,
 ) -> None:
-    """Record a single-item failure in ``MoveLedger`` and ``audit_records`` without aborting the batch.
-
-    Parameters
-    ----------
-    base_dir : str
-        Target base directory for the sorting run.
-    item : dict[str, Any]
-        Prepared or raw move item dictionary that failed.
-    err : BaseException
-        Exception raised while preparing, resolving, or moving ``item``.
-    session_id : str | None
-        Active sort session identifier, if registered.
-    history_manager : Any
-        History manager instance owning ``MoveLedger``.
-    db_lock : threading.Lock
-        Synchronization lock guarding ``path_map``, ``pending_links``, and ``audit_records``.
-    audit_records : list[dict[str, Any]] | None
-        Shared post-sort verification audit record accumulator.
-    chunk_hash_map : dict[str, str] | None, optional
-        Pre-computed chunk hash map keyed by relative source path.
-    path_map : dict[str, str] | None, optional
-        Shared path map restored to keep unmoved source paths pointing at themselves.
-    pending_links : list[dict[str, Any]] | None, optional
-        Pending shortcut/symlink entries pruned when ``source_path`` stays unmoved.
-    """
+    """Record or buffer a partial-commit failure while preserving bookkeeping and audit records."""
     from app.core.mover import (
-        MoveOpState,
         MoveVerificationStatus,
-        _record_move_intent,
-        _record_move_state,
         _update_path_map_entry,
     )
 
@@ -95,34 +117,22 @@ def record_partial_commit_failure(
         except OSError:
             pre_hash = ""
 
+    size: int | None = None
+    if source_path:
+        try:
+            if os.path.isfile(source_path) and not os.path.islink(source_path):
+                size = os.lstat(source_path).st_size
+        except OSError:
+            size = None
+
     moves = getattr(history_manager, "moves", None) if history_manager else None
     if moves is not None and session_id and source_path:
-        try:
-            already_recorded = False
-            if hasattr(moves, "list_moves"):
-                norm_src = os.path.normcase(os.path.abspath(source_path))
-                existing = moves.list_moves(session_id)
-                already_recorded = any(
-                    os.path.normcase(os.path.abspath(getattr(m, "src", ""))) == norm_src
-                    and getattr(m, "state", None) == MoveOpState.FAILED.value
-                    for m in existing
-                )
-            if not already_recorded:
-                seq = _record_move_intent(
-                    moves, session_id, source_path, planned_dst, pre_hash
-                )
-                _record_move_state(
-                    moves,
-                    session_id,
-                    seq,
-                    MoveOpState.FAILED,
-                    required=False,
-                    error=str(err),
-                )
-        except Exception as ledger_err:  # noqa: BLE001 - ledger recording must never mask partial-commit recovery
-            logging.debug(
-                f"Could not record failed move ledger state for {source_path}: {ledger_err}"
-            )
+        failure_entry = (source_path, planned_dst, pre_hash or None, size, str(err))
+        if pending_failures is not None:
+            with db_lock:
+                pending_failures.append(failure_entry)
+        else:
+            _flush_partial_commit_failures(moves, session_id, [failure_entry])
 
     if audit_records is not None:
         with db_lock:
@@ -136,6 +146,59 @@ def record_partial_commit_failure(
                     "error": str(err),
                 }
             )
+
+
+def record_partial_commit_failure(
+    *,
+    base_dir: str,
+    item: dict[str, Any],
+    err: BaseException,
+    session_id: str | None,
+    history_manager: Any,
+    db_lock: threading.Lock,
+    audit_records: list[dict[str, Any]] | None,
+    chunk_hash_map: dict[str, str] | None = None,
+    path_map: dict[str, str] | None = None,
+    pending_links: list[dict[str, Any]] | None = None,
+) -> None:
+    """Record a single-item failure in ``MoveLedger`` and ``audit_records`` without aborting the batch.
+
+    Parameters
+    ----------
+    base_dir : str
+        Target base directory for the sorting run.
+    item : dict[str, Any]
+        Prepared or raw move item dictionary that failed.
+    err : BaseException
+        Exception raised while preparing, resolving, or moving ``item``.
+    session_id : str | None
+        Active sort session identifier, if registered.
+    history_manager : Any
+        History manager instance owning ``MoveLedger``.
+    db_lock : threading.Lock
+        Synchronization lock guarding ``path_map``, ``pending_links``, and ``audit_records``.
+    audit_records : list[dict[str, Any]] | None
+        Shared post-sort verification audit record accumulator.
+    chunk_hash_map : dict[str, str] | None, optional
+        Pre-computed chunk hash map keyed by relative source path.
+    path_map : dict[str, str] | None, optional
+        Shared path map restored to keep unmoved source paths pointing at themselves.
+    pending_links : list[dict[str, Any]] | None, optional
+        Pending shortcut/symlink entries pruned when ``source_path`` stays unmoved.
+    """
+    _record_partial_commit_failure_impl(
+        base_dir=base_dir,
+        item=item,
+        err=err,
+        session_id=session_id,
+        history_manager=history_manager,
+        db_lock=db_lock,
+        audit_records=audit_records,
+        chunk_hash_map=chunk_hash_map,
+        path_map=path_map,
+        pending_links=pending_links,
+        pending_failures=None,
+    )
 
 
 def execute_journaled_retry(
@@ -182,7 +245,7 @@ def execute_journaled_retry(
         MoveVerificationStatus,
         _flush_chunk_completions_and_db,
         _get_safe_path_with_reservations,
-        _record_move_intent,
+        _record_move_intents_batch,
         is_subpath_or_equal,
     )
     from app.core.resilient_file_ops import resilient_move
@@ -221,7 +284,8 @@ def execute_journaled_retry(
     )
     verified_count = 0
 
-    for idx, item in enumerate(failed_items):
+    prepared_entries: list[dict[str, Any]] = []
+    for item in failed_items:
         src = item.get("source_path") or item.get("relative_source") or ""
         dst = item.get("destination_path") or item.get("relative_destination") or ""
 
@@ -235,10 +299,10 @@ def execute_journaled_retry(
             with contextlib.suppress(OSError):
                 pre_hash = get_file_hash(src)
 
-        post_hash = None
         move_error = None
-        move_seq = None
         target_dst = dst
+        ready_to_move = False
+        intent_size: int | None = None
 
         if src and os.path.lexists(src) and dst:
             try:
@@ -264,9 +328,67 @@ def execute_journaled_retry(
                 else:
                     target_dst = dst
 
-                move_seq = _record_move_intent(
-                    moves, eff_session_id, src, target_dst, pre_hash
+                try:
+                    if os.path.isfile(src) and not os.path.islink(src):
+                        intent_size = os.lstat(src).st_size
+                except OSError:
+                    intent_size = None
+                ready_to_move = True
+            except Exception as err:  # noqa: BLE001 - capture per-item retry error without aborting remaining items
+                move_error = str(err)
+                logging.error(f"Retry move failed for {src} -> {target_dst}: {err}")
+
+        prepared_entries.append(
+            {
+                "src": src,
+                "dst": dst,
+                "target_dst": target_dst,
+                "pre_hash": pre_hash,
+                "intent_size": intent_size,
+                "ready_to_move": ready_to_move,
+                "move_error": move_error,
+                "move_seq": None,
+            }
+        )
+
+    ready_entries = [entry for entry in prepared_entries if entry["ready_to_move"]]
+    if ready_entries:
+        # Commit all pre-move retry intents in one batch before moving any bytes (ADR 0006).
+        intents_payload = [
+            (
+                entry["src"],
+                entry["target_dst"],
+                entry["pre_hash"] or None,
+                entry["intent_size"],
+            )
+            for entry in ready_entries
+        ]
+        try:
+            assigned_seqs = _record_move_intents_batch(
+                moves, eff_session_id, intents_payload
+            )
+            for entry, seq in zip(ready_entries, assigned_seqs):
+                entry["move_seq"] = seq
+        except Exception as err:  # noqa: BLE001 - preserve ADR 0006: never move files without committed intents
+            intent_error = str(err)
+            for entry in ready_entries:
+                entry["ready_to_move"] = False
+                entry["move_error"] = intent_error
+                logging.error(
+                    f"Retry move failed for {entry['src']} -> {entry['target_dst']}: {err}"
                 )
+
+    for idx, entry in enumerate(prepared_entries):
+        src = entry["src"]
+        dst = entry["dst"]
+        target_dst = entry["target_dst"]
+        pre_hash = entry["pre_hash"]
+        post_hash = None
+        move_error = entry["move_error"]
+        move_seq = entry["move_seq"]
+
+        if entry["ready_to_move"]:
+            try:
                 dst = resilient_move(src, target_dst)
             except Exception as err:  # noqa: BLE001 - capture per-item retry error without aborting remaining items
                 move_error = str(err)

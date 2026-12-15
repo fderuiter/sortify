@@ -1868,6 +1868,7 @@ class HistoryManager:
                     move_by_dst[os.path.normcase(os.path.abspath(m.dst))] = m
 
             flushed_seqs: list[int] = []
+            pending_audit_entries: list[dict[str, Any]] = []
             dirs_to_prune: set[str] = set()
 
             for root, _dirs, files in os.walk(scan_root):
@@ -1898,30 +1899,62 @@ class HistoryManager:
                             orig_src or "<unknown>",
                             sid,
                         )
-                        ledger.log_trash_handoff(
-                            session_id=sid,
-                            staged_path=fpath,
-                            original_source=orig_src,
-                            sha256=sha_val,
-                            status="EXPORTED_TO_OS_TRASH",
-                            db_path=self.db_path,
+                        pending_audit_entries.append(
+                            {
+                                "session_id": sid,
+                                "staged_path": fpath,
+                                "original_source": orig_src,
+                                "sha256": sha_val,
+                                "status": "EXPORTED_TO_OS_TRASH",
+                                "db_path": self.db_path,
+                            }
                         )
                     else:
                         kept_staged_paths.append(fpath)
                         errors[fpath] = err_reason or "OS Trash unavailable"
-                        ledger.log_trash_handoff(
-                            session_id=sid,
-                            staged_path=fpath,
-                            original_source=orig_src,
-                            sha256=sha_val,
-                            status="KEPT_STAGED_FALLBACK",
-                            reason=err_reason,
-                            db_path=self.db_path,
+                        pending_audit_entries.append(
+                            {
+                                "session_id": sid,
+                                "staged_path": fpath,
+                                "original_source": orig_src,
+                                "sha256": sha_val,
+                                "status": "KEPT_STAGED_FALLBACK",
+                                "reason": err_reason,
+                                "db_path": self.db_path,
+                            }
                         )
 
+            if pending_audit_entries:
+                if hasattr(ledger, "_log_trash_handoffs_batch"):
+                    ledger._log_trash_handoffs_batch(
+                        pending_audit_entries, db_path=self.db_path
+                    )
+                else:
+                    for audit_entry in pending_audit_entries:
+                        kwargs: dict[str, Any] = {
+                            "session_id": audit_entry["session_id"],
+                            "staged_path": audit_entry["staged_path"],
+                            "original_source": audit_entry["original_source"],
+                            "sha256": audit_entry["sha256"],
+                            "status": audit_entry["status"],
+                            "db_path": audit_entry["db_path"],
+                        }
+                        if "reason" in audit_entry:
+                            kwargs["reason"] = audit_entry["reason"]
+                        ledger.log_trash_handoff(**kwargs)
+
             if flushed_seqs:
-                for seq in flushed_seqs:
-                    self.moves.mark_exported_to_trash(sid, seq)
+                if hasattr(self.moves, "complete_moves"):
+                    self.moves.complete_moves(
+                        sid,
+                        [
+                            {"seq": seq, "state": EXPORTED_TO_TRASH}
+                            for seq in flushed_seqs
+                        ],
+                    )
+                else:
+                    for seq in flushed_seqs:
+                        self.moves.mark_exported_to_trash(sid, seq)
 
             if dirs_to_prune:
                 _prune_emptied_dirs(dirs_to_prune, b_dir)

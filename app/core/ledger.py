@@ -6,6 +6,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -384,6 +385,101 @@ class KeyAuditLedger:
             status=status,
             metadata=meta,
         )
+
+    def _log_trash_handoffs_batch(
+        self,
+        entries: Sequence[dict[str, Any]],
+        *,
+        db_path: str | None = None,
+    ) -> list[str]:
+        """Record a batch of staged-duplicate OS Trash handoffs in a single transaction."""
+        items = list(entries)
+        if not items:
+            return []
+
+        if "log_trash_handoff" in self.__dict__ or "log_key_audit" in self.__dict__:
+            results: list[str] = []
+            for item in items:
+                kwargs: dict[str, Any] = {
+                    "session_id": str(item.get("session_id") or ""),
+                    "staged_path": str(item.get("staged_path") or ""),
+                    "original_source": str(item.get("original_source") or ""),
+                    "sha256": str(item.get("sha256") or ""),
+                    "status": str(item.get("status") or "EXPORTED_TO_OS_TRASH"),
+                    "db_path": item.get("db_path", db_path),
+                }
+                if "reason" in item:
+                    kwargs["reason"] = item["reason"]
+                results.append(self.log_trash_handoff(**kwargs))
+            return results
+
+        db_hash_cache: dict[str | None, str] = {}
+
+        def _resolve_db_hash(path_val: str | None) -> str:
+            if path_val in db_hash_cache:
+                return db_hash_cache[path_val]
+            resolved = "duplicate_trash"
+            if path_val:
+                try:
+                    from app.core.crypto import CryptoManager
+
+                    resolved = CryptoManager.derive_db_hash(path_val)
+                except (ImportError, OSError, ValueError, TypeError):
+                    resolved = "duplicate_trash"
+            db_hash_cache[path_val] = resolved
+            return resolved
+
+        now = time.time()
+        event_ids: list[str] = []
+        rows: list[tuple[Any, ...]] = []
+        for item in items:
+            event_id = str(item.get("event_id") or f"audit:{uuid.uuid4().hex}")
+            event_ids.append(event_id)
+            status = str(item.get("status") or "EXPORTED_TO_OS_TRASH")
+            meta: dict[str, Any] = {
+                "staged_path": str(item.get("staged_path") or ""),
+                "original_source": str(item.get("original_source") or ""),
+                "sha256": str(item.get("sha256") or ""),
+                "irreversible": status == "EXPORTED_TO_OS_TRASH",
+            }
+            reason = item.get("reason")
+            if reason:
+                meta["reason"] = reason
+            sanitized_meta = sanitize_audit_metadata(meta)
+            metadata_json = json.dumps(sanitized_meta, default=str)
+            item_db_path = item.get("db_path", db_path)
+            db_hash = _resolve_db_hash(item_db_path)
+            created_at = item.get("created_at")
+            rows.append(
+                (
+                    event_id,
+                    "OS_TRASH_HANDOFF",
+                    db_hash,
+                    str(item.get("session_id") or "nosession"),
+                    status,
+                    now if created_at is None else float(created_at),
+                    metadata_json,
+                )
+            )
+
+        try:
+            conn = get_db_connection(self.db_path)
+            with conn:
+                conn.executemany(
+                    """
+                    INSERT INTO key_audit_ledger (
+                        event_id, event_type, db_path_hash, session_id,
+                        status, created_at, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+        except (*DB_ERRORS, OSError, ValueError, TypeError) as e:
+            logger.error(
+                f"Failed to write batched key audit records for OS_TRASH_HANDOFF: {e}",
+                exc_info=True,
+            )
+        return event_ids
 
     def get_key_audit_events(
         self,

@@ -1672,6 +1672,8 @@ def _process_move_group(
     target_locks: dict[str, threading.Lock] | None = None,
     unarchived_children_out: list[str] | None = None,
     error_policy: str = "rollback",
+    pending_failures: list[tuple[str, str, str | None, int | None, str | None]]
+    | None = None,
 ) -> list[bool]:
     """Execute a bucket of move items targeting the same destination sequentially in plan order."""
     results: list[bool] = []
@@ -1717,12 +1719,12 @@ def _process_move_group(
         except Exception as err:
             if not partial_commit:
                 raise
-            from app.core.move_retry import record_partial_commit_failure
+            from app.core.move_retry import _record_partial_commit_failure_impl
 
             logging.error(
                 f"Partial-commit move failure for {item.get('source_path')}: {err}"
             )
-            record_partial_commit_failure(
+            _record_partial_commit_failure_impl(
                 base_dir=base_dir,
                 item=item,
                 err=err,
@@ -1733,6 +1735,7 @@ def _process_move_group(
                 chunk_hash_map=chunk_hash_map,
                 path_map=path_map,
                 pending_links=pending_links,
+                pending_failures=pending_failures,
             )
             results.append(False)
     return results
@@ -4102,6 +4105,9 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         )
                         target_buckets.setdefault(cand_target, []).append(item)
 
+                    chunk_partial_failures: list[
+                        tuple[str, str, str | None, int | None, str | None]
+                    ] = []
                     _, group_exc = _submit_bounded_to_pool(
                         pool,
                         effective_max_workers,
@@ -4123,11 +4129,24 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 target_locks,
                                 unarchived_children_out,
                                 effective_error_policy,
+                                chunk_partial_failures,
                             )
                             for bucket_items in target_buckets.values()
                         ],
                         stop_on_error=not is_partial_commit,
                     )
+                    if chunk_partial_failures:
+                        from app.core.move_retry import _flush_partial_commit_failures
+
+                        moves_ledger_legacy = (
+                            getattr(history_manager, "moves", None)
+                            if history_manager
+                            else None
+                        )
+                        _flush_partial_commit_failures(
+                            moves_ledger_legacy, session_id, chunk_partial_failures
+                        )
+                        chunk_partial_failures.clear()
                     if group_exc is not None:
                         raise group_exc
                     with db_lock:
@@ -4166,6 +4185,9 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                     reserved_dests: set[str] = set()
                     active_prepared: list[dict[str, Any]] = []
                     special_policy_prepared: list[dict[str, Any]] = []
+                    chunk_partial_failures: list[
+                        tuple[str, str, str | None, int | None, str | None]
+                    ] = []
                     for p in prepared_items:
                         try:
                             resolution = _resolve_prepared_destination(
@@ -4184,13 +4206,13 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             if not is_partial_commit:
                                 raise
                             from app.core.move_retry import (
-                                record_partial_commit_failure,
+                                _record_partial_commit_failure_impl,
                             )
 
                             logging.error(
                                 f"Partial-commit destination resolution failure for {p.get('source_path')}: {res_err}"
                             )
-                            record_partial_commit_failure(
+                            _record_partial_commit_failure_impl(
                                 base_dir=base_dir,
                                 item=p,
                                 err=res_err,
@@ -4201,6 +4223,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 chunk_hash_map=chunk_hash_map,
                                 path_map=path_map,
                                 pending_links=pending_links,
+                                pending_failures=chunk_partial_failures,
                             )
                             continue
                         if resolution == "ready":
@@ -4234,13 +4257,13 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                             if not is_partial_commit:
                                 raise
                             from app.core.move_retry import (
-                                record_partial_commit_failure,
+                                _record_partial_commit_failure_impl,
                             )
 
                             logging.error(
                                 f"Partial-commit special policy failure for {sp.get('source_path')}: {sp_err}"
                             )
-                            record_partial_commit_failure(
+                            _record_partial_commit_failure_impl(
                                 base_dir=base_dir,
                                 item=sp,
                                 err=sp_err,
@@ -4251,6 +4274,7 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                                 chunk_hash_map=chunk_hash_map,
                                 path_map=path_map,
                                 pending_links=pending_links,
+                                pending_failures=chunk_partial_failures,
                             )
 
                     moves_ledger = (
@@ -4258,6 +4282,13 @@ class AsyncMoveEngine(LifecycleTelemetryMixin):
                         if history_manager
                         else None
                     )
+                    if chunk_partial_failures:
+                        from app.core.move_retry import _flush_partial_commit_failures
+
+                        _flush_partial_commit_failures(
+                            moves_ledger, session_id, chunk_partial_failures
+                        )
+                        chunk_partial_failures.clear()
                     if active_prepared:
                         # Commit all pre-move intents in one batch before moving any bytes (ADR 0006).
                         intents_payload = [

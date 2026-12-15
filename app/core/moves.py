@@ -1291,6 +1291,45 @@ class MoveLedger(LifecycleTelemetryMixin):
             ]
         return self._writer.execute_write(self._insert_intents, str(session_id), items)
 
+    def _has_failed_move(self, session_id: str, src: str) -> bool:
+        """Check whether ``session_id`` already has a ``failed`` row for ``src`` via ``idx_moves_session``."""
+        if not session_id or not src:
+            return False
+        conn = get_db_connection(self.db_path)
+        return self._has_failed_move_on_conn(conn, str(session_id), src)
+
+    def _record_failed_moves(
+        self,
+        session_id: str,
+        failures: Sequence[tuple[str, str, str | None, int | None, str | None]],
+    ) -> list[int]:
+        """Record a batch of ``failed`` moves in one commit, skipping sources already marked failed."""
+        if not session_id:
+            raise ValueError("A move needs a session id.")
+        items = list(failures)
+        if not items:
+            return []
+        if "record_intent" in self.__dict__ or "mark_failed" in self.__dict__:
+            seqs: list[int] = []
+            seen_batch: set[str] = set()
+            for src, dst, sha, sz, err_msg in items:
+                norm_src = _norm_ledger_path(src)
+                if norm_src in seen_batch:
+                    continue
+                if self._has_failed_move(session_id, src):
+                    seen_batch.add(norm_src)
+                    continue
+                seq = self.record_intent(
+                    session_id, src, dst, src_sha256=sha or None, size=sz
+                )
+                self.mark_failed(session_id, seq, error=err_msg)
+                seqs.append(seq)
+                seen_batch.add(norm_src)
+            return seqs
+        return self._writer.execute_write(
+            self._insert_failed_moves, str(session_id), items
+        )
+
     def complete_moves(
         self,
         session_id: str,
@@ -1913,6 +1952,94 @@ class MoveLedger(LifecycleTelemetryMixin):
                     session_id, seq, src, dst, src_sha256, size, state,
                     created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, 'intent', ?, ?)
+                """,
+                rows_to_insert,
+            )
+        return seqs
+
+    @staticmethod
+    def _has_failed_move_on_conn(conn: Any, session_id: str, src: str) -> bool:
+        if os.path.normcase("A") == "A":
+            abs_src = os.path.abspath(src)
+            if abs_src == src:
+                row = conn.execute(
+                    "SELECT 1 FROM moves WHERE session_id = ? AND state = ? AND src = ? LIMIT 1",
+                    (session_id, FAILED, src),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT 1 FROM moves WHERE session_id = ? AND state = ? AND src IN (?, ?) LIMIT 1",
+                    (session_id, FAILED, src, abs_src),
+                ).fetchone()
+            return row is not None
+        norm_src = _norm_ledger_path(src)
+        rows = conn.execute(
+            "SELECT src FROM moves WHERE session_id = ? AND state = ?",
+            (session_id, FAILED),
+        ).fetchall()
+        return any(_norm_ledger_path(str(r[0] or "")) == norm_src for r in rows)
+
+    def _insert_failed_moves(
+        self,
+        session_id: str,
+        items: list[tuple[str, str, str | None, int | None, str | None]],
+    ) -> list[int]:
+        now = time.time()
+        conn = get_db_connection(self.db_path)
+        with conn:
+            to_insert: list[tuple[str, str, str | None, int | None, str | None]] = []
+            if len(items) == 1:
+                src, dst, src_sha256, size, err_msg = items[0]
+                if not self._has_failed_move_on_conn(conn, session_id, src):
+                    to_insert.append((src, dst, src_sha256, size, err_msg))
+            else:
+                existing_rows = conn.execute(
+                    "SELECT src FROM moves WHERE session_id = ? AND state = ?",
+                    (session_id, FAILED),
+                ).fetchall()
+                existing_failed = {
+                    _norm_ledger_path(str(r[0] or "")) for r in existing_rows
+                }
+                for src, dst, src_sha256, size, err_msg in items:
+                    norm_src = _norm_ledger_path(src)
+                    if norm_src in existing_failed:
+                        continue
+                    existing_failed.add(norm_src)
+                    to_insert.append((src, dst, src_sha256, size, err_msg))
+            if not to_insert:
+                return []
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM moves WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            base_seq = int(row[0]) if row else 0
+            seqs: list[int] = []
+            rows_to_insert: list[tuple[Any, ...]] = []
+            for offset, (src, dst, src_sha256, size, err_msg) in enumerate(
+                to_insert, start=1
+            ):
+                seq = base_seq + offset
+                seqs.append(seq)
+                rows_to_insert.append(
+                    (
+                        session_id,
+                        seq,
+                        src,
+                        dst,
+                        src_sha256 or None,
+                        size,
+                        FAILED,
+                        err_msg,
+                        now,
+                        now,
+                    )
+                )
+            conn.executemany(
+                """
+                INSERT INTO moves (
+                    session_id, seq, src, dst, src_sha256, size, state, error,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows_to_insert,
             )
