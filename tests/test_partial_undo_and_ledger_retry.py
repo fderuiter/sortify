@@ -989,3 +989,245 @@ def test_record_partial_commit_failure_and_mover_retry_delegate(
     )
     assert ok_retry["audit_report"]["verified_pass_count"] == 1
     assert (workspace / "Recovered" / "retry_ok.txt").exists()
+
+
+def test_partial_commit_failure_logging_uses_indexed_lookup_and_single_chunk_commit(
+    isolated_app_store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Partial-commit failure logging avoids list_moves scans and commits once per chunk or standalone call."""
+    import threading
+
+    from app.core.move_retry import (
+        _flush_partial_commit_failures,
+        _record_partial_commit_failure_impl,
+        record_partial_commit_failure,
+    )
+    from app.core.moves import FAILED, VERIFIED
+
+    workspace = isolated_app_store / "workspace_batched_failures"
+    workspace.mkdir()
+
+    session = AppSession(AppSettings(), base_dir=str(workspace))
+    try:
+        sess_id = session.history_manager.start_session(str(workspace))
+        moves = session.history_manager.moves
+
+        # Seed 500 existing verified moves to ensure non-failed rows are never scanned.
+        seed_intents = [
+            (
+                str(workspace / f"ok_{i}.txt"),
+                str(workspace / "Sorted" / f"ok_{i}.txt"),
+                f"sha_ok_{i}",
+                10,
+            )
+            for i in range(500)
+        ]
+        seed_seqs = moves.record_intents(sess_id, seed_intents)
+        moves.complete_moves(
+            sess_id,
+            [
+                {
+                    "seq": seq,
+                    "state": VERIFIED,
+                    "dst": str(workspace / "Sorted" / f"ok_{i}.txt"),
+                }
+                for i, seq in enumerate(seed_seqs)
+            ],
+        )
+
+        # list_moves must NEVER be called during failure recording on a real MoveLedger.
+        orig_list_moves = moves.list_moves
+
+        def _forbid_list_moves(*_args, **_kwargs):
+            raise AssertionError("list_moves must not be called during failure logging")
+
+        monkeypatch.setattr(moves, "list_moves", _forbid_list_moves)
+
+        write_calls = 0
+        orig_execute_write = moves._writer.execute_write
+
+        def _counting_execute_write(*args, **kwargs):
+            nonlocal write_calls
+            write_calls += 1
+            return orig_execute_write(*args, **kwargs)
+
+        monkeypatch.setattr(moves._writer, "execute_write", _counting_execute_write)
+
+        lock = threading.Lock()
+        audit_records: list[dict[str, object]] = []
+
+        # 1. Standalone call executes at most 1 write commit and 0 list_moves scans.
+        standalone_src = workspace / "standalone_fail.txt"
+        standalone_src.write_text("standalone", encoding="utf-8")
+        record_partial_commit_failure(
+            base_dir=str(workspace),
+            item={
+                "source_path": str(standalone_src),
+                "current_dest": "Docs",
+                "filename": "standalone_fail.txt",
+            },
+            err=PermissionError("locked"),
+            session_id=sess_id,
+            history_manager=session.history_manager,
+            db_lock=lock,
+            audit_records=audit_records,
+        )
+        assert write_calls == 1
+
+        # Re-recording the same failed source must not insert a duplicate row.
+        record_partial_commit_failure(
+            base_dir=str(workspace),
+            item={
+                "source_path": str(standalone_src),
+                "current_dest": "Docs",
+                "filename": "standalone_fail.txt",
+            },
+            err=PermissionError("locked again"),
+            session_id=sess_id,
+            history_manager=session.history_manager,
+            db_lock=lock,
+            audit_records=audit_records,
+        )
+        assert write_calls == 2
+
+        # 2. Chunk-buffered failures (200 items) flush in a single SQLite write commit.
+        write_calls = 0
+        pending_failures: list[tuple[str, str, str | None, int | None, str | None]] = []
+        for i in range(200):
+            _record_partial_commit_failure_impl(
+                base_dir=str(workspace),
+                item={
+                    "source_path": str(workspace / f"fail_{i}.txt"),
+                    "current_dest": "Docs",
+                    "filename": f"fail_{i}.txt",
+                    "pre_hash": f"hash_{i}",
+                },
+                err=PermissionError(f"locked {i}"),
+                session_id=sess_id,
+                history_manager=session.history_manager,
+                db_lock=lock,
+                audit_records=audit_records,
+                pending_failures=pending_failures,
+            )
+        assert write_calls == 0
+        _flush_partial_commit_failures(moves, sess_id, pending_failures)
+        assert write_calls == 1
+
+        # Restore list_moves to inspect persisted rows.
+        monkeypatch.setattr(moves, "list_moves", orig_list_moves)
+        all_rows = moves.list_moves(sess_id)
+        failed_rows = [m for m in all_rows if m.state == FAILED]
+        assert len(failed_rows) == 201
+        assert len(audit_records) == 202
+
+        # 3. Respect record_intent monkeypatch hook on MoveLedger.
+        spy_intents: list[str] = []
+        orig_record_intent = moves.record_intent
+
+        def _spy_record_intent(sid, src, dst, **kwargs):
+            spy_intents.append(src)
+            return orig_record_intent(sid, src, dst, **kwargs)
+
+        monkeypatch.setattr(moves, "record_intent", _spy_record_intent)
+        record_partial_commit_failure(
+            base_dir=str(workspace),
+            item={
+                "source_path": str(workspace / "hook_fail.txt"),
+                "current_dest": "Docs",
+                "filename": "hook_fail.txt",
+                "pre_hash": "hook_hash",
+            },
+            err=PermissionError("hooked"),
+            session_id=sess_id,
+            history_manager=session.history_manager,
+            db_lock=lock,
+            audit_records=audit_records,
+        )
+        assert spy_intents == [str(workspace / "hook_fail.txt")]
+    finally:
+        session.close()
+
+
+def test_execute_journaled_retry_batches_intents_before_moving_files(
+    isolated_app_store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """execute_journaled_retry commits all intents in 1 batch before any resilient_move (ADR 0006)."""
+    import app.core.resilient_file_ops as rfo
+    from app.core.move_retry import execute_journaled_retry
+    from app.core.moves import INTENT, VERIFIED
+
+    workspace = isolated_app_store / "workspace_batched_retry"
+    workspace.mkdir()
+
+    item_count = 50
+    failed_items: list[dict[str, object]] = []
+    for i in range(item_count):
+        src = workspace / f"retry_{i:03d}.txt"
+        src.write_text(f"payload-{i}", encoding="utf-8")
+        failed_items.append(
+            {
+                "source_path": str(src),
+                "destination_path": str(workspace / "Recovered" / f"retry_{i:03d}.txt"),
+            }
+        )
+
+    session = AppSession(AppSettings(), base_dir=str(workspace))
+    try:
+        sess_id = session.history_manager.start_session(str(workspace))
+        moves = session.history_manager.moves
+
+        intent_batch_calls = 0
+        move_write_calls = 0
+        orig_record_intents = moves.record_intents
+        orig_execute_write = moves._writer.execute_write
+
+        def _spy_record_intents(sid, intents):
+            nonlocal intent_batch_calls
+            intent_batch_calls += 1
+            return orig_record_intents(sid, intents)
+
+        def _spy_execute_write(*args, **kwargs):
+            nonlocal move_write_calls
+            move_write_calls += 1
+            return orig_execute_write(*args, **kwargs)
+
+        monkeypatch.setattr(moves, "record_intents", _spy_record_intents)
+        monkeypatch.setattr(moves._writer, "execute_write", _spy_execute_write)
+
+        intents_committed_before_first_move: list[int] = []
+        orig_resilient_move = rfo.resilient_move
+
+        def _spy_resilient_move(src, dst):
+            if not intents_committed_before_first_move:
+                rows = moves.list_moves(sess_id)
+                intents_committed_before_first_move.append(
+                    sum(1 for r in rows if r.state == INTENT)
+                )
+            return orig_resilient_move(src, dst)
+
+        monkeypatch.setattr(rfo, "resilient_move", _spy_resilient_move)
+
+        progress_steps: list[float] = []
+        res = execute_journaled_retry(
+            str(workspace),
+            failed_items,
+            progress_callback=progress_steps.append,
+            db=session.db,
+            history_manager=session.history_manager,
+            session_id=sess_id,
+        )
+
+        assert res["retried_count"] == item_count
+        assert res["audit_report"]["verified_pass_count"] == item_count
+        assert intent_batch_calls == 1
+        assert move_write_calls <= 3
+        assert intents_committed_before_first_move == [item_count]
+        assert progress_steps == [(i + 1) / item_count for i in range(item_count)]
+
+        final_rows = moves.list_moves(sess_id)
+        assert len(final_rows) == item_count
+        assert all(r.state == VERIFIED for r in final_rows)
+    finally:
+        session.close()

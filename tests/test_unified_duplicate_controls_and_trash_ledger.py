@@ -1394,3 +1394,124 @@ def test_unencrypted_legacy_store_upgrade_to_v4_and_worker_rollback_preserves_wa
     assert (ws / "report.txt").read_text(encoding="utf-8") == "report body"
     assert not moved_dst.exists()
     assert not staged_dup.exists()
+
+
+def test_flush_staged_duplicates_batches_move_ledger_and_key_audit_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """flush_staged_duplicates uses 1 MoveLedger.complete_moves commit and 1 batched KeyAuditLedger commit per session."""
+    from app.core.history import open_session_history
+    from app.core.ledger import KeyAuditLedger
+    from app.core.moves import EXPORTED_TO_TRASH, VERIFIED
+    from app.core.store import open_store
+
+    app_dir = tmp_path / "batched_flush_app"
+    app_dir.mkdir()
+    ws = tmp_path / "batched_flush_ws"
+    ws.mkdir()
+
+    with mock.patch.dict(os.environ, {"AUTOSORTER_APP_DIR": str(app_dir)}):
+        store = open_store(app_dir)
+        with open_session_history(store) as history:
+            sid = history.start_session(str(ws))
+            stage_dir = ws / ".sortify_duplicates" / sid / "_trash"
+            stage_dir.mkdir(parents=True)
+
+            total = 50
+            intents = []
+            staged_paths: list[Path] = []
+            for i in range(total):
+                staged = stage_dir / f"dup_{i:03d}.txt"
+                staged.write_text(f"dup-{i}", encoding="utf-8")
+                staged_paths.append(staged)
+                intents.append(
+                    (
+                        str(ws / f"orig_{i:03d}.txt"),
+                        str(staged),
+                        f"sha_{i:03d}",
+                        len(f"dup-{i}"),
+                    )
+                )
+
+            seqs = history.moves.record_intents(sid, intents)
+            history.moves.complete_moves(
+                sid,
+                [
+                    {"seq": seq, "state": VERIFIED, "dst": str(staged_paths[i])}
+                    for i, seq in enumerate(seqs)
+                ],
+            )
+
+            move_write_calls = 0
+            orig_execute_write = history.moves._writer.execute_write
+
+            def _counting_move_write(*args, **kwargs):
+                nonlocal move_write_calls
+                move_write_calls += 1
+                return orig_execute_write(*args, **kwargs)
+
+            monkeypatch.setattr(
+                history.moves._writer, "execute_write", _counting_move_write
+            )
+
+            audit_ledger = KeyAuditLedger(db_path=str(store.path))
+            audit_batch_calls = 0
+            orig_batch_fn = audit_ledger._log_trash_handoffs_batch
+
+            def _counting_audit_batch(*args, **kwargs):
+                nonlocal audit_batch_calls
+                audit_batch_calls += 1
+                return orig_batch_fn(*args, **kwargs)
+
+            monkeypatch.setattr(
+                audit_ledger, "_log_trash_handoffs_batch", _counting_audit_batch
+            )
+
+            def _mixed_trash(path: str) -> None:
+                if os.path.basename(path).startswith("dup_04"):
+                    raise OSError("Simulated headless trash failure")
+                os.remove(path)
+
+            res = history.flush_staged_duplicates(
+                sid,
+                base_dir=str(ws),
+                trashed_only=True,
+                trash_fn=_mixed_trash,
+                audit_ledger=audit_ledger,
+            )
+
+            assert len(res["exported"]) == 40
+            assert len(res["kept_staged"]) == 10
+            assert len(res["errors"]) == 10
+            assert move_write_calls == 1
+            assert audit_batch_calls == 1
+
+            moves_after = history.moves.list_moves(sid)
+            assert sum(1 for m in moves_after if m.state == EXPORTED_TO_TRASH) == 40
+            assert sum(1 for m in moves_after if m.state == VERIFIED) == 10
+
+            events = audit_ledger.get_key_audit_events(
+                session_id=sid, event_type="OS_TRASH_HANDOFF"
+            )
+            assert len(events) == 50
+            assert sum(1 for e in events if e["status"] == "EXPORTED_TO_OS_TRASH") == 40
+            assert sum(1 for e in events if e["status"] == "KEPT_STAGED_FALLBACK") == 10
+
+            # Verify fallback to log_trash_handoff for custom test doubles without _log_trash_handoffs_batch.
+            stub_calls: list[dict[str, object]] = []
+
+            class _StubAuditLedger:
+                def log_trash_handoff(self, **kwargs):
+                    stub_calls.append(kwargs)
+                    return "stub-event"
+
+            res_stub = history.flush_staged_duplicates(
+                sid,
+                base_dir=str(ws),
+                trashed_only=True,
+                trash_fn=lambda p: os.remove(p),
+                audit_ledger=_StubAuditLedger(),
+            )
+            assert len(res_stub["exported"]) == 10
+            assert len(stub_calls) == 10
