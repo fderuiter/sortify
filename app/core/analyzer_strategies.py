@@ -258,6 +258,7 @@ class IsolatedStrategyMixin:
         "pre_fetched_corpus",
         "_use_numpy_fast_path",
         "_cancel_check",
+        "_historical_tfidf_cache",
     }
 
     def __init__(self, *args, **kwargs):
@@ -599,6 +600,7 @@ def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any
                 cast(list, documents),
                 stop_words=strategy.stop_words,
             )
+            strategy._historical_tfidf_cache = {}
 
         plan = strategy._cluster_recursive(
             filenames,
@@ -627,6 +629,12 @@ def _execute_worker_clustering_request(payload: dict[str, Any]) -> dict[str, Any
                 if term_count_index is not None:
                     term_count_index.clear()
                     strategy._term_count_index = None
+                historical_tfidf_cache = getattr(
+                    strategy, "_historical_tfidf_cache", None
+                )
+                if isinstance(historical_tfidf_cache, dict):
+                    historical_tfidf_cache.clear()
+                strategy._historical_tfidf_cache = None
                 strategy.pre_fetched_corpus = None
                 if hasattr(strategy, "_vector_map") and strategy._vector_map:
                     zero_vector_buffer(strategy._vector_map)
@@ -1753,6 +1761,7 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
                 stop_words=self.stop_words,
                 cancel_check=cancel_check,
             )
+            self._historical_tfidf_cache = {}
             plan = self._cluster_recursive(
                 filenames,
                 documents,
@@ -1767,6 +1776,10 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             if term_count_index is not None:
                 term_count_index.clear()
             self._term_count_index = None
+            historical_tfidf_cache = getattr(self, "_historical_tfidf_cache", None)
+            if isinstance(historical_tfidf_cache, dict):
+                historical_tfidf_cache.clear()
+            self._historical_tfidf_cache = None
             self._cancel_check = None
             self._use_numpy_fast_path = False
             zero_vector_buffer(vector_buffers)
@@ -1938,6 +1951,10 @@ class RecursiveKMeansStrategy(IsolatedStrategyMixin):
             if getattr(self, "_vector_map", None):
                 zero_vector_buffer(self._vector_map)
                 self._vector_map.clear()
+            historical_tfidf_cache = getattr(self, "_historical_tfidf_cache", None)
+            if isinstance(historical_tfidf_cache, dict):
+                historical_tfidf_cache.clear()
+            self._historical_tfidf_cache = None
             self.pre_fetched_corpus = None
 
     def _score_cluster_tfidf_terms(
@@ -3471,12 +3488,207 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
         ]
         return filtered if filtered else documents
 
+    def _get_cached_all_documents(self, db: Any, base_dir: str) -> list[Any]:
+        """Return ``db.get_all_documents(base_dir)``, cached per plan when ``_historical_tfidf_cache`` is active."""
+        cache = getattr(self, "_historical_tfidf_cache", None)
+        cache_key = ("all_documents", id(db), base_dir)
+        if cache is not None and cache_key in cache:
+            return cache[cache_key]
+        all_docs = list(db.get_all_documents(base_dir))
+        if cache is not None:
+            cache[cache_key] = all_docs
+        return all_docs
+
+    def _get_or_build_routing_tfidf_model(
+        self,
+        pre_fetched_corpus: Any,
+        db: Any,
+        base_dir: str | None,
+    ) -> tuple[Any, list[str], Any, Any] | None:
+        """Lazily fit and cache the routing historical TF-IDF vectorizer and folder centroids once per plan."""
+        from collections import defaultdict
+
+        import numpy as np
+
+        cache = getattr(self, "_historical_tfidf_cache", None)
+        cache_key = ("routing_tfidf", id(pre_fetched_corpus), id(db), base_dir)
+        if cache is not None and cache_key in cache:
+            return cache[cache_key]
+
+        historical_folder_texts: dict[str, list[str]] = defaultdict(list)
+        if pre_fetched_corpus is not None:
+            for ex in pre_fetched_corpus.get("examples", []):
+                folder = ex.get("user_verified_target_path")
+                text = ex.get("text")
+                if folder and text:
+                    historical_folder_texts[folder].append(text)
+        elif db and base_dir:
+            try:
+                all_docs = self._get_cached_all_documents(db, base_dir)
+                for doc in all_docs:
+                    if len(doc) > 3 and doc[1] and doc[3]:
+                        folder = doc[3]
+                        text = doc[1]
+                        if folder and text and not text.startswith("[STATUS:"):
+                            historical_folder_texts[folder].append(text)
+            except Exception as e:
+                logging.error(f"Failed to query historical docs for TF-IDF: {e}")
+                return None
+
+        if not historical_folder_texts:
+            if cache is not None:
+                cache[cache_key] = None
+            return None
+
+        try:
+            all_texts: list[str] = []
+            folder_slices: list[tuple[str, int, int]] = []
+            for folder, texts in historical_folder_texts.items():
+                start_idx = len(all_texts)
+                for text in texts:
+                    sanitized_t = sanitize_text(text or "")
+                    if sanitized_t and not sanitized_t.startswith("[STATUS:"):
+                        all_texts.append(sanitized_t)
+                if len(all_texts) > start_idx:
+                    folder_slices.append((folder, start_idx, len(all_texts)))
+
+            if not all_texts:
+                if cache is not None:
+                    cache[cache_key] = None
+                return None
+
+            from sklearn.feature_extraction.text import TfidfVectorizer
+
+            hist_vectorizer = TfidfVectorizer(
+                stop_words=list(self.stop_words)
+                if getattr(self, "stop_words", None)
+                else "english",
+                max_features=1000,
+            )
+            hist_X = hist_vectorizer.fit_transform(all_texts)
+
+            folders = [folder for folder, _, _ in folder_slices]
+            centroids_matrix = np.array(
+                [
+                    np.asarray(hist_X[start:end].mean(axis=0), dtype=np.float32).ravel()
+                    for _, start, end in folder_slices
+                ],
+                dtype=np.float32,
+            )
+            centroids_norms = np.linalg.norm(centroids_matrix, axis=1)
+            result = (hist_vectorizer, folders, centroids_matrix, centroids_norms)
+            if cache is not None:
+                cache[cache_key] = result
+            return result
+        except Exception as e:
+            logging.error(f"Failed to compute historical TF-IDF vectors: {e}")
+            return None
+
+    def _get_or_build_sqlite_tfidf_index(
+        self,
+        db: Any,
+        base_dir: str,
+    ) -> tuple[dict[str, int], dict[str, float], Any, list[dict[str, Any]]] | None:
+        """Load and normalize the SQLite incremental TF-IDF index once per plan."""
+        import math
+        from collections import defaultdict
+
+        import numpy as np
+
+        cache = getattr(self, "_historical_tfidf_cache", None)
+        cache_key = ("sqlite_tfidf_index", id(db), base_dir)
+        if cache is not None and cache_key in cache:
+            return cache[cache_key]
+
+        # 1. Retrieve the incremental TF-IDF matrix cache before stats
+        cached_matrix_rows = db.get_tfidf_matrix_cache(base_dir)
+        if cached_matrix_rows:
+            N, top_terms, doc_terms, doc_metadata = db._get_tfidf_stats_selective(
+                base_dir,
+                include_doc_terms=False,
+                include_metadata=True,
+            )
+        else:
+            N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(base_dir)
+
+        if not (N > 0 and top_terms):
+            if cache is not None:
+                cache[cache_key] = None
+            return None
+
+        # Build vocabulary mapping and IDF weights
+        vocab = {term: idx for idx, (term, df) in enumerate(top_terms)}
+        idf_weights = {term: math.log((1 + N) / (1 + df)) + 1 for term, df in top_terms}
+
+        hist_vectors = []
+        historical_examples_meta = []
+
+        if cached_matrix_rows:
+            doc_weights = defaultdict(list)
+            for filepath, term, weight in cached_matrix_rows:
+                doc_weights[filepath].append((term, weight))
+
+            for filepath, target_path in doc_metadata.items():
+                weights = doc_weights.get(filepath)
+                if not weights:
+                    continue
+                vec = np.zeros(len(vocab))
+                for term, weight in weights:
+                    if term in vocab:
+                        vec[vocab[term]] = weight
+                norm = np.linalg.norm(vec)
+                if norm > 0:
+                    vec = vec / norm
+                hist_vectors.append(vec)
+                historical_examples_meta.append(
+                    {"filepath": filepath, "target_path": target_path}
+                )
+        else:
+            doc_tfs = defaultdict(list)
+            for filepath, term, tf in doc_terms:
+                doc_tfs[filepath].append((term, tf))
+
+            for filepath, target_path in doc_metadata.items():
+                tfs = doc_tfs.get(filepath)
+                if not tfs:
+                    continue
+                vec = np.zeros(len(vocab))
+                for term, tf in tfs:
+                    if term in vocab:
+                        idx = vocab[term]
+                        tf_weight = 1 + math.log(tf)
+                        vec[idx] = tf_weight * idf_weights[term]
+                norm = np.linalg.norm(vec)
+                if norm > 0:
+                    vec = vec / norm
+                hist_vectors.append(vec)
+                historical_examples_meta.append(
+                    {"filepath": filepath, "target_path": target_path}
+                )
+            db.update_tfidf_matrix_cache(base_dir)
+
+        if not hist_vectors:
+            if cache is not None:
+                cache[cache_key] = None
+            return None
+
+        result = (
+            vocab,
+            idf_weights,
+            np.array(hist_vectors),
+            historical_examples_meta,
+        )
+        if cache is not None:
+            cache[cache_key] = result
+        return result
+
     def _rank_tfidf_historical_examples(
         self,
         historical_examples: list[dict[str, Any]],
         filtered_documents: list,
         *,
         error_context: str = "fallback",
+        cache_key: Any = None,
     ) -> list[tuple[dict[str, Any], Any]]:
         """Rank historical examples against ``filtered_documents`` via sublinear TF-IDF cosine similarity."""
         if not historical_examples:
@@ -3485,24 +3697,43 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             from sklearn.feature_extraction.text import TfidfVectorizer
             from sklearn.metrics.pairwise import cosine_similarity
 
-            # Limit vocabulary features to 1,000 to keep CPU search speeds fast and minimize latency
-            stop_words_list = (
-                list(self.stop_words)
-                if getattr(self, "stop_words", None)
-                else "english"
+            cache = getattr(self, "_historical_tfidf_cache", None)
+            full_cache_key = (
+                ("rank_tfidf_model", cache_key)
+                if cache is not None and cache_key is not None
+                else None
             )
-            # Apply sublinear (logarithmic) term-frequency scaling to dampen highly repetitive terms
-            vectorizer = TfidfVectorizer(
-                stop_words=stop_words_list,
-                max_features=1000,
-                sublinear_tf=True,
+            cached_model = (
+                cache.get(full_cache_key)
+                if cache is not None and full_cache_key is not None
+                else None
             )
 
-            hist_texts = [sanitize_text(ex["text"] or "") for ex in historical_examples]
+            if cached_model is not None:
+                vectorizer, hist_vectors = cached_model
+            else:
+                # Limit vocabulary features to 1,000 to keep CPU search speeds fast and minimize latency
+                stop_words_list = (
+                    list(self.stop_words)
+                    if getattr(self, "stop_words", None)
+                    else "english"
+                )
+                # Apply sublinear (logarithmic) term-frequency scaling to dampen highly repetitive terms
+                vectorizer = TfidfVectorizer(
+                    stop_words=stop_words_list,
+                    max_features=1000,
+                    sublinear_tf=True,
+                )
+
+                hist_texts = [
+                    sanitize_text(ex["text"] or "") for ex in historical_examples
+                ]
+                # Fit vocabulary and IDF weights exclusively using historical document data to prevent target-driven weight warping
+                hist_vectors = vectorizer.fit_transform(hist_texts)
+                if cache is not None and full_cache_key is not None:
+                    cache[full_cache_key] = (vectorizer, hist_vectors)
+
             target_text = sanitize_text(" ".join(filtered_documents or []))
-
-            # Fit vocabulary and IDF weights exclusively using historical document data to prevent target-driven weight warping
-            hist_vectors = vectorizer.fit_transform(hist_texts)
             target_vector = vectorizer.transform([target_text])
 
             similarities = cosine_similarity(target_vector, hist_vectors).flatten()
@@ -3883,7 +4114,9 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                     if embedding_manager.validate_vector_dimension(v):
                                         historical_folder_vectors[folder].append(v)
                     elif (
-                        db
+                        use_semantic
+                        and embedding_manager is not None
+                        and db
                         and base_dir
                         and callable(
                             getattr(db, "get_verified_historical_vectors", None)
@@ -3913,96 +4146,45 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                                 f"Failed to query historical folder vectors: {e}"
                             )
 
-                    # If TF-IDF mode, vectorize historical documents using TF-IDF
-                    if not use_semantic:
-                        historical_folder_texts = defaultdict(list)
-                        if pre_fetched_corpus is not None:
-                            for ex in pre_fetched_corpus.get("examples", []):
-                                folder = ex.get("user_verified_target_path")
-                                text = ex.get("text")
-                                if folder and text:
-                                    historical_folder_texts[folder].append(text)
-                        elif db and base_dir:
-                            try:
-                                all_docs = db.get_all_documents(base_dir)
-                                for doc in all_docs:
-                                    if len(doc) > 3 and doc[1] and doc[3]:
-                                        folder = doc[3]
-                                        text = doc[1]
-                                        if (
-                                            folder
-                                            and text
-                                            and not text.startswith("[STATUS:")
-                                        ):
-                                            historical_folder_texts[folder].append(text)
-                            except Exception as e:
-                                logging.error(
-                                    f"Failed to query historical docs for TF-IDF: {e}"
-                                )
-
-                        if historical_folder_texts:
-                            try:
-                                all_texts = []
-                                folder_indices = []
-                                for folder, texts in historical_folder_texts.items():
-                                    for text in texts:
-                                        sanitized_t = sanitize_text(text or "")
-                                        if sanitized_t and not sanitized_t.startswith(
-                                            "[STATUS:"
-                                        ):
-                                            all_texts.append(sanitized_t)
-                                            folder_indices.append(folder)
-
-                                if all_texts:
-                                    from sklearn.feature_extraction.text import (
-                                        TfidfVectorizer,
-                                    )
-
-                                    hist_vectorizer = TfidfVectorizer(
-                                        stop_words=list(self.stop_words)
-                                        if getattr(self, "stop_words", None)
-                                        else "english",
-                                        max_features=1000,
-                                    )
-                                    hist_X = hist_vectorizer.fit_transform(all_texts)
-                                    curr_X = hist_vectorizer.transform(
-                                        [sanitize_text(d) for d in filtered_documents]
-                                    )
-                                    cluster_vectors_tfidf = [
-                                        row.toarray()[0] for row in curr_X
-                                    ]
-                                    cluster_centroid_tfidf = np.mean(
-                                        cluster_vectors_tfidf, axis=0
-                                    )
-
-                                    for idx, folder in enumerate(folder_indices):
-                                        vec = hist_X[idx].toarray()[0]
-                                        historical_folder_vectors[folder].append(vec)
-
-                                    cluster_centroid = cluster_centroid_tfidf
-                            except Exception as e:
-                                logging.error(
-                                    f"Failed to compute historical TF-IDF vectors: {e}"
-                                )
-
                     # Calculate historical folder centroids and best match similarity
-                    historical_folder_centroids = {}
-                    for folder, vecs in historical_folder_vectors.items():
-                        if vecs:
-                            historical_folder_centroids[folder] = np.asarray(
-                                vecs, dtype=np.float32
-                            ).mean(axis=0)
+                    folders: list[str] = []
+                    centroids_matrix: Any = None
+                    centroids_norms: Any = None
+
+                    if not use_semantic:
+                        routing_tfidf = self._get_or_build_routing_tfidf_model(
+                            pre_fetched_corpus, db, base_dir
+                        )
+                        if routing_tfidf is not None:
+                            (
+                                hist_vectorizer,
+                                folders,
+                                centroids_matrix,
+                                centroids_norms,
+                            ) = routing_tfidf
+                            curr_X = hist_vectorizer.transform(
+                                [sanitize_text(d) for d in filtered_documents]
+                            )
+                            cluster_centroid = np.asarray(curr_X.mean(axis=0)).ravel()
+                    else:
+                        historical_folder_centroids = {}
+                        for folder, vecs in historical_folder_vectors.items():
+                            if vecs:
+                                historical_folder_centroids[folder] = np.asarray(
+                                    vecs, dtype=np.float32
+                                ).mean(axis=0)
+                        if historical_folder_centroids:
+                            folders = list(historical_folder_centroids.keys())
+                            centroids_matrix = np.array(
+                                [historical_folder_centroids[f] for f in folders],
+                                dtype=np.float32,
+                            )
+                            centroids_norms = np.linalg.norm(centroids_matrix, axis=1)
 
                     best_match_folder = None
                     best_match_similarity = -1.0
 
-                    if historical_folder_centroids:
-                        folders = list(historical_folder_centroids.keys())
-                        centroids_matrix = np.array(
-                            [historical_folder_centroids[f] for f in folders],
-                            dtype=np.float32,
-                        )
-                        centroids_norms = np.linalg.norm(centroids_matrix, axis=1)
+                    if folders:
                         c_norm = float(np.linalg.norm(cluster_centroid))
 
                         if c_norm > 0:
@@ -4019,7 +4201,7 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                             best_match_folder = folders[best_idx]
 
                     # Apply thresholds to routing
-                    if historical_folder_centroids:
+                    if folders:
                         if best_match_similarity >= 0.85:
                             logging.info(
                                 f"High-confidence match: {best_match_folder} (similarity {best_match_similarity:.4f} >= 0.85). Bypassing generative."
@@ -4142,28 +4324,39 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
                         few_shot_context = ""
 
             if not use_semantic or not top_examples:
-                historical_examples = []
-                from app.core.extractor_strategies import registry
+                cache = getattr(self, "_historical_tfidf_cache", None)
+                prefetched_examples_key = (
+                    "fallback_examples_prefetched",
+                    id(pre_fetched_corpus),
+                )
+                if cache is not None and prefetched_examples_key in cache:
+                    historical_examples = cache[prefetched_examples_key]
+                else:
+                    historical_examples = []
+                    from app.core.extractor_strategies import registry
 
-                for ex in pre_fetched_corpus.get("examples", []):
-                    filepath = ex["filepath"]
-                    if not _is_supported_text_filepath(filepath, registry):
-                        continue
-                    decrypted_text = ex.get("text", "")
-                    if decrypted_text.startswith("[STATUS:"):
-                        continue
+                    for ex in pre_fetched_corpus.get("examples", []):
+                        filepath = ex["filepath"]
+                        if not _is_supported_text_filepath(filepath, registry):
+                            continue
+                        decrypted_text = ex.get("text", "")
+                        if decrypted_text.startswith("[STATUS:"):
+                            continue
 
-                    historical_examples.append(
-                        {
-                            "text": decrypted_text,
-                            "target_path": ex["user_verified_target_path"],
-                        }
-                    )
+                        historical_examples.append(
+                            {
+                                "text": decrypted_text,
+                                "target_path": ex["user_verified_target_path"],
+                            }
+                        )
+                    if cache is not None:
+                        cache[prefetched_examples_key] = historical_examples
 
                 fallback_top_examples = self._rank_tfidf_historical_examples(
                     historical_examples,
                     filtered_documents,
                     error_context="child process fallback",
+                    cache_key=("prefetched", id(pre_fetched_corpus)),
                 )
 
                 if fallback_top_examples:
@@ -4392,165 +4585,96 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
 
                     import numpy as np
 
-                    # 1. Retrieve the incremental TF-IDF matrix cache before stats
-                    cached_matrix_rows = db.get_tfidf_matrix_cache(base_dir)
-                    if cached_matrix_rows:
-                        N, top_terms, doc_terms, doc_metadata = (
-                            db._get_tfidf_stats_selective(
-                                base_dir,
-                                include_doc_terms=False,
-                                include_metadata=True,
-                            )
+                    sqlite_index = self._get_or_build_sqlite_tfidf_index(db, base_dir)
+                    if sqlite_index is not None:
+                        (
+                            vocab,
+                            idf_weights,
+                            hist_vectors_arr,
+                            historical_examples_meta,
+                        ) = sqlite_index
+
+                        # Tokenize target text
+                        target_text = sanitize_text(" ".join(filtered_documents or []))
+                        stop_words_list = (
+                            list(self.stop_words)
+                            if getattr(self, "stop_words", None)
+                            else "english"
                         )
-                    else:
-                        N, top_terms, doc_terms, doc_metadata = db.get_tfidf_stats(
-                            base_dir
-                        )
 
-                    if N > 0 and top_terms:
-                        # Build vocabulary mapping and IDF weights
-                        vocab = {term: idx for idx, (term, df) in enumerate(top_terms)}
-                        idf_weights = {
-                            term: math.log((1 + N) / (1 + df)) + 1
-                            for term, df in top_terms
-                        }
+                        from collections import Counter
 
-                        from collections import defaultdict
+                        from sklearn.feature_extraction.text import TfidfVectorizer
 
-                        hist_vectors = []
-                        historical_examples_meta = []
+                        try:
+                            vectorizer = TfidfVectorizer(stop_words=stop_words_list)
+                            analyzer = vectorizer.build_analyzer()
+                            target_tokens = analyzer(target_text)
+                        except Exception:
+                            import re
 
-                        if cached_matrix_rows:
-                            doc_weights = defaultdict(list)
-                            for filepath, term, weight in cached_matrix_rows:
-                                doc_weights[filepath].append((term, weight))
-
-                            for filepath, target_path in doc_metadata.items():
-                                weights = doc_weights.get(filepath)
-                                if not weights:
-                                    continue
-                                vec = np.zeros(len(vocab))
-                                for term, weight in weights:
-                                    if term in vocab:
-                                        vec[vocab[term]] = weight
-                                norm = np.linalg.norm(vec)
-                                if norm > 0:
-                                    vec = vec / norm
-                                hist_vectors.append(vec)
-                                historical_examples_meta.append(
-                                    {"filepath": filepath, "target_path": target_path}
-                                )
-                        else:
-                            doc_tfs = defaultdict(list)
-                            for filepath, term, tf in doc_terms:
-                                doc_tfs[filepath].append((term, tf))
-
-                            for filepath, target_path in doc_metadata.items():
-                                tfs = doc_tfs.get(filepath)
-                                if not tfs:
-                                    continue
-                                vec = np.zeros(len(vocab))
-                                for term, tf in tfs:
-                                    if term in vocab:
-                                        idx = vocab[term]
-                                        tf_weight = 1 + math.log(tf)
-                                        vec[idx] = tf_weight * idf_weights[term]
-                                norm = np.linalg.norm(vec)
-                                if norm > 0:
-                                    vec = vec / norm
-                                hist_vectors.append(vec)
-                                historical_examples_meta.append(
-                                    {"filepath": filepath, "target_path": target_path}
-                                )
-                            db.update_tfidf_matrix_cache(base_dir)
-
-                        if hist_vectors:
-                            # Tokenize target text
-                            target_text = sanitize_text(
-                                " ".join(filtered_documents or [])
+                            target_tokens = re.findall(
+                                r"\b\w\w+\b", target_text.lower()
                             )
-                            stop_words_list = (
-                                list(self.stop_words)
-                                if getattr(self, "stop_words", None)
-                                else "english"
+                            from sklearn.feature_extraction import (
+                                text as sklearn_text,
                             )
 
-                            from collections import Counter
+                            stops = set(sklearn_text.ENGLISH_STOP_WORDS)
+                            if (
+                                isinstance(stop_words_list, str)
+                                and stop_words_list == "english"
+                            ):
+                                target_tokens = [
+                                    t for t in target_tokens if t not in stops
+                                ]
+                            elif stop_words_list:
+                                target_tokens = [
+                                    t for t in target_tokens if t not in stop_words_list
+                                ]
 
-                            from sklearn.feature_extraction.text import TfidfVectorizer
+                        target_tfs = Counter(target_tokens)
 
-                            try:
-                                vectorizer = TfidfVectorizer(stop_words=stop_words_list)
-                                analyzer = vectorizer.build_analyzer()
-                                target_tokens = analyzer(target_text)
-                            except Exception:
-                                import re
+                        # Build target vector
+                        target_vec = np.zeros(len(vocab))
+                        for term, tf in target_tfs.items():
+                            if term in vocab:
+                                idx = vocab[term]
+                                tf_weight = 1 + math.log(tf)
+                                target_vec[idx] = tf_weight * idf_weights[term]
+                        target_norm = np.linalg.norm(target_vec)
+                        if target_norm > 0:
+                            target_vec = target_vec / target_norm
 
-                                target_tokens = re.findall(
-                                    r"\b\w\w+\b", target_text.lower()
-                                )
-                                from sklearn.feature_extraction import (
-                                    text as sklearn_text,
-                                )
+                        # Calculate cosine similarity using NumPy
+                        similarities = np.dot(hist_vectors_arr, target_vec)
 
-                                stops = set(sklearn_text.ENGLISH_STOP_WORDS)
-                                if (
-                                    isinstance(stop_words_list, str)
-                                    and stop_words_list == "english"
-                                ):
-                                    target_tokens = [
-                                        t for t in target_tokens if t not in stops
-                                    ]
-                                elif stop_words_list:
-                                    target_tokens = [
-                                        t
-                                        for t in target_tokens
-                                        if t not in stop_words_list
-                                    ]
+                        # Get indices sorted by similarity descending
+                        sorted_indices = similarities.argsort()[::-1]
 
-                            target_tfs = Counter(target_tokens)
+                        # Retrieve top matching examples (up to 3) with similarity >= 0.1
+                        for idx in sorted_indices:
+                            if similarities[idx] >= 0.1:
+                                filepath = historical_examples_meta[idx]["filepath"]
+                                target_path = historical_examples_meta[idx][
+                                    "target_path"
+                                ]
 
-                            # Build target vector
-                            target_vec = np.zeros(len(vocab))
-                            for term, tf in target_tfs.items():
-                                if term in vocab:
-                                    idx = vocab[term]
-                                    tf_weight = 1 + math.log(tf)
-                                    target_vec[idx] = tf_weight * idf_weights[term]
-                            target_norm = np.linalg.norm(target_vec)
-                            if target_norm > 0:
-                                target_vec = target_vec / target_norm
-
-                            # Calculate cosine similarity using NumPy
-                            hist_vectors_arr = np.array(hist_vectors)
-                            similarities = np.dot(hist_vectors_arr, target_vec)
-
-                            # Get indices sorted by similarity descending
-                            sorted_indices = similarities.argsort()[::-1]
-
-                            # Retrieve top matching examples (up to 3) with similarity >= 0.1
-                            for idx in sorted_indices:
-                                if similarities[idx] >= 0.1:
-                                    filepath = historical_examples_meta[idx]["filepath"]
-                                    target_path = historical_examples_meta[idx][
-                                        "target_path"
-                                    ]
-
-                                    # Fetch decrypted text of only this matching document!
-                                    doc_info = db.get_document(base_dir, filepath)
-                                    if doc_info and doc_info.get("extracted_text"):
-                                        text = doc_info["extracted_text"]
-                                        fallback_top_examples.append(
-                                            (
-                                                {
-                                                    "text": text,
-                                                    "target_path": target_path,
-                                                },
-                                                similarities[idx],
-                                            )
+                                # Fetch decrypted text of only this matching document!
+                                doc_info = db.get_document(base_dir, filepath)
+                                if doc_info and doc_info.get("extracted_text"):
+                                    text = doc_info["extracted_text"]
+                                    fallback_top_examples.append(
+                                        (
+                                            {
+                                                "text": text,
+                                                "target_path": target_path,
+                                            },
+                                            similarities[idx],
                                         )
-                                    if len(fallback_top_examples) >= 3:
-                                        break
+                                    )
+                                if len(fallback_top_examples) >= 3:
+                                    break
                 except Exception as e:
                     logging.error(
                         f"Incremental TF-IDF similarity calculation failed: {e}. Falling back to standard."
@@ -4560,32 +4684,42 @@ class GenerativeNamingStrategy(RecursiveKMeansStrategy):
             if not fallback_top_examples:
                 historical_examples = []
                 if db and base_dir:
-                    try:
-                        from app.core.extractor_strategies import registry
+                    cache = getattr(self, "_historical_tfidf_cache", None)
+                    db_examples_key = ("fallback_examples_db", id(db), base_dir)
+                    if cache is not None and db_examples_key in cache:
+                        historical_examples = cache[db_examples_key]
+                    else:
+                        try:
+                            from app.core.extractor_strategies import registry
 
-                        all_docs = db.get_all_documents(base_dir)
-                        for doc in all_docs:
-                            # doc is (filepath, decrypted_text, file_hash, user_verified_target_path)
-                            if len(doc) > 3 and doc[1] and doc[3]:
-                                filepath = doc[0]
-                                if not _is_supported_text_filepath(filepath, registry):
-                                    continue
-                                decrypted_text = doc[1]
-                                if decrypted_text.startswith("[STATUS:"):
-                                    continue
+                            all_docs = self._get_cached_all_documents(db, base_dir)
+                            for doc in all_docs:
+                                # doc is (filepath, decrypted_text, file_hash, user_verified_target_path)
+                                if len(doc) > 3 and doc[1] and doc[3]:
+                                    filepath = doc[0]
+                                    if not _is_supported_text_filepath(
+                                        filepath, registry
+                                    ):
+                                        continue
+                                    decrypted_text = doc[1]
+                                    if decrypted_text.startswith("[STATUS:"):
+                                        continue
 
-                                historical_examples.append(
-                                    {"text": decrypted_text, "target_path": doc[3]}
-                                )
-                    except Exception as e:
-                        logging.error(
-                            f"Error reading historical documents from DB for fallback: {e}"
-                        )
+                                    historical_examples.append(
+                                        {"text": decrypted_text, "target_path": doc[3]}
+                                    )
+                            if cache is not None:
+                                cache[db_examples_key] = historical_examples
+                        except Exception as e:
+                            logging.error(
+                                f"Error reading historical documents from DB for fallback: {e}"
+                            )
 
                 fallback_top_examples = self._rank_tfidf_historical_examples(
                     historical_examples,
                     filtered_documents,
                     error_context="fallback",
+                    cache_key=("db", id(db), base_dir) if db and base_dir else None,
                 )
 
             if fallback_top_examples:

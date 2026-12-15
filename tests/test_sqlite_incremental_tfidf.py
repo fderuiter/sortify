@@ -971,3 +971,312 @@ def test_cluster_keywords_warm_cache_skips_doc_terms_and_matches_cold():
             ):
                 assert strategy._get_cluster_keywords(target_docs) == "Fallback Folder"
             assert len(empty_meta_prompts) == 1
+
+
+def _build_multi_cluster_tfidf_fixture():
+    """Create a deterministic multi-topic historical and candidate corpus that exercises routing and fallback."""
+    topics = [
+        ("Finance", "quarterly ledger invoice balance sheet revenue audit tax fiscal"),
+        (
+            "Physics",
+            "quantum photonics laser optics spectroscopy wavelength diffraction",
+        ),
+        ("Recipes", "baking chocolate cake cookies frosting flour sugar oven"),
+        ("Legal", "contract agreement clause indemnity liability arbitration counsel"),
+    ]
+    historical_docs = []
+    for i in range(40):
+        folder, words = topics[i % len(topics)]
+        historical_docs.append(
+            (
+                f"hist/doc_{i}.txt",
+                f"{words} historical archive record {i} note {i % 7}",
+                folder,
+            )
+        )
+    # Include an unsupported media file and a [STATUS: document to verify edge-case filtering parity
+    historical_docs.append(("hist/photo.jpg", "quarterly ledger invoice", "Finance"))
+    historical_docs.append(("hist/status.txt", "[STATUS: skipped file]", "Finance"))
+
+    filenames = []
+    documents = []
+    for i in range(24):
+        folder, words = topics[i % len(topics)]
+        filenames.append(f"cand_{i}.txt")
+        if i % 4 in (0, 2):
+            # Strong overlap -> high-confidence routing or mid-confidence generative naming
+            documents.append(f"{words} candidate summary {i}")
+        else:
+            # Partial overlap -> exercises generative fallback exemplar retrieval
+            partial_words = " ".join(words.split()[:3])
+            documents.append(f"{partial_words} novel draft memo topic{i % 4} item{i}")
+    return historical_docs, filenames, documents
+
+
+def test_generate_plan_caches_historical_tfidf_and_matches_modes():
+    """Verify generate_plan builds historical TF-IDF models and SQLite stats at most once per plan and matches across modes."""
+    historical_docs, filenames, documents = _build_multi_cluster_tfidf_fixture()
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        with managed_sqlite_db(tmp_dir, "test_plan_cache.db") as (
+            db,
+            _db_path,
+            db_worker,
+        ):
+            base_dir = "plan_cache_base"
+            prefetched_examples = []
+            for filepath, content, folder in historical_docs:
+                db.upsert_document(base_dir, filepath, f"{filepath}_hash", content)
+                db.set_user_verified_target_path(base_dir, filepath, folder)
+                prefetched_examples.append(
+                    {
+                        "filepath": filepath,
+                        "user_verified_target_path": folder,
+                        "text": content,
+                        "vector": None,
+                    }
+                )
+            db_worker.q.join()
+
+            def _make_strategy() -> GenerativeNamingStrategy:
+                strat = GenerativeNamingStrategy(model_path="dummy_model.gguf")
+                strat.run_in_subprocess = False
+                strat._model_initialized = True
+                strat.generator = np.ones(1)
+                return strat
+
+            orig_fit = TfidfVectorizer.fit_transform
+
+            # 1. Pre-fetched corpus mode
+            prefetched_strategy = _make_strategy()
+            prefetched_routing_fits = 0
+            prefetched_fallback_fits = 0
+
+            def spy_prefetched_fit(self, raw_documents, y=None):
+                nonlocal prefetched_routing_fits, prefetched_fallback_fits
+                if len(raw_documents) >= 30:
+                    if getattr(self, "sublinear_tf", False):
+                        prefetched_fallback_fits += 1
+                    else:
+                        prefetched_routing_fits += 1
+                return orig_fit(self, raw_documents, y=y)
+
+            with (
+                patch.object(TfidfVectorizer, "fit_transform", spy_prefetched_fit),
+                patch.object(
+                    prefetched_strategy,
+                    "_run_prompt",
+                    return_value="Generated Cluster",
+                ),
+            ):
+                prefetched_plan, _ = prefetched_strategy.generate_plan(
+                    filenames,
+                    documents,
+                    max_folders=4,
+                    stop_words={"the", "and"},
+                    max_depth=3,
+                    pre_fetched_corpus={
+                        "examples": prefetched_examples,
+                        "model_metadata": None,
+                    },
+                )
+
+            assert prefetched_routing_fits == 1
+            assert prefetched_fallback_fits <= 1
+            assert getattr(prefetched_strategy, "_historical_tfidf_cache", None) is None
+
+            # 2. SQLite cold cache mode
+            sqlite_strategy = _make_strategy()
+            sqlite_strategy.set_db_context(db, base_dir)
+            cold_routing_fits = 0
+            cold_fallback_fits = 0
+
+            def spy_cold_fit(self, raw_documents, y=None):
+                nonlocal cold_routing_fits, cold_fallback_fits
+                if len(raw_documents) >= 30:
+                    if getattr(self, "sublinear_tf", False):
+                        cold_fallback_fits += 1
+                    else:
+                        cold_routing_fits += 1
+                return orig_fit(self, raw_documents, y=y)
+
+            with (
+                patch.object(TfidfVectorizer, "fit_transform", spy_cold_fit),
+                patch.object(
+                    sqlite_strategy,
+                    "_run_prompt",
+                    return_value="Generated Cluster",
+                ),
+                patch.object(
+                    db,
+                    "get_verified_historical_vectors",
+                    wraps=db.get_verified_historical_vectors,
+                ) as spy_verified_vecs,
+                patch.object(
+                    db, "get_all_documents", wraps=db.get_all_documents
+                ) as spy_all_docs,
+                patch.object(
+                    db, "get_tfidf_stats", wraps=db.get_tfidf_stats
+                ) as spy_tfidf_stats,
+                patch.object(
+                    db, "get_tfidf_matrix_cache", wraps=db.get_tfidf_matrix_cache
+                ) as spy_matrix_cache,
+            ):
+                cold_sqlite_plan, _ = sqlite_strategy.generate_plan(
+                    filenames,
+                    documents,
+                    max_folders=4,
+                    stop_words={"the", "and"},
+                    max_depth=3,
+                )
+            db_worker.q.join()
+
+            assert spy_verified_vecs.call_count == 0
+            assert spy_all_docs.call_count == 1
+            assert spy_tfidf_stats.call_count <= 1
+            assert spy_matrix_cache.call_count <= 1
+            assert cold_routing_fits == 1
+            assert cold_fallback_fits <= 1
+            assert getattr(sqlite_strategy, "_historical_tfidf_cache", None) is None
+
+            # 3. SQLite warm cache mode (matrix cache already populated by cold run)
+            warm_routing_fits = 0
+
+            def spy_warm_fit(self, raw_documents, y=None):
+                nonlocal warm_routing_fits
+                if len(raw_documents) >= 30 and not getattr(
+                    self, "sublinear_tf", False
+                ):
+                    warm_routing_fits += 1
+                return orig_fit(self, raw_documents, y=y)
+
+            with (
+                patch.object(TfidfVectorizer, "fit_transform", spy_warm_fit),
+                patch.object(
+                    sqlite_strategy,
+                    "_run_prompt",
+                    return_value="Generated Cluster",
+                ),
+                patch.object(
+                    db,
+                    "get_verified_historical_vectors",
+                    wraps=db.get_verified_historical_vectors,
+                ) as spy_warm_verified_vecs,
+                patch.object(
+                    db, "get_all_documents", wraps=db.get_all_documents
+                ) as spy_warm_all_docs,
+                patch.object(
+                    db, "get_tfidf_stats", wraps=db.get_tfidf_stats
+                ) as spy_warm_stats,
+                patch.object(
+                    db,
+                    "_get_tfidf_stats_selective",
+                    wraps=db._get_tfidf_stats_selective,
+                ) as spy_warm_selective,
+                patch.object(
+                    db, "get_tfidf_matrix_cache", wraps=db.get_tfidf_matrix_cache
+                ) as spy_warm_matrix_cache,
+            ):
+                warm_sqlite_plan, _ = sqlite_strategy.generate_plan(
+                    filenames,
+                    documents,
+                    max_folders=4,
+                    stop_words={"the", "and"},
+                    max_depth=3,
+                )
+
+            assert spy_warm_verified_vecs.call_count == 0
+            assert spy_warm_all_docs.call_count == 1
+            assert spy_warm_stats.call_count == 0
+            assert spy_warm_selective.call_count <= 1
+            assert spy_warm_matrix_cache.call_count <= 1
+            assert warm_routing_fits == 1
+            assert getattr(sqlite_strategy, "_historical_tfidf_cache", None) is None
+
+            # Cold SQLite, warm SQLite, and pre-fetched plans must be identical
+            assert warm_sqlite_plan == cold_sqlite_plan
+            assert cold_sqlite_plan == prefetched_plan
+
+
+def test_historical_tfidf_cache_cleared_on_cancel_error_and_standalone_uncached():
+    """Verify _historical_tfidf_cache is cleared on cancel/error and standalone direct calls remain uncached."""
+    strategy = GenerativeNamingStrategy(model_path="dummy_model.gguf")
+    strategy.run_in_subprocess = False
+    strategy._model_initialized = True
+    strategy.generator = np.ones(1)
+
+    examples = [
+        {
+            "text": "quantum photonics laser optics research",
+            "target_path": "Physics",
+        },
+        {
+            "text": "baking chocolate cake sweet cookies",
+            "target_path": "Recipes",
+        },
+    ]
+
+    # 1. Standalone direct calls to _rank_tfidf_historical_examples remain uncached
+    orig_fit = TfidfVectorizer.fit_transform
+    direct_fits = 0
+
+    def spy_direct_fit(self, raw_documents, y=None):
+        nonlocal direct_fits
+        direct_fits += 1
+        return orig_fit(self, raw_documents, y=y)
+
+    with patch.object(TfidfVectorizer, "fit_transform", spy_direct_fit):
+        first = strategy._rank_tfidf_historical_examples(
+            examples, ["quantum laser"], cache_key="standalone"
+        )
+        second = strategy._rank_tfidf_historical_examples(
+            examples, ["chocolate cake"], cache_key="standalone"
+        )
+
+    assert direct_fits == 2
+    assert first[0][0]["target_path"] == "Physics"
+    assert second[0][0]["target_path"] == "Recipes"
+    assert getattr(strategy, "_historical_tfidf_cache", None) is None
+
+    # 2. Cache is cleared when generate_plan is cancelled
+    call_count = 0
+
+    def cancel_after_start() -> bool:
+        nonlocal call_count
+        call_count += 1
+        return call_count >= 2
+
+    plan, err = strategy.generate_plan(
+        ["a.txt", "b.txt"],
+        ["quantum laser", "chocolate cake"],
+        max_folders=2,
+        stop_words=set(),
+        cancel_check=cancel_after_start,
+        pre_fetched_corpus={
+            "examples": [
+                {
+                    "filepath": "h1.txt",
+                    "user_verified_target_path": "Physics",
+                    "text": "quantum photonics laser",
+                    "vector": None,
+                }
+            ],
+            "model_metadata": None,
+        },
+    )
+    assert plan == {}
+    assert err == 0.0
+    assert getattr(strategy, "_historical_tfidf_cache", None) is None
+
+    # 3. Cache is cleared when _cluster_recursive raises an unexpected error
+    with (
+        patch.object(strategy, "_cluster_recursive", side_effect=RuntimeError("boom")),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        strategy.generate_plan(
+            ["a.txt", "b.txt"],
+            ["quantum laser", "chocolate cake"],
+            max_folders=2,
+            stop_words=set(),
+        )
+    assert getattr(strategy, "_historical_tfidf_cache", None) is None
