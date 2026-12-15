@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e902c45bf9a7e341efd8223e29c271a48ae609fbc1e3c431cc55c0e762f707a2"
+    "checksum": "05ef5102340ed815e07c04dee1e61242aa1df6c49fedce3f1270a4509884f511"
   },
   "classes": [
     {
@@ -402,6 +402,11 @@
               "annotation": "str | None",
               "default": "None",
               "name": "active_model_signature"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "after_filepath"
             }
           ],
           "returns": "list[tuple[str, str]]"

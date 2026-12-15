@@ -3811,8 +3811,14 @@ class Database:
         limit: int = 50,
         offset: int = 0,
         active_model_signature: str | None = None,
+        after_filepath: str | None = None,
     ) -> list[tuple[str, str]]:
-        """Retrieve decrypted documents missing vector embeddings in batched format."""
+        """Retrieve decrypted documents missing vector embeddings in batched format.
+
+        When ``after_filepath`` is not ``None``, applies keyset pagination
+        (``d.filepath > ?``) ordered by ``d.filepath ASC`` so SQLite seeks
+        directly on the ``(base_dir, filepath)`` primary key index.
+        """
         conn = get_db_connection(self.db_path)
         with conn:
             sig = active_model_signature
@@ -3825,16 +3831,32 @@ class Database:
                 if row:
                     sig = row[0]
 
-            cursor = conn.execute(
-                """
-                SELECT d.filepath, d.extracted_text 
-                FROM documents d
-                LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
-                WHERE d.base_dir = ? AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
-                LIMIT ? OFFSET ?
-                """,
-                (base_dir, sig, limit, offset),
-            )
+            if after_filepath is not None:
+                cursor = conn.execute(
+                    """
+                    SELECT d.filepath, d.extracted_text
+                    FROM documents d
+                    LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                    WHERE d.base_dir = ? AND d.filepath > ?
+                      AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                    ORDER BY d.filepath ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (base_dir, after_filepath, sig, limit, offset),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    SELECT d.filepath, d.extracted_text
+                    FROM documents d
+                    LEFT JOIN document_vectors v ON d.base_dir = v.base_dir AND d.filepath = v.filepath
+                    WHERE d.base_dir = ?
+                      AND (v.vector IS NULL OR v.model_signature IS NULL OR v.model_signature != ?)
+                    ORDER BY d.filepath ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (base_dir, sig, limit, offset),
+                )
             rows = cursor.fetchall()
             results: list[tuple[str, str]] = []
             for filepath, enc_text in rows:
