@@ -274,6 +274,9 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         self._state: DaemonState = DaemonState.STOPPED
         self._lock = threading.RLock()
+        # Lock hierarchy: _settings_reload_lock is strictly outer to _lock.
+        # Never acquire _settings_reload_lock while holding _lock.
+        self._settings_reload_lock = threading.Lock()
         self._debounce_timer = None
         self._cancel_event = threading.Event()
         self._shutdown_event = threading.Event()
@@ -334,6 +337,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         # Process-isolated worker management & health tracking
         self._sorting_process: multiprocessing.process.BaseProcess | None = None
         self._proc_cancel_event: Any | None = None
+        self._spawn_in_progress: bool = False
         self._rerun_pending: bool = False
         self._recalc_in_progress: bool = False
         self._last_worker_error: str | None = None
@@ -1679,20 +1683,29 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
     def _reload_settings_if_needed(self) -> None:
         """Reload settings from disk only when a debounced save is pending or file stat changed."""
-        with self._lock:
+        with self._settings_reload_lock:
             has_pending_timer = getattr(self.settings, "_save_timer", None) is not None
             current_stat = self._settings_file_stat()
+            with self._lock:
+                last_stat = self._last_settings_stat
             if (
                 not has_pending_timer
                 and current_stat is not None
-                and current_stat == self._last_settings_stat
+                and current_stat == last_stat
             ):
                 return
-            self._reload_settings()
-            self._last_settings_stat = self._settings_file_stat()
+            self._reload_settings_locked()
+            updated_stat = self._settings_file_stat()
+            with self._lock:
+                self._last_settings_stat = updated_stat
 
     def _reload_settings(self, *, log_error: bool = False) -> None:
         """Flush any pending debounced settings save timer and reload settings from disk."""
+        with self._settings_reload_lock:
+            self._reload_settings_locked(log_error=log_error)
+
+    def _reload_settings_locked(self, *, log_error: bool = False) -> None:
+        """Reload settings while holding ``self._settings_reload_lock`` outside ``self._lock``."""
         try:
             transient_keys = set(getattr(self.settings, "_transient_values", {}) or {})
             transient_snapshot = {
@@ -1711,6 +1724,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             for k, val in transient_snapshot.items():
                 if hasattr(self.settings, "override"):
                     self.settings.override(k, val)
+            warnings_to_log: list[tuple[str, Any, Any]] = []
             with self._lock:
                 self.dedup_window = getattr(
                     self.settings, "DEDUP_WINDOW", self.dedup_window
@@ -1728,15 +1742,17 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     if reloaded_val != active_val:
                         if self._last_warned_startup_overrides.get(key) != reloaded_val:
                             self._last_warned_startup_overrides[key] = reloaded_val
-                            logger.warning(
-                                "Setting %s changed to %r, but active daemon uses startup value %r; "
-                                "restart the daemon for this change to take effect.",
-                                key,
-                                reloaded_val,
-                                active_val,
-                            )
+                            warnings_to_log.append((key, reloaded_val, active_val))
                     else:
                         self._last_warned_startup_overrides.pop(key, None)
+            for key, reloaded_val, active_val in warnings_to_log:
+                logger.warning(
+                    "Setting %s changed to %r, but active daemon uses startup value %r; "
+                    "restart the daemon for this change to take effect.",
+                    key,
+                    reloaded_val,
+                    active_val,
+                )
         except Exception as e:
             if log_error:
                 logger.error(f"Error loading settings dynamically: {e}", exc_info=True)
@@ -2506,6 +2522,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             self._last_settings_stat = None
             self._sorting_process = None
             self._proc_cancel_event = None
+            self._spawn_in_progress = False
             self._rerun_pending = False
             self._recalc_in_progress = False
             self._last_worker_error = None
@@ -2655,12 +2672,13 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
 
         with self._lock:
             session = getattr(self, "_app_session", None)
-            if session:
-                try:
-                    session.close()
-                except Exception:
-                    logger.debug("Failed to close daemon app session", exc_info=True)
-                self._app_session = None
+            self._app_session = None
+
+        if session:
+            try:
+                session.close()
+            except Exception:
+                logger.debug("Failed to close daemon app session", exc_info=True)
 
         self._shutdown_event.set()
         logger.info("Watchdog daemon stopped.")
@@ -2774,6 +2792,7 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     def _schedule_run(self, cancel_event):
         """Timer callback that routes sorting onto ``_sort_executor`` when active, or spawns a subprocess."""
         loop: asyncio.AbstractEventLoop | None = None
+        should_spawn = False
         with self._lock:
             if not self.is_running or (
                 cancel_event is not None and cancel_event.is_set()
@@ -2797,15 +2816,20 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 self._rerun_pending = False
                 loop = self._event_loop
             else:
-                if self._is_proc_alive_locked(self._sorting_process):
+                if self._spawn_in_progress or self._is_proc_alive_locked(
+                    self._sorting_process
+                ):
                     self._rerun_pending = True
                     logger.info(
                         "Background sorting worker process active; queueing subsequent run."
                     )
                     return
 
-                self._spawn_sorting_process()
-                return
+                should_spawn = True
+
+        if should_spawn:
+            self._spawn_sorting_process()
+            return
 
         if loop is not None:
             try:
@@ -2820,31 +2844,102 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                     if self._state == DaemonState.RECALCULATING:
                         self._transition_to(DaemonState.RUNNING)
 
+    def _cleanup_stopped_process_unlocked(
+        self, proc: Any, cancel_event: Any = None
+    ) -> None:
+        """Terminate, join, and close a worker subprocess stopped during startup outside ``self._lock``."""
+        if cancel_event is not None:
+            with contextlib.suppress(ValueError, OSError, RuntimeError):
+                cancel_event.set()
+        proc_was_alive = False
+        with contextlib.suppress(ValueError, OSError):
+            proc_was_alive = bool(proc.is_alive())
+        if proc_was_alive:
+            try:
+                proc.terminate()
+            except (ValueError, OSError) as e:
+                logger.error(
+                    f"Error terminating background worker process: {e}",
+                    exc_info=True,
+                )
+                proc_was_alive = False
+        if proc_was_alive:
+            with contextlib.suppress(ValueError, OSError, RuntimeError):
+                proc.join(timeout=3.0)
+            need_kill = False
+            with contextlib.suppress(ValueError, OSError):
+                if proc.is_alive():
+                    need_kill = True
+                    proc.kill()
+            if need_kill:
+                with contextlib.suppress(ValueError, OSError, RuntimeError):
+                    proc.join(timeout=1.0)
+        else:
+            with contextlib.suppress(ValueError, OSError, RuntimeError):
+                proc.join(timeout=1.0)
+        try:
+            proc.close()
+            with self._lock:
+                self._closed_proc_ids.add(id(proc))
+        except ValueError:
+            logger.debug("Worker process handle already closed or still active")
+        except OSError:
+            logger.debug("OS error closing worker process handle", exc_info=True)
+
     def _spawn_sorting_process(self):
         """Spawn a process-isolated worker subprocess to execute the sorting routine."""
         with self._lock:
             if not self.is_running:
                 return
+            if self._spawn_in_progress or self._is_proc_alive_locked(
+                self._sorting_process
+            ):
+                self._rerun_pending = True
+                logger.info(
+                    "Background sorting worker process active; queueing subsequent run."
+                )
+                return
+            self._spawn_in_progress = True
             self._rerun_pending = False
-
             config_filepath = getattr(self.settings, "filepath", None)
+            base_dir = self.base_dir
 
+        proc: Any = None
+        mp_cancel_event: Any = None
+        stopped_during_spawn = False
+        committed = False
+        try:
             ctx = multiprocessing.get_context("spawn")
             mp_cancel_event = ctx.Event()
-            self._proc_cancel_event = mp_cancel_event
-
             proc = ctx.Process(
                 target=_run_sorting_process_entry,
-                args=(self.base_dir, config_filepath, mp_cancel_event),
+                args=(base_dir, config_filepath, mp_cancel_event),
                 daemon=False,
             )
-            self._sorting_process = proc
             proc.start()
 
-            monitor_thread = threading.Thread(
-                target=self._monitor_sorting_process, args=(proc,), daemon=True
-            )
-            monitor_thread.start()
+            with self._lock:
+                self._spawn_in_progress = False
+                committed = True
+                if not self.is_running:
+                    self._stopped_proc_ids.add(id(proc))
+                    stopped_during_spawn = True
+                else:
+                    self._proc_cancel_event = mp_cancel_event
+                    self._sorting_process = proc
+        finally:
+            if not committed:
+                with self._lock:
+                    self._spawn_in_progress = False
+
+        if stopped_during_spawn:
+            self._cleanup_stopped_process_unlocked(proc, mp_cancel_event)
+            return
+
+        monitor_thread = threading.Thread(
+            target=self._monitor_sorting_process, args=(proc,), daemon=True
+        )
+        monitor_thread.start()
 
     def _monitor_sorting_process(self, proc: Any):
         """Monitor the lifecycle of the worker subprocess and trigger queued runs upon completion."""
