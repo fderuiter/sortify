@@ -1,0 +1,23 @@
+rules:
+  - name: Route PDF Documents
+    filters:
+      - extension: pdf
+      - name:
+          contains: report
+    actions:
+      - move: Work/Reports
+
+  - name: Route Spreadsheets
+    filters:
+      - extension:
+          - csv
+          - xlsx
+    actions:
+      - move: Data/Spreadsheets
+
+  - name: Route Screenshots
+    filters:
+      - name:
+          startswith: Screenshot
+    actions:
+      - move: Media/Screenshots
