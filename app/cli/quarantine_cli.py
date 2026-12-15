@@ -566,12 +566,25 @@ def handle_quarantine_command(args: argparse.Namespace, settings: AppSettings) -
             preview_items: list[dict[str, Any]] = []
             preview_lines: list[str] = []
             if dry_run or disposition == "trash":
+                from app.core.db import Database
+
+                prefetched_records: dict[str, dict[str, Any]] | None = None
+                if (
+                    isinstance(db, Database)
+                    and getattr(db.get_quarantine_record, "__func__", None)
+                    is Database.get_quarantine_record
+                ):
+                    prefetched_records = db._get_quarantine_records_by_ids(job_ids)
+
                 for jid in job_ids:
-                    rec = (
-                        db.get_quarantine_record(jid)
-                        if hasattr(db, "get_quarantine_record")
-                        else None
-                    )
+                    if prefetched_records is not None:
+                        rec = prefetched_records.get(jid)
+                    else:
+                        rec = (
+                            db.get_quarantine_record(jid)
+                            if hasattr(db, "get_quarantine_record")
+                            else None
+                        )
                     if isinstance(rec, dict):
                         item_preview = {
                             "job_id": jid,

@@ -3901,6 +3901,148 @@ class Database:
 
         return self.worker.execute_write(_write)
 
+    @staticmethod
+    def _apply_quarantine_status_updates_on_conn(
+        conn: Any,
+        updates: Sequence[dict[str, Any]],
+    ) -> None:
+        """Apply one or more quarantine status transitions inside an active DB transaction."""
+        if not updates:
+            return
+
+        import time
+
+        from app.core.domain_contracts import validate_quarantine_transition
+        from app.core.exceptions import EntryNotFoundError
+
+        unique_job_ids = list(
+            dict.fromkeys(str(u["job_id"]) for u in updates if u.get("job_id"))
+        )
+        rows_by_id: dict[str, tuple[Any, ...]] = {}
+        for idx in range(0, len(unique_job_ids), _SQLITE_IN_CHUNK_SIZE):
+            chunk = unique_job_ids[idx : idx + _SQLITE_IN_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            fetched = conn.execute(
+                f"""
+                SELECT job_id, status, audit_log, policy_action, file_hash,
+                       base_dir, base_dir_norm, approved_file_hash
+                FROM quarantine_records
+                WHERE job_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+            for row in fetched:
+                rows_by_id[str(row[0])] = row[1:]
+
+        default_now = time.time()
+        for update in updates:
+            job_id = str(update["job_id"])
+            status = str(update["status"])
+            policy_action = update.get("policy_action")
+            error_message = update.get("error_message")
+            audit_entry = update.get("audit_entry")
+            now = update.get("now")
+            if now is None:
+                now = default_now
+
+            row = rows_by_id.get(job_id)
+            if not row:
+                raise EntryNotFoundError(
+                    f"Quarantine record not found for job ID '{job_id}'"
+                )
+
+            current_status = row[0]
+            validate_quarantine_transition(current_status, status, job_id=job_id)
+
+            current_log: list[Any] = []
+            if row[1]:
+                try:
+                    parsed_log = json.loads(row[1])
+                    if isinstance(parsed_log, list):
+                        current_log = parsed_log
+                except (ValueError, TypeError):
+                    current_log = []
+
+            existing_action = row[2]
+            existing_file_hash = row[3]
+            existing_base_dir = row[4]
+            existing_base_dir_norm = row[5]
+            existing_approved_hash = row[6]
+            act_to_save = (
+                policy_action if policy_action is not None else existing_action
+            )
+
+            if audit_entry:
+                if isinstance(audit_entry, dict):
+                    entry = dict(audit_entry)
+                    if "timestamp" not in entry:
+                        entry["timestamp"] = now
+                    if "previous_status" not in entry and current_status:
+                        entry["previous_status"] = current_status
+                    if "status" not in entry:
+                        entry["status"] = status
+                    current_log.append(entry)
+                else:
+                    current_log.append(
+                        {
+                            "timestamp": now,
+                            "status": status,
+                            "previous_status": current_status,
+                            "details": str(audit_entry),
+                        }
+                    )
+            else:
+                current_log.append(
+                    {
+                        "timestamp": now,
+                        "status": status,
+                        "previous_status": current_status,
+                        "details": f"Transitioned quarantine state from {current_status} to {status}",
+                    }
+                )
+
+            next_base_dir_norm = (
+                existing_base_dir_norm
+                if existing_base_dir_norm is not None
+                else _normalize_quarantine_base_dir(existing_base_dir)
+            )
+            next_approved_hash = _resolve_approved_file_hash(
+                status,
+                act_to_save,
+                existing_file_hash,
+                current_log,
+                existing_approved_hash,
+            )
+            serialized_log = json.dumps(current_log)
+
+            conn.execute(
+                """
+                UPDATE quarantine_records
+                SET status = ?, policy_action = ?, audit_log = ?, updated_at = ?,
+                    error_message = ?, base_dir_norm = ?, approved_file_hash = ?
+                WHERE job_id = ?
+                """,
+                (
+                    status,
+                    act_to_save,
+                    serialized_log,
+                    now,
+                    error_message,
+                    next_base_dir_norm,
+                    next_approved_hash,
+                    job_id,
+                ),
+            )
+            rows_by_id[job_id] = (
+                status,
+                serialized_log,
+                act_to_save,
+                existing_file_hash,
+                existing_base_dir,
+                next_base_dir_norm,
+                next_approved_hash,
+            )
+
     def update_quarantine_status(
         self,
         job_id: str,
@@ -3910,110 +4052,25 @@ class Database:
         audit_entry: dict | str | None = None,
     ):
         """Atomically transition quarantine job state and append structured audit record."""
-        import json
         import time
-
-        from app.core.domain_contracts import validate_quarantine_transition
-        from app.core.exceptions import EntryNotFoundError
 
         now = time.time()
 
         def _write():
             conn = get_db_connection(self.db_path)
             with conn:
-                cursor = conn.execute(
-                    """
-                    SELECT status, audit_log, policy_action, file_hash,
-                           base_dir, base_dir_norm, approved_file_hash
-                    FROM quarantine_records
-                    WHERE job_id = ?
-                    """,
-                    (job_id,),
-                )
-                row = cursor.fetchone()
-                if not row:
-                    raise EntryNotFoundError(
-                        f"Quarantine record not found for job ID '{job_id}'"
-                    )
-
-                current_status = row[0]
-                validate_quarantine_transition(current_status, status, job_id=job_id)
-
-                current_log = []
-                if row[1]:
-                    try:
-                        current_log = json.loads(row[1])
-                    except Exception:
-                        current_log = []
-
-                existing_action = row[2]
-                existing_file_hash = row[3]
-                existing_base_dir = row[4]
-                existing_base_dir_norm = row[5]
-                existing_approved_hash = row[6]
-                act_to_save = (
-                    policy_action if policy_action is not None else existing_action
-                )
-
-                if audit_entry:
-                    if isinstance(audit_entry, dict):
-                        entry = dict(audit_entry)
-                        if "timestamp" not in entry:
-                            entry["timestamp"] = now
-                        if "previous_status" not in entry and current_status:
-                            entry["previous_status"] = current_status
-                        if "status" not in entry:
-                            entry["status"] = status
-                        current_log.append(entry)
-                    else:
-                        current_log.append(
-                            {
-                                "timestamp": now,
-                                "status": status,
-                                "previous_status": current_status,
-                                "details": str(audit_entry),
-                            }
-                        )
-                else:
-                    current_log.append(
+                self._apply_quarantine_status_updates_on_conn(
+                    conn,
+                    [
                         {
-                            "timestamp": now,
+                            "job_id": job_id,
                             "status": status,
-                            "previous_status": current_status,
-                            "details": f"Transitioned quarantine state from {current_status} to {status}",
+                            "policy_action": policy_action,
+                            "error_message": error_message,
+                            "audit_entry": audit_entry,
+                            "now": now,
                         }
-                    )
-
-                next_base_dir_norm = (
-                    existing_base_dir_norm
-                    if existing_base_dir_norm is not None
-                    else _normalize_quarantine_base_dir(existing_base_dir)
-                )
-                next_approved_hash = _resolve_approved_file_hash(
-                    status,
-                    act_to_save,
-                    existing_file_hash,
-                    current_log,
-                    existing_approved_hash,
-                )
-
-                conn.execute(
-                    """
-                    UPDATE quarantine_records
-                    SET status = ?, policy_action = ?, audit_log = ?, updated_at = ?,
-                        error_message = ?, base_dir_norm = ?, approved_file_hash = ?
-                    WHERE job_id = ?
-                    """,
-                    (
-                        status,
-                        act_to_save,
-                        json.dumps(current_log),
-                        now,
-                        error_message,
-                        next_base_dir_norm,
-                        next_approved_hash,
-                        job_id,
-                    ),
+                    ],
                 )
 
         return self.worker.execute_write(_write)
@@ -4116,6 +4173,34 @@ class Database:
                 "updated_at": row[9],
                 "error_message": row[10],
             }
+
+    def _get_quarantine_records_by_ids(
+        self, job_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Retrieve multiple quarantine staging records in chunked ``IN (...)`` queries."""
+        unique_ids = [jid for jid in dict.fromkeys(job_ids) if jid]
+        if not unique_ids:
+            return {}
+
+        records: dict[str, dict[str, Any]] = {}
+        conn = get_db_connection(self.db_path)
+        with conn:
+            for idx in range(0, len(unique_ids), _SQLITE_IN_CHUNK_SIZE):
+                chunk = unique_ids[idx : idx + _SQLITE_IN_CHUNK_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT job_id, base_dir, original_filepath, staged_filepath, file_hash,
+                           status, policy_action, audit_log, created_at, updated_at, error_message
+                    FROM quarantine_records
+                    WHERE job_id IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    rec = self._row_to_quarantine_record(row)
+                    records[str(rec["job_id"])] = rec
+        return records
 
     @staticmethod
     def _row_to_quarantine_record(row: tuple[Any, ...]) -> dict[str, Any]:
