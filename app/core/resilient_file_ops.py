@@ -168,12 +168,53 @@ def _is_cross_device_error(err: OSError) -> bool:
     return err.errno == errno.EXDEV or getattr(err, "winerror", None) == 17
 
 
-def _hash_file(path: str) -> str:
+_PREFIX_HASH_BYTES = 65536
+
+
+class _HashingCancelledError(Exception):
+    """Internal signal raised when a file hash operation is cancelled mid-stream."""
+
+
+def _hash_file(
+    path: str,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> str:
+    if cancel_check is not None and cancel_check():
+        raise _HashingCancelledError("Hashing cancelled")
     digest = hashlib.sha256()
     with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1024 * 1024), b""):
+        total_bytes = (
+            os.fstat(fh.fileno()).st_size if progress_callback is not None else 0
+        )
+        bytes_read = 0
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise _HashingCancelledError("Hashing cancelled")
+            block = fh.read(1024 * 1024)
+            if not block:
+                break
             digest.update(block)
+            if progress_callback is not None:
+                bytes_read += len(block)
+                progress_callback(bytes_read, total_bytes)
     return digest.hexdigest()
+
+
+def _hash_file_prefix(
+    path: str,
+    prefix_bytes: int = _PREFIX_HASH_BYTES,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
+    if cancel_check is not None and cancel_check():
+        raise _HashingCancelledError("Hashing cancelled")
+    with open(path, "rb") as fh:
+        chunk = fh.read(prefix_bytes)
+    if cancel_check is not None and cancel_check():
+        raise _HashingCancelledError("Hashing cancelled")
+    return hashlib.sha256(chunk).hexdigest()
 
 
 def _fsync_path(path: str) -> None:
@@ -961,12 +1002,21 @@ def resilient_file_hash(
     return hashlib.sha256().hexdigest()
 
 
-def same_file_content(path_a: str, path_b: str) -> bool:
+def same_file_content(
+    path_a: str,
+    path_b: str,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+    precomputed_raw_hashes: dict[str, str] | None = None,
+) -> bool:
     """Return True only when both paths are one file or regular files with identical bytes.
 
     Compares raw bytes, not the metadata-insensitive digest ``get_file_hash`` uses,
-    and returns False whenever either file cannot be read.
+    and returns False whenever either file cannot be read or when cancelled.
     """
+    if cancel_check is not None and cancel_check():
+        return False
     try:
         if os.path.samefile(path_a, path_b):
             return True
@@ -977,10 +1027,63 @@ def same_file_content(path_a: str, path_b: str) -> bool:
     if not (os.path.isfile(path_a) and os.path.isfile(path_b)):
         return False
     try:
-        if os.path.getsize(path_a) != os.path.getsize(path_b):
+        size_a = os.path.getsize(path_a)
+        if size_a != os.path.getsize(path_b):
             return False
-        return _hash_file(path_a) == _hash_file(path_b)
-    except OSError:
+
+        norm_a = (
+            os.path.normpath(os.path.abspath(os.fspath(path_a)))
+            if precomputed_raw_hashes is not None
+            else ""
+        )
+        norm_b = (
+            os.path.normpath(os.path.abspath(os.fspath(path_b)))
+            if precomputed_raw_hashes is not None
+            else ""
+        )
+        digest_a = (
+            precomputed_raw_hashes.get(norm_a)
+            if precomputed_raw_hashes is not None
+            else None
+        )
+        digest_b = (
+            precomputed_raw_hashes.get(norm_b)
+            if precomputed_raw_hashes is not None
+            else None
+        )
+
+        if digest_a is not None and digest_b is not None:
+            return digest_a == digest_b
+
+        if (
+            size_a > _PREFIX_HASH_BYTES
+            and digest_a is None
+            and digest_b is None
+            and _hash_file_prefix(path_a, cancel_check=cancel_check)
+            != _hash_file_prefix(path_b, cancel_check=cancel_check)
+        ):
+            return False
+
+        if digest_a is None:
+            digest_a = _hash_file(
+                path_a,
+                cancel_check=cancel_check,
+                progress_callback=progress_callback,
+            )
+            if precomputed_raw_hashes is not None:
+                precomputed_raw_hashes[norm_a] = digest_a
+
+        if digest_b is None:
+            digest_b = _hash_file(
+                path_b,
+                cancel_check=cancel_check,
+                progress_callback=progress_callback,
+            )
+            if precomputed_raw_hashes is not None:
+                precomputed_raw_hashes[norm_b] = digest_b
+
+        return digest_a == digest_b
+    except (OSError, _HashingCancelledError):
         return False
 
 
@@ -1000,7 +1103,13 @@ DETECT_ORIGINAL_BY_MODES: tuple[str, ...] = (
 )
 
 
-def raw_file_hash(filepath: str | os.PathLike, algorithm: str = "sha256") -> str:
+def raw_file_hash(
+    filepath: str | os.PathLike,
+    algorithm: str = "sha256",
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> str:
     """Compute a raw byte digest without stripping Office or media metadata headers.
 
     Parameters
@@ -1009,6 +1118,10 @@ def raw_file_hash(filepath: str | os.PathLike, algorithm: str = "sha256") -> str
         Path to the regular file to hash.
     algorithm : str, optional
         Hash algorithm name, by default ``"sha256"``.
+    cancel_check : Callable[[], bool] | None, optional
+        Optional callback returning True to abort hashing early.
+    progress_callback : Callable[[int, int], None] | None, optional
+        Optional callback receiving ``(bytes_read, total_bytes)`` per chunk.
 
     Returns
     -------
@@ -1016,11 +1129,29 @@ def raw_file_hash(filepath: str | os.PathLike, algorithm: str = "sha256") -> str
         Hexadecimal digest of the exact file bytes.
     """
     if algorithm.lower() == "sha256":
-        return _hash_file(os.fspath(filepath))
+        return _hash_file(
+            os.fspath(filepath),
+            cancel_check=cancel_check,
+            progress_callback=progress_callback,
+        )
+    if cancel_check is not None and cancel_check():
+        raise _HashingCancelledError("Hashing cancelled")
     hasher = hashlib.new(algorithm)
     with open(os.fspath(filepath), "rb") as f:
-        while chunk := f.read(65536):
+        total_bytes = (
+            os.fstat(f.fileno()).st_size if progress_callback is not None else 0
+        )
+        bytes_read = 0
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise _HashingCancelledError("Hashing cancelled")
+            chunk = f.read(65536)
+            if not chunk:
+                break
             hasher.update(chunk)
+            if progress_callback is not None:
+                bytes_read += len(chunk)
+                progress_callback(bytes_read, total_bytes)
     return hasher.hexdigest()
 
 
@@ -1120,6 +1251,9 @@ def group_byte_identical_files(
     file_paths: Sequence[str],
     detect_original_by: str = "first_seen",
     precomputed_raw_hashes: Mapping[str, str] | None = None,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[..., Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Group regular files with identical raw bytes using size pre-filtering and byte verification.
 
@@ -1133,8 +1267,13 @@ def group_byte_identical_files(
     precomputed_raw_hashes : Mapping[str, str] | None, optional
         Optional mapping of file paths to precomputed raw-byte SHA-256 digests.
         Callers must only include full raw-byte digests (never tag-stripped
-        media/document digests). Byte-for-byte verification via
-        :func:`same_file_content` still runs for every hash-matched cluster.
+        media/document digests). When a mutable ``dict`` is supplied, newly
+        computed raw SHA-256 digests are recorded back into it for reuse.
+    cancel_check : Callable[[], bool] | None, optional
+        Optional callback returning True to abort grouping early.
+    progress_callback : Callable[..., Any] | None, optional
+        Optional callback invoked with ``(processed_count, total_candidates)`` as
+        same-size candidate files are evaluated.
 
     Returns
     -------
@@ -1149,7 +1288,13 @@ def group_byte_identical_files(
             f"Expected one of: {', '.join(DETECT_ORIGINAL_BY_MODES)}."
         )
 
+    if cancel_check is not None and cancel_check():
+        return []
+
     norm_precomputed: dict[str, str] = {}
+    mutable_precomputed = (
+        precomputed_raw_hashes if isinstance(precomputed_raw_hashes, dict) else None
+    )
     if precomputed_raw_hashes:
         for raw_key, raw_digest in precomputed_raw_hashes.items():
             if raw_key and raw_digest:
@@ -1162,6 +1307,8 @@ def group_byte_identical_files(
     seen_fallback_paths: set[str] = set()
 
     for raw_path in file_paths:
+        if cancel_check is not None and cancel_check():
+            return []
         if not raw_path:
             continue
         path = os.path.abspath(os.fspath(raw_path))
@@ -1184,32 +1331,94 @@ def group_byte_identical_files(
             seen_fallback_paths.add(norm_path)
         size_buckets.setdefault(st.st_size, []).append(path)
 
+    total_candidates = sum(
+        len(paths) for paths in size_buckets.values() if len(paths) >= 2
+    )
+    processed_candidates = 0
+
+    def _report_progress() -> None:
+        if progress_callback is not None and total_candidates > 0:
+            progress_callback(processed_candidates, total_candidates)
+
     clusters: list[dict[str, Any]] = []
     for byte_size, same_size_paths in size_buckets.items():
         if len(same_size_paths) < 2:
             continue
+        if cancel_check is not None and cancel_check():
+            return []
+
+        all_precomputed = bool(norm_precomputed) and all(
+            os.path.normpath(path) in norm_precomputed for path in same_size_paths
+        )
+
+        if byte_size > _PREFIX_HASH_BYTES and not all_precomputed:
+            prefix_buckets: dict[str, list[str]] = {}
+            for path in same_size_paths:
+                if cancel_check is not None and cancel_check():
+                    return []
+                try:
+                    prefix_digest = _hash_file_prefix(path, cancel_check=cancel_check)
+                except _HashingCancelledError:
+                    return []
+                except OSError:
+                    processed_candidates += 1
+                    _report_progress()
+                    continue
+                prefix_buckets.setdefault(prefix_digest, []).append(path)
+
+            full_hash_groups: list[list[str]] = []
+            for p_paths in prefix_buckets.values():
+                if len(p_paths) < 2:
+                    processed_candidates += len(p_paths)
+                    _report_progress()
+                else:
+                    full_hash_groups.append(p_paths)
+        else:
+            full_hash_groups = [same_size_paths]
 
         digest_buckets: dict[str, list[str]] = {}
-        for path in same_size_paths:
-            digest = (
-                norm_precomputed.get(os.path.normpath(path))
-                if norm_precomputed
-                else None
-            )
-            if not digest:
-                try:
-                    digest = raw_file_hash(path)
-                except OSError:
-                    continue
-            digest_buckets.setdefault(digest, []).append(path)
+        for sub_paths in full_hash_groups:
+            for path in sub_paths:
+                if cancel_check is not None and cancel_check():
+                    return []
+                norm_path = os.path.normpath(path)
+                digest = norm_precomputed.get(norm_path)
+                if not digest:
+                    try:
+                        digest = raw_file_hash(path, cancel_check=cancel_check)
+                    except _HashingCancelledError:
+                        return []
+                    except OSError:
+                        processed_candidates += 1
+                        _report_progress()
+                        continue
+                    norm_precomputed[norm_path] = digest
+                    if mutable_precomputed is not None:
+                        mutable_precomputed[norm_path] = digest
+                digest_buckets.setdefault(digest, []).append(path)
+                processed_candidates += 1
+                _report_progress()
 
         for digest, candidate_paths in digest_buckets.items():
             if len(candidate_paths) < 2:
                 continue
+            if cancel_check is not None and cancel_check():
+                return []
             primary, rest = select_original_from_cluster(
                 candidate_paths, mode=norm_mode
             )
-            verified_rest = [cand for cand in rest if same_file_content(primary, cand)]
+            verified_rest = [
+                cand
+                for cand in rest
+                if same_file_content(
+                    primary,
+                    cand,
+                    cancel_check=cancel_check,
+                    precomputed_raw_hashes=norm_precomputed,
+                )
+            ]
+            if cancel_check is not None and cancel_check():
+                return []
             if not verified_rest:
                 continue
             clusters.append(
