@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pydantic import BaseModel
@@ -616,23 +616,35 @@ class VerificationEngine:
         plan: Any,
         detect_original_by: str = "first_seen",
         include_resolved: bool = False,
+        *,
+        cancel_check: Callable[[], bool] | None = None,
+        progress_callback: Callable[..., Any] | None = None,
+        precomputed_raw_hashes: dict[str, str] | None = None,
     ) -> list[dict]:
         """Detect byte-identical duplicate file clusters across active plan items."""
         from app.core.resilient_file_ops import (
+            _call_same_file_content,
             group_byte_identical_files,
-            same_file_content,
         )
+
+        if cancel_check is not None and cancel_check():
+            return []
 
         entries = VerificationEngine.get_move_entries(base_dir, plan)
         if not entries:
             return []
 
+        raw_hash_cache: dict[str, str] = (
+            precomputed_raw_hashes if precomputed_raw_hashes is not None else {}
+        )
         base_dir_abs = os.path.abspath(base_dir) if base_dir else ""
         src_to_entry: dict[str, dict[str, Any]] = {}
         ordered_sources: list[str] = []
         moving_sources: set[str] = set()
 
         for entry in entries:
+            if cancel_check is not None and cancel_check():
+                return []
             abs_src = entry["source_path"]
             moving_sources.add(abs_src)
             if abs_src not in src_to_entry:
@@ -643,6 +655,8 @@ class VerificationEngine:
         stationary_candidates: list[str] = []
         seen_stationary: set[str] = set()
         for entry in entries:
+            if cancel_check is not None and cancel_check():
+                return []
             planned_dst = entry["planned_dest_path"]
             if (
                 planned_dst not in moving_sources
@@ -654,17 +668,29 @@ class VerificationEngine:
                     if not (
                         os.path.exists(entry["source_path"])
                         and os.path.samefile(planned_dst, entry["source_path"])
-                    ) and same_file_content(planned_dst, entry["source_path"]):
+                    ) and _call_same_file_content(
+                        planned_dst,
+                        entry["source_path"],
+                        cancel_check=cancel_check,
+                        precomputed_raw_hashes=raw_hash_cache,
+                    ):
                         stationary_candidates.append(planned_dst)
                         seen_stationary.add(planned_dst)
                 except OSError:
                     continue
 
+        if cancel_check is not None and cancel_check():
+            return []
+
         candidate_paths = [*stationary_candidates, *ordered_sources]
         clusters = group_byte_identical_files(
-            candidate_paths, detect_original_by=detect_original_by
+            candidate_paths,
+            detect_original_by=detect_original_by,
+            precomputed_raw_hashes=raw_hash_cache,
+            cancel_check=cancel_check,
+            progress_callback=progress_callback,
         )
-        if not clusters:
+        if not clusters or (cancel_check is not None and cancel_check()):
             return []
 
         groups: list[dict[str, Any]] = []
@@ -773,9 +799,15 @@ class VerificationEngine:
         *,
         include_resolved: bool = False,
         conflict_policy: str = "rename",
+        cancel_check: Callable[[], bool] | None = None,
+        progress_callback: Callable[..., Any] | None = None,
+        precomputed_raw_hashes: dict[str, str] | None = None,
     ) -> list[dict]:
         """Detect destination target collisions among distinct files."""
-        from app.core.resilient_file_ops import same_file_content
+        from app.core.resilient_file_ops import _call_same_file_content
+
+        if cancel_check is not None and cancel_check():
+            return []
 
         raw_policy = str(conflict_policy or "rename").strip().lower()
         default_action = (
@@ -786,11 +818,16 @@ class VerificationEngine:
         if not entries:
             return []
 
+        raw_hash_cache: dict[str, str] = (
+            precomputed_raw_hashes if precomputed_raw_hashes is not None else {}
+        )
         base_dir_abs = os.path.abspath(base_dir) if base_dir else ""
         dest_to_entries: dict[str, list[dict[str, Any]]] = {}
         moving_sources = {entry["source_path"] for entry in entries}
 
         for entry in entries:
+            if cancel_check is not None and cancel_check():
+                return []
             content = entry["content"]
             if (
                 _get_val(content, "duplicate_action")
@@ -810,8 +847,15 @@ class VerificationEngine:
 
         groups: list[dict[str, Any]] = []
         group_counter = 1
+        total_dests = len(dest_to_entries)
 
-        for dst_path, dst_entries in dest_to_entries.items():
+        for dest_idx, (dst_path, dst_entries) in enumerate(
+            dest_to_entries.items(), start=1
+        ):
+            if cancel_check is not None and cancel_check():
+                return []
+            if progress_callback is not None and total_dests > 0:
+                progress_callback(dest_idx, total_dests)
             existing_on_disk = (
                 os.path.lexists(dst_path)
                 and not os.path.isdir(dst_path)
@@ -853,11 +897,20 @@ class VerificationEngine:
                 and len(comparison_paths) >= 2
                 and any_unresolved_dup
                 and all(
-                    same_file_content(comparison_paths[0], p)
+                    _call_same_file_content(
+                        comparison_paths[0],
+                        p,
+                        cancel_check=cancel_check,
+                        precomputed_raw_hashes=raw_hash_cache,
+                    )
                     for p in comparison_paths[1:]
                 )
             ):
+                if cancel_check is not None and cancel_check():
+                    return []
                 continue
+            if cancel_check is not None and cancel_check():
+                return []
 
             def _collision_entry_sort_key(
                 indexed_entry: tuple[int, dict[str, Any]],

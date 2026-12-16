@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "aef11a49c3f5be9d464c1d32d15e0843f09c7636f1bdad552855eb1ab3e66efa"
+    "checksum": "0f92e2b7dcfca2b9b5047f080807e28dd3f414e1ad37e9f596520241145ff6ac"
   },
   "classes": [],
   "functions": [
@@ -84,6 +84,16 @@
           "annotation": "Mapping[str, str] | None",
           "default": "None",
           "name": "precomputed_raw_hashes"
+        },
+        {
+          "annotation": "Callable[[], bool] | None",
+          "default": "None",
+          "name": "cancel_check"
+        },
+        {
+          "annotation": "Callable[..., Any] | None",
+          "default": "None",
+          "name": "progress_callback"
         }
       ],
       "returns": "list[dict[str, Any]]"
@@ -115,6 +125,16 @@
           "annotation": "str",
           "default": "'sha256'",
           "name": "algorithm"
+        },
+        {
+          "annotation": "Callable[[], bool] | None",
+          "default": "None",
+          "name": "cancel_check"
+        },
+        {
+          "annotation": "Callable[[int, int], None] | None",
+          "default": "None",
+          "name": "progress_callback"
         }
       ],
       "returns": "str"
@@ -210,6 +230,21 @@
           "annotation": "str",
           "default": null,
           "name": "path_b"
+        },
+        {
+          "annotation": "Callable[[], bool] | None",
+          "default": "None",
+          "name": "cancel_check"
+        },
+        {
+          "annotation": "Callable[[int, int], None] | None",
+          "default": "None",
+          "name": "progress_callback"
+        },
+        {
+          "annotation": "dict[str, str] | None",
+          "default": "None",
+          "name": "precomputed_raw_hashes"
         }
       ],
       "returns": "bool"
