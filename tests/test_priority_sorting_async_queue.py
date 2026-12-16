@@ -40,6 +40,7 @@ class DummySettings:
         self.MAX_WORKERS = 2
         self.RECONCILIATION_INTERVAL = 10.0
         self.IGNORED_EXTENSIONS = [".tmp"]
+        self.AI_CONSENT_GRANTED = False
 
     def load(self):
         pass
