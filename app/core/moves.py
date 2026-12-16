@@ -14,7 +14,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Generator, Iterable, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
@@ -197,6 +197,7 @@ def _query_legacy_sidecar_rows(
     tx_cols: set[str],
     *,
     session_id: str | None = None,
+    session_ids: Sequence[str] | None = None,
     default_status: str = "'COMPLETED'",
     require_non_null_paths: bool = True,
     order_by: str = "rowid ASC",
@@ -224,6 +225,12 @@ def _query_legacy_sidecar_rows(
     if session_id is not None:
         where_clauses.append("session_id = ?")
         params.append(str(session_id))
+    elif session_ids is not None:
+        if not session_ids:
+            return []
+        placeholders = ",".join("?" for _ in session_ids)
+        where_clauses.append(f"session_id IN ({placeholders})")
+        params.extend(str(sid) for sid in session_ids)
     elif require_non_null_paths:
         where_clauses.append("session_id IS NOT NULL")
     if require_non_null_paths:
@@ -245,6 +252,7 @@ def _query_legacy_main_tx_rows(
     tx_cols: set[str],
     *,
     session_id: str | None = None,
+    session_ids: Sequence[str] | None = None,
     filter_file_item_type: bool = False,
     order_by: str,
 ) -> list[tuple[Any, ...]]:
@@ -253,6 +261,12 @@ def _query_legacy_main_tx_rows(
     if session_id is not None:
         where_clauses.insert(0, "session_id = ?")
         params.append(str(session_id))
+    elif session_ids is not None:
+        if not session_ids:
+            return []
+        placeholders = ",".join("?" for _ in session_ids)
+        where_clauses.insert(0, f"session_id IN ({placeholders})")
+        params.extend(str(sid) for sid in session_ids)
     else:
         where_clauses.insert(0, "session_id IS NOT NULL")
     if filter_file_item_type and "item_type" in tx_cols:
@@ -908,6 +922,187 @@ def _read_legacy_moves_for_session(conn: Any, session_id: str) -> list[Move]:
     return []
 
 
+def _table_has_rows(conn: Any, table: str) -> bool:
+    try:
+        return conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+    except DB_ERRORS:
+        return False
+
+
+def _path_matches_needle(src: Any, dst: Any, needle_norm: str) -> bool:
+    return (
+        needle_norm in (src or "").replace("\\", "/").lower()
+        or needle_norm in (dst or "").replace("\\", "/").lower()
+    )
+
+
+def _search_legacy_moves_batch(
+    conn: Any,
+    needle_norm: str,
+    *,
+    candidate_sids: Sequence[str] | None,
+    excluded_sids: set[str],
+    matches: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Batch-search legacy ``step_ledger`` and ``transaction_ledger`` rows without mutating ``conn``."""
+    if candidate_sids is not None and not candidate_sids:
+        return
+
+    step_found_sids: set[str] = set()
+    if _table_has_rows(conn, "step_ledger"):
+        with suppress(*DB_ERRORS):
+            step_cols = _table_columns(conn, "step_ledger")
+            if step_cols and "session_id" in step_cols and "target_path" in step_cols:
+                if candidate_sids is not None:
+                    step_sids = list(candidate_sids)
+                else:
+                    raw_sids = conn.execute(
+                        "SELECT DISTINCT session_id FROM step_ledger WHERE session_id IS NOT NULL"
+                    ).fetchall()
+                    step_sids = sorted(
+                        {
+                            str(r[0])
+                            for r in raw_sids
+                            if r[0] is not None
+                            and str(r[0])
+                            and str(r[0]) not in excluded_sids
+                        }
+                    )
+                if step_sids:
+                    src_expr = (
+                        "COALESCE(source_path, original_path)"
+                        if "original_path" in step_cols
+                        else "source_path"
+                    )
+                    hash_expr = "file_hash" if "file_hash" in step_cols else "NULL"
+                    ts_expr = "timestamp" if "timestamp" in step_cols else "NULL"
+                    order_col = "step_id" if "step_id" in step_cols else "rowid"
+                    seq_by_session: dict[str, int] = {}
+                    for chunk in _iter_chunks(step_sids):
+                        placeholders = ",".join("?" for _ in chunk)
+                        step_rows = conn.execute(
+                            f"SELECT session_id, {src_expr}, target_path, "
+                            f"{hash_expr}, {ts_expr} "
+                            f"FROM step_ledger WHERE session_id IN ({placeholders}) "
+                            f"AND {src_expr} IS NOT NULL AND target_path IS NOT NULL "
+                            f"ORDER BY session_id ASC, {order_col} ASC",
+                            chunk,
+                        ).fetchall()
+                        for raw_sid, src, dst, fhash, ts in step_rows:
+                            sid = str(raw_sid)
+                            step_found_sids.add(sid)
+                            seq = seq_by_session.get(sid, 0) + 1
+                            seq_by_session[sid] = seq
+                            src_str = str(src)
+                            dst_str = str(dst)
+                            if _path_matches_needle(src_str, dst_str, needle_norm):
+                                move = _legacy_move(
+                                    sid,
+                                    seq,
+                                    src_str,
+                                    dst_str,
+                                    fhash,
+                                    DONE,
+                                    None,
+                                    ts,
+                                    ts,
+                                )
+                                matches.setdefault(sid, []).append(
+                                    _move_to_detail_dict(move)
+                                )
+
+    remaining_sids = (
+        [sid for sid in candidate_sids if sid not in step_found_sids]
+        if candidate_sids is not None
+        else None
+    )
+    if remaining_sids is not None and not remaining_sids:
+        return
+
+    if not _table_has_rows(conn, "transaction_ledger"):
+        return
+
+    with suppress(*DB_ERRORS):
+        tx_cols = _table_columns(conn, "transaction_ledger")
+        if not tx_cols or "session_id" not in tx_cols or "source_path" not in tx_cols:
+            return
+        has_sidecar = "dest_path" in tx_cols
+        has_main_tx = "destination_path" in tx_cols
+        if not (has_sidecar or has_main_tx):
+            return
+
+        if remaining_sids is not None:
+            tx_sids = remaining_sids
+        else:
+            tx_excluded = excluded_sids | step_found_sids
+            raw_tx_sids = conn.execute(
+                "SELECT DISTINCT session_id FROM transaction_ledger WHERE session_id IS NOT NULL"
+            ).fetchall()
+            tx_sids = sorted(
+                {
+                    str(r[0])
+                    for r in raw_tx_sids
+                    if r[0] is not None and str(r[0]) and str(r[0]) not in tx_excluded
+                }
+            )
+        if not tx_sids:
+            return
+
+        tx_seq_by_session: dict[str, int] = {}
+        if has_sidecar:
+            for chunk in _iter_chunks(tx_sids):
+                rows = _query_legacy_sidecar_rows(
+                    conn,
+                    tx_cols,
+                    session_ids=chunk,
+                    order_by="session_id ASC, rowid ASC",
+                )
+                for (
+                    raw_sid,
+                    _r,
+                    bdir,
+                    src,
+                    dst,
+                    fhash,
+                    status_raw,
+                    c_at,
+                    u_at,
+                ) in rows:
+                    sid = str(raw_sid)
+                    seq = tx_seq_by_session.get(sid, 0) + 1
+                    tx_seq_by_session[sid] = seq
+                    src_str = _resolve_legacy_path(bdir, str(src))
+                    dst_str = _resolve_legacy_path(bdir, str(dst))
+                    if _path_matches_needle(src_str, dst_str, needle_norm):
+                        state, error = _map_legacy_status(
+                            status_raw, accept_intent_alias=True
+                        )
+                        move = _legacy_move(
+                            sid, seq, src_str, dst_str, fhash, state, error, c_at, u_at
+                        )
+                        matches.setdefault(sid, []).append(_move_to_detail_dict(move))
+        elif has_main_tx:
+            order_col = "step_number" if "step_number" in tx_cols else "rowid"
+            for chunk in _iter_chunks(tx_sids):
+                rows = _query_legacy_main_tx_rows(
+                    conn,
+                    tx_cols,
+                    session_ids=chunk,
+                    order_by=f"session_id ASC, {order_col} ASC, rowid ASC",
+                )
+                for raw_sid, bdir, src, dst, fhash, ts in rows:
+                    sid = str(raw_sid)
+                    seq = tx_seq_by_session.get(sid, 0) + 1
+                    tx_seq_by_session[sid] = seq
+                    src_str = _resolve_legacy_path(bdir, str(src))
+                    dst_str = _resolve_legacy_path(bdir, str(dst))
+                    if _path_matches_needle(src_str, dst_str, needle_norm):
+                        move = _legacy_move(
+                            sid, seq, src_str, dst_str, fhash, DONE, None, ts, ts
+                        )
+                        matches.setdefault(sid, []).append(_move_to_detail_dict(move))
+
+
 def _move_to_detail_dict(move: Move) -> dict[str, Any]:
     """Serialize a :class:`Move` row into a read-only UI/audit detail dictionary."""
     return {
@@ -978,6 +1173,9 @@ def search_moves_by_path(
     allowed_sids = (
         {str(sid) for sid in session_ids if sid} if session_ids is not None else None
     )
+    if allowed_sids is not None and not allowed_sids:
+        return {}
+
     try:
         conn = get_db_connection(db_path)
     except (*DB_ERRORS, OSError, RuntimeError, ValueError):
@@ -993,89 +1191,104 @@ def search_moves_by_path(
         except DB_ERRORS:
             snapshot_sids = set()
 
+    target_sids: list[str] | None = None
+    if allowed_sids is not None:
+        target_sids = sorted(allowed_sids - snapshot_sids)
+        if not target_sids:
+            return {}
+
     matches: dict[str, list[dict[str, Any]]] = {}
     moves_sids: set[str] = set()
+    is_ascii = needle_norm.isascii()
 
     try:
-        moves_sid_rows = conn.execute(
-            "SELECT DISTINCT session_id FROM moves WHERE session_id IS NOT NULL"
-        ).fetchall()
-        moves_sids = {str(r[0]) for r in moves_sid_rows if r[0] is not None}
-
-        if needle_norm.isascii():
-            cur_rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM moves "
-                "WHERE INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
-                "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0 "
-                "ORDER BY session_id ASC, seq ASC",
-                (needle_norm, needle_norm),
-            ).fetchall()
+        if target_sids is not None:
+            for chunk in _iter_chunks(target_sids):
+                placeholders = ",".join("?" for _ in chunk)
+                moves_sid_rows = conn.execute(
+                    f"SELECT DISTINCT session_id FROM moves WHERE session_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for (raw_sid,) in moves_sid_rows:
+                    if raw_sid is not None:
+                        moves_sids.add(str(raw_sid))
         else:
-            cur_rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM moves ORDER BY session_id ASC, seq ASC"
+            moves_sid_rows = conn.execute(
+                "SELECT DISTINCT session_id FROM moves WHERE session_id IS NOT NULL"
             ).fetchall()
+            moves_sids = {str(r[0]) for r in moves_sid_rows if r[0] is not None}
 
-        for row in cur_rows:
-            move = Move(*row)
-            sid = str(move.session_id)
-            if sid in snapshot_sids:
-                continue
-            if allowed_sids is not None and sid not in allowed_sids:
-                continue
-            if not needle_norm.isascii() and (
-                needle_norm not in (move.src or "").replace("\\", "/").lower()
-                and needle_norm not in (move.dst or "").replace("\\", "/").lower()
-            ):
-                continue
-            matches.setdefault(sid, []).append(_move_to_detail_dict(move))
+        if moves_sids:
+            row_batches: list[list[tuple[Any, ...]]] = []
+            if target_sids is not None:
+                sorted_moves_sids = sorted(moves_sids)
+                for chunk in _iter_chunks(sorted_moves_sids):
+                    placeholders = ",".join("?" for _ in chunk)
+                    if is_ascii:
+                        row_batches.append(
+                            conn.execute(
+                                f"SELECT {_COLUMNS} FROM moves "
+                                f"WHERE session_id IN ({placeholders}) "
+                                "AND (INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                                "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0) "
+                                "ORDER BY session_id ASC, seq ASC",
+                                (*chunk, needle_norm, needle_norm),
+                            ).fetchall()
+                        )
+                    else:
+                        row_batches.append(
+                            conn.execute(
+                                f"SELECT {_COLUMNS} FROM moves "
+                                f"WHERE session_id IN ({placeholders}) "
+                                "ORDER BY session_id ASC, seq ASC",
+                                chunk,
+                            ).fetchall()
+                        )
+            elif is_ascii:
+                row_batches.append(
+                    conn.execute(
+                        f"SELECT {_COLUMNS} FROM moves "
+                        "WHERE INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+                        "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0 "
+                        "ORDER BY session_id ASC, seq ASC",
+                        (needle_norm, needle_norm),
+                    ).fetchall()
+                )
+            else:
+                row_batches.append(
+                    conn.execute(
+                        f"SELECT {_COLUMNS} FROM moves ORDER BY session_id ASC, seq ASC"
+                    ).fetchall()
+                )
+
+            for cur_rows in row_batches:
+                for row in cur_rows:
+                    sid = str(row[0])
+                    if sid in snapshot_sids:
+                        continue
+                    if allowed_sids is not None and sid not in allowed_sids:
+                        continue
+                    if not is_ascii and not _path_matches_needle(
+                        row[2], row[3], needle_norm
+                    ):
+                        continue
+                    matches.setdefault(sid, []).append(_move_to_detail_dict(Move(*row)))
     except DB_ERRORS:
         moves_sids = set()
 
     # Read-only legacy fallback for sessions without canonical moves rows.
-    candidate_legacy_sids: list[str] = []
-    seen_candidates: set[str] = set()
-
-    def _add_candidate(raw_sid: Any) -> None:
-        if raw_sid is None:
-            return
-        sid_str = str(raw_sid)
-        if (
-            not sid_str
-            or sid_str in moves_sids
-            or sid_str in snapshot_sids
-            or sid_str in seen_candidates
-        ):
-            return
-        if allowed_sids is not None and sid_str not in allowed_sids:
-            return
-        seen_candidates.add(sid_str)
-        candidate_legacy_sids.append(sid_str)
-
-    if allowed_sids is not None:
-        for sid in allowed_sids:
-            _add_candidate(sid)
-    else:
-        for table_name in ("sessions", "step_ledger", "transaction_ledger"):
-            try:
-                trows = conn.execute(
-                    f"SELECT DISTINCT session_id FROM {table_name} WHERE session_id IS NOT NULL"
-                ).fetchall()
-                for (raw_sid,) in trows:
-                    _add_candidate(raw_sid)
-            except DB_ERRORS:
-                continue
-
-    for lsid in candidate_legacy_sids:
-        try:
-            legacy_moves = _read_legacy_moves_for_session(conn, lsid)
-        except DB_ERRORS:
-            continue
-        for lm in legacy_moves:
-            if (
-                needle_norm in (lm.src or "").replace("\\", "/").lower()
-                or needle_norm in (lm.dst or "").replace("\\", "/").lower()
-            ):
-                matches.setdefault(lsid, []).append(_move_to_detail_dict(lm))
+    candidate_legacy_sids: list[str] | None = (
+        [sid for sid in target_sids if sid not in moves_sids]
+        if target_sids is not None
+        else None
+    )
+    _search_legacy_moves_batch(
+        conn,
+        needle_norm,
+        candidate_sids=candidate_legacy_sids,
+        excluded_sids=moves_sids | snapshot_sids,
+        matches=matches,
+    )
 
     return matches
 
