@@ -623,8 +623,8 @@ class VerificationEngine:
     ) -> list[dict]:
         """Detect byte-identical duplicate file clusters across active plan items."""
         from app.core.resilient_file_ops import (
+            _call_same_file_content,
             group_byte_identical_files,
-            same_file_content,
         )
 
         if cancel_check is not None and cancel_check():
@@ -668,7 +668,7 @@ class VerificationEngine:
                     if not (
                         os.path.exists(entry["source_path"])
                         and os.path.samefile(planned_dst, entry["source_path"])
-                    ) and same_file_content(
+                    ) and _call_same_file_content(
                         planned_dst,
                         entry["source_path"],
                         cancel_check=cancel_check,
@@ -804,7 +804,7 @@ class VerificationEngine:
         precomputed_raw_hashes: dict[str, str] | None = None,
     ) -> list[dict]:
         """Detect destination target collisions among distinct files."""
-        from app.core.resilient_file_ops import same_file_content
+        from app.core.resilient_file_ops import _call_same_file_content
 
         if cancel_check is not None and cancel_check():
             return []
@@ -897,7 +897,7 @@ class VerificationEngine:
                 and len(comparison_paths) >= 2
                 and any_unresolved_dup
                 and all(
-                    same_file_content(
+                    _call_same_file_content(
                         comparison_paths[0],
                         p,
                         cancel_check=cancel_check,

@@ -182,6 +182,83 @@ def test_hashing_and_verifier_cancel_check_hooks(tmp_path: Path) -> None:
     )
 
 
+def test_legacy_spy_monkeypatches_for_same_file_content_and_raw_file_hash(
+    tmp_path: Path,
+) -> None:
+    """2-arg same_file_content and 1-arg raw_file_hash spies work without TypeError."""
+    from app.core import resilient_file_ops as rfo_mod
+
+    dest_dir = tmp_path / "Docs"
+    dest_dir.mkdir()
+    stationary = dest_dir / "item.txt"
+    src_a = tmp_path / "item_a.txt"
+    src_b = tmp_path / "item_b.txt"
+    payload = b"identical-legacy-spy-bytes"
+    stationary.write_bytes(payload)
+    src_a.write_bytes(payload)
+    src_b.write_bytes(payload)
+
+    plan = {
+        "Docs": {
+            "item_a.txt": {
+                "__type__": "file",
+                "filepath": str(src_a),
+                "source_path": str(src_a),
+                "target_filename": "item.txt",
+                "is_checked": True,
+            },
+            "item_b.txt": {
+                "__type__": "file",
+                "filepath": str(src_b),
+                "source_path": str(src_b),
+                "target_filename": "item.txt",
+                "is_checked": True,
+            },
+        }
+    }
+
+    orig_same = rfo_mod.same_file_content
+    orig_raw = rfo_mod.raw_file_hash
+    same_calls: list[tuple[str, str]] = []
+    raw_calls: list[str] = []
+
+    def legacy_same(a: str, b: str) -> bool:
+        same_calls.append((a, b))
+        return orig_same(a, b)
+
+    def legacy_raw(path: str) -> str:
+        raw_calls.append(path)
+        return orig_raw(path)
+
+    with (
+        mock.patch.object(rfo_mod, "same_file_content", side_effect=legacy_same),
+        mock.patch.object(rfo_mod, "raw_file_hash", side_effect=legacy_raw),
+    ):
+        clusters = group_byte_identical_files(
+            [str(src_a), str(src_b)],
+            cancel_check=lambda: False,
+        )
+        assert len(clusters) == 1
+        assert len(raw_calls) == 2
+        assert len(same_calls) == 1
+
+        same_calls.clear()
+        raw_calls.clear()
+        dup_groups = VerificationEngine.get_duplicate_groups(
+            str(tmp_path), plan, cancel_check=lambda: False
+        )
+        assert len(dup_groups) == 1
+        assert same_calls
+        assert raw_calls
+
+        same_calls.clear()
+        col_groups = VerificationEngine.get_collision_groups(
+            str(tmp_path), plan, cancel_check=lambda: False
+        )
+        assert col_groups == []
+        assert same_calls
+
+
 @pytest.mark.anyio
 async def test_preflight_worker_runs_off_ui_thread_and_supports_cancellation(
     tmp_path: Path,

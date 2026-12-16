@@ -227,9 +227,9 @@ def test_plan_duplicate_action_skip_reuses_raw_hashes_and_probes_ocr_once(
         raw_hash_calls.append(str(fp))
         return orig_raw_hash(fp, *args, **kwargs)
 
-    def spy_same(a: str, b: str, *args, **kwargs) -> bool:
+    def spy_same(a: str, b: str) -> bool:
         same_content_calls.append((a, b))
-        return orig_same(a, b, *args, **kwargs)
+        return orig_same(a, b)
 
     def spy_ocr(*args, **kwargs):
         nonlocal ocr_probe_calls

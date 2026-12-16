@@ -1087,6 +1087,37 @@ def same_file_content(
         return False
 
 
+_DEFAULT_SAME_FILE_CONTENT = same_file_content
+
+
+def _call_same_file_content(
+    path_a: str,
+    path_b: str,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    precomputed_raw_hashes: dict[str, str] | None = None,
+) -> bool:
+    """Invoke ``same_file_content`` with optional kwargs, falling back to 2-arg calls if monkeypatched."""
+    if same_file_content is _DEFAULT_SAME_FILE_CONTENT:
+        return same_file_content(
+            path_a,
+            path_b,
+            cancel_check=cancel_check,
+            precomputed_raw_hashes=precomputed_raw_hashes,
+        )
+    if cancel_check is None and precomputed_raw_hashes is None:
+        return same_file_content(path_a, path_b)
+    try:
+        return same_file_content(
+            path_a,
+            path_b,
+            cancel_check=cancel_check,
+            precomputed_raw_hashes=precomputed_raw_hashes,
+        )
+    except TypeError:
+        return same_file_content(path_a, path_b)
+
+
 MEDIA_TAG_SKIP_EXTENSIONS: frozenset[str] = frozenset(
     {".docx", ".xlsx", ".mp3", ".m4a"}
 )
@@ -1153,6 +1184,25 @@ def raw_file_hash(
                 bytes_read += len(chunk)
                 progress_callback(bytes_read, total_bytes)
     return hasher.hexdigest()
+
+
+_DEFAULT_RAW_FILE_HASH = raw_file_hash
+
+
+def _call_raw_file_hash(
+    path: str,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
+    """Invoke ``raw_file_hash`` forwarding ``cancel_check`` when set, with 1-arg fallback if monkeypatched."""
+    if cancel_check is None:
+        return raw_file_hash(path)
+    if raw_file_hash is _DEFAULT_RAW_FILE_HASH:
+        return raw_file_hash(path, cancel_check=cancel_check)
+    try:
+        return raw_file_hash(path, cancel_check=cancel_check)
+    except TypeError:
+        return raw_file_hash(path)
 
 
 def _file_created_timestamp(filepath: str) -> float:
@@ -1385,7 +1435,7 @@ def group_byte_identical_files(
                 digest = norm_precomputed.get(norm_path)
                 if not digest:
                     try:
-                        digest = raw_file_hash(path, cancel_check=cancel_check)
+                        digest = _call_raw_file_hash(path, cancel_check=cancel_check)
                     except _HashingCancelledError:
                         return []
                     except OSError:
@@ -1410,7 +1460,7 @@ def group_byte_identical_files(
             verified_rest = [
                 cand
                 for cand in rest
-                if same_file_content(
+                if _call_same_file_content(
                     primary,
                     cand,
                     cancel_check=cancel_check,
