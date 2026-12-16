@@ -203,7 +203,7 @@ def test_is_docs_input_path_and_has_docs_input_changes():
         "pyproject.toml",
         "uv.lock",
         ".github/workflows/docs.yml",
-        "./app/main.py",
+        "./smart_autosorter/main.py",
     ):
         assert is_docs_input_path(doc_path) is True, f"Expected True for {doc_path!r}"
 
