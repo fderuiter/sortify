@@ -714,3 +714,56 @@ class DaemonIPCClient:
                     logger.debug("Failed to close IPC client connection", exc_info=True)
 
         return await asyncio.wait_for(_communicate(), timeout=timeout)
+
+
+_DEFAULT_BATCH_IPC_CONCURRENCY = 16
+
+
+def _apply_prefetched_pid_info(
+    client: DaemonIPCClient,
+    pid_info: dict[str, Any] | None,
+) -> None:
+    """Attach prefetched PID metadata when complete (pid, socket_path, auth_token/token)."""
+    if not isinstance(pid_info, dict):
+        return
+    pid = pid_info.get("pid")
+    socket_path = pid_info.get("socket_path")
+    auth_token = pid_info.get("auth_token") or pid_info.get("token")
+    if pid and isinstance(socket_path, str) and socket_path and auth_token:
+        client._prefetched_pid_info = pid_info
+
+
+async def _send_batch_ipc_commands(
+    targets: list[tuple[str, dict[str, Any] | None]],
+    method: str,
+    *,
+    params: dict[str, Any] | None = None,
+    timeout: float | None = None,
+    max_concurrency: int = _DEFAULT_BATCH_IPC_CONCURRENCY,
+    return_exceptions: bool = False,
+) -> list[Any]:
+    """Dispatch one IPC command across multiple daemons concurrently in a single event loop."""
+    if not targets:
+        return []
+    semaphore = asyncio.Semaphore(max(1, int(max_concurrency)))
+
+    async def _send_one(
+        base_dir: str,
+        pid_info: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        async with semaphore:
+            client = DaemonIPCClient(base_dir)
+            _apply_prefetched_pid_info(client, pid_info)
+            kwargs: dict[str, Any] = {}
+            if params is not None:
+                kwargs["params"] = params
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+            return await client.send_command(method, **kwargs)
+
+    return list(
+        await asyncio.gather(
+            *(_send_one(base_dir, pid_info) for base_dir, pid_info in targets),
+            return_exceptions=return_exceptions,
+        )
+    )
