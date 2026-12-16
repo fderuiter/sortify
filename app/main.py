@@ -1182,7 +1182,7 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 plan,
                 dest_dir,
                 source_dir=str(target_path),
-                create_dest_dir=not dry_run,
+                create_dest_dir=False,
             )
             session.base_dir = dest_abs
 
@@ -1226,6 +1226,52 @@ def handle_sort_command(args: argparse.Namespace, settings: AppSettings):
                 "plan": serializable_plan,
             }
         else:
+            from app.cli.confirmation import require_confirmation
+            from app.core.plan_format import count_plan_actions
+
+            action_counts = count_plan_actions(serializable_plan)
+            planned_actions = (
+                action_counts["moved"]
+                + action_counts["staged"]
+                + action_counts["trashed"]
+            )
+            if planned_actions > 0:
+                summary_parts: list[str] = []
+                if action_counts["moved"] > 0:
+                    summary_parts.append(f"{action_counts['moved']} move(s)")
+                if action_counts["staged"] > 0:
+                    summary_parts.append(f"{action_counts['staged']} staged")
+                if action_counts["trashed"] > 0:
+                    summary_parts.append(f"{action_counts['trashed']} trashed")
+                summary_text = ", ".join(summary_parts)
+                require_confirmation(
+                    f"Sort {planned_actions} file(s) in '{target_path}' ({summary_text})? [y/N]: ",
+                    args=args,
+                    settings=settings,
+                    confirmed=bool(getattr(args, "yes", False)),
+                    is_json=json_output,
+                    non_interactive_message=(
+                        f"Sorting {planned_actions} file(s) in '{target_path}' "
+                        "requires confirmation in non-interactive mode."
+                    ),
+                    hint="Re-run with --yes (-y) to confirm, or --dry-run to preview planned moves.",
+                    cancel_message="Sort operation cancelled.",
+                    preview_lines=[
+                        f"Target directory: {target_path}",
+                        f"Destination directory: {effective_base_dir}",
+                        f"Planned actions ({planned_actions}): {summary_text}",
+                    ],
+                    quiet=bool(getattr(args, "quiet", False)),
+                    extra={
+                        "target_directory": str(target_path),
+                        "destination_directory": effective_base_dir,
+                        "planned_count": planned_actions,
+                    },
+                )
+
+            if dest_dir and dest_abs:
+                Path(dest_abs).mkdir(parents=True, exist_ok=True)
+
             _maybe_export_simulation_report(
                 args,
                 plan,
@@ -3090,10 +3136,12 @@ def build_parser(prog: str | None = "smart-autosorter") -> argparse.ArgumentPars
         default=None,
         help="Destination directory for sorted files",
     )
-    parser_sort.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Perform dry run analysis without executing physical moves",
+    from app.cli.confirmation import add_confirmation_args
+
+    add_confirmation_args(
+        parser_sort,
+        yes_help="Confirm sorting and moving files without prompting",
+        dry_run_help="Perform dry run analysis without executing physical moves",
     )
     parser_sort.add_argument(
         "--flush-trash",

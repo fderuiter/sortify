@@ -2068,6 +2068,57 @@ class MoveLedger(LifecycleTelemetryMixin):
             params.extend([status_filter, f"{status_filter}:%"])
         return self._count_where(" AND ".join(clauses), tuple(params))
 
+    def _build_purge_filter_where(
+        self,
+        *,
+        session_id: str | None = None,
+        include_completed: bool = False,
+        include_failed: bool = False,
+        include_aborted: bool = False,
+    ) -> tuple[str, tuple[Any, ...]]:
+        """Build a composable SQL WHERE clause for multi-status purge queries."""
+        status_clauses: list[str] = []
+        params: list[Any] = []
+        if include_completed:
+            status_clauses.append("state IN ('done', 'verified', 'exported_to_trash')")
+        if include_failed:
+            status_clauses.append("state = 'failed'")
+        elif include_aborted:
+            status_clauses.append("(state = 'failed' AND (error = ? OR error LIKE ?))")
+            params.extend(["ABORTED", "ABORTED:%"])
+
+        if status_clauses:
+            where_sql = (
+                f"({' OR '.join(status_clauses)})"
+                if len(status_clauses) > 1
+                else status_clauses[0]
+            )
+            if session_id is not None:
+                where_sql = f"{where_sql} AND session_id = ?"
+                params.append(str(session_id))
+            return where_sql, tuple(params)
+
+        if session_id is not None:
+            return "session_id = ?", (str(session_id),)
+        return "state IN ('done', 'verified', 'exported_to_trash', 'failed')", ()
+
+    def count_purge_by_filters(
+        self,
+        *,
+        session_id: str | None = None,
+        include_completed: bool = False,
+        include_failed: bool = False,
+        include_aborted: bool = False,
+    ) -> int:
+        """Count move records matching the union of requested purge status filters."""
+        where_sql, params = self._build_purge_filter_where(
+            session_id=session_id,
+            include_completed=include_completed,
+            include_failed=include_failed,
+            include_aborted=include_aborted,
+        )
+        return self._count_where(where_sql, params)
+
     def count_purge_all(self) -> int:
         """Count all completed and failed move records that an unfiltered purge would delete."""
         return self._count_where(
@@ -2080,6 +2131,23 @@ class MoveLedger(LifecycleTelemetryMixin):
             f"SELECT COUNT(*) FROM moves WHERE {where_sql}", params
         ).fetchone()
         return int(row[0]) if row else 0
+
+    def purge_by_filters(
+        self,
+        *,
+        session_id: str | None = None,
+        include_completed: bool = False,
+        include_failed: bool = False,
+        include_aborted: bool = False,
+    ) -> int:
+        """Delete move records matching the union of requested purge status filters."""
+        where_sql, params = self._build_purge_filter_where(
+            session_id=session_id,
+            include_completed=include_completed,
+            include_failed=include_failed,
+            include_aborted=include_aborted,
+        )
+        return self._writer.execute_write(self._delete_where, where_sql, params)
 
     def purge_session(self, session_id: str) -> int:
         """Delete all move records for ``session_id``."""

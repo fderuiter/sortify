@@ -83,7 +83,7 @@ def test_repeat_sort_and_scan_are_idempotent_at_depth_0_and_5(
     (ws / "archive1.zip").write_bytes(b"PK\x03\x04dummyzip")
 
     # 1. Initial sort moves both files and records one completed session.
-    code1, _out1, err1 = run_cli(["sort", str(ws)])
+    code1, _out1, err1 = run_cli(["sort", str(ws), "--yes"])
     assert code1 == 0, err1
     assert (ws / "Invoices" / "invoice_q1.txt").exists()
     assert (ws / "Archives" / "archive1.zip").exists()
@@ -136,7 +136,7 @@ def test_preserve_hierarchy_repeat_cli_sort_does_not_nest_archives(
     (ws / "archive1.zip").write_bytes(b"PK\x03\x04zipbytes")
     (ws / "invoice_jan.txt").write_text("January 2025 consulting invoice")
 
-    code1, _out1, err1 = run_cli(["sort", str(ws)])
+    code1, _out1, err1 = run_cli(["sort", str(ws), "--yes"])
     assert code1 == 0, err1
     assert (ws / "Archives" / "archive1.zip").exists()
     assert (ws / "Finance" / "2025" / "invoice_jan.txt").exists()
@@ -290,7 +290,7 @@ def test_sort_then_zero_move_sort_then_undo_latest_restores_first_sort(
     (ws1 / "invoice_a.txt").write_text("First sort invoice A")
     (ws1 / "invoice_b.txt").write_text("First sort invoice B")
 
-    code1, _out1, err1 = run_cli(["sort", str(ws1)])
+    code1, _out1, err1 = run_cli(["sort", str(ws1), "--yes"])
     assert code1 == 0, err1
     assert (ws1 / "Invoices" / "invoice_a.txt").exists()
     assert (ws1 / "Invoices" / "invoice_b.txt").exists()
@@ -306,7 +306,7 @@ def test_sort_then_zero_move_sort_then_undo_latest_restores_first_sort(
     (ws2 / "invoice_dup.txt").write_text("Source copy")
     (ws2 / "Invoices" / "invoice_dup.txt").write_text("Existing destination copy")
 
-    code3, out3, err3 = run_cli(["sort", str(ws2)])
+    code3, out3, err3 = run_cli(["sort", str(ws2), "--yes"])
     assert code3 == 0, err3
     assert "Nothing to sort" in err3
     assert "To undo this sort" not in err3
@@ -350,7 +350,7 @@ def test_sort_undo_sort_clears_verified_target_and_avoids_unnamed_safe(
     (ws / "bundle.zip").write_bytes(b"PK\x03\x04archive")
 
     # 1. First sort
-    code1, _out1, err1 = run_cli(["sort", str(ws)])
+    code1, _out1, err1 = run_cli(["sort", str(ws), "--yes"])
     assert code1 == 0, err1
     assert (ws / Path(rule_target) / "invoice_001.txt").exists()
     assert (ws / "Archives" / "bundle.zip").exists()
@@ -382,7 +382,7 @@ def test_sort_undo_sort_clears_verified_target_and_avoids_unnamed_safe(
         max_depth=5,
         keyword_rules={"invoice": next_target},
     )
-    code2, _out2, err2 = run_cli(["sort", str(ws)])
+    code2, _out2, err2 = run_cli(["sort", str(ws), "--yes"])
     assert code2 == 0, err2
     assert (ws / Path(next_target) / "invoice_001.txt").exists()
     assert (ws / "Archives" / "bundle.zip").exists()
@@ -469,7 +469,7 @@ def test_preexisting_blank_targets_zero_step_sessions_and_reconciliation_safety(
         keyword_rules={"invoice": "Invoices"},
     )
 
-    code_sort, _out_sort, err_sort = run_cli(["sort", str(ws)])
+    code_sort, _out_sort, err_sort = run_cli(["sort", str(ws), "--yes"])
     assert code_sort == 0, err_sort
     assert not (ws / "Unnamed_safe").exists()
     assert (ws / "Invoices" / "invoice_legacy.txt").exists()

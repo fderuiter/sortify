@@ -24,6 +24,10 @@ This document is automatically generated. Do not edit manually.
 
 ::: app.cli.diagnostics_cli
 
+## `app.cli.dry_run`
+
+::: app.cli.dry_run
+
 ## `app.cli.error_emitter`
 
 ::: app.cli.error_emitter

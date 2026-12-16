@@ -673,6 +673,7 @@ def test_cli_scan_and_sort_duplicates_flags(tmp_path: Path):
             "--detect-original-by",
             "name",
             "--flush-trash",
+            "--yes",
             "--json",
             "--decline-ai-consent",
         ]

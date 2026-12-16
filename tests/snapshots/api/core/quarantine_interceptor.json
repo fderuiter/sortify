@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e213e9873049d8930cdb8ab49212427ccd611a7e74ec9dbb7ce8ecd386e95d5c"
+    "checksum": "22ab65e58da3a7a61427c5f7836c3f0971ea9be9af474f6d2a9865fc5b3f226d"
   },
   "classes": [
     {
@@ -79,6 +79,29 @@
               "annotation": "Callable[[str], Any] | None",
               "default": "None",
               "name": "trash_fn"
+            }
+          ],
+          "returns": "list[dict[str, Any]]"
+        },
+        {
+          "async": false,
+          "decorators": [],
+          "name": "preview_dismiss_quarantine_batch",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "list[str]",
+              "default": null,
+              "name": "job_ids"
+            },
+            {
+              "annotation": "str",
+              "default": "'restore'",
+              "name": "disposition"
             }
           ],
           "returns": "list[dict[str, Any]]"
