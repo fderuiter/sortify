@@ -599,7 +599,16 @@ def _resolve_rules_target_settings(
             scope_key = normalize_folder_scope_key(str(raw_folder).strip())
         except ValueError as err:
             emit_cli_error(f"Error: {err}", json_mode=json_mode, exit_code=2)
-        target_view = root_settings.for_folder(scope_key, fallback_to_global=False)
+        rules_cmd = getattr(args, "rules_command", None)
+        local_only = bool(getattr(args, "local_only", False))
+        use_global_fallback = (
+            (not local_only)
+            if rules_cmd in ("list", "enable", "disable", "remove", "add")
+            else False
+        )
+        target_view = root_settings.for_folder(
+            scope_key, fallback_to_global=use_global_fallback
+        )
         return root_settings, target_view, scope_key
 
     return root_settings, root_settings, None
@@ -713,16 +722,22 @@ def _handle_rules_test(
     resolved_target = target_path.resolve()
 
     if resolved_target.is_file():
+        from app.core.rule_scopes import resolve_closest_folder_scope
+
+        effective_folder = scope_key or resolve_closest_folder_scope(
+            root_settings, resolved_target
+        )
+        effective_scope_label = effective_folder or "global"
         exp = explain_file_routing(
             str(resolved_target),
             root_settings,
-            folder=scope_key,
+            folder=effective_folder,
             abs_file_path=str(resolved_target),
         )
         exp_dict = exp.to_dict()
         payload: dict[str, Any] = {
             "status": "ok",
-            "scope": scope_label,
+            "scope": effective_scope_label,
             "is_directory": False,
             "all_matches": all_matches,
             **exp_dict,
@@ -734,7 +749,7 @@ def _handle_rules_test(
         else:
             _print_human_test_report(
                 [exp],
-                scope_label=scope_label,
+                scope_label=effective_scope_label,
                 is_directory=False,
                 all_matches=all_matches,
                 quiet=quiet,

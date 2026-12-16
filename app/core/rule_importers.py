@@ -1955,6 +1955,11 @@ class ImportResult:
                 setattr(settings, "DISABLED_EXTENSION_CATEGORIES", existing_dis_ext)
 
         if self.folder_rule_scopes:
+            from app.core.rule_scopes import (
+                FOLDER_SCOPE_TOMBSTONE_KEYS,
+                _policy_tombstone_key,
+            )
+
             root_target = getattr(settings, "root_settings", settings)
             raw_existing_scopes = getattr(root_target, "FOLDER_RULE_SCOPES", {}) or {}
             merged_scopes: dict[str, dict[str, Any]] = (
@@ -1990,6 +1995,19 @@ class ImportResult:
                     copy.deepcopy(dict(p))
                     for p in (dest_scope.get("POLICIES", []) or [])
                 ]
+                s_tombstones: dict[str, set[str]] = {}
+                for t_key in FOLDER_SCOPE_TOMBSTONE_KEYS:
+                    existing_t = set(
+                        str(x)
+                        for x in (dest_scope.get(t_key, []) or [])
+                        if isinstance(x, str) and x.strip()
+                    )
+                    incoming_t = set(
+                        str(x)
+                        for x in (scope_payload.get(t_key, []) or [])
+                        if isinstance(x, str) and x.strip()
+                    )
+                    s_tombstones[t_key] = existing_t | incoming_t
 
                 for k, v in (scope_payload.get("KEYWORD_RULES", {}) or {}).items():
                     if stage_disabled:
@@ -2085,6 +2103,19 @@ class ImportResult:
                         ):
                             s_pols[existing_idx]["enabled"] = True
 
+                s_tombstones["DELETED_KEYWORD_RULES"].difference_update(
+                    s_kw.keys() | s_dis_kw.keys()
+                )
+                s_tombstones["DELETED_LEARNED_RULES"].difference_update(
+                    s_learned.keys() | s_dis_learned.keys()
+                )
+                s_tombstones["DELETED_EXTENSION_CATEGORIES"].difference_update(
+                    s_ext.keys() | s_dis_ext.keys()
+                )
+                s_tombstones["DELETED_POLICIES"].difference_update(
+                    _policy_tombstone_key(p) for p in s_pols
+                )
+
                 rebuilt_scope: dict[str, Any] = {}
                 if s_kw:
                     rebuilt_scope["KEYWORD_RULES"] = s_kw
@@ -2100,6 +2131,9 @@ class ImportResult:
                     rebuilt_scope["DISABLED_EXTENSION_CATEGORIES"] = s_dis_ext
                 if s_pols:
                     rebuilt_scope["POLICIES"] = s_pols
+                for t_key in FOLDER_SCOPE_TOMBSTONE_KEYS:
+                    if s_tombstones[t_key]:
+                        rebuilt_scope[t_key] = sorted(s_tombstones[t_key])
                 if rebuilt_scope:
                     merged_scopes[norm_scope_dir] = rebuilt_scope
 
@@ -5684,6 +5718,27 @@ class SortifyRuleImporter(BaseRuleImporter):
                 )
                 if s_pol:
                     scope_out["POLICIES"] = s_pol
+                from app.core.rule_scopes import FOLDER_SCOPE_TOMBSTONE_KEYS
+
+                for t_key in FOLDER_SCOPE_TOMBSTONE_KEYS:
+                    raw_tombs = raw_scope.get(t_key)
+                    if raw_tombs is None:
+                        continue
+                    if not isinstance(raw_tombs, list):
+                        result.warnings.append(
+                            f"Folder scope '{norm_folder}' {t_key} skipped: expected list of strings."
+                        )
+                        continue
+                    valid_tombs: list[str] = []
+                    for t_item in raw_tombs:
+                        if isinstance(t_item, str) and t_item.strip():
+                            valid_tombs.append(t_item)
+                        else:
+                            result.warnings.append(
+                                f"Folder scope '{norm_folder}' {t_key} ignored invalid entry: {t_item!r}"
+                            )
+                    if valid_tombs:
+                        scope_out[t_key] = sorted(set(valid_tombs))
                 if scope_out:
                     result.folder_rule_scopes[norm_folder] = scope_out
 

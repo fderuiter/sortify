@@ -43,7 +43,13 @@ from app.core.rule_scopes import (
     FOLDER_SCOPE_RULE_KEYS as FOLDER_SCOPE_RULE_KEYS,
 )
 from app.core.rule_scopes import (
+    FOLDER_SCOPE_TOMBSTONE_KEYS as FOLDER_SCOPE_TOMBSTONE_KEYS,
+)
+from app.core.rule_scopes import (
     ScopedSettingsView as ScopedSettingsView,
+)
+from app.core.rule_scopes import (
+    _normalize_tombstone_list,
 )
 from app.core.rule_scopes import (
     normalize_folder_scope_key as normalize_folder_scope_key,
@@ -703,8 +709,10 @@ class Settings(BaseSettings):
         description=(
             "Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries "
             "containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, "
-            "DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, and "
-            "POLICIES entries, all validated against relative target path and policy constraints."
+            "DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, "
+            "POLICIES, DELETED_KEYWORD_RULES, DELETED_LEARNED_RULES, DELETED_EXTENSION_CATEGORIES, "
+            "and DELETED_POLICIES entries, all validated against relative target path, policy, and "
+            "suppression tombstone constraints."
         ),
     )
     POLICIES: list[PolicyRule] = Field(
@@ -1455,6 +1463,19 @@ class Settings(BaseSettings):
                     validated_entry["POLICIES"] = cls.validate_policies(existing_pols)
                 else:
                     validated_entry["POLICIES"] = validated_pols
+
+            for tombstone_key in FOLDER_SCOPE_TOMBSTONE_KEYS:
+                if tombstone_key in raw_scope:
+                    validated_tombs = _normalize_tombstone_list(
+                        raw_scope[tombstone_key]
+                    )
+                    if tombstone_key in validated_entry:
+                        merged_tombs = sorted(
+                            set(validated_entry[tombstone_key]) | set(validated_tombs)
+                        )
+                        validated_entry[tombstone_key] = merged_tombs
+                    elif validated_tombs:
+                        validated_entry[tombstone_key] = validated_tombs
 
             normalized_scopes[norm_folder] = validated_entry
 

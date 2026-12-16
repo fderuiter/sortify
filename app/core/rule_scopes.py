@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import ntpath
 import os
 import re
@@ -10,6 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from app.core.policy_engine import canonicalize_condition_node
+
+FOLDER_SCOPE_TOMBSTONE_KEYS: tuple[str, ...] = (
+    "DELETED_KEYWORD_RULES",
+    "DELETED_LEARNED_RULES",
+    "DELETED_EXTENSION_CATEGORIES",
+    "DELETED_POLICIES",
+)
 
 FOLDER_SCOPE_RULE_KEYS: tuple[str, ...] = (
     "KEYWORD_RULES",
@@ -19,7 +27,41 @@ FOLDER_SCOPE_RULE_KEYS: tuple[str, ...] = (
     "EXTENSION_CATEGORIES",
     "DISABLED_EXTENSION_CATEGORIES",
     "POLICIES",
+    *FOLDER_SCOPE_TOMBSTONE_KEYS,
 )
+
+_PAIRED_RULE_TABLES: dict[str, tuple[str, str, str]] = {
+    "KEYWORD_RULES": (
+        "KEYWORD_RULES",
+        "DISABLED_KEYWORD_RULES",
+        "DELETED_KEYWORD_RULES",
+    ),
+    "DISABLED_KEYWORD_RULES": (
+        "KEYWORD_RULES",
+        "DISABLED_KEYWORD_RULES",
+        "DELETED_KEYWORD_RULES",
+    ),
+    "LEARNED_RULES": (
+        "LEARNED_RULES",
+        "DISABLED_LEARNED_RULES",
+        "DELETED_LEARNED_RULES",
+    ),
+    "DISABLED_LEARNED_RULES": (
+        "LEARNED_RULES",
+        "DISABLED_LEARNED_RULES",
+        "DELETED_LEARNED_RULES",
+    ),
+    "EXTENSION_CATEGORIES": (
+        "EXTENSION_CATEGORIES",
+        "DISABLED_EXTENSION_CATEGORIES",
+        "DELETED_EXTENSION_CATEGORIES",
+    ),
+    "DISABLED_EXTENSION_CATEGORIES": (
+        "EXTENSION_CATEGORIES",
+        "DISABLED_EXTENSION_CATEGORIES",
+        "DELETED_EXTENSION_CATEGORIES",
+    ),
+}
 
 _WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 
@@ -267,6 +309,95 @@ def _policy_identity_key(pol: Any) -> tuple[Any, ...]:
     return ("single", p_type, p_act, p_mode, p_neg, p_regex, p_case, expr_sig)
 
 
+def _policy_tombstone_key(pol: Any) -> str:
+    """Serialize ``_policy_identity_key(pol)`` into a deterministic JSON string tombstone."""
+    return json.dumps(_policy_identity_key(pol), separators=(",", ":"))
+
+
+def _normalize_tombstone_list(raw_items: Any) -> list[str]:
+    """Validate and deduplicate a list of non-empty tombstone string keys."""
+    if not isinstance(raw_items, (list, tuple, set)):
+        raise ValueError("Folder scope tombstone entries must be a list of strings.")
+    cleaned: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                "Folder scope tombstone entries must be non-empty strings."
+            )
+        cleaned.add(item)
+    return sorted(cleaned)
+
+
+def resolve_closest_folder_scope(
+    settings: Any,
+    path: str | os.PathLike[str],
+) -> str | None:
+    """Find the deepest (closest) matching key in ``FOLDER_RULE_SCOPES`` for ``path``.
+
+    Accepts either a file path or a directory path. Returns the canonicalized
+    matching scope key from ``FOLDER_RULE_SCOPES``, or ``None`` if no scope
+    contains ``path``.
+    """
+    if settings is None or path is None:
+        return None
+    root = getattr(settings, "root_settings", settings)
+    raw_scopes = getattr(root, "FOLDER_RULE_SCOPES", None)
+    if not isinstance(raw_scopes, dict) or not raw_scopes:
+        return None
+
+    try:
+        raw_path = os.fspath(path).strip()
+    except TypeError:
+        return None
+    if not raw_path:
+        return None
+
+    expanded = os.path.expanduser(raw_path)
+    abs_path = os.path.abspath(expanded)
+    target_dir = os.path.dirname(abs_path) if os.path.isfile(abs_path) else abs_path
+    try:
+        norm_target = normalize_folder_scope_key(target_dir)
+    except ValueError:
+        return None
+
+    best_scope: str | None = None
+    best_len = -1
+    for raw_key, scope_val in raw_scopes.items():
+        if not isinstance(scope_val, dict):
+            continue
+        try:
+            norm_scope = normalize_folder_scope_key(str(raw_key))
+        except ValueError:
+            continue
+        if norm_target == norm_scope:
+            is_match = True
+        else:
+            try:
+                is_match = os.path.commonpath([norm_target, norm_scope]) == norm_scope
+            except ValueError:
+                is_match = False
+        if is_match and len(norm_scope) > best_len:
+            best_scope = norm_scope
+            best_len = len(norm_scope)
+    return best_scope
+
+
+def classify_rule_origin(
+    settings: Any,
+    kind: str,
+    *,
+    key: str | None = None,
+    policy: Any | None = None,
+) -> str:
+    """Classify a rule's origin in ``settings`` as ``'global'``, ``'folder'``, or ``'override'``.
+
+    Returns ``'global'`` when ``settings`` is not a :class:`ScopedSettingsView`.
+    """
+    if not isinstance(settings, ScopedSettingsView):
+        return "global"
+    return settings.get_rule_origin(kind, key=key, policy=policy)
+
+
 class ScopedSettingsView:
     """Folder-scoped view over an :class:`AppSettings` (or ``Settings``) object.
 
@@ -283,6 +414,7 @@ class ScopedSettingsView:
             "_folder_path",
             "_scope_key",
             "_fallback_to_global",
+            "_read_tables",
         }
     )
 
@@ -299,6 +431,7 @@ class ScopedSettingsView:
         object.__setattr__(self, "_folder_path", raw_path)
         object.__setattr__(self, "_scope_key", normalize_folder_scope_key(raw_path))
         object.__setattr__(self, "_fallback_to_global", bool(fallback_to_global))
+        object.__setattr__(self, "_read_tables", set())
 
     @property
     def root_settings(self) -> Any:
@@ -365,6 +498,57 @@ class ScopedSettingsView:
                 continue
         return {}
 
+    def get_rule_origin(
+        self,
+        kind: str,
+        *,
+        key: str | None = None,
+        policy: Any | None = None,
+    ) -> str:
+        """Return ``'global'``, ``'folder'``, or ``'override'`` for a rule in this scope."""
+        scope_entry = self._get_raw_scope_entry()
+        kind_low = str(kind or "").strip().lower()
+
+        if kind_low == "policy":
+            if policy is None:
+                return "global"
+            pol_id = _policy_identity_key(policy)
+            in_local = any(
+                _policy_identity_key(p) == pol_id
+                for p in (scope_entry.get("POLICIES", []) or [])
+                if isinstance(p, dict)
+            )
+            in_global = any(
+                _policy_identity_key(p) == pol_id
+                for p in (getattr(self._root_settings, "POLICIES", []) or [])
+            )
+            if in_local and in_global:
+                return "override"
+            if in_local:
+                return "folder"
+            return "global"
+
+        table_pairs = {
+            "keyword": ("KEYWORD_RULES", "DISABLED_KEYWORD_RULES"),
+            "learned": ("LEARNED_RULES", "DISABLED_LEARNED_RULES"),
+            "extension": ("EXTENSION_CATEGORIES", "DISABLED_EXTENSION_CATEGORIES"),
+        }
+        pair = table_pairs.get(kind_low)
+        if pair is None or key is None:
+            return "global"
+        act_key, dis_key = pair
+        in_local = key in (scope_entry.get(act_key, {}) or {}) or key in (
+            scope_entry.get(dis_key, {}) or {}
+        )
+        in_global = key in (getattr(self._root_settings, act_key, {}) or {}) or key in (
+            getattr(self._root_settings, dis_key, {}) or {}
+        )
+        if in_local and in_global:
+            return "override"
+        if in_local:
+            return "folder"
+        return "global"
+
     def _merge_active_disabled_table(
         self,
         scope_entry: dict[str, Any],
@@ -372,12 +556,17 @@ class ScopedSettingsView:
         name: str,
         active_key: str,
         disabled_key: str,
+        tombstone_key: str,
     ) -> dict[str, Any]:
-        """Merge global and folder-scoped active/disabled rule tables for a paired key."""
+        """Merge global and folder-scoped active/disabled rule tables, honoring tombstones."""
         g_act = dict(getattr(self._root_settings, active_key, {}) or {})
         g_dis = dict(getattr(self._root_settings, disabled_key, {}) or {})
         s_act = dict(scope_entry.get(active_key, {}) or {})
         s_dis = dict(scope_entry.get(disabled_key, {}) or {})
+        tombstones = set(scope_entry.get(tombstone_key, []) or [])
+        for t_key in tombstones:
+            g_act.pop(t_key, None)
+            g_dis.pop(t_key, None)
         if name == active_key:
             for k in s_dis:
                 g_act.pop(k, None)
@@ -389,7 +578,11 @@ class ScopedSettingsView:
         return g_dis
 
     def _read_scoped_rule_table(self, name: str) -> Any:
+        self._read_tables.add(name)
         scope_entry = self._get_raw_scope_entry()
+        if name in FOLDER_SCOPE_TOMBSTONE_KEYS:
+            return list(scope_entry.get(name, []) or [])
+
         if not self._fallback_to_global:
             if name == "POLICIES":
                 return [
@@ -397,31 +590,18 @@ class ScopedSettingsView:
                 ]
             return copy.deepcopy(dict(scope_entry.get(name, {}) or {}))
 
-        if name in ("KEYWORD_RULES", "DISABLED_KEYWORD_RULES"):
-            return self._merge_active_disabled_table(
+        if name in _PAIRED_RULE_TABLES:
+            active_key, disabled_key, tombstone_key = _PAIRED_RULE_TABLES[name]
+            merged = self._merge_active_disabled_table(
                 scope_entry,
                 name=name,
-                active_key="KEYWORD_RULES",
-                disabled_key="DISABLED_KEYWORD_RULES",
+                active_key=active_key,
+                disabled_key=disabled_key,
+                tombstone_key=tombstone_key,
             )
-
-        if name in ("LEARNED_RULES", "DISABLED_LEARNED_RULES"):
-            return self._merge_active_disabled_table(
-                scope_entry,
-                name=name,
-                active_key="LEARNED_RULES",
-                disabled_key="DISABLED_LEARNED_RULES",
-            )
-
-        if name in ("EXTENSION_CATEGORIES", "DISABLED_EXTENSION_CATEGORIES"):
-            return copy.deepcopy(
-                self._merge_active_disabled_table(
-                    scope_entry,
-                    name=name,
-                    active_key="EXTENSION_CATEGORIES",
-                    disabled_key="DISABLED_EXTENSION_CATEGORIES",
-                )
-            )
+            if active_key == "EXTENSION_CATEGORIES":
+                return copy.deepcopy(merged)
+            return merged
 
         # POLICIES
         g_pols = [
@@ -429,11 +609,13 @@ class ScopedSettingsView:
             for p in (getattr(self._root_settings, "POLICIES", []) or [])
         ]
         s_pols = [_policy_to_dict(p) for p in (scope_entry.get("POLICIES", []) or [])]
-        if not s_pols:
-            return g_pols
+        pol_tombstones = set(scope_entry.get("DELETED_POLICIES", []) or [])
         scoped_identities = {_policy_identity_key(p) for p in s_pols}
         merged_pols = [
-            p for p in g_pols if _policy_identity_key(p) not in scoped_identities
+            p
+            for p in g_pols
+            if _policy_identity_key(p) not in scoped_identities
+            and _policy_tombstone_key(p) not in pol_tombstones
         ]
         merged_pols.extend(s_pols)
         return merged_pols
@@ -452,10 +634,21 @@ class ScopedSettingsView:
 
         curr_scope = dict(all_scopes.get(self._scope_key, {}) or {})
 
-        if name == "POLICIES":
+        if name in FOLDER_SCOPE_TOMBSTONE_KEYS:
+            cleaned_tombs = _normalize_tombstone_list(value)
+            if cleaned_tombs:
+                curr_scope[name] = cleaned_tombs
+            else:
+                curr_scope.pop(name, None)
+        elif name == "POLICIES":
             if not isinstance(value, list):
                 raise ValueError("POLICIES must be a list.")
             incoming_pols = [_policy_to_dict(p) for p in value]
+            pol_tombstones = set(curr_scope.get("DELETED_POLICIES", []) or [])
+            incoming_tomb_keys = {_policy_tombstone_key(p) for p in incoming_pols}
+            # Re-adding a previously suppressed policy clears its tombstone
+            pol_tombstones.difference_update(incoming_tomb_keys)
+
             if self._fallback_to_global:
                 g_pols = [
                     _policy_to_dict(p)
@@ -466,6 +659,13 @@ class ScopedSettingsView:
                     for p in (curr_scope.get("POLICIES", []) or [])
                 }
                 g_by_id = {_policy_identity_key(p): p for p in g_pols}
+                g_tomb_keys = {_policy_tombstone_key(p) for p in g_pols}
+                # Any global policy absent from a read-modify-write list becomes tombstoned
+                if name in self._read_tables:
+                    for g_tk in g_tomb_keys:
+                        if g_tk not in incoming_tomb_keys:
+                            pol_tombstones.add(g_tk)
+
                 filtered_pols = [
                     p
                     for p in incoming_pols
@@ -481,12 +681,55 @@ class ScopedSettingsView:
                     curr_scope["POLICIES"] = incoming_pols
                 else:
                     curr_scope.pop("POLICIES", None)
+
+            if pol_tombstones:
+                curr_scope["DELETED_POLICIES"] = sorted(pol_tombstones)
+            else:
+                curr_scope.pop("DELETED_POLICIES", None)
         else:
             if not isinstance(value, dict):
                 raise ValueError(f"{name} must be a dictionary.")
             incoming_map = copy.deepcopy(dict(value))
+            active_key, disabled_key, tombstone_key = _PAIRED_RULE_TABLES[name]
+            other_name = disabled_key if name == active_key else active_key
+            tombstones = set(curr_scope.get(tombstone_key, []) or [])
+
+            # Re-adding or re-enabling any key clears its tombstone
+            tombstones.difference_update(incoming_map.keys())
+
             if self._fallback_to_global:
-                global_map = dict(getattr(self._root_settings, name, {}) or {})
+                prev_effective_map = self._merge_active_disabled_table(
+                    curr_scope,
+                    name=name,
+                    active_key=active_key,
+                    disabled_key=disabled_key,
+                    tombstone_key=tombstone_key,
+                )
+                global_act = dict(getattr(self._root_settings, active_key, {}) or {})
+                global_dis = dict(getattr(self._root_settings, disabled_key, {}) or {})
+                global_all_keys = set(global_act.keys()) | set(global_dis.keys())
+                global_map = global_act if name == active_key else global_dis
+
+                # Moving a key into this table clears any stale local entry in the counterpart table
+                local_other = dict(curr_scope.get(other_name, {}) or {})
+                for k in incoming_map:
+                    local_other.pop(k, None)
+                if local_other:
+                    curr_scope[other_name] = local_other
+                else:
+                    curr_scope.pop(other_name, None)
+
+                # Record tombstones for inherited global keys removed during a read-modify-write
+                # and not present in the local counterpart table
+                if name in self._read_tables:
+                    for k in prev_effective_map:
+                        if (
+                            k not in incoming_map
+                            and k in global_all_keys
+                            and k not in local_other
+                        ):
+                            tombstones.add(k)
+
                 prev_scoped_map = dict(curr_scope.get(name, {}) or {})
                 filtered_map = {
                     k: v
@@ -502,6 +745,11 @@ class ScopedSettingsView:
                     curr_scope[name] = incoming_map
                 else:
                     curr_scope.pop(name, None)
+
+            if tombstones:
+                curr_scope[tombstone_key] = sorted(tombstones)
+            else:
+                curr_scope.pop(tombstone_key, None)
 
         if curr_scope:
             all_scopes[self._scope_key] = curr_scope

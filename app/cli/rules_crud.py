@@ -135,6 +135,12 @@ def register_crud_subparsers(
         default="all",
         help="Filter rules by state (all, active, disabled)",
     )
+    p_list.add_argument(
+        "--local-only",
+        action="store_true",
+        default=False,
+        help="Inspect only raw folder-local overrides when --folder is specified (exclude inherited global rules)",
+    )
 
     p_add = rules_subparsers.add_parser(
         "add",
@@ -283,6 +289,12 @@ def register_crud_subparsers(
         default="all",
         help="Restrict removal to a specific rule kind (default: all)",
     )
+    p_remove.add_argument(
+        "--local-only",
+        action="store_true",
+        default=False,
+        help="Restrict --folder removal to folder-local overrides only",
+    )
     add_confirmation_args(
         p_remove,
         yes_help="Confirm removing matching rules without prompting",
@@ -325,6 +337,12 @@ def register_crud_subparsers(
         default="all",
         help="Restrict enable operation to a specific rule kind (default: all)",
     )
+    p_enable.add_argument(
+        "--local-only",
+        action="store_true",
+        default=False,
+        help="Restrict --folder enable operation to folder-local overrides only",
+    )
 
     p_disable = rules_subparsers.add_parser(
         "disable",
@@ -362,6 +380,12 @@ def register_crud_subparsers(
         default="all",
         help="Restrict disable operation to a specific rule kind (default: all)",
     )
+    p_disable.add_argument(
+        "--local-only",
+        action="store_true",
+        default=False,
+        help="Restrict --folder disable operation to folder-local overrides only",
+    )
     add_confirmation_args(
         p_disable,
         yes_help="Confirm bulk disabling rules without prompting",
@@ -381,6 +405,7 @@ def _collect_rule_rows(
         compute_active_rule_masking,
         is_pre_learned_policy,
     )
+    from app.core.rule_scopes import classify_rule_origin
 
     active_pre_policies: list[tuple[int, int, dict[str, Any]]] = []
     active_learned: list[dict[str, Any]] = []
@@ -416,6 +441,7 @@ def _collect_rule_rows(
                 "halting": bool(pol.get("halting", False)),
                 "enabled": enabled,
                 "status": status_str,
+                "origin": classify_rule_origin(view, "policy", policy=pol),
                 "masked_by": masker,
                 "scope": scope_label,
             }
@@ -443,6 +469,7 @@ def _collect_rule_rows(
                         "target": str(v),
                         "enabled": True,
                         "status": "active",
+                        "origin": classify_rule_origin(view, "learned", key=k),
                         "priority": 90,
                         "precedence": "Learned",
                         "masked_by": masked_map.get(("learned", k)),
@@ -458,6 +485,7 @@ def _collect_rule_rows(
                         "target": str(v),
                         "enabled": False,
                         "status": "disabled",
+                        "origin": classify_rule_origin(view, "learned", key=k),
                         "priority": 90,
                         "precedence": "Disabled",
                         "masked_by": None,
@@ -475,6 +503,7 @@ def _collect_rule_rows(
                         "target": str(v),
                         "enabled": True,
                         "status": "active",
+                        "origin": classify_rule_origin(view, "keyword", key=k),
                         "priority": 80,
                         "precedence": "Keyword",
                         "masked_by": masked_map.get(("keyword", k)),
@@ -490,6 +519,7 @@ def _collect_rule_rows(
                         "target": str(v),
                         "enabled": False,
                         "status": "disabled",
+                        "origin": classify_rule_origin(view, "keyword", key=k),
                         "priority": 80,
                         "precedence": "Disabled",
                         "masked_by": None,
@@ -507,6 +537,7 @@ def _collect_rule_rows(
             target_list = active_extension if is_enabled else disabled_rows
             precedence_str = "Extension" if is_enabled else "Disabled"
             for cat, raw_exts in ext_map.items():
+                ext_origin = classify_rule_origin(view, "extension", key=cat)
                 if isinstance(raw_exts, dict):
                     for subcat, sub_exts in raw_exts.items():
                         ext_list = [str(e) for e in (sub_exts or [])]
@@ -518,6 +549,7 @@ def _collect_rule_rows(
                                 "target": f"{cat}/{subcat}",
                                 "enabled": is_enabled,
                                 "status": status_str,
+                                "origin": ext_origin,
                                 "priority": 50,
                                 "precedence": precedence_str,
                                 "masked_by": None,
@@ -534,6 +566,7 @@ def _collect_rule_rows(
                             "target": str(cat),
                             "enabled": is_enabled,
                             "status": status_str,
+                            "origin": ext_origin,
                             "priority": 50,
                             "precedence": precedence_str,
                             "masked_by": None,
@@ -549,6 +582,7 @@ def _collect_rule_rows(
                             "target": str(raw_exts),
                             "enabled": is_enabled,
                             "status": status_str,
+                            "origin": ext_origin,
                             "priority": 50,
                             "precedence": precedence_str,
                             "masked_by": None,
@@ -733,8 +767,9 @@ def handle_rules_crud_subcommand(
                         if row.get("masked_by")
                         else ""
                     )
+                    origin_label = row.get("origin", "global")
                     print(
-                        f"  {order_prefix} [{row['status']}] [{prec_stage}] [{row['kind']}{extra}] "
+                        f"  {order_prefix} [{row['status']}] [{origin_label}] [{prec_stage}] [{row['kind']}{extra}] "
                         f"{row['pattern']} -> {target_disp}{rename_suffix} "
                         f"(priority={row['priority']}){mask_suffix}"
                     )

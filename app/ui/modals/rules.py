@@ -4980,6 +4980,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 or q in str(r.get("target_folder", "")).lower()
                 or q in str(r.get("type", "")).lower()
                 or q in str(r.get("action", "")).lower()
+                or q in str(r.get("origin", "")).lower()
             ]
         return filtered
 
@@ -5017,6 +5018,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 "Pattern",
                 "Target Folder",
                 "Precedence",
+                "Origin",
             )
 
     @staticmethod
@@ -5197,6 +5199,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 r["pattern"],
                 target_disp,
                 r["precedence_label"],
+                r.get("origin", "Global"),
                 key=f"rule_row_{idx}",
             )
         selected_rule: dict[str, Any] | None = None
@@ -5690,6 +5693,14 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             compute_active_rule_masking_details,
             is_pre_learned_policy,
         )
+        from app.core.rule_scopes import classify_rule_origin
+
+        def _origin_label(
+            kind: str, *, key: str | None = None, policy: Any | None = None
+        ) -> str:
+            return classify_rule_origin(
+                self.settings, kind, key=key, policy=policy
+            ).capitalize()
 
         masked_map, shadows_map = compute_active_rule_masking_details(self.settings)
 
@@ -5734,6 +5745,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
             entry: dict[str, Any] = {
                 "kind": "policy",
                 "status": status_str,
+                "origin": _origin_label("policy", policy=pol),
                 "enabled": is_enabled,
                 "masked_by": masker,
                 "shadows": [],
@@ -5764,6 +5776,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 {
                     "kind": "learned",
                     "status": status_str,
+                    "origin": _origin_label("learned", key=kw),
                     "enabled": True,
                     "masked_by": masker,
                     "shadows": [],
@@ -5787,6 +5800,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 {
                     "kind": "keyword",
                     "status": status_str,
+                    "origin": _origin_label("keyword", key=kw),
                     "enabled": True,
                     "masked_by": masker,
                     "shadows": [],
@@ -5808,6 +5822,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 {
                     "kind": "learned",
                     "status": "Disabled",
+                    "origin": _origin_label("learned", key=kw),
                     "enabled": False,
                     "masked_by": None,
                     "shadows": [],
@@ -5829,6 +5844,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 {
                     "kind": "keyword",
                     "status": "Disabled",
+                    "origin": _origin_label("keyword", key=kw),
                     "enabled": False,
                     "masked_by": None,
                     "shadows": [],
@@ -5867,6 +5883,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     {
                         "kind": "extension",
                         "status": status_label,
+                        "origin": _origin_label("extension", key=ext_key),
                         "enabled": is_enabled,
                         "masked_by": None,
                         "shadows": [],
@@ -6397,6 +6414,14 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         def on_rule_edited(result: dict | None) -> None:
             if not result:
                 return
+            from app.core.rule_scopes import ScopedSettingsView, _policy_identity_key
+
+            is_folder_scoped = isinstance(self.settings, ScopedSettingsView)
+            was_inherited = is_folder_scoped and rule.get("origin") in (
+                "Global",
+                "Override",
+            )
+            old_pattern_label = str(rule.get("pattern", ""))
             res_kind = result.get(
                 "kind",
                 "policy"
@@ -6413,6 +6438,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 ]
                 idx = rule["policy_idx"]
                 if 0 <= idx < len(policies):
+                    old_pol_id = _policy_identity_key(policies[idx])
                     if "policy" in result and isinstance(result["policy"], dict):
                         updated_pol = copy.deepcopy(policies[idx])
                         updated_pol.update(copy.deepcopy(result["policy"]))
@@ -6431,10 +6457,19 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     else:
                         policies[idx]["expression"] = new_pattern
                         policies[idx]["target_path"] = new_target
+                    new_pol_id = _policy_identity_key(policies[idx])
                     self.settings.POLICIES = policies
                     if hasattr(self.settings, "flush"):
                         self.settings.flush()
-                    msg = f"Updated policy '{new_pattern}'."
+                    if was_inherited and old_pol_id != new_pol_id:
+                        msg = (
+                            f"Suppressed global policy '{old_pattern_label}' in folder scope "
+                            f"and saved '{new_pattern}' (global rule unchanged)."
+                        )
+                    elif was_inherited:
+                        msg = f"Overrode global policy '{new_pattern}' in folder scope (global rule unchanged)."
+                    else:
+                        msg = f"Updated policy '{new_pattern}'."
                 else:
                     return
             elif (
@@ -6466,7 +6501,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 self.settings.POLICIES = policies
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
-                msg = f"Converted rule '{new_pattern}' into a policy."
+                if was_inherited:
+                    msg = (
+                        f"Suppressed global rule '{old_pattern_label}' in folder scope "
+                        f"and saved policy '{new_pattern}' (global rule unchanged)."
+                    )
+                else:
+                    msg = f"Converted rule '{new_pattern}' into a policy."
             elif rule["kind"] == "policy" and res_kind == "keyword":
                 policies = [
                     copy.deepcopy(p)
@@ -6486,7 +6527,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     )
                     if hasattr(self.settings, "flush"):
                         self.settings.flush()
-                    msg = f"Converted policy '{new_pattern}' into a keyword rule."
+                    if was_inherited:
+                        msg = (
+                            f"Suppressed global policy '{old_pattern_label}' in folder scope "
+                            f"and saved keyword rule '{new_pattern}' (global rule unchanged)."
+                        )
+                    else:
+                        msg = f"Converted policy '{new_pattern}' into a keyword rule."
                 else:
                     return
             elif rule["kind"] == "keyword":
@@ -6502,7 +6549,17 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 )
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
-                msg = f"Updated rule '{new_pattern}' target folder to '{new_target}'."
+                if was_inherited and old_key != new_pattern:
+                    msg = (
+                        f"Suppressed global rule '{old_key}' in folder scope and saved "
+                        f"'{new_pattern}' -> '{new_target}' (global rule unchanged)."
+                    )
+                elif was_inherited:
+                    msg = f"Overrode global rule '{new_pattern}' in folder scope to '{new_target}'."
+                else:
+                    msg = (
+                        f"Updated rule '{new_pattern}' target folder to '{new_target}'."
+                    )
             elif rule["kind"] == "learned":
                 old_key = rule["original_key"]
                 is_active = bool(rule.get("enabled", rule["status"] == "Active"))
@@ -6520,7 +6577,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                         target=new_target,
                         is_active=is_active,
                     )
-                    msg = f"Converted learned rule '{new_pattern}' into a keyword rule."
+                    if was_inherited:
+                        msg = (
+                            f"Suppressed global learned rule '{old_key}' in folder scope "
+                            f"and saved keyword rule '{new_pattern}' (global rule unchanged)."
+                        )
+                    else:
+                        msg = f"Converted learned rule '{new_pattern}' into a keyword rule."
                 else:
                     self._upsert_deduped_rule_map(
                         "LEARNED_RULES",
@@ -6530,7 +6593,15 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                         is_active=is_active,
                         old_key=old_key,
                     )
-                    msg = f"Updated learned rule '{new_pattern}' target folder to '{new_target}'."
+                    if was_inherited and old_key != new_pattern:
+                        msg = (
+                            f"Suppressed global learned rule '{old_key}' in folder scope and saved "
+                            f"'{new_pattern}' -> '{new_target}' (global rule unchanged)."
+                        )
+                    elif was_inherited:
+                        msg = f"Overrode global learned rule '{new_pattern}' in folder scope to '{new_target}'."
+                    else:
+                        msg = f"Updated learned rule '{new_pattern}' target folder to '{new_target}'."
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
             elif rule["kind"] == "extension":
@@ -6554,9 +6625,13 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                         target=new_target,
                         is_active=is_active,
                     )
-                    msg = (
-                        f"Converted extension rule '{new_pattern}' into a keyword rule."
-                    )
+                    if was_inherited:
+                        msg = (
+                            f"Suppressed global extension rule '{old_pattern_label}' in folder scope "
+                            f"and saved keyword rule '{new_pattern}' (global rule unchanged)."
+                        )
+                    else:
+                        msg = f"Converted extension rule '{new_pattern}' into a keyword rule."
                 else:
                     parsed_exts = RuleEditModal._parse_extension_patterns(new_pattern)
                     if not parsed_exts:
@@ -6572,11 +6647,21 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                             ext_dict[new_target] = merged
                         else:
                             ext_dict[new_target] = parsed_exts
+                        new_ext_key = new_target
                     else:
                         for ext_item in parsed_exts:
                             ext_dict[ext_item] = new_target
+                        new_ext_key = parsed_exts[0]
                     setattr(self.settings, src_dict_name, ext_dict)
-                    msg = f"Updated extension rule '{', '.join(parsed_exts)}' target folder to '{new_target}'."
+                    if was_inherited and old_key != new_ext_key:
+                        msg = (
+                            f"Suppressed global extension rule '{old_pattern_label}' in folder scope "
+                            f"and saved '{', '.join(parsed_exts)}' -> '{new_target}' (global rule unchanged)."
+                        )
+                    elif was_inherited:
+                        msg = f"Overrode global extension rule '{', '.join(parsed_exts)}' in folder scope to '{new_target}'."
+                    else:
+                        msg = f"Updated extension rule '{', '.join(parsed_exts)}' target folder to '{new_target}'."
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
             else:
@@ -6628,6 +6713,23 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
         def on_confirmed(confirmed: bool | None) -> None:
             if not confirmed:
                 return
+            from app.core.rule_scopes import ScopedSettingsView
+
+            is_folder_scoped = isinstance(self.settings, ScopedSettingsView)
+            was_inherited = is_folder_scoped and rule.get("origin") in (
+                "Global",
+                "Override",
+            )
+
+            def _delete_msg(kind_label: str) -> str:
+                if was_inherited:
+                    return (
+                        f"Suppressed global {kind_label} '{pattern}' in folder scope "
+                        "(global rule unchanged)."
+                    )
+                if is_folder_scoped:
+                    return f"Deleted folder-local {kind_label} '{pattern}' from folder scope."
+                return f"Deleted {kind_label} '{pattern}' from settings."
 
             if rule["kind"] == "keyword":
                 key = rule["original_key"]
@@ -6638,7 +6740,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 setattr(self.settings, dict_name, rules_dict)
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
-                msg = f"Deleted rule '{pattern}' from settings."
+                msg = _delete_msg("rule")
             elif rule["kind"] == "learned":
                 key = rule["original_key"]
                 is_active = bool(rule.get("enabled", rule["status"] == "Active"))
@@ -6648,7 +6750,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 setattr(self.settings, dict_name, learned_dict)
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
-                msg = f"Deleted learned rule '{pattern}' from settings."
+                msg = _delete_msg("learned rule")
             elif rule["kind"] == "extension":
                 key = rule["original_key"]
                 is_active = bool(rule.get("enabled", rule["status"] == "Active"))
@@ -6664,7 +6766,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                 setattr(self.settings, dict_name, ext_dict)
                 if hasattr(self.settings, "flush"):
                     self.settings.flush()
-                msg = f"Deleted extension rule '{pattern}' from settings."
+                msg = _delete_msg("extension rule")
             elif rule["kind"] == "policy":
                 policies = [
                     copy.deepcopy(p)
@@ -6676,7 +6778,7 @@ class ActiveRuleManagerModal(_CancelToCloseMixin, ResponsiveModalScreen[bool]):
                     self.settings.POLICIES = policies
                     if hasattr(self.settings, "flush"):
                         self.settings.flush()
-                    msg = f"Deleted policy '{pattern}' from settings."
+                    msg = _delete_msg("policy")
                 else:
                     return
             else:

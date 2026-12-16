@@ -386,7 +386,7 @@
     },
     "FOLDER_RULE_SCOPES": {
       "additionalProperties": true,
-      "description": "Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, and POLICIES entries, all validated against relative target path and policy constraints.",
+      "description": "Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, POLICIES, DELETED_KEYWORD_RULES, DELETED_LEARNED_RULES, DELETED_EXTENSION_CATEGORIES, and DELETED_POLICIES entries, all validated against relative target path, policy, and suppression tombstone constraints.",
       "title": "Folder Rule Scopes",
       "type": "object"
     },
