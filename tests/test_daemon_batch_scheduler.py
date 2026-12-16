@@ -1497,3 +1497,527 @@ def test_tui_modal_rollback_stays_consistent_after_refresh_and_reopen(
                 )
 
     asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# Concurrent batch spawn and single-loop IPC fan-out unit & regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_start_all_daemons_concurrent_mixed_outcomes_order_and_stderr_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """start_all_daemons validates up front, spawns concurrently, preserves order, and unlinks stderr files."""
+    import time
+    from types import SimpleNamespace
+
+    d_running = tmp_path / "01_running"
+    d_invalid = tmp_path / "02_missing_dir"
+    d_premature = tmp_path / "03_premature"
+    d_ok_a = tmp_path / "04_ok_a"
+    d_ok_b = tmp_path / "05_ok_b"
+    for folder in (d_running, d_premature, d_ok_a, d_ok_b):
+        folder.mkdir()
+
+    resolved_running = str(d_running.resolve())
+    resolved_premature = str(d_premature.resolve())
+    resolved_ok_a = str(d_ok_a.resolve())
+    resolved_ok_b = str(d_ok_b.resolve())
+
+    stderr_paths: list[str] = []
+    launched_targets: list[str] = []
+    ready_at: dict[str, float] = {}
+
+    class _FakeProc:
+        def __init__(self, target: str, exit_code: int | None) -> None:
+            self.target = target
+            self._exit_code = exit_code
+
+        def poll(self) -> int | None:
+            return self._exit_code
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float = 1.0) -> int:
+            _ = timeout
+            return 0
+
+    def _fake_popen(cmd: list[str], **kwargs: Any) -> _FakeProc:
+        stderr_handle = kwargs["stderr"]
+        stderr_paths.append(str(stderr_handle.name))
+        target = cmd[cmd.index("--foreground") + 1]
+        launched_targets.append(target)
+        if target == resolved_premature:
+            stderr_handle.write(b"fatal: bad daemon option\n")
+            stderr_handle.flush()
+            return _FakeProc(target, exit_code=2)
+        ready_at[target] = time.monotonic() + 0.08
+        return _FakeProc(target, exit_code=None)
+
+    def _fake_read_pid_file(folder: str) -> dict[str, Any] | None:
+        if folder == resolved_running:
+            return {"pid": 70001, "socket_path": "/tmp/running.sock"}
+        ts = ready_at.get(folder)
+        if ts is not None and time.monotonic() >= ts:
+            return {
+                "pid": 70002 if folder == resolved_ok_a else 70003,
+                "socket_path": f"/tmp/{Path(folder).name}.sock",
+            }
+        return None
+
+    monkeypatch.setattr("subprocess.Popen", _fake_popen)
+    monkeypatch.setattr("app.core.ipc.read_pid_file", _fake_read_pid_file)
+    monkeypatch.setattr("app.core.ipc.is_process_alive", lambda _pid: True)
+
+    settings = SimpleNamespace(
+        WATCH_DIRECTORIES=[
+            str(d_running),
+            str(d_invalid),
+            str(d_premature),
+            str(d_ok_a),
+            str(d_ok_b),
+        ],
+        PROTECTED_PATHS=[],
+        filepath=None,
+    )
+
+    res = start_all_daemons(settings, startup_timeout=3.0)
+
+    assert res["action"] == "start"
+    assert res["status"] == "partial_success"
+    assert res["total"] == 5
+    assert res["succeeded"] == 2
+    assert res["skipped"] == 1
+    assert res["failed"] == 2
+    assert launched_targets == [resolved_premature, resolved_ok_a, resolved_ok_b]
+
+    items = res["results"]
+    assert [item["status"] for item in items] == [
+        "skipped",
+        "failed",
+        "failed",
+        "started",
+        "started",
+    ]
+    assert items[0]["base_dir"] == resolved_running
+    assert items[0]["reason"] == "already_running"
+    assert items[1]["base_dir"] == str(d_invalid.resolve())
+    assert items[2]["base_dir"] == resolved_premature
+    assert "exited prematurely (exit code 2)" in items[2]["error"]
+    assert "fatal: bad daemon option" in items[2]["error"]
+    assert items[3]["base_dir"] == resolved_ok_a
+    assert items[3]["pid"] == 70002
+    assert items[4]["base_dir"] == resolved_ok_b
+    assert items[4]["pid"] == 70003
+
+    assert len(stderr_paths) == 3
+    for path in stderr_paths:
+        assert not os.path.exists(path), f"Temp stderr file leaked: {path}"
+
+
+def test_start_all_daemons_parallel_speedup_and_timeout_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Native start_all_daemons launches and polls concurrently faster than serial N*delay and cleans up timeouts."""
+    import time
+    from types import SimpleNamespace
+
+    # Part 1: 6 daemons with 220ms boot delay (serial >= 1.32s, concurrent ~0.25s)
+    dirs = [tmp_path / f"fast_{i}" for i in range(6)]
+    for d in dirs:
+        d.mkdir()
+    resolved = [str(d.resolve()) for d in dirs]
+
+    stderr_paths: list[str] = []
+    ready_at: dict[str, float] = {}
+    boot_delay = 0.22
+
+    class _SlowBootProc:
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float = 1.0) -> int:
+            _ = timeout
+            return 0
+
+    def _fake_popen(cmd: list[str], **kwargs: Any) -> _SlowBootProc:
+        stderr_paths.append(str(kwargs["stderr"].name))
+        target = cmd[cmd.index("--foreground") + 1]
+        ready_at[target] = time.monotonic() + boot_delay
+        return _SlowBootProc()
+
+    def _fake_read_pid_file(folder: str) -> dict[str, Any] | None:
+        ts = ready_at.get(folder)
+        if ts is not None and time.monotonic() >= ts:
+            return {"pid": 71000 + resolved.index(folder), "socket_path": "/tmp/s.sock"}
+        return None
+
+    monkeypatch.setattr("subprocess.Popen", _fake_popen)
+    monkeypatch.setattr("app.core.ipc.read_pid_file", _fake_read_pid_file)
+    monkeypatch.setattr("app.core.ipc.is_process_alive", lambda _pid: True)
+
+    settings = SimpleNamespace(
+        WATCH_DIRECTORIES=resolved, PROTECTED_PATHS=[], filepath=None
+    )
+    t0 = time.perf_counter()
+    res = start_all_daemons(settings, startup_timeout=5.0)
+    elapsed = time.perf_counter() - t0
+
+    assert res["succeeded"] == 6
+    assert res["failed"] == 0
+    assert [item["base_dir"] for item in res["results"]] == resolved
+    assert elapsed < (len(dirs) * boot_delay) * 0.65, (
+        f"Expected concurrent startup speedup, took {elapsed:.3f}s for {len(dirs)}x{boot_delay}s"
+    )
+    assert len(stderr_paths) == 6
+    assert all(not os.path.exists(p) for p in stderr_paths)
+
+    # Part 2: timeout path terminates processes and unlinks all stderr files
+    timeout_dir = tmp_path / "never_boots"
+    timeout_dir.mkdir()
+    terminated = False
+    timeout_stderr: list[str] = []
+
+    class _HungProc:
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            nonlocal terminated
+            terminated = True
+
+        def wait(self, timeout: float = 1.0) -> int:
+            _ = timeout
+            return 0
+
+    def _fake_hung_popen(cmd: list[str], **kwargs: Any) -> _HungProc:
+        _ = cmd
+        fh = kwargs["stderr"]
+        timeout_stderr.append(str(fh.name))
+        fh.write(b"still initializing...\n")
+        fh.flush()
+        return _HungProc()
+
+    monkeypatch.setattr("subprocess.Popen", _fake_hung_popen)
+    monkeypatch.setattr("app.core.ipc.read_pid_file", lambda _dir: None)
+
+    timeout_settings = SimpleNamespace(
+        WATCH_DIRECTORIES=[str(timeout_dir)], PROTECTED_PATHS=[], filepath=None
+    )
+    timeout_res = start_all_daemons(timeout_settings, startup_timeout=1.0)
+    assert timeout_res["status"] == "failed"
+    assert timeout_res["failed"] == 1
+    assert "Timed out" in timeout_res["results"][0]["error"]
+    assert "still initializing..." in timeout_res["results"][0]["error"]
+    assert terminated is True
+    assert len(timeout_stderr) == 1
+    assert not os.path.exists(timeout_stderr[0])
+
+
+def test_start_all_daemons_monkeypatched_spawn_uses_concurrent_thread_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When spawn_detached_daemon is monkeypatched, start_all_daemons runs it concurrently via ThreadPoolExecutor."""
+    import time
+    from types import SimpleNamespace
+
+    dirs = [tmp_path / f"mp_{i}" for i in range(5)]
+    for d in dirs:
+        d.mkdir()
+    resolved = [str(d.resolve()) for d in dirs]
+    delay = 0.15
+
+    def _fake_spawn(
+        target_dir: str,
+        settings: Any = None,
+        *,
+        extra_args: list[str] | None = None,
+        startup_timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        _ = (settings, extra_args, startup_timeout)
+        time.sleep(delay)
+        if target_dir == resolved[2]:
+            raise RuntimeError("simulated spawn failure")
+        return {
+            "status": "started",
+            "pid": 72000 + resolved.index(target_dir),
+            "base_dir": target_dir,
+            "socket_path": f"/tmp/mp_{resolved.index(target_dir)}.sock",
+        }
+
+    monkeypatch.setattr("app.core.ipc.read_pid_file", lambda _dir: None)
+    monkeypatch.setattr("app.core.daemon.spawn_detached_daemon", _fake_spawn)
+
+    settings = SimpleNamespace(WATCH_DIRECTORIES=resolved, PROTECTED_PATHS=[])
+    t0 = time.perf_counter()
+    res = start_all_daemons(settings)
+    elapsed = time.perf_counter() - t0
+
+    assert res["status"] == "partial_success"
+    assert res["succeeded"] == 4
+    assert res["failed"] == 1
+    assert [item["base_dir"] for item in res["results"]] == resolved
+    assert [item["status"] for item in res["results"]] == [
+        "started",
+        "started",
+        "failed",
+        "started",
+        "started",
+    ]
+    assert "simulated spawn failure" in res["results"][2]["error"]
+    assert elapsed < (len(dirs) * delay) * 0.70, (
+        f"Expected concurrent ThreadPoolExecutor speedup, took {elapsed:.3f}s"
+    )
+
+
+def test_control_all_daemons_single_loop_prefetched_pid_fallback_and_speedup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """control_all_daemons uses at most one asyncio.run, passes _prefetched_pid_info when complete, and fans out concurrently."""
+    import time
+    from types import SimpleNamespace
+
+    from app.core.ipc import DaemonIPCClient
+
+    dirs = [tmp_path / f"ctrl_{i}" for i in range(6)]
+    for d in dirs:
+        d.mkdir()
+    resolved = [str(d.resolve()) for d in dirs]
+
+    # First 5 active (idx 0..2 have auth_token, idx 3 has token, idx 4 omits auth_token), idx 5 stopped
+    active_entries: list[dict[str, Any]] = [
+        {
+            "pid": 80000,
+            "base_dir": resolved[0],
+            "socket_path": "/tmp/c0.sock",
+            "auth_token": "tok-0",
+        },
+        {
+            "pid": 80001,
+            "base_dir": resolved[1],
+            "socket_path": "/tmp/c1.sock",
+            "auth_token": "tok-1",
+        },
+        {
+            "pid": 80002,
+            "base_dir": resolved[2],
+            "socket_path": "/tmp/c2.sock",
+            "auth_token": "tok-2",
+        },
+        {
+            "pid": 80003,
+            "base_dir": resolved[3],
+            "socket_path": "/tmp/c3.sock",
+            "token": "legacy-tok-3",
+        },
+        {
+            "pid": 80004,
+            "base_dir": resolved[4],
+            "socket_path": "/tmp/c4.sock",
+        },
+    ]
+
+    real_asyncio_run = asyncio.run
+    run_calls = 0
+
+    def _counting_run(coro: Any) -> Any:
+        nonlocal run_calls
+        run_calls += 1
+        return real_asyncio_run(coro)
+
+    seen_prefetched: dict[str, dict[str, Any] | None] = {}
+    delay = 0.14
+
+    async def _fake_send(
+        self: DaemonIPCClient,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        _ = (params, timeout)
+        assert method == "pause"
+        seen_prefetched[self.base_dir] = self._prefetched_pid_info
+        await asyncio.sleep(delay)
+        if self.base_dir == resolved[2]:
+            raise TimeoutError("daemon unresponsive")
+        return {"status": "paused", "message": f"paused {Path(self.base_dir).name}"}
+
+    monkeypatch.setattr("app.core.daemon.asyncio.run", _counting_run)
+    monkeypatch.setattr(
+        "app.core.ipc.list_active_daemons", lambda **_kw: active_entries
+    )
+    monkeypatch.setattr(DaemonIPCClient, "send_command", _fake_send)
+
+    settings = SimpleNamespace(WATCH_DIRECTORIES=resolved)
+    t0 = time.perf_counter()
+    res = control_all_daemons("pause", settings, timeout=2.0)
+    elapsed = time.perf_counter() - t0
+
+    assert run_calls == 1
+    assert res["status"] == "partial_success"
+    assert res["total"] == 6
+    assert res["succeeded"] == 4
+    assert res["skipped"] == 1
+    assert res["failed"] == 1
+    assert [item["base_dir"] for item in res["results"]] == resolved
+    assert [item["status"] for item in res["results"]] == [
+        "paused",
+        "paused",
+        "failed",
+        "paused",
+        "paused",
+        "skipped",
+    ]
+    assert "daemon unresponsive" in res["results"][2]["error"]
+    assert res["results"][5]["reason"] == "not_running"
+
+    # Prefetched PID metadata attached when socket_path + auth_token/token exist, None when missing
+    assert seen_prefetched[resolved[0]] == active_entries[0]
+    assert seen_prefetched[resolved[1]] == active_entries[1]
+    assert seen_prefetched[resolved[2]] == active_entries[2]
+    assert seen_prefetched[resolved[3]] == active_entries[3]
+    assert seen_prefetched[resolved[4]] is None
+
+    assert elapsed < (5 * delay) * 0.65, (
+        f"Expected concurrent IPC speedup, took {elapsed:.3f}s for 5x{delay}s"
+    )
+
+    # Zero active daemons must call asyncio.run 0 times
+    run_calls = 0
+    monkeypatch.setattr("app.core.ipc.list_active_daemons", lambda **_kw: [])
+    empty_res = control_all_daemons("stop", settings, timeout=2.0)
+    assert run_calls == 0
+    assert empty_res["skipped"] == 6
+    assert empty_res["succeeded"] == 0
+
+
+def test_cli_multi_daemon_telemetry_single_loop_prefetched_and_fail_fast(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Multi-daemon CLI status/health/metrics/events use one asyncio.run, reuse prefetched PID info, and fail fast."""
+    import time
+    from types import SimpleNamespace
+
+    from app.core.ipc import DaemonIPCClient
+    from app.main import build_parser, handle_daemon_command
+
+    dirs = [tmp_path / f"cli_{i}" for i in range(5)]
+    for d in dirs:
+        d.mkdir()
+    resolved = sorted(str(d.resolve()) for d in dirs)
+
+    active_entries: list[dict[str, Any]] = [
+        {
+            "pid": 81000 + i,
+            "base_dir": folder,
+            "socket_path": f"/tmp/cli_{i}.sock",
+            **({"auth_token": f"tok-{i}"} if i < 4 else {}),
+        }
+        for i, folder in enumerate(resolved)
+    ]
+
+    parser = build_parser()
+    settings: Any = SimpleNamespace(WATCH_DIRECTORIES=resolved)
+    real_asyncio_run = asyncio.run
+    run_calls = 0
+
+    def _counting_run(coro: Any) -> Any:
+        nonlocal run_calls
+        run_calls += 1
+        return real_asyncio_run(coro)
+
+    seen_prefetched: dict[str, dict[str, Any] | None] = {}
+    seen_methods: list[tuple[str, dict[str, Any] | None]] = []
+    delay = 0.14
+
+    async def _fake_send(
+        self: DaemonIPCClient,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        _ = timeout
+        seen_prefetched[self.base_dir] = self._prefetched_pid_info
+        seen_methods.append((method, params))
+        await asyncio.sleep(delay)
+        idx = resolved.index(self.base_dir)
+        if method == "recent_events":
+            return {
+                "events": [],
+                "count": 0,
+                "base_dir": self.base_dir,
+                "pid": 81000 + idx,
+            }
+        return {
+            "status": "running",
+            "base_dir": self.base_dir,
+            "pid": 81000 + idx,
+            "uptime_seconds": 10.0,
+            "queue_depth": 0,
+            "queue_full": False,
+        }
+
+    monkeypatch.setattr("asyncio.run", _counting_run)
+    monkeypatch.setattr(
+        "app.core.ipc.list_active_daemons", lambda **_kw: active_entries
+    )
+    monkeypatch.setattr(DaemonIPCClient, "send_command", _fake_send)
+
+    # 1. Multi-daemon status --json: single asyncio.run, sorted order, prefetched PID reuse, parallel speedup
+    t0 = time.perf_counter()
+    handle_daemon_command(parser.parse_args(["daemon", "status", "--json"]), settings)
+    elapsed = time.perf_counter() - t0
+    out_json = json.loads(capsys.readouterr().out)
+
+    assert run_calls == 1
+    assert out_json["count"] == 5
+    assert [item["base_dir"] for item in out_json["daemons"]] == resolved
+    for i in range(4):
+        assert seen_prefetched[resolved[i]] == active_entries[i]
+    assert seen_prefetched[resolved[4]] is None
+    assert elapsed < (5 * delay) * 0.65, (
+        f"Expected concurrent CLI status speedup, took {elapsed:.3f}s for 5x{delay}s"
+    )
+
+    # 2. Multi-daemon events --limit 5 --json: single asyncio.run with params forwarded
+    run_calls = 0
+    seen_methods.clear()
+    handle_daemon_command(
+        parser.parse_args(["daemon", "events", "--limit", "5", "--json"]), settings
+    )
+    events_json = json.loads(capsys.readouterr().out)
+    assert run_calls == 1
+    assert events_json["count"] == 5
+    assert all(m == ("recent_events", {"limit": 5}) for m in seen_methods)
+
+    # 3. Fail-fast error handling emits CLI error with exit code 1
+    async def _failing_send(
+        self: DaemonIPCClient,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        _ = (method, params, timeout)
+        if self.base_dir == resolved[1]:
+            raise RuntimeError("socket refused")
+        return {"status": "running", "base_dir": self.base_dir}
+
+    monkeypatch.setattr(DaemonIPCClient, "send_command", _failing_send)
+    with pytest.raises(SystemExit) as exc_info:
+        handle_daemon_command(
+            parser.parse_args(["daemon", "health", "--json"]), settings
+        )
+    assert exc_info.value.code == 1
+    err_payload = json.loads(capsys.readouterr().out)
+    assert err_payload["status"] == "error"
+    assert "socket refused" in err_payload["message"]

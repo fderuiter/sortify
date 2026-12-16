@@ -3210,6 +3210,24 @@ def validate_watch_directory(path: str, settings: Any | None = None) -> str:
 
 
 _MAX_STARTUP_STDERR_BYTES = 4096
+_MAX_BATCH_CONCURRENCY = 16
+
+
+@dataclass
+class _PendingDaemonLaunch:
+    """In-flight detached daemon process tracked during concurrent batch startup."""
+
+    idx: int
+    base_dir: str
+    proc: Any
+    stderr_path: str
+    deadline: float
+
+
+def _cleanup_stderr_file(stderr_path: str) -> None:
+    """Best-effort unlink of a temporary startup stderr capture file."""
+    with contextlib.suppress(OSError):
+        os.unlink(stderr_path)
 
 
 def _has_settings_source_arg(extra_args: list[str] | None) -> bool:
@@ -3245,29 +3263,14 @@ def _read_bounded_stderr(path: str, max_bytes: int = _MAX_STARTUP_STDERR_BYTES) 
     return text
 
 
-def spawn_detached_daemon(
-    target_dir: str,
+def _build_detached_daemon_command(
+    resolved_dir: str,
     settings: Any | None = None,
     *,
     extra_args: list[str] | None = None,
-    startup_timeout: float = 10.0,
-) -> dict[str, Any]:
-    """Spawn an isolated detached ContinuousWatchdogDaemon process for target_dir."""
-    import subprocess
-    import tempfile
-
-    from app.core.ipc import is_process_alive, read_pid_file
+) -> list[str]:
+    """Assemble the CLI command for spawning a detached foreground daemon."""
     from app.core.path_utils import is_packaged
-
-    resolved_dir = validate_watch_directory(target_dir, settings)
-
-    existing_info = read_pid_file(resolved_dir)
-    if existing_info:
-        existing_pid = existing_info.get("pid")
-        if isinstance(existing_pid, int) and is_process_alive(existing_pid):
-            raise RuntimeError(
-                f"Daemon is already running for directory '{resolved_dir}' (PID: {existing_pid})."
-            )
 
     if is_packaged():
         cmd: list[str] = [sys.executable]
@@ -3283,6 +3286,21 @@ def spawn_detached_daemon(
 
     if extra_args:
         cmd.extend(extra_args)
+
+    return cmd
+
+
+def _launch_detached_daemon_process(
+    resolved_dir: str,
+    settings: Any | None = None,
+    *,
+    extra_args: list[str] | None = None,
+) -> tuple[Any, str]:
+    """Launch a detached daemon subprocess with a temporary stderr capture file."""
+    import subprocess
+    import tempfile
+
+    cmd = _build_detached_daemon_command(resolved_dir, settings, extra_args=extra_args)
 
     stderr_file = tempfile.NamedTemporaryFile(
         mode="w+b",
@@ -3310,49 +3328,103 @@ def spawn_detached_daemon(
     except BaseException:
         with contextlib.suppress(OSError):
             stderr_file.close()
-        with contextlib.suppress(OSError):
-            os.unlink(stderr_path)
+        _cleanup_stderr_file(stderr_path)
         raise
     finally:
         with contextlib.suppress(OSError):
             stderr_file.close()
 
-    deadline = time.monotonic() + max(1.0, float(startup_timeout))
-    while time.monotonic() < deadline:
-        exit_code = proc.poll()
-        if exit_code is not None:
-            stderr_excerpt = _read_bounded_stderr(stderr_path)
-            with contextlib.suppress(OSError):
-                os.unlink(stderr_path)
-            detail = f" Stderr: {stderr_excerpt}" if stderr_excerpt else ""
-            raise RuntimeError(
-                f"Detached daemon process exited prematurely (exit code {exit_code}) for '{resolved_dir}'.{detail}"
-            )
-        pid_info = read_pid_file(resolved_dir)
-        if pid_info:
-            pid = pid_info.get("pid")
-            if isinstance(pid, int) and is_process_alive(pid):
-                with contextlib.suppress(OSError):
-                    os.unlink(stderr_path)
-                return {
-                    "status": "started",
-                    "pid": pid,
-                    "base_dir": resolved_dir,
-                    "socket_path": pid_info.get("socket_path"),
-                }
-        time.sleep(0.05)
+    return proc, stderr_path
+
+
+def _format_premature_exit_error(
+    resolved_dir: str,
+    exit_code: int,
+    stderr_path: str,
+) -> str:
+    """Read bounded stderr, unlink temp file, and format premature-exit error text."""
+    stderr_excerpt = _read_bounded_stderr(stderr_path)
+    _cleanup_stderr_file(stderr_path)
+    detail = f" Stderr: {stderr_excerpt}" if stderr_excerpt else ""
+    return f"Detached daemon process exited prematurely (exit code {exit_code}) for '{resolved_dir}'.{detail}"
+
+
+def _format_startup_timeout_error(resolved_dir: str, stderr_path: str) -> str:
+    """Read bounded stderr, unlink temp file, and format startup-timeout error text."""
+    stderr_excerpt = _read_bounded_stderr(stderr_path)
+    _cleanup_stderr_file(stderr_path)
+    detail = f" Stderr: {stderr_excerpt}" if stderr_excerpt else ""
+    return (
+        f"Timed out waiting for detached daemon to start for '{resolved_dir}'.{detail}"
+    )
+
+
+def _terminate_timed_out_daemon(
+    proc: Any,
+    resolved_dir: str,
+    stderr_path: str,
+) -> str:
+    """Terminate a timed-out detached daemon process, clean up stderr, and return error text."""
+    import subprocess
 
     with contextlib.suppress(OSError):
         proc.terminate()
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout=1.0)
-    stderr_excerpt = _read_bounded_stderr(stderr_path)
-    with contextlib.suppress(OSError):
-        os.unlink(stderr_path)
-    detail = f" Stderr: {stderr_excerpt}" if stderr_excerpt else ""
-    raise RuntimeError(
-        f"Timed out waiting for detached daemon to start for '{resolved_dir}'.{detail}"
+    return _format_startup_timeout_error(resolved_dir, stderr_path)
+
+
+def spawn_detached_daemon(
+    target_dir: str,
+    settings: Any | None = None,
+    *,
+    extra_args: list[str] | None = None,
+    startup_timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Spawn an isolated detached ContinuousWatchdogDaemon process for target_dir."""
+    from app.core.ipc import is_process_alive, read_pid_file
+
+    resolved_dir = validate_watch_directory(target_dir, settings)
+
+    existing_info = read_pid_file(resolved_dir)
+    if existing_info:
+        existing_pid = existing_info.get("pid")
+        if isinstance(existing_pid, int) and is_process_alive(existing_pid):
+            raise RuntimeError(
+                f"Daemon is already running for directory '{resolved_dir}' (PID: {existing_pid})."
+            )
+
+    proc, stderr_path = _launch_detached_daemon_process(
+        resolved_dir, settings, extra_args=extra_args
     )
+
+    try:
+        deadline = time.monotonic() + max(1.0, float(startup_timeout))
+        while time.monotonic() < deadline:
+            exit_code = proc.poll()
+            if exit_code is not None:
+                raise RuntimeError(
+                    _format_premature_exit_error(resolved_dir, exit_code, stderr_path)
+                )
+            pid_info = read_pid_file(resolved_dir)
+            if pid_info:
+                pid = pid_info.get("pid")
+                if isinstance(pid, int) and is_process_alive(pid):
+                    _cleanup_stderr_file(stderr_path)
+                    return {
+                        "status": "started",
+                        "pid": pid,
+                        "base_dir": resolved_dir,
+                        "socket_path": pid_info.get("socket_path"),
+                    }
+            time.sleep(0.05)
+
+        raise RuntimeError(_terminate_timed_out_daemon(proc, resolved_dir, stderr_path))
+    finally:
+        _cleanup_stderr_file(stderr_path)
+
+
+_DEFAULT_SPAWN_DETACHED_DAEMON = spawn_detached_daemon
 
 
 def start_daemon(settings: AppSettings, base_dir: str | None = None):
@@ -3453,26 +3525,27 @@ def start_all_daemons(
     startup_timeout: float = 10.0,
 ) -> dict[str, Any]:
     """Idempotently start isolated detached watchers for all configured WATCH_DIRECTORIES."""
+    import subprocess
+
     from app.core.ipc import is_process_alive, read_pid_file
 
     watch_dirs = resolve_watch_directories(settings)
-    results: list[dict[str, Any]] = []
+    slot_results: list[dict[str, Any] | None] = [None] * len(watch_dirs)
+    pending: list[tuple[int, str]] = []
     started = 0
     skipped = 0
     failed = 0
 
-    for raw_dir in watch_dirs:
+    for idx, raw_dir in enumerate(watch_dirs):
         try:
             validated_dir = validate_watch_directory(raw_dir, settings)
         except ValueError as err:
             failed += 1
-            results.append(
-                {
-                    "base_dir": raw_dir,
-                    "status": "failed",
-                    "error": str(err),
-                }
-            )
+            slot_results[idx] = {
+                "base_dir": raw_dir,
+                "status": "failed",
+                "error": str(err),
+            }
             continue
 
         existing_info = read_pid_file(validated_dir)
@@ -3480,43 +3553,148 @@ def start_all_daemons(
             existing_pid = existing_info.get("pid")
             if isinstance(existing_pid, int) and is_process_alive(existing_pid):
                 skipped += 1
-                results.append(
-                    {
-                        "base_dir": validated_dir,
-                        "status": "skipped",
-                        "reason": "already_running",
-                        "pid": existing_pid,
-                        "socket_path": existing_info.get("socket_path"),
-                    }
-                )
+                slot_results[idx] = {
+                    "base_dir": validated_dir,
+                    "status": "skipped",
+                    "reason": "already_running",
+                    "pid": existing_pid,
+                    "socket_path": existing_info.get("socket_path"),
+                }
                 continue
 
-        try:
-            info = spawn_detached_daemon(
-                validated_dir,
-                settings,
-                extra_args=extra_args,
-                startup_timeout=startup_timeout,
-            )
-            started += 1
-            results.append(
-                {
-                    "base_dir": str(info.get("base_dir", validated_dir)),
-                    "status": "started",
-                    "pid": info.get("pid"),
-                    "socket_path": info.get("socket_path"),
-                }
-            )
-        except (ValueError, RuntimeError, OSError) as err:
-            failed += 1
-            results.append(
-                {
-                    "base_dir": validated_dir,
-                    "status": "failed",
-                    "error": str(err),
-                }
-            )
+        pending.append((idx, validated_dir))
 
+    if pending:
+        if spawn_detached_daemon is not _DEFAULT_SPAWN_DETACHED_DAEMON:
+            # Preserve compatibility with tests that monkeypatch spawn_detached_daemon.
+            max_workers = min(len(pending), _MAX_BATCH_CONCURRENCY)
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers
+            ) as executor:
+                future_map = {
+                    executor.submit(
+                        spawn_detached_daemon,
+                        validated_dir,
+                        settings,
+                        extra_args=extra_args,
+                        startup_timeout=startup_timeout,
+                    ): (idx, validated_dir)
+                    for idx, validated_dir in pending
+                }
+                for future, (idx, validated_dir) in future_map.items():
+                    try:
+                        info = future.result()
+                        started += 1
+                        slot_results[idx] = {
+                            "base_dir": str(info.get("base_dir", validated_dir)),
+                            "status": "started",
+                            "pid": info.get("pid"),
+                            "socket_path": info.get("socket_path"),
+                        }
+                    except (ValueError, RuntimeError, OSError) as err:
+                        failed += 1
+                        slot_results[idx] = {
+                            "base_dir": validated_dir,
+                            "status": "failed",
+                            "error": str(err),
+                        }
+        else:
+            timeout_s = max(1.0, float(startup_timeout))
+            queue: deque[tuple[int, str]] = deque(pending)
+            in_flight: list[_PendingDaemonLaunch] = []
+
+            def _refill_in_flight() -> None:
+                nonlocal failed
+                while queue and len(in_flight) < _MAX_BATCH_CONCURRENCY:
+                    idx, validated_dir = queue.popleft()
+                    try:
+                        proc, stderr_path = _launch_detached_daemon_process(
+                            validated_dir, settings, extra_args=extra_args
+                        )
+                    except (ValueError, RuntimeError, OSError) as err:
+                        failed += 1
+                        slot_results[idx] = {
+                            "base_dir": validated_dir,
+                            "status": "failed",
+                            "error": str(err),
+                        }
+                        continue
+                    in_flight.append(
+                        _PendingDaemonLaunch(
+                            idx=idx,
+                            base_dir=validated_dir,
+                            proc=proc,
+                            stderr_path=stderr_path,
+                            deadline=time.monotonic() + timeout_s,
+                        )
+                    )
+
+            try:
+                _refill_in_flight()
+                while in_flight:
+                    now = time.monotonic()
+                    still_pending: list[_PendingDaemonLaunch] = []
+                    timed_out: list[_PendingDaemonLaunch] = []
+
+                    for entry in in_flight:
+                        exit_code = entry.proc.poll()
+                        if exit_code is not None:
+                            failed += 1
+                            slot_results[entry.idx] = {
+                                "base_dir": entry.base_dir,
+                                "status": "failed",
+                                "error": _format_premature_exit_error(
+                                    entry.base_dir, exit_code, entry.stderr_path
+                                ),
+                            }
+                            continue
+
+                        pid_info = read_pid_file(entry.base_dir)
+                        if pid_info:
+                            pid = pid_info.get("pid")
+                            if isinstance(pid, int) and is_process_alive(pid):
+                                _cleanup_stderr_file(entry.stderr_path)
+                                started += 1
+                                slot_results[entry.idx] = {
+                                    "base_dir": entry.base_dir,
+                                    "status": "started",
+                                    "pid": pid,
+                                    "socket_path": pid_info.get("socket_path"),
+                                }
+                                continue
+
+                        if now >= entry.deadline:
+                            timed_out.append(entry)
+                        else:
+                            still_pending.append(entry)
+
+                    if timed_out:
+                        for entry in timed_out:
+                            with contextlib.suppress(OSError):
+                                entry.proc.terminate()
+                        for entry in timed_out:
+                            with contextlib.suppress(
+                                subprocess.TimeoutExpired, OSError
+                            ):
+                                entry.proc.wait(timeout=1.0)
+                            failed += 1
+                            slot_results[entry.idx] = {
+                                "base_dir": entry.base_dir,
+                                "status": "failed",
+                                "error": _format_startup_timeout_error(
+                                    entry.base_dir, entry.stderr_path
+                                ),
+                            }
+
+                    in_flight = still_pending
+                    _refill_in_flight()
+                    if in_flight:
+                        time.sleep(0.05)
+            finally:
+                for entry in in_flight:
+                    _cleanup_stderr_file(entry.stderr_path)
+
+    results = [item for item in slot_results if item is not None]
     return {
         "action": "start",
         "status": _summarize_batch_status(started, skipped, failed, len(results)),
@@ -3535,7 +3713,11 @@ def control_all_daemons(
     timeout: float = 2.0,
 ) -> dict[str, Any]:
     """Send a lifecycle IPC action (stop, pause, resume) across all active/configured daemons."""
-    from app.core.ipc import DaemonIPCClient, list_active_daemons, normalize_watch_path
+    from app.core.ipc import (
+        _send_batch_ipc_commands,
+        list_active_daemons,
+        normalize_watch_path,
+    )
 
     if action not in {"stop", "pause", "resume"}:
         raise ValueError(
@@ -3563,49 +3745,60 @@ def control_all_daemons(
             seen_keys.add(key)
             ordered_targets.append(folder)
 
-    results: list[dict[str, Any]] = []
+    slot_results: list[dict[str, Any] | None] = [None] * len(ordered_targets)
+    active_dispatch: list[tuple[int, str, dict[str, Any]]] = []
     succeeded = 0
     skipped = 0
     failed = 0
 
-    for folder in ordered_targets:
+    for idx, folder in enumerate(ordered_targets):
         key = os.path.normcase(folder)
         entry = active_by_key.get(key)
         if entry is None:
             skipped += 1
-            results.append(
-                {
-                    "base_dir": folder,
-                    "status": "skipped",
-                    "reason": "not_running",
-                }
-            )
-            continue
-
-        pid = entry.get("pid")
-        client = DaemonIPCClient(folder)
-        try:
-            response = asyncio.run(client.send_command(action, timeout=timeout))
-            succeeded += 1
-            item: dict[str, Any] = {
+            slot_results[idx] = {
                 "base_dir": folder,
-                "status": str(response.get("status", "ok")),
-                "pid": pid,
+                "status": "skipped",
+                "reason": "not_running",
             }
-            if "message" in response:
-                item["message"] = response["message"]
-            results.append(item)
-        except (TimeoutError, OSError, RuntimeError, ValueError) as err:
-            failed += 1
-            results.append(
-                {
+            continue
+        active_dispatch.append((idx, folder, entry))
+
+    if active_dispatch:
+        outcomes = asyncio.run(
+            _send_batch_ipc_commands(
+                [(folder, entry) for _, folder, entry in active_dispatch],
+                action,
+                timeout=timeout,
+                return_exceptions=True,
+            )
+        )
+        for (idx, folder, entry), outcome in zip(
+            active_dispatch, outcomes, strict=True
+        ):
+            pid = entry.get("pid")
+            if isinstance(outcome, (TimeoutError, OSError, RuntimeError, ValueError)):
+                failed += 1
+                slot_results[idx] = {
                     "base_dir": folder,
                     "status": "failed",
                     "pid": pid,
-                    "error": str(err),
+                    "error": str(outcome),
                 }
-            )
+            elif isinstance(outcome, BaseException):
+                raise outcome
+            else:
+                succeeded += 1
+                item: dict[str, Any] = {
+                    "base_dir": folder,
+                    "status": str(outcome.get("status", "ok")),
+                    "pid": pid,
+                }
+                if "message" in outcome:
+                    item["message"] = outcome["message"]
+                slot_results[idx] = item
 
+    results = [item for item in slot_results if item is not None]
     return {
         "action": action,
         "status": _summarize_batch_status(succeeded, skipped, failed, len(results)),

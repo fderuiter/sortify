@@ -1938,6 +1938,8 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     )
     from app.core.ipc import (
         DaemonIPCClient,
+        _apply_prefetched_pid_info,
+        _send_batch_ipc_commands,
         list_active_daemons,
         normalize_watch_path,
     )
@@ -2403,8 +2405,10 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 return
             events_limit = raw_limit
 
+    active_records: list[dict[str, Any] | None]
     if explicit_dir:
         target_paths = [Path(os.path.expanduser(explicit_dir)).resolve()]
+        active_records = [None]
     else:
         active = list_active_daemons(prune_stale=True)
         if not active:
@@ -2416,8 +2420,10 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
             return
         if len(active) == 1:
             target_paths = [Path(str(active[0]["base_dir"]))]
+            active_records = [active[0]]
         elif action in {"status", "health", "metrics", "events"} and not is_watch:
             target_paths = [Path(str(entry["base_dir"])) for entry in active]
+            active_records = list(active)
         else:
             active_dirs = ", ".join(str(entry["base_dir"]) for entry in active)
             emit_cli_error(
@@ -2472,6 +2478,7 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     try:
         if len(target_paths) == 1:
             client = DaemonIPCClient(str(target_paths[0]))
+            _apply_prefetched_pid_info(client, active_records[0])
             res = asyncio.run(
                 client.send_command(rpc_method, params=rpc_params)
                 if rpc_params is not None
@@ -2485,16 +2492,17 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 return
             _print_daemon_control_result(action, res)
         else:
-            results: list[dict[str, Any]] = []
-            for tp in target_paths:
-                client = DaemonIPCClient(str(tp))
-                results.append(
-                    asyncio.run(
-                        client.send_command(rpc_method, params=rpc_params)
-                        if rpc_params is not None
-                        else client.send_command(rpc_method)
-                    )
+            batch_targets = [
+                (str(tp), record)
+                for tp, record in zip(target_paths, active_records, strict=True)
+            ]
+            results: list[dict[str, Any]] = asyncio.run(
+                _send_batch_ipc_commands(
+                    batch_targets,
+                    rpc_method,
+                    params=rpc_params,
                 )
+            )
             if json_output:
                 sys.stdout.write(
                     json.dumps(
