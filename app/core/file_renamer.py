@@ -439,9 +439,32 @@ class ContextExtractor:
                 if len(candidates) >= 36:
                     break
 
+        if not candidates:
+            return None
+
+        batch_fn = getattr(embedding_manager, "generate_embeddings_batch", None)
+        raw_vectors: list[object] | None = None
+        if callable(batch_fn):
+            phrases = [phrase for phrase, _ in candidates]
+            try:
+                batch_result = batch_fn(phrases, batch_size=len(phrases))
+            except TypeError:
+                batch_result = batch_fn(phrases)
+            if getattr(embedding_manager, "is_degraded", False) is True:
+                return None
+            if isinstance(batch_result, (list, tuple)) and len(batch_result) == len(
+                candidates
+            ):
+                raw_vectors = list(batch_result)
+
+        if raw_vectors is None:
+            raw_vectors = [gen_fn(phrase) for phrase, _ in candidates]
+            if getattr(embedding_manager, "is_degraded", False) is True:
+                return None
+
         scored: list[tuple[float, list[str]]] = []
-        for phrase, parts in candidates:
-            cand_vec = _coerce_numeric_vector(gen_fn(phrase))
+        for (_, parts), raw_vec in zip(candidates, raw_vectors, strict=True):
+            cand_vec = _coerce_numeric_vector(raw_vec)
             if cand_vec is None or cand_vec.shape != doc_vec.shape:
                 continue
             sim = float(np.dot(cand_vec, doc_vec))
@@ -606,6 +629,7 @@ class FileRenamerEngine:
         self,
         text: str,
         stop_words: set[str] | None = None,
+        prefer_semantic: bool = True,
     ) -> tuple[str, bool]:
         """Extract sanitized keyword stem and semantic-model indicator from document text."""
         if not text or text.startswith("[STATUS:"):
@@ -623,7 +647,8 @@ class FileRenamerEngine:
         )
 
         use_ml = (
-            ai_consent is True
+            prefer_semantic
+            and ai_consent is True
             and bool(ai_assisted)
             and self.embedding_manager is not None
             and getattr(self.embedding_manager, "is_mock", True) is False
@@ -1097,7 +1122,9 @@ class FileRenamerEngine:
                             )
                             if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
                                 in_mem_kw, _ = self._extract_contextual_keywords(
-                                    in_mem_txt, stop_words=stop_words
+                                    in_mem_txt,
+                                    stop_words=stop_words,
+                                    prefer_semantic=False,
                                 )
                                 if in_mem_kw:
                                     v["keywords"] = in_mem_kw
@@ -1118,7 +1145,9 @@ class FileRenamerEngine:
                             )
                             if in_mem_txt and not in_mem_txt.startswith("[STATUS:"):
                                 in_mem_kw, _ = self._extract_contextual_keywords(
-                                    in_mem_txt, stop_words=stop_words
+                                    in_mem_txt,
+                                    stop_words=stop_words,
+                                    prefer_semantic=False,
                                 )
                                 if in_mem_kw:
                                     v["keywords"] = in_mem_kw
@@ -1152,7 +1181,9 @@ class FileRenamerEngine:
                         and not doc_text.startswith("[STATUS:")
                     ):
                         extracted_kw, _ = self._extract_contextual_keywords(
-                            doc_text, stop_words=stop_words
+                            doc_text,
+                            stop_words=stop_words,
+                            prefer_semantic=False,
                         )
                     if extracted_kw and isinstance(v, dict):
                         v["keywords"] = extracted_kw
