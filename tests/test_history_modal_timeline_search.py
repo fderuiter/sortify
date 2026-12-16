@@ -446,3 +446,348 @@ async def test_history_modal_undo_sets_has_mutations_filters_snapshots_and_trigg
         await pilot.pause()
         assert clear_spy.call_count == 1
         assert scan_spy.call_count == 1
+
+
+def test_search_moves_by_path_chunked_session_ids_over_500(tmp_path: Path) -> None:
+    """search_moves_by_path chunks >500 session_ids safely across canonical moves and legacy ledgers."""
+    db_path = tmp_path / "chunked.db"
+    conn = sqlite3.connect(str(db_path))
+    with conn:
+        conn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE moves ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, seq INTEGER NOT NULL, "
+            "src TEXT NOT NULL, dst TEXT NOT NULL, src_sha256 TEXT, size INTEGER, displaced TEXT, "
+            "state TEXT NOT NULL, error TEXT, created_at REAL, updated_at REAL, "
+            "UNIQUE (session_id, seq))"
+        )
+        conn.execute(
+            "CREATE TABLE step_ledger ("
+            "step_id INTEGER PRIMARY KEY, session_id TEXT, source_path TEXT, "
+            "target_path TEXT, file_hash TEXT, timestamp REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "id INTEGER PRIMARY KEY, session_id TEXT, base_dir TEXT, source_path TEXT, "
+            "destination_path TEXT, step_number INTEGER, file_hash TEXT, timestamp REAL)"
+        )
+        all_sids: list[str] = []
+        for idx in range(560):
+            sid = f"sess_{idx:04d}"
+            all_sids.append(sid)
+            conn.execute(
+                "INSERT INTO sessions VALUES (?, ?, '/ws', 'completed')",
+                (sid, 1700000000.0 + idx),
+            )
+            if idx in (10, 520):
+                conn.execute(
+                    "INSERT INTO moves (session_id, seq, src, dst, state) VALUES (?, ?, ?, ?, 'done')",
+                    (sid, 1, f"/ws/other_{idx}.pdf", f"/ws/Misc/other_{idx}.pdf"),
+                )
+                conn.execute(
+                    "INSERT INTO moves (session_id, seq, src, dst, state) VALUES (?, ?, ?, ?, 'done')",
+                    (
+                        sid,
+                        2,
+                        f"/ws/report_{idx}.pdf",
+                        f"/ws/Reports/target_{idx}.pdf",
+                    ),
+                )
+            elif idx in (15, 525):
+                conn.execute(
+                    "INSERT INTO step_ledger VALUES (?, ?, ?, ?, 'h1', 1700000000.0)",
+                    (idx * 10 + 1, sid, "/ws/skip.txt", "/ws/Skip/skip.txt"),
+                )
+                conn.execute(
+                    "INSERT INTO step_ledger VALUES (?, ?, ?, ?, 'h2', 1700000001.0)",
+                    (
+                        idx * 10 + 2,
+                        sid,
+                        f"/ws/legacy_{idx}.txt",
+                        f"/ws/Reports/target_{idx}.txt",
+                    ),
+                )
+            elif idx in (20, 530):
+                conn.execute(
+                    "INSERT INTO transaction_ledger VALUES (?, ?, '/ws', ?, ?, 1, 'h3', 1700000000.0)",
+                    (idx * 10 + 1, sid, "skip.txt", "Skip/skip.txt"),
+                )
+                conn.execute(
+                    "INSERT INTO transaction_ledger VALUES (?, ?, '/ws', ?, ?, 2, 'h4', 1700000001.0)",
+                    (
+                        idx * 10 + 2,
+                        sid,
+                        f"tx_{idx}.txt",
+                        f"Reports/target_{idx}.txt",
+                    ),
+                )
+            elif idx < 515:
+                conn.execute(
+                    "INSERT INTO moves (session_id, seq, src, dst, state) VALUES (?, 1, '/ws/noise.bin', '/ws/Noise/noise.bin', 'done')",
+                    (sid,),
+                )
+    conn.close()
+
+    hits = search_moves_by_path(str(db_path), "TARGET_", session_ids=all_sids)
+    assert set(hits.keys()) == {
+        "sess_0010",
+        "sess_0015",
+        "sess_0020",
+        "sess_0520",
+        "sess_0525",
+        "sess_0530",
+    }
+    # Canonical and legacy matches preserve 1-based step_id when step 1 did not match
+    for sid in (
+        "sess_0010",
+        "sess_0015",
+        "sess_0020",
+        "sess_0520",
+        "sess_0525",
+        "sess_0530",
+    ):
+        assert len(hits[sid]) == 1
+        assert hits[sid][0]["step_id"] == 2
+
+    # Empty session_ids and snapshot-only session_ids return {} cleanly
+    assert search_moves_by_path(str(db_path), "target", session_ids=[]) == {}
+
+
+def test_search_moves_by_path_unicode_backslash_and_snapshot_filtering(
+    tmp_path: Path,
+) -> None:
+    """Non-ASCII Unicode case-folding, backslash normalization, and undo_snapshot exclusion work with and without session_ids."""
+    db_path = tmp_path / "unicode.db"
+    conn = sqlite3.connect(str(db_path))
+    with conn:
+        conn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE moves ("
+            "session_id TEXT NOT NULL, seq INTEGER NOT NULL, "
+            "src TEXT NOT NULL, dst TEXT NOT NULL, src_sha256 TEXT, size INTEGER, displaced TEXT, "
+            "state TEXT NOT NULL, error TEXT, created_at REAL, updated_at REAL, "
+            "UNIQUE (session_id, seq))"
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_uni', 1.0, 'C:\\ws', 'completed')"
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_snap', 2.0, 'C:\\ws', 'undo_snapshot')"
+        )
+        conn.execute(
+            "INSERT INTO moves VALUES ('s_uni', 1, 'C:\\ws\\other.pdf', 'C:\\ws\\Misc\\other.pdf', NULL, 10, NULL, 'done', NULL, 1.0, 1.0)"
+        )
+        conn.execute(
+            "INSERT INTO moves VALUES ('s_uni', 2, 'C:\\ws\\Café\\ÜBER_Rechnung.pdf', 'C:\\ws\\Büro\\ÜBER_Rechnung.pdf', NULL, 20, NULL, 'verified', NULL, 1.0, 1.0)"
+        )
+        conn.execute(
+            "INSERT INTO moves VALUES ('s_snap', 1, 'C:\\ws\\Café\\ÜBER_hidden.pdf', 'C:\\ws\\Hidden\\ÜBER_hidden.pdf', NULL, 30, NULL, 'done', NULL, 2.0, 2.0)"
+        )
+    conn.close()
+
+    # Non-ASCII query with mixed case and forward slash against backslash-stored Windows paths
+    all_hits = search_moves_by_path(str(db_path), "café/über_rechnung")
+    assert list(all_hits.keys()) == ["s_uni"]
+    assert len(all_hits["s_uni"]) == 1
+    assert all_hits["s_uni"][0]["step_id"] == 2
+
+    scoped_hits = search_moves_by_path(
+        str(db_path), "CAFÉ\\über", session_ids=["s_uni", "s_snap"]
+    )
+    assert list(scoped_hits.keys()) == ["s_uni"]
+    assert len(scoped_hits["s_uni"]) == 1
+
+    # Snapshot-only session_ids returns {} early
+    assert search_moves_by_path(str(db_path), "über", session_ids=["s_snap"]) == {}
+
+    # Excluding snapshots disabled still returns snapshot session
+    with_snap = search_moves_by_path(
+        str(db_path),
+        "über",
+        session_ids=["s_snap"],
+        exclude_snapshot_sessions=False,
+    )
+    assert list(with_snap.keys()) == ["s_snap"]
+
+
+def test_search_moves_by_path_legacy_precedence_and_step_ids(tmp_path: Path) -> None:
+    """step_ledger takes precedence over transaction_ledger and preserves 1-based step_id and status mapping."""
+    db_path = tmp_path / "legacy_precedence.db"
+    conn = sqlite3.connect(str(db_path))
+    with conn:
+        conn.execute(
+            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp REAL, base_dir TEXT, status TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE step_ledger ("
+            "step_id INTEGER PRIMARY KEY, session_id TEXT, source_path TEXT, "
+            "target_path TEXT, file_hash TEXT, timestamp REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "id INTEGER PRIMARY KEY, session_id TEXT, base_dir TEXT, source_path TEXT, "
+            "dest_path TEXT, file_hash TEXT, status TEXT, created_at REAL, updated_at REAL)"
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_both_match', 1.0, '/ws', 'completed')"
+        )
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_step_blocks_tx', 2.0, '/ws', 'completed')"
+        )
+        conn.execute("INSERT INTO sessions VALUES ('s_tx_only', 3.0, '/ws', 'active')")
+        conn.execute(
+            "INSERT INTO sessions VALUES ('s_snap', 4.0, '/ws', 'undo_snapshot')"
+        )
+
+        # s_both_match: present in both step_ledger and transaction_ledger -> step_ledger wins
+        conn.execute(
+            "INSERT INTO step_ledger VALUES (10, 's_both_match', '/ws/unrelated.txt', '/ws/Other/unrelated.txt', 'h0', 1.0)"
+        )
+        conn.execute(
+            "INSERT INTO step_ledger VALUES (20, 's_both_match', '/ws/invoice_step.pdf', '/ws/Docs/invoice_step.pdf', 'h1', 1.0)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES (1, 's_both_match', '/ws', 'invoice_tx.pdf', 'Docs/invoice_tx.pdf', 'h2', 'COMPLETED', 1.0, 1.0)"
+        )
+
+        # s_step_blocks_tx: step_ledger has non-matching row, transaction_ledger has matching row -> must NOT fall through
+        conn.execute(
+            "INSERT INTO step_ledger VALUES (30, 's_step_blocks_tx', '/ws/other.txt', '/ws/Other/other.txt', 'h3', 2.0)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES (2, 's_step_blocks_tx', '/ws', 'invoice_leaked.pdf', 'Docs/invoice_leaked.pdf', 'h4', 'COMPLETED', 2.0, 2.0)"
+        )
+
+        # s_tx_only: sidecar transaction_ledger with relative paths, INTENT alias, and step 1 non-match
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES (3, 's_tx_only', '/ws', 'first.txt', 'Misc/first.txt', 'h5', 'COMPLETED', 3.0, 3.0)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES (4, 's_tx_only', '/ws', 'invoice_sidecar.pdf', 'Finance/invoice_sidecar.pdf', 'h6', 'INTENT', 3.0, 3.0)"
+        )
+
+        # s_snap: undo_snapshot in legacy table must be excluded
+        conn.execute(
+            "INSERT INTO step_ledger VALUES (40, 's_snap', '/ws/invoice_snap.pdf', '/ws/Hidden/invoice_snap.pdf', 'h7', 4.0)"
+        )
+    conn.close()
+
+    for sids in (None, ["s_both_match", "s_step_blocks_tx", "s_tx_only", "s_snap"]):
+        hits = search_moves_by_path(str(db_path), "invoice", session_ids=sids)
+        assert set(hits.keys()) == {"s_both_match", "s_tx_only"}
+        assert len(hits["s_both_match"]) == 1
+        assert hits["s_both_match"][0]["step_id"] == 2
+        assert hits["s_both_match"][0]["source_path"] == "/ws/invoice_step.pdf"
+        assert len(hits["s_tx_only"]) == 1
+        assert hits["s_tx_only"][0]["step_id"] == 2
+        assert hits["s_tx_only"][0]["status"] == "intent"
+        assert hits["s_tx_only"][0]["target_path"].endswith(
+            "Finance/invoice_sidecar.pdf"
+        )
+
+
+def test_search_moves_by_path_constant_queries_and_index_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """50 empty sessions in a migrated store run O(1) SQL statements and use sqlite_autoindex_moves_1."""
+    app_dir = tmp_path / "app_data"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    ws = tmp_path / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("AUTOSORTER_APP_DIR", str(app_dir))
+
+    store = open_store(app_dir, legacy_session_root=tmp_path / "no_legacy")
+    all_sids: list[str] = []
+    with open_session_history(store) as hm:
+        s_with_move = hm.start_session(str(ws))
+        all_sids.append(s_with_move)
+        seq = hm.moves.record_intent(
+            s_with_move,
+            str(ws / "alpha_target.pdf"),
+            str(ws / "Docs" / "alpha_target.pdf"),
+        )
+        hm.moves.mark_done(s_with_move, seq, str(ws / "Docs" / "alpha_target.pdf"))
+        hm.complete_session(s_with_move)
+
+        for _ in range(50):
+            empty_sid = hm.start_session(str(ws))
+            hm.complete_session(empty_sid)
+            all_sids.append(empty_sid)
+
+    db_path = str(store.path)
+    conn = get_db_connection(db_path)
+
+    traced_all: list[str] = []
+    conn.set_trace_callback(traced_all.append)
+    try:
+        hits_all = search_moves_by_path(db_path, "alpha_target")
+    finally:
+        conn.set_trace_callback(None)
+
+    assert list(hits_all.keys()) == [s_with_move]
+    assert len(traced_all) <= 10, (
+        f"Expected O(1) SQL statements, got {len(traced_all)}: {traced_all}"
+    )
+
+    traced_scoped: list[str] = []
+    conn.set_trace_callback(traced_scoped.append)
+    try:
+        hits_scoped = search_moves_by_path(
+            db_path, "alpha_target", session_ids=all_sids
+        )
+    finally:
+        conn.set_trace_callback(None)
+
+    assert list(hits_scoped.keys()) == [s_with_move]
+    assert len(traced_scoped) <= 10, (
+        f"Expected O(1) SQL statements, got {len(traced_scoped)}: {traced_scoped}"
+    )
+
+    # Verify SQLite uses sqlite_autoindex_moves_1 when session_id filter is pushed down
+    plan_rows = conn.execute(
+        "EXPLAIN QUERY PLAN "
+        "SELECT session_id, seq, src, dst, src_sha256, size, displaced, state, error, created_at, updated_at "
+        "FROM moves WHERE session_id IN (?) "
+        "AND (INSTR(LOWER(REPLACE(src, '\\', '/')), ?) > 0 "
+        "OR INSTR(LOWER(REPLACE(dst, '\\', '/')), ?) > 0) "
+        "ORDER BY session_id ASC, seq ASC",
+        (s_with_move, "alpha_target", "alpha_target"),
+    ).fetchall()
+    plan_text = " ".join(str(row[-1]) for row in plan_rows)
+    assert "sqlite_autoindex_moves_1" in plan_text
+
+
+def test_search_moves_by_path_missing_tables_and_malformed_legacy_schema(
+    tmp_path: Path,
+) -> None:
+    """Missing moves/sessions/legacy tables or malformed step_ledger schemas are handled cleanly via DB_ERRORS."""
+    # Database with no tables at all
+    empty_db = tmp_path / "empty.db"
+    sqlite3.connect(str(empty_db)).close()
+    assert search_moves_by_path(str(empty_db), "invoice") == {}
+    assert search_moves_by_path(str(empty_db), "invoice", session_ids=["s1"]) == {}
+
+    # Malformed step_ledger (missing source_path/original_path) falls through cleanly to transaction_ledger
+    malformed_db = tmp_path / "malformed.db"
+    conn = sqlite3.connect(str(malformed_db))
+    with conn:
+        conn.execute(
+            "CREATE TABLE step_ledger (step_id INTEGER PRIMARY KEY, session_id TEXT, target_path TEXT)"
+        )
+        conn.execute("INSERT INTO step_ledger VALUES (1, 's1', '/ws/target.pdf')")
+        conn.execute(
+            "CREATE TABLE transaction_ledger ("
+            "id INTEGER PRIMARY KEY, session_id TEXT, source_path TEXT, destination_path TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO transaction_ledger VALUES (1, 's1', '/ws/fallback_invoice.pdf', '/ws/Docs/fallback_invoice.pdf')"
+        )
+    conn.close()
+
+    hits = search_moves_by_path(str(malformed_db), "fallback_invoice")
+    assert list(hits.keys()) == ["s1"]
+    assert hits["s1"][0]["step_id"] == 1
