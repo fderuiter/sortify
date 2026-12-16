@@ -207,57 +207,64 @@ def test_unclassified_and_missing_metadata_defaults(tmp_path):
 
 def test_watchdog_daemon_uses_priority_queue_and_fast_path_jev(tmp_path):
     """Verify ContinuousWatchdogDaemon._event_queue uses asyncio.PriorityQueue and fast-path Jev classification sets event priority keys."""
+    from app.core.shared_registry import SharedModelRegistry
+
     settings = DummySettings()
-    daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
-    daemon.state = DaemonState.RUNNING
-
+    settings.AI_CONSENT_GRANTED = True
+    registry = SharedModelRegistry.get_instance()
+    registry.bind_settings(settings)
     loop = asyncio.new_event_loop()
-    daemon._event_loop = loop
-    daemon._event_queue = asyncio.PriorityQueue(maxsize=100)
+    try:
+        daemon = ContinuousWatchdogDaemon(settings, str(tmp_path))
+        daemon.state = DaemonState.RUNNING
 
-    # Verify event queue is a PriorityQueue instance
-    assert isinstance(daemon._event_queue, asyncio.PriorityQueue)
+        daemon._event_loop = loop
+        daemon._event_queue = asyncio.PriorityQueue(maxsize=100)
 
-    f_tech = tmp_path / "system.log"
-    f_fin1 = tmp_path / "invoice1.csv"
-    f_fin2 = tmp_path / "invoice2.csv"
+        # Verify event queue is a PriorityQueue instance
+        assert isinstance(daemon._event_queue, asyncio.PriorityQueue)
 
-    f_tech.write_text("log content")
-    f_fin1.write_text("invoice 1 content")
-    f_fin2.write_text("invoice 2 content")
+        f_tech = tmp_path / "system.log"
+        f_fin1 = tmp_path / "invoice1.csv"
+        f_fin2 = tmp_path / "invoice2.csv"
 
-    # Enqueue low priority event first (Technical log -> priority 4)
-    ev_tech = FileChangeEvent(event_type="created", file_path=str(f_tech))
-    assert daemon.enqueue_event(ev_tech) is True
+        f_tech.write_text("log content")
+        f_fin1.write_text("invoice 1 content")
+        f_fin2.write_text("invoice 2 content")
 
-    # Enqueue high priority events second and third (Financial invoice -> priority 1)
-    ev_fin1 = FileChangeEvent(event_type="created", file_path=str(f_fin1))
-    assert daemon.enqueue_event(ev_fin1) is True
+        # Enqueue low priority event first (Technical log -> priority 4)
+        ev_tech = FileChangeEvent(event_type="created", file_path=str(f_tech))
+        assert daemon.enqueue_event(ev_tech) is True
 
-    ev_fin2 = FileChangeEvent(event_type="created", file_path=str(f_fin2))
-    assert daemon.enqueue_event(ev_fin2) is True
+        # Enqueue high priority events second and third (Financial invoice -> priority 1)
+        ev_fin1 = FileChangeEvent(event_type="created", file_path=str(f_fin1))
+        assert daemon.enqueue_event(ev_fin1) is True
 
-    assert daemon._event_queue.qsize() == 3
+        ev_fin2 = FileChangeEvent(event_type="created", file_path=str(f_fin2))
+        assert daemon.enqueue_event(ev_fin2) is True
 
-    # Dequeue items in priority order
-    item1 = daemon._event_queue.get_nowait()
-    item2 = daemon._event_queue.get_nowait()
-    item3 = daemon._event_queue.get_nowait()
+        assert daemon._event_queue.qsize() == 3
 
-    event1 = item1[2]
-    event2 = item2[2]
-    event3 = item3[2]
+        # Dequeue items in priority order
+        item1 = daemon._event_queue.get_nowait()
+        item2 = daemon._event_queue.get_nowait()
+        item3 = daemon._event_queue.get_nowait()
 
-    # Financial items (priority 1) MUST be dequeued before Technical item (priority 4)
-    assert os.path.basename(event1.file_path) == "invoice1.csv"
-    assert os.path.basename(event2.file_path) == "invoice2.csv"
-    assert os.path.basename(event3.file_path) == "system.log"
+        event1 = item1[2]
+        event2 = item2[2]
+        event3 = item3[2]
 
-    # Fast-path Jev classification sets priority keys
-    assert event1.archival_priority == 1
-    assert event1.priority_key == (1, -0.90)
+        # Financial items (priority 1) MUST be dequeued before Technical item (priority 4)
+        assert os.path.basename(event1.file_path) == "invoice1.csv"
+        assert os.path.basename(event2.file_path) == "invoice2.csv"
+        assert os.path.basename(event3.file_path) == "system.log"
 
-    assert event3.archival_priority == 4
-    assert event3.priority_key == (4, -0.30)
+        # Fast-path Jev classification sets priority keys
+        assert event1.archival_priority == 1
+        assert event1.priority_key == (1, -0.90)
 
-    loop.close()
+        assert event3.archival_priority == 4
+        assert event3.priority_key == (4, -0.30)
+    finally:
+        registry.clear_cached_settings()
+        loop.close()
