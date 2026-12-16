@@ -141,7 +141,7 @@ Mapping of temporarily disabled or staged extension category rules, preserving e
 - **Type**: `dict`
 - **Default**: `{}`
 
-Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, and POLICIES entries, all validated against relative target path and policy constraints.
+Mapping of canonicalized workspace folder paths to per-folder rule scope dictionaries containing optional KEYWORD_RULES, DISABLED_KEYWORD_RULES, LEARNED_RULES, DISABLED_LEARNED_RULES, EXTENSION_CATEGORIES, DISABLED_EXTENSION_CATEGORIES, POLICIES, DELETED_KEYWORD_RULES, DELETED_LEARNED_RULES, DELETED_EXTENSION_CATEGORIES, and DELETED_POLICIES entries, all validated against relative target path, policy, and suppression tombstone constraints.
 
 ### `POLICIES`
 - **Type**: `list[PolicyRule]`
@@ -2644,6 +2644,7 @@ usage: smart-autosorter rules list [-h]
                                    [--folder FOLDER]
                                    [--kind {all,keyword,learned,extension,policy}]
                                    [--status {all,active,disabled}]
+                                   [--local-only]
 
 options:
   -h, --help            show this help message and exit
@@ -2678,6 +2679,8 @@ options:
                         extension, policy)
   --status {all,active,disabled}
                         Filter rules by state (all, active, disabled)
+  --local-only          Inspect only raw folder-local overrides when --folder
+                        is specified (exclude inherited global rules)
 ```
 
 ###### `rules add`
@@ -2777,7 +2780,7 @@ usage: smart-autosorter rules remove [-h]
                                      [--skip-wizard] [--non-interactive]
                                      [--folder FOLDER] [--pattern PATTERN_OPT]
                                      [--kind {all,keyword,learned,extension,policy}]
-                                     [-y] [--dry-run]
+                                     [--local-only] [-y] [--dry-run]
                                      [PATTERN]
 
 positional arguments:
@@ -2818,6 +2821,8 @@ options:
   --kind {all,keyword,learned,extension,policy}
                         Restrict removal to a specific rule kind (default:
                         all)
+  --local-only          Restrict --folder removal to folder-local overrides
+                        only
   -y, --yes             Confirm removing matching rules without prompting
   --dry-run             Preview matching rules that would be removed without
                         saving settings
@@ -2836,6 +2841,7 @@ usage: smart-autosorter rules enable [-h]
                                      [--folder FOLDER] [--pattern PATTERN_OPT]
                                      [--all]
                                      [--kind {all,keyword,learned,extension,policy}]
+                                     [--local-only]
                                      [PATTERN]
 
 positional arguments:
@@ -2876,6 +2882,8 @@ options:
   --kind {all,keyword,learned,extension,policy}
                         Restrict enable operation to a specific rule kind
                         (default: all)
+  --local-only          Restrict --folder enable operation to folder-local
+                        overrides only
 ```
 
 ###### `rules disable`
@@ -2891,7 +2899,7 @@ usage: smart-autosorter rules disable [-h]
                                       [--folder FOLDER]
                                       [--pattern PATTERN_OPT] [--all]
                                       [--kind {all,keyword,learned,extension,policy}]
-                                      [-y] [--dry-run]
+                                      [--local-only] [-y] [--dry-run]
                                       [PATTERN]
 
 positional arguments:
@@ -2933,6 +2941,8 @@ options:
   --kind {all,keyword,learned,extension,policy}
                         Restrict disable operation to a specific rule kind
                         (default: all)
+  --local-only          Restrict --folder disable operation to folder-local
+                        overrides only
   -y, --yes             Confirm bulk disabling rules without prompting
   --dry-run             Preview matching rules that would be disabled without
                         saving settings

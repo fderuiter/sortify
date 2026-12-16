@@ -1,6 +1,6 @@
 {
   "_metadata": {
-    "checksum": "e4fe5986bc11015ee8e13e4572341c7187aea24e055a7202035af18e5f5e293d"
+    "checksum": "26cdc04304d29ed816d41af9941f0e22cdea64d6b36781ee4538a27b837f50ae"
   },
   "classes": [
     {
@@ -105,6 +105,34 @@
         },
         {
           "async": false,
+          "decorators": [],
+          "name": "get_rule_origin",
+          "parameters": [
+            {
+              "annotation": null,
+              "default": null,
+              "name": "self"
+            },
+            {
+              "annotation": "str",
+              "default": null,
+              "name": "kind"
+            },
+            {
+              "annotation": "str | None",
+              "default": "None",
+              "name": "key"
+            },
+            {
+              "annotation": "Any | None",
+              "default": "None",
+              "name": "policy"
+            }
+          ],
+          "returns": "str"
+        },
+        {
+          "async": false,
           "decorators": [
             "@property"
           ],
@@ -137,6 +165,34 @@
     }
   ],
   "functions": [
+    {
+      "async": false,
+      "decorators": [],
+      "name": "classify_rule_origin",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "str",
+          "default": null,
+          "name": "kind"
+        },
+        {
+          "annotation": "str | None",
+          "default": "None",
+          "name": "key"
+        },
+        {
+          "annotation": "Any | None",
+          "default": "None",
+          "name": "policy"
+        }
+      ],
+      "returns": "str"
+    },
     {
       "async": false,
       "decorators": [],
@@ -182,6 +238,24 @@
           "annotation": "Path | None",
           "default": "None",
           "name": "app_dir"
+        }
+      ],
+      "returns": "str | None"
+    },
+    {
+      "async": false,
+      "decorators": [],
+      "name": "resolve_closest_folder_scope",
+      "parameters": [
+        {
+          "annotation": "Any",
+          "default": null,
+          "name": "settings"
+        },
+        {
+          "annotation": "str | os.PathLike[str]",
+          "default": null,
+          "name": "path"
         }
       ],
       "returns": "str | None"
