@@ -927,6 +927,7 @@ async def test_active_rule_manager_shows_action_column_and_saves_empty_target_di
             "Pattern",
             "Target Folder",
             "Precedence",
+            "Origin",
         ]
         row0 = [str(cell) for cell in table.get_row_at(0)]
         row1 = [str(cell) for cell in table.get_row_at(1)]
