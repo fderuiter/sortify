@@ -1069,6 +1069,7 @@ def test_onnx_central_registry_session_routing_and_unloading(db, temp_dir):
     through SharedModelRegistry.get_onnx_session and that unload_all_models clears them.
     """
     pytest.importorskip("onnxruntime")
+    from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
     from app.core.semantic_embeddings import get_active_model_properties
@@ -1083,6 +1084,7 @@ def test_onnx_central_registry_session_routing_and_unloading(db, temp_dir):
 
     registry = SharedModelRegistry.get_instance()
     registry.unload_all_models()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
 
     mock_session = MagicMock()
     out_node = MagicMock()
@@ -1092,31 +1094,34 @@ def test_onnx_central_registry_session_routing_and_unloading(db, temp_dir):
     # Patch InferenceSession inside SharedModelRegistry.get_onnx_session via sys.modules
     mock_ort = MagicMock()
     mock_ort.InferenceSession.return_value = mock_session
-    with patch.dict(sys.modules, {"onnxruntime": mock_ort}):
-        # 1. Property extraction uses central registry
-        props = get_active_model_properties(str(model_dir))
-        assert props[1] == 384
-        expected_key = f"onnx_{onnx_file}"
-        assert expected_key in registry._models
-        assert registry.is_model_loaded("onnx") is True
-
-        # 2. Asset validation uses central registry (reuses or loads into registry)
-        from app.core.hashes_registry import HASHES
-
-        expected_hash = HASHES["model_download"]["model.onnx"]
-        with patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
-            return_value=expected_hash,
-        ):
-            SemanticEmbeddingManager(
-                db, model_path=str(model_dir), force_validation=True
-            )
+    try:
+        with patch.dict(sys.modules, {"onnxruntime": mock_ort}):
+            # 1. Property extraction uses central registry
+            props = get_active_model_properties(str(model_dir))
+            assert props[1] == 384
+            expected_key = f"onnx_{onnx_file}"
             assert expected_key in registry._models
+            assert registry.is_model_loaded("onnx") is True
 
-        # 3. Calling unload_all_models clears session references
-        registry.unload_all_models()
-        assert expected_key not in registry._models
-        assert registry.is_model_loaded("onnx") is False
+            # 2. Asset validation uses central registry (reuses or loads into registry)
+            from app.core.hashes_registry import HASHES
+
+            expected_hash = HASHES["model_download"]["model.onnx"]
+            with patch(
+                "app.core.resilient_file_ops.resilient_file_hash",
+                return_value=expected_hash,
+            ):
+                SemanticEmbeddingManager(
+                    db, model_path=str(model_dir), force_validation=True
+                )
+                assert expected_key in registry._models
+
+            # 3. Calling unload_all_models clears session references
+            registry.unload_all_models()
+            assert expected_key not in registry._models
+            assert registry.is_model_loaded("onnx") is False
+    finally:
+        registry.clear_cached_settings()
 
 
 def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
@@ -1124,6 +1129,7 @@ def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
     any created session key is safely unloaded from SharedModelRegistry.
     """
     pytest.importorskip("onnxruntime")
+    from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
     from app.core.semantic_embeddings import ModelValidationError
@@ -1138,6 +1144,7 @@ def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
 
     registry = SharedModelRegistry.get_instance()
     registry.unload_all_models()
+    registry.bind_settings(SimpleNamespace(AI_CONSENT_GRANTED=True, MODEL_THREADS=2))
 
     # Mock session returning incompatible 1D shape
     mock_session = MagicMock()
@@ -1153,20 +1160,23 @@ def test_malformed_model_validation_failure_cleans_up_registry(db, temp_dir):
     mock_ort = MagicMock()
     mock_ort.InferenceSession.return_value = mock_session
 
-    with (
-        patch.dict(sys.modules, {"onnxruntime": mock_ort}),
-        patch(
-            "app.core.resilient_file_ops.resilient_file_hash",
-            return_value=expected_hash,
-        ),
-    ):
-        with pytest.raises(ModelValidationError):
-            SemanticEmbeddingManager(
-                db, model_path=str(model_dir), force_validation=True
-            )
+    try:
+        with (
+            patch.dict(sys.modules, {"onnxruntime": mock_ort}),
+            patch(
+                "app.core.resilient_file_ops.resilient_file_hash",
+                return_value=expected_hash,
+            ),
+        ):
+            with pytest.raises(ModelValidationError):
+                SemanticEmbeddingManager(
+                    db, model_path=str(model_dir), force_validation=True
+                )
 
-        # Confirm registry cleaned up the session key
-        assert expected_key not in registry._models
+            # Confirm registry cleaned up the session key
+            assert expected_key not in registry._models
+    finally:
+        registry.clear_cached_settings()
 
 
 def test_session_startup_missing_vocab_and_missing_onnxruntime_degrades_to_tfidf(
