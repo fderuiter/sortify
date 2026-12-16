@@ -5,13 +5,18 @@ list of numbered migrations. The per-session databases that older versions left
 in the session folder are copied in once, the first time the store opens.
 """
 
+import contextlib
 import json
 import logging
+import os
+import stat
+import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from app.core.cache import CacheManager, _cache_db_baseline
 from app.core.db import (
@@ -27,7 +32,12 @@ from app.core.db_conn import DB_ERRORS, get_db_connection
 from app.core.exceptions import CryptoError
 from app.core.history import HistoryManager, _history_db_baseline
 from app.core.ledger import _create_key_audit_ledger_schema, _flush_buffered_key_audits
-from app.core.migrations import Migration, migrate
+from app.core.migrations import (
+    Migration,
+    _is_migrated_in_scope,
+    _mark_migrated_in_scope,
+    migrate,
+)
 from app.core.moves import (
     _migrate_moves_dst_index,
     _migrate_moves_pending_state_index,
@@ -46,6 +56,77 @@ STORE_FILENAME = "sortify.db"
 LEGACY_HISTORY_DB = "history.db"
 LEGACY_MAIN_DB = "autosorter.db"
 LEGACY_SIDECAR_LEDGER_DB = "transaction_ledger.db"
+_LEGACY_FILENAMES = (
+    LEGACY_HISTORY_DB,
+    LEGACY_MAIN_DB,
+    LEGACY_SIDECAR_LEDGER_DB,
+)
+
+_LegacyAppFileFingerprint = tuple[str, bool, int, int, int, int]
+_LegacyRootFingerprint = tuple[bool, int, int, int, tuple[str, ...]]
+_LegacyScanFingerprint = tuple[
+    tuple[int, int],
+    tuple[_LegacyAppFileFingerprint, ...],
+    _LegacyRootFingerprint,
+]
+
+_legacy_scan_cache_lock = threading.Lock()
+_legacy_scan_cache: dict[tuple[str, str], _LegacyScanFingerprint] = {}
+_legacy_scan_state = threading.local()
+
+
+def _normalize_cache_path(path: Path) -> str:
+    return os.path.normcase(str(path.expanduser().resolve()))
+
+
+def _legacy_scan_fingerprint(
+    store: "Store", session_root: Path
+) -> _LegacyScanFingerprint | None:
+    try:
+        store_stat = os.stat(store.path)
+    except OSError:
+        return None
+    store_identity = (store_stat.st_dev, store_stat.st_ino)
+
+    app_files: list[_LegacyAppFileFingerprint] = []
+    for name in _LEGACY_FILENAMES:
+        candidate = store.app_dir / name
+        try:
+            st = os.stat(candidate)
+        except OSError:
+            app_files.append((name, False, 0, 0, 0, 0))
+        else:
+            if stat.S_ISREG(st.st_mode):
+                app_files.append(
+                    (name, True, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+                )
+            else:
+                app_files.append((name, False, 0, 0, 0, 0))
+
+    try:
+        root_stat = os.stat(session_root)
+    except OSError:
+        root_fp: _LegacyRootFingerprint = (False, 0, 0, 0, ())
+    else:
+        if not stat.S_ISDIR(root_stat.st_mode):
+            root_fp = (False, 0, 0, 0, ())
+        else:
+            try:
+                with os.scandir(session_root) as entries:
+                    subfolders = tuple(
+                        sorted(entry.name for entry in entries if entry.is_dir())
+                    )
+            except OSError:
+                return None
+            root_fp = (
+                True,
+                root_stat.st_dev,
+                root_stat.st_ino,
+                root_stat.st_mtime_ns,
+                subfolders,
+            )
+
+    return (store_identity, tuple(app_files), root_fp)
 
 
 def _store_initial(conn) -> None:
@@ -154,16 +235,37 @@ def open_store(
     app_dir = Path(app_dir)
     app_dir.mkdir(parents=True, exist_ok=True)
     store = Store(app_dir=app_dir, path=app_dir / STORE_FILENAME)
+    store_existed = store.path.exists()
 
     conn = get_db_connection(str(store.path))
-    migrate(conn, STORE_MIGRATIONS, label=f"Store {store.path}")
+    if not _is_migrated_in_scope(store.path, STORE_MIGRATIONS):
+        migrate(conn, STORE_MIGRATIONS, label=f"Store {store.path}")
+        _mark_migrated_in_scope(store.path, STORE_MIGRATIONS)
     _flush_buffered_key_audits(store.path, conn=conn)
 
     if legacy_session_root is None:
         from app.core.path_utils import get_session_base_dir
 
         legacy_session_root = get_session_base_dir()
-    import_legacy_sessions(store, Path(legacy_session_root))
+    session_root_path = Path(legacy_session_root)
+    cache_key = (
+        _normalize_cache_path(store.path),
+        _normalize_cache_path(session_root_path),
+    )
+    fingerprint = _legacy_scan_fingerprint(store, session_root_path)
+    if store_existed and fingerprint is not None:
+        with _legacy_scan_cache_lock:
+            if _legacy_scan_cache.get(cache_key) == fingerprint:
+                return store
+
+    _legacy_scan_state.last_had_failure = False
+    import_legacy_sessions(store, session_root_path)
+    had_failure = bool(getattr(_legacy_scan_state, "last_had_failure", False))
+    with _legacy_scan_cache_lock:
+        if not had_failure and fingerprint is not None:
+            _legacy_scan_cache[cache_key] = fingerprint
+        else:
+            _legacy_scan_cache.pop(cache_key, None)
     return store
 
 
@@ -177,46 +279,57 @@ def import_legacy_sessions(store: Store, session_root: Path) -> int:
     number of databases imported.
     """
     folders = [store.app_dir]
-    if session_root.is_dir():
-        folders += [d for d in session_root.iterdir() if d.is_dir()]
+    with contextlib.suppress(OSError):
+        with os.scandir(session_root) as entries:
+            folders.extend(Path(entry.path) for entry in entries if entry.is_dir())
 
-    sources = [
-        (folder / name, copy)
-        for folder in folders
+    already_imported: set[str] = set()
+    had_failure = False
+    try:
+        store_conn = get_db_connection(str(store.path))
+        already_imported = {
+            row[0]
+            for row in store_conn.execute(
+                "SELECT source_path FROM legacy_imports"
+            ).fetchall()
+        }
+    except DB_ERRORS as exc:
+        logging.warning(f"Could not read legacy_imports from {store.path}: {exc}")
+        had_failure = True
+
+    def _is_already_imported(candidate: Path) -> bool:
+        try:
+            return str(candidate.resolve()) in already_imported
+        except OSError:
+            return False
+
+    sources: list[tuple[Path, Callable]] = []
+    for folder in folders:
         for name, copy in (
             (LEGACY_HISTORY_DB, _copy_history),
             (LEGACY_MAIN_DB, _copy_main),
-        )
-        if (folder / name).is_file()
-    ]
-    sidecars = [
-        folder / LEGACY_SIDECAR_LEDGER_DB
-        for folder in folders
-        if (folder / LEGACY_SIDECAR_LEDGER_DB).is_file()
-    ]
-    if sidecars:
-        already_imported: set[str] = set()
-        try:
-            store_conn = get_db_connection(str(store.path))
-            already_imported = {
-                row[0]
-                for row in store_conn.execute(
-                    "SELECT source_path FROM legacy_imports"
-                ).fetchall()
-            }
-        except DB_ERRORS:
-            already_imported = set()
-
-        for sidecar in sidecars:
-            try:
-                if str(sidecar.resolve()) in already_imported:
-                    continue
-            except OSError:
-                pass
-            if _has_sidecar_moves(sidecar):
+        ):
+            candidate = folder / name
+            if candidate.is_file() and not _is_already_imported(candidate):
+                sources.append((candidate, copy))
+        sidecar = folder / LEGACY_SIDECAR_LEDGER_DB
+        if sidecar.is_file() and not _is_already_imported(sidecar):
+            has_moves = _check_sidecar_moves(sidecar)
+            if has_moves is None:
+                had_failure = True
+            elif has_moves:
                 sources.append((sidecar, _copy_sidecar_ledger))
+
     sources.sort(key=lambda source: _mtime(source[0]), reverse=True)
-    return sum(_import_one(store, source, copy) for source, copy in sources)
+    imported = 0
+    for source, copy in sources:
+        status = _import_one(store, source, copy)
+        if status == "imported":
+            imported += 1
+        elif status == "failed":
+            had_failure = True
+    _legacy_scan_state.last_had_failure = had_failure
+    return imported
 
 
 def _mtime(path: Path) -> float:
@@ -226,7 +339,9 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-def _import_one(store: Store, source: Path, copy: Callable) -> bool:
+def _import_one(
+    store: Store, source: Path, copy: Callable
+) -> Literal["imported", "skipped", "failed"]:
     from app.core.path_utils import resolve_db_crypto
 
     source_key = str(source.resolve())
@@ -237,7 +352,7 @@ def _import_one(store: Store, source: Path, copy: Callable) -> bool:
         "SELECT 1 FROM legacy_imports WHERE source_path = ?", (source_key,)
     ).fetchone()
     if already:
-        return False
+        return "skipped"
 
     try:
         legacy = get_db_connection(source_key)
@@ -261,9 +376,9 @@ def _import_one(store: Store, source: Path, copy: Callable) -> bool:
             raise
     except (*DB_ERRORS, OSError, CryptoError, ValueError) as e:
         logging.warning(f"Could not import {source} into the app store: {e}")
-        return False
+        return "failed"
     logging.info(f"Imported {row_count} rows from {source} into the app store.")
-    return True
+    return "imported"
 
 
 def _columns(conn, table: str) -> list[str]:
@@ -465,7 +580,7 @@ def _copy_main(src, dst, old_crypto, new_crypto) -> int:
     return count
 
 
-def _has_sidecar_moves(path: Path) -> bool:
+def _check_sidecar_moves(path: Path) -> bool | None:
     try:
         conn = get_db_connection(str(path))
         for table in ("transaction_ledger", "key_audit_ledger"):
@@ -481,7 +596,11 @@ def _has_sidecar_moves(path: Path) -> bool:
                 return True
         return False
     except (*DB_ERRORS, OSError, CryptoError, ValueError):
-        return False
+        return None
+
+
+def _has_sidecar_moves(path: Path) -> bool:
+    return bool(_check_sidecar_moves(path))
 
 
 def _copy_sidecar_ledger(src, dst, old_crypto, new_crypto) -> int:

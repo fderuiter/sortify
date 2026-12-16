@@ -17,7 +17,13 @@ from typing import Any
 from app.core.db_conn import DB_ERRORS, filepath_where_clause, get_db_connection
 from app.core.exceptions import InvalidStateTransitionError
 from app.core.lifecycle import LifecycleTelemetryMixin
-from app.core.migrations import Migration, add_missing_columns, migrate
+from app.core.migrations import (
+    Migration,
+    _is_migrated_in_scope,
+    _mark_migrated_in_scope,
+    add_missing_columns,
+    migrate,
+)
 from app.core.moves import (
     EXPORTED_TO_TRASH,
     FAILED,
@@ -653,9 +659,12 @@ class HistoryManager:
 
     def _init_db(self):
         def _write() -> None:
+            if _is_migrated_in_scope(self.db_path, self.migrations):
+                return
             conn = get_db_connection(self.db_path)
             with conn:
                 migrate(conn, self.migrations, label=f"History {self.db_path}")
+            _mark_migrated_in_scope(self.db_path, self.migrations)
 
         self._run_write(_write)
 

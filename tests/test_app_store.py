@@ -277,3 +277,125 @@ def test_reencryption_failure_preserves_metadata_and_quarantines(
         assert r[1] == "invoice.txt"
         assert r[2] == "legacy_migration_reencryption"
         assert "Failed to decrypt extracted_text" in r[3]
+
+
+def test_repeated_open_store_skips_legacy_imports_queries(
+    tmp_path, worker, base_dir, monkeypatch
+):
+    from app.core import store as store_mod
+
+    sessions = tmp_path / "sessions"
+    _legacy_session(sessions / "s1", worker, base_dir, "invoice 1")
+    _legacy_session(sessions / "s2", worker, base_dir, "invoice 2")
+
+    app_dir = tmp_path / "app"
+    store = open_store(app_dir, legacy_session_root=sessions)
+    assert _count(store, "sessions") == 2
+
+    traced_queries: list[str] = []
+    conn = get_db_connection(str(store.path))
+    conn.set_trace_callback(traced_queries.append)
+    import_calls = 0
+    real_import = store_mod.import_legacy_sessions
+
+    def spy_import(s, root):
+        nonlocal import_calls
+        import_calls += 1
+        return real_import(s, root)
+
+    monkeypatch.setattr(store_mod, "import_legacy_sessions", spy_import)
+    try:
+        for _ in range(3):
+            open_store(app_dir, legacy_session_root=sessions)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert import_calls == 0
+    assert not any("legacy_imports" in q for q in traced_queries)
+
+
+def test_open_store_cache_invalidates_on_new_folder_app_dir_file_and_store_recreate(
+    tmp_path, worker, base_dir
+):
+    sessions = tmp_path / "sessions"
+    _legacy_session(sessions / "s1", worker, base_dir, "invoice 1")
+
+    app_dir = tmp_path / "app"
+    store = open_store(app_dir, legacy_session_root=sessions)
+    assert _count(store, "sessions") == 1
+
+    # 1. New legacy subfolder invalidates cache.
+    _legacy_session(sessions / "s2", worker, base_dir, "invoice 2")
+    open_store(app_dir, legacy_session_root=sessions)
+    assert _count(store, "sessions") == 2
+
+    # 2. New legacy file dropped into app_dir invalidates cache.
+    app_legacy_db = Database(app_dir / "autosorter.db", worker)
+    app_legacy_db.upsert_document(base_dir, "report.txt", "hash-2", "quarterly report")
+    open_store(app_dir, legacy_session_root=sessions)
+    docs = {d[0]: d for d in store.database(worker).get_all_documents(base_dir)}
+    assert "report.txt" in docs
+    assert docs["report.txt"][1] == "quarterly report"
+
+    # 3. Deleting and recreating sortify.db invalidates cache even if inode is reused.
+    clear_connection_cache(only_current_and_inactive=False)
+    store.path.unlink()
+    recreated = open_store(app_dir, legacy_session_root=sessions)
+    assert _count(recreated, "sessions") == 2
+
+
+def test_failed_legacy_import_is_not_cached_and_retries_on_next_open(
+    tmp_path, worker, base_dir, caplog
+):
+    sessions = tmp_path / "sessions"
+    broken = sessions / "broken"
+    broken.mkdir(parents=True)
+    (broken / "history.db").write_bytes(b"not a database" * 100)
+
+    app_dir = tmp_path / "app"
+    with caplog.at_level(logging.WARNING):
+        store = open_store(app_dir, legacy_session_root=sessions)
+    assert _count(store, "sessions") == 0
+    assert "Could not import" in caplog.text
+
+    # Second open must still retry because the first scan had a failure.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        open_store(app_dir, legacy_session_root=sessions)
+    assert "Could not import" in caplog.text
+
+    # Replacing the corrupt file inside the existing subfolder succeeds on next open.
+    clear_connection_cache(only_current_and_inactive=False)
+    (broken / "history.db").unlink()
+    repaired_db = Database(broken / "autosorter.db", worker)
+    repaired_db.upsert_document(base_dir, "recovered.txt", "hash-rec", "recovered")
+
+    open_store(app_dir, legacy_session_root=sessions)
+    docs = {d[0]: d for d in store.database(worker).get_all_documents(base_dir)}
+    assert docs["recovered.txt"][1] == "recovered"
+
+
+def test_direct_import_legacy_sessions_bypasses_open_store_cache(
+    tmp_path, worker, base_dir
+):
+    from app.core.store import import_legacy_sessions
+
+    sessions = tmp_path / "sessions"
+    existing = sessions / "existing"
+    existing.mkdir(parents=True)
+
+    app_dir = tmp_path / "app"
+    store = open_store(app_dir, legacy_session_root=sessions)
+    assert _count(store, "documents") == 0
+
+    # Drop a legacy DB into an already-existing subfolder without modifying session_root.
+    legacy_db = Database(existing / "autosorter.db", worker)
+    legacy_db.upsert_document(base_dir, "manual.txt", "hash-m", "manual import")
+
+    imported = import_legacy_sessions(store, sessions)
+    assert imported == 1
+    docs = {d[0]: d for d in store.database(worker).get_all_documents(base_dir)}
+    assert docs["manual.txt"][1] == "manual import"
+
+    # Batched legacy_imports lookup skips already-imported DB on a second direct call.
+    assert import_legacy_sessions(store, sessions) == 0

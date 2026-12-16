@@ -7,8 +7,12 @@ after a release; a schema change is a new migration at the end of the list.
 """
 
 import logging
-from collections.abc import Callable, Sequence
+import os
+import threading
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 
 class StoreTooNewError(RuntimeError):
@@ -22,6 +26,52 @@ class Migration:
     version: int
     name: str
     apply: Callable[[object], None]
+
+
+_migration_scope_state = threading.local()
+
+
+def _normalize_migration_path(db_path: str | Path) -> str:
+    raw = str(db_path)
+    if raw == ":memory:" or raw.startswith("file:"):
+        return raw
+    return os.path.normcase(str(Path(raw).expanduser().resolve()))
+
+
+@contextmanager
+def _migration_scope() -> Generator[None]:
+    """Deduplicate identical migration checks on the current thread within a build."""
+    stack: list[set[tuple[str, tuple[Migration, ...]]]] | None = getattr(
+        _migration_scope_state, "stack", None
+    )
+    if stack is None:
+        stack = []
+        _migration_scope_state.stack = stack
+    stack.append(set())
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
+def _is_migrated_in_scope(db_path: str | Path, migrations: Sequence[Migration]) -> bool:
+    stack: list[set[tuple[str, tuple[Migration, ...]]]] | None = getattr(
+        _migration_scope_state, "stack", None
+    )
+    if not stack:
+        return False
+    return (_normalize_migration_path(db_path), tuple(migrations)) in stack[-1]
+
+
+def _mark_migrated_in_scope(
+    db_path: str | Path, migrations: Sequence[Migration]
+) -> None:
+    stack: list[set[tuple[str, tuple[Migration, ...]]]] | None = getattr(
+        _migration_scope_state, "stack", None
+    )
+    if not stack:
+        return
+    stack[-1].add((_normalize_migration_path(db_path), tuple(migrations)))
 
 
 def schema_version(conn) -> int:
