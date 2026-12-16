@@ -15,6 +15,7 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
 from watchdog.events import FileSystemEventHandler
@@ -38,6 +39,8 @@ from app.core.resilient_file_ops import resilient_remove
 from app.core.rule_scopes import resolve_scoped_settings
 from app.core.scanner import SORTIFYIGNORE_FILENAME, get_files_recursively
 from app.core.session import AppSession
+
+_DEFAULT_GET_FILES_RECURSIVELY = get_files_recursively
 
 logger = logging.getLogger("app.daemon")
 
@@ -893,7 +896,12 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         return sf
 
     def _should_ignore_path_with_filter(
-        self, path: str, *, scan_filter: Any = None
+        self,
+        path: str,
+        *,
+        scan_filter: Any = None,
+        session_base: Path | None = None,
+        skip_scan_filter: bool = False,
     ) -> bool:
         """Check if path should be ignored, reusing a caller-supplied ScanFilter when provided."""
         if not path:
@@ -931,11 +939,15 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
                 return True
 
         # Also ignore any temporary folder/session folders
-        from app.core.path_utils import get_session_base_dir
+        if session_base is None:
+            from app.core.path_utils import get_session_base_dir
 
-        session_base = get_session_base_dir()
+            session_base = get_session_base_dir()
         if session_base.name in norm_path or str(session_base) in norm_path:
             return True
+
+        if skip_scan_filter:
+            return False
 
         filter_target = (
             os.path.normpath(os.path.join(self.base_dir, path))
@@ -1480,6 +1492,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
         if has_active_companion_file(abs_path, ignored_extensions=ignored_exts):
             return True
         return has_open_write_handle(abs_path)
+
+    _DEFAULT_IS_FILE_ACTIVELY_WRITTEN = _is_file_actively_written
 
     async def _wait_for_file_quiescence(
         self, abs_path: str, cancel_token: threading.Event | None = None
@@ -2161,6 +2175,8 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
     def _scan_filtered_workspace(
         self, *, scan_filter: Any = None, resolve_paths: bool = False
     ) -> list[str]:
+        import app.core.scanner as scanner_mod
+        from app.core.path_utils import get_session_base_dir
         from app.core.scanner import ScanFilter, active_scan_filter
 
         sf = scan_filter or ScanFilter.from_settings(
@@ -2170,21 +2186,45 @@ class ContinuousWatchdogDaemon(LifecycleTelemetryMixin):
             getattr(self.should_ignore_path, "__func__", None)
             is ContinuousWatchdogDaemon.should_ignore_path
         )
+        scanner_unpatched = (
+            get_files_recursively is scanner_mod.get_files_recursively
+            and get_files_recursively is _DEFAULT_GET_FILES_RECURSIVELY
+        )
+        active_write_unpatched = (
+            getattr(self._is_file_actively_written, "__func__", None)
+            is ContinuousWatchdogDaemon._DEFAULT_IS_FILE_ACTIVELY_WRITTEN
+        )
         with active_scan_filter(sf):
             files = get_files_recursively(self.base_dir)
         if resolve_paths:
             files = [p for f in files if (p := self._resolve_event_path(f))]
+        if not files:
+            return []
+        session_base = get_session_base_dir() if use_shared_filter else None
+        if not scanner_unpatched and active_write_unpatched:
+            sf.refresh_active_write_snapshots()
+        skip_active_write_recheck = scanner_unpatched and active_write_unpatched
         filtered: list[str] = []
         for f in files:
             if (
-                self._should_ignore_path_with_filter(f, scan_filter=sf)
+                self._should_ignore_path_with_filter(
+                    f,
+                    scan_filter=sf,
+                    session_base=session_base,
+                    skip_scan_filter=scanner_unpatched,
+                )
                 if use_shared_filter
                 else self.should_ignore_path(f)
             ):
                 continue
-            abs_f = f if resolve_paths else self._resolve_event_path(f)
-            if abs_f and self._is_file_actively_written(abs_f):
-                continue
+            if not skip_active_write_recheck:
+                abs_f = f if resolve_paths else self._resolve_event_path(f)
+                if abs_f:
+                    if active_write_unpatched:
+                        if sf.is_actively_written(abs_f, base_dir=self.base_dir):
+                            continue
+                    elif self._is_file_actively_written(abs_f):
+                        continue
             filtered.append(f)
         return filtered
 
