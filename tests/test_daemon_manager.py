@@ -2372,3 +2372,57 @@ def test_cli_daemon_events_limit_plain_and_json(
     assert exc_info.value.code == 1
     err_out = json.loads(capsys.readouterr().out)
     assert err_out["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "expected_exit_code"),
+    [
+        (["daemon", "list", "--json"], 0),
+        (["daemon", "status", "--json"], 1),
+        (["daemon", "autostart", "status", "--json"], 0),
+        (["daemon", "schedule", "status", "--json"], 0),
+    ],
+)
+def test_daemon_lightweight_subcommands_skip_daemon_and_watchdog_imports(
+    tmp_path: Path,
+    cli_args: list[str],
+    expected_exit_code: int,
+) -> None:
+    """Lightweight daemon IPC and scheduler subcommands must not import app.core.daemon or watchdog."""
+    probe_script = (
+        "import contextlib, io, json, sys\n"
+        f"sys.argv = ['smart-autosorter', *{cli_args!r}]\n"
+        "import app.main\n"
+        "buf = io.StringIO()\n"
+        "exit_code = 0\n"
+        "try:\n"
+        "    with contextlib.redirect_stdout(buf):\n"
+        "        app.main.main()\n"
+        "except SystemExit as exc:\n"
+        "    exit_code = exc.code if isinstance(exc.code, int) else 0\n"
+        "print(json.dumps({\n"
+        "    'exit_code': exit_code,\n"
+        "    'stdout': buf.getvalue(),\n"
+        "    'modules': sorted(sys.modules),\n"
+        "}))\n"
+    )
+    env = os.environ.copy()
+    env["AUTOSORTER_APP_DIR"] = str(tmp_path)
+    env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_script],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    result = json.loads(proc.stdout)
+    assert result["exit_code"] == expected_exit_code
+    # Confirm the command produced valid JSON output.
+    json.loads(result["stdout"])
+    loaded = set(result["modules"])
+    assert "app.core.daemon" not in loaded
+    watchdog_modules = sorted(
+        m for m in loaded if m == "watchdog" or m.startswith("watchdog.")
+    )
+    assert watchdog_modules == []

@@ -1927,31 +1927,6 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
     import time
     from pathlib import Path
 
-    from app.core.daemon import (
-        control_all_daemons,
-        resolve_watch_directories,
-        run_all_watch_directories,
-        spawn_detached_daemon,
-        start_all_daemons,
-        start_daemon,
-        validate_watch_directory,
-    )
-    from app.core.ipc import (
-        DaemonIPCClient,
-        _apply_prefetched_pid_info,
-        _send_batch_ipc_commands,
-        list_active_daemons,
-        normalize_watch_path,
-    )
-    from app.core.os_scheduler import (
-        clear_schedule,
-        disable_autostart,
-        enable_autostart,
-        get_autostart_status,
-        get_schedule_status,
-        set_schedule,
-    )
-
     apply_config_overrides(settings, args)
     json_output = bool(getattr(args, "json", False))
 
@@ -2005,6 +1980,12 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 exit_code=1,
             )
             return
+        from app.core.daemon import (
+            resolve_watch_directories,
+            validate_watch_directory,
+        )
+        from app.core.ipc import normalize_watch_path
+
         if subaction == "list":
             watch_dirs = resolve_watch_directories(settings)
             if json_output:
@@ -2122,6 +2103,12 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 exit_code=1,
             )
             return
+        from app.core.os_scheduler import (
+            disable_autostart,
+            enable_autostart,
+            get_autostart_status,
+        )
+
         backend = str(getattr(args, "backend", "auto") or "auto")
         settings_file = getattr(args, "settings_file", None)
         try:
@@ -2161,6 +2148,12 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 exit_code=1,
             )
             return
+        from app.core.os_scheduler import (
+            clear_schedule,
+            get_schedule_status,
+            set_schedule,
+        )
+
         settings_file = getattr(args, "settings_file", None)
         try:
             if subaction == "set":
@@ -2202,6 +2195,8 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
 
     if action == "run-all":
         _validate_headless_duplicate_mode(args, settings)
+        from app.core.daemon import run_all_watch_directories
+
         dry_run = bool(getattr(args, "dry_run", False))
         flush_trash = bool(getattr(args, "flush_trash", False))
         batch_res = run_all_watch_directories(
@@ -2255,10 +2250,14 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                     file=sys.stderr,
                 )
             forwarded = _collect_daemon_forward_args(args)
+            from app.core.daemon import start_all_daemons
+
             batch_res = start_all_daemons(settings, extra_args=forwarded)
             _emit_daemon_batch_result(batch_res, json_output=json_output)
             return
         if action in {"stop", "pause", "resume"}:
+            from app.core.daemon import control_all_daemons
+
             batch_res = control_all_daemons(action, settings)
             _emit_daemon_batch_result(batch_res, json_output=json_output)
             return
@@ -2270,6 +2269,8 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
         return
 
     if action == "list":
+        from app.core.ipc import list_active_daemons
+
         active = list_active_daemons(prune_stale=True)
         if json_output:
             sys.stdout.write(
@@ -2298,6 +2299,12 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 exit_code=1,
             )
             return
+        from app.core.daemon import (
+            spawn_detached_daemon,
+            start_daemon,
+            validate_watch_directory,
+        )
+
         try:
             validated_dir = validate_watch_directory(explicit_dir, settings)
         except ValueError as err:
@@ -2404,6 +2411,13 @@ def handle_daemon_command(args: argparse.Namespace, settings: AppSettings):
                 )
                 return
             events_limit = raw_limit
+
+    from app.core.ipc import (
+        DaemonIPCClient,
+        _apply_prefetched_pid_info,
+        _send_batch_ipc_commands,
+        list_active_daemons,
+    )
 
     active_records: list[dict[str, Any] | None]
     if explicit_dir:
