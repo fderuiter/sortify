@@ -27,7 +27,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import requests
 
@@ -2494,6 +2494,12 @@ def build_failure_issue_payload(
 class GitHubRemediationClient:
     """GitHub API client for checking duplicate PRs, creating signed branches/PRs, and updating issues."""
 
+    _SECURITY_ALERT_TITLE_MARKERS: tuple[str, ...] = (
+        "Automated Dependency Audit Failure",
+        "Automated Dependency Audit Alert",
+        "Automated Vulnerability Audit Alert",
+    )
+
     def __init__(
         self,
         token: str | None,
@@ -2802,6 +2808,67 @@ class GitHubRemediationClient:
 
         return pr_data
 
+    def _list_open_security_alert_issues(
+        self, *, exact_title: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Query open security-labeled issues and return matching automated alert issues."""
+        issues_url = f"{self.base_url}/issues?state=open&labels=security&per_page=100"
+        resp = requests.get(issues_url, headers=self.headers, timeout=30)
+        if self._is_issues_disabled_response(resp):
+            raise requests.HTTPError("GitHub Issues disabled", response=resp)
+        resp.raise_for_status()
+        open_issues = resp.json()
+        if not isinstance(open_issues, list):
+            return []
+
+        matched: list[dict[str, Any]] = []
+        for issue in open_issues:
+            if not isinstance(issue, dict) or "pull_request" in issue:
+                continue
+            issue_title = str(issue.get("title") or "")
+            if (exact_title is not None and issue_title == exact_title) or any(
+                marker in issue_title for marker in self._SECURITY_ALERT_TITLE_MARKERS
+            ):
+                matched.append(issue)
+        return matched
+
+    @staticmethod
+    def _extract_preserved_triage_labels(issue: dict[str, Any]) -> list[str]:
+        """Return existing issue label names excluding managed severity and urgent labels."""
+        existing_label_names = [
+            lbl.get("name", "") if isinstance(lbl, dict) else str(lbl)
+            for lbl in (issue.get("labels") or [])
+        ]
+        return [
+            name
+            for name in existing_label_names
+            if name
+            and not name.lower().startswith("severity:")
+            and name.lower() != "priority:urgent"
+        ]
+
+    def _check_issue_response(
+        self,
+        resp: Any,
+        action: str,
+        *,
+        level: Literal["error", "warning"] = "error",
+        include_body: bool = True,
+    ) -> bool:
+        """Return True if an issue mutation succeeded, otherwise log a sanitized failure."""
+        if resp.status_code in (200, 201):
+            return True
+        if include_body:
+            sanitized_text = sanitize_sensitive_info(resp.text, token=self.token)
+            message = f"Failed to {action}: {resp.status_code} {sanitized_text}"
+        else:
+            message = f"Failed to {action}: {resp.status_code}"
+        if level == "warning":
+            logger.warning(message)
+        else:
+            logger.error(message)
+        return False
+
     def report_security_issue(
         self, title: str, body: str, labels: list[str] | None = None
     ) -> bool:
@@ -2814,45 +2881,11 @@ class GitHubRemediationClient:
             )
             return True
         try:
-            issues_url = (
-                f"{self.base_url}/issues?state=open&labels=security&per_page=100"
-            )
-            resp = requests.get(issues_url, headers=self.headers, timeout=30)
-            if self._is_issues_disabled_response(resp):
-                self._has_issues = False
-                self._emit_issues_disabled_fallback(
-                    title=title, body=body, annotation_level="error"
-                )
-                return True
-            resp.raise_for_status()
-            open_issues = resp.json()
-
-            existing = None
-            for issue in open_issues:
-                if not isinstance(issue, dict) or "pull_request" in issue:
-                    continue
-                issue_title = issue.get("title", "")
-                if (
-                    issue_title == title
-                    or "Automated Dependency Audit Failure" in issue_title
-                    or "Automated Dependency Audit Alert" in issue_title
-                    or "Automated Vulnerability Audit Alert" in issue_title
-                ):
-                    existing = issue
-                    break
+            matching_issues = self._list_open_security_alert_issues(exact_title=title)
+            existing = matching_issues[0] if matching_issues else None
 
             if existing:
-                existing_label_names = [
-                    lbl.get("name", "") if isinstance(lbl, dict) else str(lbl)
-                    for lbl in existing.get("labels", [])
-                ]
-                preserved_labels = [
-                    name
-                    for name in existing_label_names
-                    if name
-                    and not name.lower().startswith("severity:")
-                    and name.lower() != "priority:urgent"
-                ]
+                preserved_labels = self._extract_preserved_triage_labels(existing)
                 merged_labels = list(dict.fromkeys(preserved_labels + labels))
 
                 update_url = f"{self.base_url}/issues/{existing['number']}"
@@ -2868,11 +2901,9 @@ class GitHubRemediationClient:
                         title=title, body=body, annotation_level="error"
                     )
                     return True
-                if patch_resp.status_code not in (200, 201):
-                    logger.error(
-                        f"Failed to update security issue #{existing['number']}: "
-                        f"{patch_resp.status_code} {sanitize_sensitive_info(patch_resp.text, token=self.token)}"
-                    )
+                if not self._check_issue_response(
+                    patch_resp, f"update security issue #{existing['number']}"
+                ):
                     return False
                 logger.info(f"Updated existing security issue #{existing['number']}")
                 return True
@@ -2888,11 +2919,7 @@ class GitHubRemediationClient:
                     title=title, body=body, annotation_level="error"
                 )
                 return True
-            if create_resp.status_code not in (200, 201):
-                logger.error(
-                    f"Failed to create security issue: "
-                    f"{create_resp.status_code} {sanitize_sensitive_info(create_resp.text, token=self.token)}"
-                )
+            if not self._check_issue_response(create_resp, "create security issue"):
                 return False
             logger.info(f"Created new security issue: {title}")
             return True
@@ -2926,50 +2953,15 @@ class GitHubRemediationClient:
             )
             return True
         try:
-            issues_url = (
-                f"{self.base_url}/issues?state=open&labels=security&per_page=100"
-            )
-            resp = requests.get(issues_url, headers=self.headers, timeout=30)
-            if self._is_issues_disabled_response(resp):
-                self._has_issues = False
-                self._emit_issues_disabled_fallback(
-                    title=clean_fallback_title,
-                    body=resolution_comment,
-                    annotation_level="warning",
-                )
-                return True
-            resp.raise_for_status()
-            open_issues = resp.json()
-            if not isinstance(open_issues, list):
-                return True
+            matching_issues = self._list_open_security_alert_issues()
 
             all_ok = True
-            for issue in open_issues:
-                if not isinstance(issue, dict) or "pull_request" in issue:
-                    continue
-                issue_title = str(issue.get("title", ""))
-                if not (
-                    "Automated Dependency Audit Failure" in issue_title
-                    or "Automated Dependency Audit Alert" in issue_title
-                    or "Automated Vulnerability Audit Alert" in issue_title
-                ):
-                    continue
-
+            for issue in matching_issues:
                 issue_number = issue.get("number")
                 if not issue_number:
                     continue
 
-                existing_label_names = [
-                    lbl.get("name", "") if isinstance(lbl, dict) else str(lbl)
-                    for lbl in issue.get("labels", [])
-                ]
-                preserved_labels = [
-                    name
-                    for name in existing_label_names
-                    if name
-                    and not name.lower().startswith("severity:")
-                    and name.lower() != "priority:urgent"
-                ]
+                preserved_labels = self._extract_preserved_triage_labels(issue)
                 if not any(name.lower() == "security" for name in preserved_labels):
                     preserved_labels.append("security")
 
@@ -2988,11 +2980,12 @@ class GitHubRemediationClient:
                         annotation_level="warning",
                     )
                     return True
-                if comment_resp.status_code not in (200, 201):
-                    logger.warning(
-                        f"Failed to post resolution comment on security issue #{issue_number}: "
-                        f"{comment_resp.status_code}"
-                    )
+                if not self._check_issue_response(
+                    comment_resp,
+                    f"post resolution comment on security issue #{issue_number}",
+                    level="warning",
+                    include_body=False,
+                ):
                     all_ok = False
                     continue
 
@@ -3011,11 +3004,9 @@ class GitHubRemediationClient:
                         annotation_level="warning",
                     )
                     return True
-                if patch_resp.status_code not in (200, 201):
-                    logger.error(
-                        f"Failed to close resolved security issue #{issue_number}: "
-                        f"{patch_resp.status_code} {sanitize_sensitive_info(patch_resp.text, token=self.token)}"
-                    )
+                if not self._check_issue_response(
+                    patch_resp, f"close resolved security issue #{issue_number}"
+                ):
                     all_ok = False
                 else:
                     logger.info(f"Closed resolved security alert issue #{issue_number}")
