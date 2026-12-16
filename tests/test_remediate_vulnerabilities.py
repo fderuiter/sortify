@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -2823,4 +2825,315 @@ def test_publish_staged_remediations_clean_audit_succeeds_when_issues_disabled(
     mock_post.assert_not_called()
     assert "Automated Dependency Audit Clean" in summary_file.read_text(
         encoding="utf-8"
+    )
+
+
+def _make_issues_get_mock(issues_payload: Any):
+    """Build a fake requests.get side_effect with has_issues=True and a given /issues payload."""
+
+    def _fake_get(url: str, **_kwargs: Any) -> MagicMock:
+        if url.endswith("/repos/fderuiter/sortify"):
+            return MagicMock(status_code=200, json=lambda: {"has_issues": True})
+        if "/issues?state=open&labels=security&per_page=100" in url:
+            return MagicMock(
+                status_code=200,
+                json=lambda: issues_payload,
+                raise_for_status=lambda: None,
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    return _fake_get
+
+
+@pytest.mark.parametrize(
+    "existing_title",
+    [
+        "[Security] Automated Dependency Audit Failure",
+        "[Security] Automated Dependency Audit Alert: Unfixable HIGH",
+        "[Security] Automated Vulnerability Audit Alert: Action Required",
+        "Custom Exact Alert Title",
+    ],
+)
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_report_security_issue_skips_prs_matches_markers_and_preserves_triage_labels(
+    mock_get: MagicMock,
+    mock_patch: MagicMock,
+    mock_post: MagicMock,
+    existing_title: str,
+) -> None:
+    issues_payload: list[Any] = [
+        "not-a-dict",
+        {
+            "number": 101,
+            "title": existing_title,
+            "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/101"},
+            "labels": [{"name": "security"}],
+        },
+        {
+            "number": 202,
+            "title": existing_title,
+            "labels": [
+                {"name": "bug"},
+                "ready-for-human",
+                {"name": "Severity:Critical"},
+                {"name": "Priority:Urgent"},
+                {"name": "security"},
+                {"name": ""},
+            ],
+        },
+    ]
+    mock_get.side_effect = _make_issues_get_mock(issues_payload)
+    mock_patch.return_value = MagicMock(status_code=200, text="{}")
+
+    client = GitHubRemediationClient("ghp_test_token_123", "fderuiter", "sortify")
+    ok = client.report_security_issue(
+        title="Custom Exact Alert Title",
+        body="Updated audit details",
+        labels=["security", "severity:high", "bug"],
+    )
+
+    assert ok is True
+    mock_post.assert_not_called()
+    mock_patch.assert_called_once()
+    assert mock_patch.call_args.args[0].endswith("/issues/202")
+    patch_json = mock_patch.call_args.kwargs["json"]
+    assert patch_json["body"] == "Updated audit details"
+    assert patch_json["labels"] == [
+        "bug",
+        "ready-for-human",
+        "security",
+        "severity:high",
+    ]
+
+
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_report_security_issue_handles_non_list_json_by_creating_issue(
+    mock_get: MagicMock,
+    mock_patch: MagicMock,
+    mock_post: MagicMock,
+) -> None:
+    mock_get.side_effect = _make_issues_get_mock({"message": "unexpected object"})
+    mock_post.return_value = MagicMock(status_code=201, text="{}")
+
+    client = GitHubRemediationClient("ghp_test_token_456", "fderuiter", "sortify")
+    ok = client.report_security_issue(
+        title="[Security] Automated Dependency Audit Alert",
+        body="Fresh alert body",
+        labels=["security", "severity:medium"],
+    )
+
+    assert ok is True
+    mock_patch.assert_not_called()
+    mock_post.assert_called_once()
+    assert mock_post.call_args.args[0].endswith("/issues")
+    assert mock_post.call_args.kwargs["json"] == {
+        "title": "[Security] Automated Dependency Audit Alert",
+        "body": "Fresh alert body",
+        "labels": ["security", "severity:medium"],
+    }
+
+
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_report_security_issue_redacts_token_in_error_logs(
+    mock_get: MagicMock,
+    mock_patch: MagicMock,
+    mock_post: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_token = "ghp_super_secret_report_token"
+    client = GitHubRemediationClient(secret_token, "fderuiter", "sortify")
+
+    # 1. PATCH failure redacts token
+    mock_get.side_effect = _make_issues_get_mock(
+        [
+            {
+                "number": 303,
+                "title": "[Security] Automated Dependency Audit Alert",
+                "labels": [{"name": "security"}],
+            }
+        ]
+    )
+    mock_patch.return_value = MagicMock(
+        status_code=422,
+        text=f"Validation failed for token {secret_token}",
+    )
+    with caplog.at_level(logging.ERROR):
+        assert (
+            client.report_security_issue(
+                title="[Security] Automated Dependency Audit Alert",
+                body="body",
+            )
+            is False
+        )
+    assert any(
+        record.levelno == logging.ERROR
+        and "Failed to update security issue #303: 422" in record.getMessage()
+        and secret_token not in record.getMessage()
+        for record in caplog.records
+    )
+
+    caplog.clear()
+
+    # 2. POST create failure redacts token
+    mock_get.side_effect = _make_issues_get_mock([])
+    mock_post.return_value = MagicMock(
+        status_code=500,
+        text=f"Server error leaking {secret_token}",
+    )
+    with caplog.at_level(logging.ERROR):
+        assert (
+            client.report_security_issue(
+                title="[Security] Automated Dependency Audit Alert",
+                body="body",
+            )
+            is False
+        )
+    assert any(
+        record.levelno == logging.ERROR
+        and "Failed to create security issue: 500" in record.getMessage()
+        and secret_token not in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_close_resolved_security_issues_matches_all_markers_skips_prs_and_guards_security_label(
+    mock_get: MagicMock,
+    mock_post: MagicMock,
+    mock_patch: MagicMock,
+) -> None:
+    issues_payload: list[Any] = [
+        "non-dict-entry",
+        {
+            "number": 10,
+            "title": "[Security] Automated Dependency Audit Failure",
+            "pull_request": {"url": "https://api.github.com/repos/o/r/pulls/10"},
+            "labels": [{"name": "security"}],
+        },
+        {
+            "number": 11,
+            "title": "Unrelated Security Hardening Task",
+            "labels": [{"name": "security"}],
+        },
+        {
+            "number": 12,
+            "title": "[Security] Automated Dependency Audit Failure",
+            "labels": [
+                {"name": "bug"},
+                {"name": "severity:critical"},
+                {"name": "priority:urgent"},
+            ],
+        },
+        {
+            "number": 13,
+            "title": "[Security] Automated Dependency Audit Alert: HIGH",
+            "labels": ["needs-triage", "Security", "severity:high"],
+        },
+        {
+            "number": 14,
+            "title": "[Security] Automated Vulnerability Audit Alert",
+            "labels": [{"name": "ready-for-human"}, {"name": "severity:low"}],
+        },
+    ]
+    mock_get.side_effect = _make_issues_get_mock(issues_payload)
+    mock_post.return_value = MagicMock(status_code=201, text="{}")
+    mock_patch.return_value = MagicMock(status_code=200, text="{}")
+
+    client = GitHubRemediationClient("ghp_close_token", "fderuiter", "sortify")
+    assert client.close_resolved_security_issues() is True
+
+    assert [
+        call.args[0].rsplit("/issues/", 1)[1] for call in mock_post.call_args_list
+    ] == [
+        "12/comments",
+        "13/comments",
+        "14/comments",
+    ]
+    assert [
+        (call.args[0].rsplit("/issues/", 1)[1], call.kwargs["json"])
+        for call in mock_patch.call_args_list
+    ] == [
+        ("12", {"state": "closed", "labels": ["bug", "security"]}),
+        ("13", {"state": "closed", "labels": ["needs-triage", "Security"]}),
+        ("14", {"state": "closed", "labels": ["ready-for-human", "security"]}),
+    ]
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_close_resolved_security_issues_returns_true_on_non_list_json(
+    mock_get: MagicMock,
+    mock_post: MagicMock,
+    mock_patch: MagicMock,
+) -> None:
+    mock_get.side_effect = _make_issues_get_mock({"error": "not a list"})
+
+    client = GitHubRemediationClient("ghp_close_token", "fderuiter", "sortify")
+    assert client.close_resolved_security_issues() is True
+    mock_post.assert_not_called()
+    mock_patch.assert_not_called()
+
+
+@patch("scripts.remediate_vulnerabilities.requests.patch")
+@patch("scripts.remediate_vulnerabilities.requests.post")
+@patch("scripts.remediate_vulnerabilities.requests.get")
+def test_close_resolved_security_issues_logs_comment_warning_and_redacted_close_error(
+    mock_get: MagicMock,
+    mock_post: MagicMock,
+    mock_patch: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret_token = "ghp_super_secret_close_token"
+    issues_payload = [
+        {
+            "number": 21,
+            "title": "[Security] Automated Dependency Audit Failure",
+            "labels": [{"name": "security"}],
+        },
+        {
+            "number": 22,
+            "title": "[Security] Automated Dependency Audit Alert",
+            "labels": [{"name": "security"}],
+        },
+    ]
+    mock_get.side_effect = _make_issues_get_mock(issues_payload)
+    mock_post.side_effect = [
+        MagicMock(status_code=403, text="RAW_COMMENT_BODY_MUST_NOT_APPEAR"),
+        MagicMock(status_code=201, text="{}"),
+    ]
+    mock_patch.return_value = MagicMock(
+        status_code=500,
+        text=f"Close error leaking {secret_token}",
+    )
+
+    client = GitHubRemediationClient(secret_token, "fderuiter", "sortify")
+    with caplog.at_level(logging.WARNING):
+        assert client.close_resolved_security_issues() is False
+
+    # Comment failure on #21 logged at WARNING without response text and skips PATCH for #21
+    assert any(
+        record.levelno == logging.WARNING
+        and record.getMessage()
+        == "Failed to post resolution comment on security issue #21: 403"
+        and "RAW_COMMENT_BODY_MUST_NOT_APPEAR" not in record.getMessage()
+        for record in caplog.records
+    )
+
+    # Close failure on #22 logged at ERROR with token redacted
+    mock_patch.assert_called_once()
+    assert mock_patch.call_args.args[0].endswith("/issues/22")
+    assert any(
+        record.levelno == logging.ERROR
+        and "Failed to close resolved security issue #22: 500" in record.getMessage()
+        and secret_token not in record.getMessage()
+        for record in caplog.records
     )

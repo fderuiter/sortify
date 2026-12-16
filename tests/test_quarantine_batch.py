@@ -646,3 +646,126 @@ def test_quarantine_batch_falls_back_when_db_methods_overridden(
     assert res_dism[0]["status"] == "DISMISSED"
     assert read_calls == [job2]
     assert update_calls == [job2]
+
+
+def test_private_batch_helpers_direct_branches(test_db_and_dir, monkeypatch):
+    """Direct unit tests for _run_quarantine_batch, _prepare_batch_record, and _check_protected_destination."""
+    db, tmp_dir = test_db_and_dir
+    service = QuarantineInterceptorService(db=db)
+
+    # 1. _run_quarantine_batch deduplicates IDs, isolates failures, and invokes on_error
+    seen: list[str] = []
+    errors_seen: list[tuple[str, str]] = []
+
+    def handler(jid: str) -> dict[str, str]:
+        seen.append(jid)
+        if jid == "bad":
+            raise RuntimeError("boom")
+        return {"job_id": jid, "status": "OK"}
+
+    batch_res = service._run_quarantine_batch(
+        ["ok1", "bad", "ok1", "ok2"],
+        action_label="test",
+        handler=handler,
+        on_error=lambda jid, exc: errors_seen.append((jid, str(exc))),
+    )
+    assert seen == ["ok1", "bad", "ok2"]
+    assert errors_seen == [("bad", "boom")]
+    assert batch_res == [
+        {"job_id": "ok1", "status": "OK"},
+        {"job_id": "bad", "status": "FAILED", "error": "boom"},
+        {"job_id": "ok2", "status": "OK"},
+    ]
+
+    # 2. _prepare_batch_record handles missing, target, conflicting, and fallback filename
+    prepared, early = service._prepare_batch_record(
+        "qjob_missing",
+        prefetched_records={},
+        target_status="RELEASED",
+        already_details="already released",
+        conflicting_status="DISMISSED",
+        conflict_error="cannot release dismissed",
+        fallback_filename="released_file",
+    )
+    assert prepared is None
+    assert early == {
+        "job_id": "qjob_missing",
+        "status": "FAILED",
+        "error": "Quarantine record not found for job ID 'qjob_missing'",
+    }
+
+    # 3. _check_protected_destination works without caches (uncached path)
+    dest_file = os.path.join(tmp_dir, "secret.txt")
+    monkeypatch.setattr(service, "_is_protected_destination", lambda _d, _b: True)
+    protected = service._check_protected_destination(
+        job_id="qjob_prot",
+        candidate_dest=dest_file,
+        effective_base=tmp_dir,
+        action_name="Release",
+    )
+    assert protected == {
+        "job_id": "qjob_prot",
+        "status": "FAILED",
+        "error": f"Release destination '{dest_file}' is inside a protected path (PROTECTED_PATHS)",
+    }
+
+    monkeypatch.setattr(service, "_is_protected_destination", lambda _d, _b: False)
+    assert (
+        service._check_protected_destination(
+            job_id="qjob_prot",
+            candidate_dest=dest_file,
+            effective_base=tmp_dir,
+            action_name="Release",
+        )
+        is None
+    )
+
+
+def test_batch_exception_manual_review_only_on_release_and_non_batch_dismiss_restore(
+    test_db_and_dir, monkeypatch
+):
+    """Release marks MANUAL_REVIEW_REQUIRED on uncaught errors; dismiss does not; non-batch dismiss relocates."""
+    db, tmp_dir = test_db_and_dir
+    service = QuarantineInterceptorService(db=db)
+
+    # Release uncaught exception in batch-commit mode -> MANUAL_REVIEW_REQUIRED
+    job_rel_batch = stage_dummy_file(service, tmp_dir, "err_rel_batch.txt")
+    monkeypatch.setattr(
+        service,
+        "_relocate_for_batch_chunk",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("relocate boom")),
+    )
+    rel_res = service.release_quarantine_batch([job_rel_batch])
+    assert rel_res == [
+        {"job_id": job_rel_batch, "status": "FAILED", "error": "relocate boom"}
+    ]
+    rec_rel = db.get_quarantine_record(job_rel_batch)
+    assert rec_rel is not None
+    assert rec_rel["status"] == "MANUAL_REVIEW_REQUIRED"
+
+    # Dismiss uncaught exception -> FAILED without MANUAL_REVIEW_REQUIRED
+    job_dism_err = stage_dummy_file(service, tmp_dir, "err_dism.txt")
+    os.remove(os.path.join(tmp_dir, "err_dism.txt"))
+    dism_res = service.dismiss_quarantine_batch([job_dism_err], disposition="restore")
+    assert dism_res == [
+        {"job_id": job_dism_err, "status": "FAILED", "error": "relocate boom"}
+    ]
+    rec_dism = db.get_quarantine_record(job_dism_err)
+    assert rec_dism is not None
+    assert rec_dism["status"] == "STAGED"
+
+    # Non-batch-commit dismiss restore when original file is absent -> relocates staged file
+    monkeypatch.undo()
+    job_dism_reloc = stage_dummy_file(service, tmp_dir, "dism_reloc.txt")
+    orig_path = os.path.join(tmp_dir, "dism_reloc.txt")
+    os.remove(orig_path)
+    orig_update = db.update_quarantine_status
+    monkeypatch.setattr(
+        db, "update_quarantine_status", lambda *a, **kw: orig_update(*a, **kw)
+    )
+    reloc_res = service.dismiss_quarantine_batch(
+        [job_dism_reloc], disposition="restore"
+    )
+    assert reloc_res[0]["status"] == "DISMISSED"
+    assert reloc_res[0]["disposition"] == "restore"
+    assert os.path.exists(orig_path)
